@@ -1372,9 +1372,21 @@ impl Config {
             .read(true)
             .write(true)
             .open(lock_path)?;
-        file.try_lock()
-            .context("configuration is being changed; try again")?;
-        Ok(file)
+        // A writer holds this for milliseconds, but a child forked anywhere in the process keeps
+        // the descriptor (and so the lock) until it execs: wait a little before calling it busy.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok(file),
+                Err(std::fs::TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err(std::fs::TryLockError::WouldBlock) => {
+                    anyhow::bail!("configuration is being changed; try again")
+                }
+                Err(std::fs::TryLockError::Error(error)) => return Err(error.into()),
+            }
+        }
     }
 
     /// Read, validate and write while holding the same lock as other configuration writers.
