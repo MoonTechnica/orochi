@@ -12,7 +12,9 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  TAURI_CLI: "@tauri-apps/cli@^2"
+  # Pinned: a floating ^2 brought 2.13.0, whose Linux bundle fails on a hash mismatch fetching
+  # its GStreamer plugin, and put linuxdeploy's own AppImages beside ours. Move it on purpose.
+  TAURI_CLI: "@tauri-apps/cli@2.12.6"
 
 jobs:
   draft:
