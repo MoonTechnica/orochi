@@ -478,6 +478,13 @@ def finish(request):
             if os.environ.get("MOCK_COORDINATOR_PREFIX"):
                 text = "Warning: local CLI notice\n\n```json\n" + text + "\n```"
         elif role == "reviewer":
+            if os.environ.get("MOCK_REVIEW_RENDEZVOUS"):
+                meeting = Path(os.environ["MOCK_REVIEW_RENDEZVOUS"])
+                (meeting / participant).write_text("started")
+                deadline = time.time() + 4
+                while len(list(meeting.iterdir())) < 2:
+                    assert time.time() < deadline, "reviewers did not run concurrently"
+                    time.sleep(0.05)
             if parts:
                 for part in filter(None, os.environ.get("MOCK_EXPECT_PARTS", "").split(",")):
                     assert (root / part / "done.txt").exists(), f"the reviewer is missing {part}"
@@ -506,6 +513,23 @@ def finish(request):
             text = "Review finding addressed"
         elif parts and re.search(r'Your part: ([a-z0-9-]+)', prompt):
             part = re.search(r'Your part: ([a-z0-9-]+)', prompt)[1]
+            if os.environ.get("MOCK_PIPELINE"):
+                meeting = Path(os.environ["MOCK_PIPELINE"])
+                if part == "beta":
+                    (meeting / "beta-started").write_text("started")
+                    deadline = time.time() + 4
+                    while not (meeting / "gamma-started").exists():
+                        assert time.time() < deadline, "gamma waited for unrelated beta"
+                        time.sleep(0.05)
+                elif part == "alpha":
+                    deadline = time.time() + 4
+                    while not (meeting / "beta-started").exists():
+                        assert time.time() < deadline, "beta did not start"
+                        time.sleep(0.05)
+                elif part == "gamma":
+                    assert (meeting / "beta-started").exists(), "beta was not running"
+                    assert (root / "alpha" / "done.txt").exists(), "gamma missed its dependency"
+                    (meeting / "gamma-started").write_text("started")
             together = os.environ.get("MOCK_RENDEZVOUS_PARTS", "").split(",")
             if part in together:
                 meeting = Path(os.environ["MOCK_RENDEZVOUS"])
@@ -524,6 +548,8 @@ def finish(request):
             (root / part / "done.txt").write_text(part)
             if os.environ.get("MOCK_PART_SHARED") and part in together:
                 shared.write_text(part + "\n")
+            if os.environ.get("MOCK_PART_BINARY") and part in together:
+                shared.write_bytes(b"\xff" + part.encode())
             text = f"Part {part} ready"
         else:
             if parallel:

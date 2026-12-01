@@ -1945,7 +1945,10 @@ pub async fn execute(mut cli: Cli) -> Result<u8> {
                 // Printed as a plan file so it can be saved, edited and passed to `--plan`.
                 plan.validate(&config)?;
                 if let Some(waves) = plan.waves() {
-                    eprintln!("Order: {}", crate::collaboration::graph::summary(&waves));
+                    eprintln!(
+                        "Conservative order preview: {}",
+                        crate::collaboration::graph::summary(&waves)
+                    );
                 }
                 println!("{}", serde_json::to_string_pretty(&plan)?);
                 return Ok(0);

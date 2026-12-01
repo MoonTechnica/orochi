@@ -16,6 +16,7 @@ use crate::{
     types::*,
 };
 use anyhow::{Context, Result, bail, ensure};
+use futures::{StreamExt, stream::FuturesUnordered};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -96,6 +97,7 @@ fn prepare(cx: &Cx<'_>, report: &Report, stage: usize, index: usize) -> Result<P
     let participant = &plan.participants[index];
     let waves = plan.waves();
     let reviewed = match &waves {
+        Some(_) if report.ready_queue => output.join("parts").join("_ready"),
         Some(waves) => super::wave_result(output, waves, waves.len() - 1),
         None if plan.indices(Role::Implementer).len() > 1 => output.join("merged"),
         None => output.join(&plan.participants[plan.indices(Role::Implementer)[0]].id),
@@ -137,6 +139,9 @@ fn prepare(cx: &Cx<'_>, report: &Report, stage: usize, index: usize) -> Result<P
 
 /// The merge the integrator works from: the last one, or with parts, the last wave's.
 fn final_merge(report: &Report) -> Option<&MergeRecord> {
+    if report.ready_queue && !report.plan.parts.is_empty() {
+        return report.merges.iter().rev().find(|m| m.wave.is_none());
+    }
     match report.plan.waves() {
         Some(waves) => report
             .merges
@@ -396,10 +401,10 @@ fn prompt(
     }
     if let Some(unit) = &turn.unit {
         text.push_str(&format!(
-            "Your part: {}\n{}\nThe parts in order, one wave at a time; the parts of one wave run at the same time (JSON):\n{}\n",
+            "Your part: {}\n{}\nThe planned parts and their ordering (JSON):\n{}\n",
             unit.id,
             unit.brief,
-            serde_json::to_string(&waves)?
+            serde_json::to_string(&report.plan.parts)?
         ));
     }
     if turn.kind != TurnKind::Resolution {
@@ -1101,4 +1106,252 @@ pub(super) async fn run_group(
     }
     super::save(cx.output, report)?;
     failure.map_or(Ok(()), Err)
+}
+
+/// Assemble a tree from completed ancestors, applying each part against the exact base on
+/// which it worked. The final tree uses the same operation for every part.
+async fn ready_tree(
+    cx: &Cx<'_>,
+    report: &mut Report,
+    stage: usize,
+    order: &[usize],
+    target: &Path,
+    final_tree: bool,
+    can_resolve: bool,
+) -> Result<bool> {
+    let parts_dir = cx.output.join("parts");
+    if !final_tree {
+        let name = target
+            .file_name()
+            .and_then(|n| n.to_str())
+            .and_then(|n| n.strip_prefix("_base-"))
+            .context("invalid dependency base")?;
+        let unresolved = parts_dir.join(format!("_unresolved-{name}"));
+        if unresolved.exists() {
+            contained(cx.output, &unresolved)?;
+            std::fs::remove_dir_all(unresolved)?;
+        }
+    }
+    if target.exists() {
+        contained(cx.output, target)?;
+        std::fs::remove_dir_all(target)?;
+    }
+    workspace::copy_workspace(&cx.output.join("baseline"), target)?;
+    let mut conflicts = Vec::new();
+    let mut strays = BTreeMap::new();
+    let mut sources = Vec::new();
+    for &i in order {
+        let part = &report.plan.parts[i];
+        let base = parts_dir.join(format!("_base-{}", part.id));
+        let result = parts_dir.join(format!("_work-{}", part.id));
+        contained(cx.output, &base)?;
+        contained(cx.output, &result)?;
+        let unresolved = parts_dir.join(format!("_unresolved-{}", part.id));
+        if unresolved.exists() {
+            contained(cx.output, &unresolved)?;
+            let resolved_paths = workspace::changed(&unresolved, &base)?;
+            let resolution = workspace::three_way(
+                &unresolved,
+                target,
+                &base,
+                ["combined", "unresolved", "resolution"],
+            )?;
+            let changes: Vec<&workspace::Change> = resolution
+                .changes
+                .iter()
+                .chain(&resolution.marked)
+                .collect();
+            workspace::commit(target, &changes)?;
+            conflicts.retain(|c: &workspace::Conflict| {
+                !resolved_paths.contains(&c.path)
+                    || resolution.conflicts.iter().any(|new| new.path == c.path)
+            });
+            conflicts.extend(resolution.conflicts);
+        }
+        let merged = workspace::three_way(&base, target, &result, ["combined", "base", &part.id])?;
+        let changes: Vec<&workspace::Change> =
+            merged.changes.iter().chain(&merged.marked).collect();
+        workspace::commit(target, &changes)?;
+        conflicts.extend(merged.conflicts);
+        let outside = workspace::changed(&base, &result)?
+            .into_iter()
+            .filter(|path| {
+                !part.paths.is_empty() && !part.paths.iter().any(|own| path.starts_with(own))
+            })
+            .count();
+        strays.insert(part.id.clone(), outside);
+        sources.push(part.id.clone());
+    }
+    if final_tree {
+        report
+            .merges
+            .retain(|m| m.stage != stage || m.wave.is_some());
+        report.merges.push(MergeRecord {
+            stage,
+            sources,
+            conflicts,
+            wave: None,
+            strays,
+        });
+        super::save(cx.output, report)?;
+        ensure!(
+            report
+                .merges
+                .last()
+                .unwrap()
+                .conflicts
+                .iter()
+                .all(|c| c.markers),
+            "cannot safely integrate a conflict without conflict markers"
+        );
+    } else if !conflicts.is_empty() {
+        if !can_resolve {
+            return Ok(false);
+        }
+        ensure!(
+            conflicts.iter().all(|c| c.markers),
+            "cannot safely resolve a dependency merge without conflict markers"
+        );
+        let name = target
+            .file_name()
+            .and_then(|n| n.to_str())
+            .and_then(|n| n.strip_prefix("_base-"))
+            .context("invalid dependency base")?;
+        let unresolved = parts_dir.join(format!("_unresolved-{name}"));
+        if unresolved.exists() {
+            contained(cx.output, &unresolved)?;
+            std::fs::remove_dir_all(&unresolved)?;
+        }
+        workspace::copy_workspace(target, &unresolved)?;
+        let resolution = untangle(report, stage, target.to_path_buf(), &conflicts);
+        run_group(cx, report, stage, vec![resolution]).await?;
+    }
+    Ok(true)
+}
+
+/// Keep every available seat occupied without waiting for unrelated parts. Each part gets
+/// only its completed ancestors; all outputs are subsequently merged for review.
+pub(super) async fn run_ready(cx: &Cx<'_>, report: &mut Report, stage: usize) -> Result<()> {
+    let parts = report.plan.parts.clone();
+    let deps = super::graph::dependencies(&parts)?;
+    let seats = report.plan.indices(Role::Implementer);
+    let mut order = Vec::new();
+    while order.len() < parts.len() {
+        let next = (0..parts.len())
+            .find(|&i| {
+                !order.contains(&i) && (0..parts.len()).all(|j| !deps[j][i] || order.contains(&j))
+            })
+            .context("parts contain a dependency cycle")?;
+        order.push(next);
+    }
+    let parts_dir = cx.output.join("parts");
+    std::fs::create_dir_all(&parts_dir)?;
+    contained(cx.output, &parts_dir)?;
+    let (tx, mut rx) = unbounded_channel();
+    let mut slots = BTreeMap::new();
+    let mut running = FuturesUnordered::new();
+    let mut active = BTreeMap::<usize, usize>::new();
+    let mut failure: Option<anyhow::Error> = None;
+    loop {
+        let done = |i: usize, report: &Report| report.completed(stage, &parts[i].id);
+        let mut candidates: Vec<_> = order
+            .iter()
+            .copied()
+            .filter(|&i| {
+                !done(i, report)
+                    && !active.contains_key(&i)
+                    && (0..parts.len())
+                        .all(|j| !deps[j][i] || (done(j, report) && !active.contains_key(&j)))
+            })
+            .collect();
+        while failure.is_none() && active.len() < seats.len() && !candidates.is_empty() {
+            let i = candidates.remove(0);
+            let seat = (0..seats.len())
+                .find(|seat| !active.values().any(|used| used == seat))
+                .unwrap();
+            let base = parts_dir.join(format!("_base-{}", parts[i].id));
+            let root = parts_dir.join(format!("_work-{}", parts[i].id));
+            if !root.exists() {
+                let ancestors: Vec<_> = order.iter().copied().filter(|&j| deps[j][i]).collect();
+                // A resolution turn waits until active event streams have been drained.
+                if !ready_tree(
+                    cx,
+                    report,
+                    stage,
+                    &ancestors,
+                    &base,
+                    false,
+                    active.is_empty(),
+                )
+                .await?
+                {
+                    continue;
+                }
+                let temporary = parts_dir.join(format!("_copy-{}", parts[i].id));
+                if temporary.exists() {
+                    contained(cx.output, &temporary)?;
+                    std::fs::remove_dir_all(&temporary)?;
+                }
+                workspace::copy_workspace(&base, &temporary)?;
+                std::fs::rename(temporary, &root)?;
+            }
+            contained(cx.output, &base)?;
+            contained(cx.output, &root)?;
+            let mut participant = report.plan.participants[seats[seat]].clone();
+            participant.id = parts[i].id.clone();
+            participant.paths = parts[i].paths.clone();
+            let unit = Unit {
+                id: parts[i].id.clone(),
+                parts: vec![parts[i].id.clone()],
+                brief: parts[i].brief.clone(),
+                paths: parts[i].paths.clone(),
+            };
+            let turn = Turn {
+                stage,
+                index: i,
+                participant,
+                workspace: root,
+                kind: TurnKind::Scheduled,
+                gated: false,
+                markers: vec![],
+                instruction: None,
+                unit: Some(unit),
+            };
+            let snapshot = report.clone();
+            let updates = tx.clone();
+            active.insert(i, seat);
+            running.push(async move {
+                let result = attempt(cx, &snapshot, &turn, &updates).await;
+                (i, turn, result)
+            });
+        }
+        if active.is_empty() {
+            if let Some(error) = failure {
+                return Err(error);
+            }
+            if order.iter().all(|&i| done(i, report)) {
+                break;
+            }
+            // A candidate deferred for a possible conflict can now be prepared.
+            ensure!(!candidates.is_empty(), "no runnable part remains");
+            continue;
+        }
+        tokio::select! {
+            Some(update) = rx.recv() => record(cx.output, report, &mut slots, update)?,
+            Some((i, turn, result)) = running.next() => {
+                while let Ok(update) = rx.try_recv() {
+                    record(cx.output, report, &mut slots, update)?;
+                }
+                active.remove(&i);
+                match result {
+                    Ok(done) => deliver(report, stage, &turn.participant.id, done.outbound),
+                    Err(error) => if failure.is_none() { failure = Some(error); },
+                }
+                super::save(cx.output, report)?;
+            }
+        }
+    }
+    let target = parts_dir.join("_ready");
+    ready_tree(cx, report, stage, &order, &target, true, true).await?;
+    Ok(())
 }

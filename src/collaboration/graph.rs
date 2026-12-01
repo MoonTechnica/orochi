@@ -56,6 +56,29 @@ fn overlap(a: &[String], b: &[String]) -> bool {
         })
 }
 
+/// Dependencies including conservative ordering for potentially overlapping writes.
+pub(super) fn dependencies(parts: &[Part]) -> Result<Vec<Vec<bool>>> {
+    // Reuse the existing validation, including cycle and path checks.
+    waves(parts, parts.len().max(1))?;
+    let n = parts.len();
+    let mut edges = vec![vec![false; n]; n];
+    for (j, part) in parts.iter().enumerate() {
+        for dependency in &part.after {
+            let i = parts.iter().position(|p| p.id == *dependency).unwrap();
+            edges[i][j] = true;
+        }
+    }
+    for i in 0..n {
+        for j in i + 1..n {
+            let reach = closure(&edges);
+            if !reach[i][j] && !reach[j][i] && overlap(&parts[i].paths, &parts[j].paths) {
+                edges[i][j] = true;
+            }
+        }
+    }
+    Ok(closure(&edges))
+}
+
 fn closure(edges: &[Vec<bool>]) -> Vec<Vec<bool>> {
     let mut reach = edges.to_vec();
     let n = reach.len();

@@ -92,6 +92,8 @@ enum Step {
     Wave(usize),
     /// Merges a wave that ran more than one unit, before anything builds on it.
     Join(usize),
+    /// Schedule parts as soon as their own dependencies are ready.
+    Ready,
 }
 
 fn relative(path: &str) -> bool {
@@ -221,7 +223,7 @@ impl Plan {
     fn integrator(&self) -> usize {
         self.participants.len() - 1
     }
-    fn steps(&self, apply: bool) -> Vec<Step> {
+    fn steps(&self, apply: bool, parallel_reviews: bool, ready_queue: bool) -> Vec<Step> {
         let coordinator = self.participants[0].role == Role::Coordinator;
         let mut steps = vec![];
         let turn = |steps: &mut Vec<Step>, group: Vec<usize>| {
@@ -237,7 +239,12 @@ impl Plan {
         let waves = self.waves();
         // With parts, the waves have already been merged by the time anyone reviews.
         let merged = waves.is_none() && implementers.len() > 1;
-        if let Some(waves) = &waves {
+        if waves.is_some() && ready_queue {
+            steps.push(Step::Ready);
+            if coordinator {
+                steps.push(Step::Turn(vec![0]));
+            }
+        } else if let Some(waves) = &waves {
             for (index, wave) in waves.iter().enumerate() {
                 steps.push(Step::Wave(index));
                 if wave.len() > 1 {
@@ -253,8 +260,13 @@ impl Plan {
         if merged {
             steps.push(Step::Merge);
         }
-        for reviewer in self.indices(Role::Reviewer) {
-            turn(&mut steps, vec![reviewer]);
+        let reviewers = self.indices(Role::Reviewer);
+        if parallel_reviews {
+            turn(&mut steps, reviewers);
+        } else {
+            for reviewer in reviewers {
+                turn(&mut steps, vec![reviewer]);
+            }
         }
         if let Some(discussion) = &self.discussion {
             steps.extend((1..=discussion.max_rounds).map(Step::Discussion));
@@ -355,6 +367,12 @@ pub struct Report {
     pub root: PathBuf,
     pub task: String,
     pub plan: Plan,
+    /// Old checkpoints retain their original stage numbering when resumed.
+    #[serde(default)]
+    pub parallel_reviews: bool,
+    /// Checkpoints written before ready-queue scheduling retain their original stages.
+    #[serde(default)]
+    pub ready_queue: bool,
     pub next_stage: usize,
     pub status: RunStatus,
     pub management: Option<Coordination>,
@@ -557,6 +575,8 @@ pub async fn run(
         root,
         task: task.into(),
         plan: plan.clone(),
+        parallel_reviews: true,
+        ready_queue: true,
         next_stage: 0,
         status: RunStatus::Running,
         management: None,
@@ -644,7 +664,15 @@ pub async fn resume(
     report.plan.validate(config)?;
     report.apply_requested |= apply;
     ensure!(
-        report.next_stage <= report.plan.steps(report.apply_requested).len(),
+        report.next_stage
+            <= report
+                .plan
+                .steps(
+                    report.apply_requested,
+                    report.parallel_reviews,
+                    report.ready_queue
+                )
+                .len(),
         "invalid checkpoint stage"
     );
     ensure!(
@@ -718,7 +746,11 @@ async fn drive(cx: &Cx<'_>, report: &mut Report) -> Result<()> {
 async fn drive_steps(cx: &Cx<'_>, report: &mut Report) -> Result<()> {
     loop {
         // Read again every stage: the first coordinator turn may divide the work.
-        let steps = report.plan.steps(report.apply_requested);
+        let steps = report.plan.steps(
+            report.apply_requested,
+            report.parallel_reviews,
+            report.ready_queue,
+        );
         if report.next_stage >= steps.len() {
             break;
         }
@@ -742,6 +774,7 @@ async fn drive_steps(cx: &Cx<'_>, report: &mut Report) -> Result<()> {
                 turn::run_group(cx, report, stage, turns).await?;
             }
             Step::Join(wave) => apply::join(cx, report, stage, *wave).await?,
+            Step::Ready => turn::run_ready(cx, report, stage).await?,
             Step::Discussion(round) => {
                 let turns = turn::discussion(cx, report, stage, *round)?;
                 if turns.is_empty() {

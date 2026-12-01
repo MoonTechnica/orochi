@@ -49,24 +49,24 @@ The exit code is `0` on completion (with `--apply`, completion includes applying
 
 Example configurations are [`examples/session-plan.json`](../examples/session-plan.json), [`examples/session-plan-parallel.json`](../examples/session-plan-parallel.json), which uses parallel implementation and discussion rounds, and [`examples/session-plan-parts.json`](../examples/session-plan-parts.json), which divides the work into ordered parts. Put the coordinator first, followed by 1–4 implementers, 1–4 reviewers and 1 integrator. The coordinator is optional.
 
-The coordinator is called at the start and after each stage, and updates `plan`, `decisions`, `open_questions` and `next_step` as JSON. Each call uses an independent session and receives the management state so far together with the deliverables and verification results. Orochi manages the order of stages and the final evaluation. An AI's suggestion alone never skips a review stage or treats an unverified result as a success.
+The coordinator is called at the start and after each stage, and updates `plan`, `decisions`, `open_questions` and `next_step` as JSON. Each call uses an independent session and receives the management state so far together with the deliverables and verification results. Reviewers run together on independent copies and their findings are handed to the coordinator and integrator after the group finishes. Old checkpoints retain their original sequential review order on resume. Orochi manages the order of stages and the final evaluation. An AI's suggestion alone never skips a review stage or treats an unverified result as a success.
 
 ## Stages
 
 ```text
-[coordinator] → implementers (all run concurrently) → [coordinator] → [merge] → reviewer 1 → [coordinator] → …
+[coordinator] → implementers (all run concurrently) → [coordinator] → [merge] → reviewers (all run concurrently) → [coordinator]
 → discussion rounds 1–N → [re-merge] → integrator → [coordinator] → [apply to working tree]
 ```
 
 `[merge]` appears only with 2 or more implementers, discussion rounds only when `discussion` is set, and applying only with `--apply`. Stage numbering for existing plans (one implementer, no discussion) does not change.
 
-A plan with `parts` replaces the implementer step with one step per wave:
+A new plan with `parts` runs a dependency-aware ready queue:
 
 ```text
-[coordinator] → wave 1 → [merge of wave 1] → [coordinator] → wave 2 → … → reviewers → … → integrator → [coordinator] → [apply]
+[coordinator] → ready parts (up to the seat count) → [coordinator] → reviewers → … → integrator → [coordinator] → [apply]
 ```
 
-`[merge of wave N]` appears only when the wave ran more than one part. A plan without `parts` never produces these steps, so its numbering does not move.
+Each part starts as soon as its own dependencies have finished and a seat is free. Checkpoints made before ready-queue scheduling retain their original wave ordering when resumed.
 
 ### Parallel implementation and merging
 
@@ -96,16 +96,15 @@ Orochi reads the order itself; the list is a proposal, not an instruction:
 
 - A list that cannot be ordered — a cycle, an unknown or self-referencing `after`, a duplicate or invalid ID (lowercase letters, digits and `-`, at most 32 characters), more than 12 parts, a brief over 2 KiB, or a non-relative path — is refused whole. From a plan file that is an error; from a coordinator it leaves the team as it was. A part may not share a participant's ID.
 - **Serial unless shown independent.** Two parts with no stated order run one after the other anyway, in listed order, when they may write the same place: the same path, one path inside the other, or a part that names no `paths` (it may write anywhere, so it runs with nothing beside it).
-- A straight chain (a part whose only successor has it as its only predecessor) is fused into one session: one agent holding the whole context does a sequence better than several handing notes along.
-- A wave wider than the number of implementer seats is split into consecutive waves, in listed order.
+- Each part has its own session. At most the number of implementer seats runs at once; a free seat starts the next ready part without waiting for unrelated work.
 
-`--dry-run --plan` checks the parts and prints the order, e.g. `Order: words ‖ lines → report`.
+`--dry-run --plan` checks the parts and prints a conservative wave-shaped preview, e.g. `words ‖ lines → report`. Actual scheduling starts each part as soon as its own dependencies are ready.
 
-Every wave starts from what the waves before it left: the first from `baseline/`, a later one from the previous wave's merge (or its one part's workspace). The parts of one wave are merged onto that starting tree in listed order, like parallel implementers, and the merge records per part how many changed files fell outside its `paths` (`strays`) — the evidence for or against trusting declared paths enough to run parts side by side. A conflict in any wave but the last is resolved before the next wave starts: the integrator's seat gets a resolution session in the merged tree, which must leave no conflict markers; if markers remain after every candidate, the run stops as `blocked` and the next wave never starts. The last wave's conflicts go to the integrator, as with parallel implementers.
+Each part starts in a private copy assembled from the baseline and its completed transitive dependencies. The exact base and the part's output are retained for resumption and three-way merging. If its dependency merge conflicts, the conflict is resolved before that part starts; conflicts without editable markers block rather than silently discard an edit. Once all parts finish, their changes and any dependency resolutions are merged for review. The merge records each part's writes outside its declared `paths` (`strays`). Remaining conflicts are handed to the integrator.
 
 Parts are not evaluated: a part in the middle may leave the project failing, because the callers of what it changed can be the next wave. Only the integrated result is evaluated, and only a real check pass is applied. With parts, implementer seats take no discussion turns and cannot be messaged.
 
-**The coordinator's first turn may divide the work.** When a plan has a coordinator, no `parts` and two or more implementer seats, the first coordinator turn is asked for an optional `"parts"` field. Orochi takes it once, when that turn completes, and only if it can order it and something runs side by side; otherwise, and for anything a later coordinator turn says, the team keeps its shape. The accepted parts are written into `report.plan`, so a resume runs the same waves.
+**The coordinator's first turn may divide the work.** When a plan has a coordinator, no `parts` and two or more implementer seats, the first coordinator turn is asked for an optional `"parts"` field. Orochi takes it once, when that turn completes, and only if it can order it and something runs side by side; otherwise, and for anything a later coordinator turn says, the team keeps its shape. The accepted parts are written into `report.plan`, so a resume uses the same dependencies and retains completed parts.
 
 ### Addressed messages and discussion rounds
 

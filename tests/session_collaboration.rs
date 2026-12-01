@@ -766,6 +766,69 @@ fn succeeded(output: &std::process::Output) {
 }
 
 #[test]
+fn reviewers_run_concurrently_and_both_results_reach_the_integrator() {
+    let mut s = Scenario::new("", "rate");
+    let mut second = s.plan.participants[2].clone();
+    second.id = "reviewer-two".into();
+    s.plan.participants.insert(3, second);
+    let meeting = s.temp.path().join("review-meeting");
+    fs::create_dir(&meeting).unwrap();
+    let path = meeting.display().to_string();
+    s.env(0, &[("MOCK_REVIEW_RENDEZVOUS", &path)]);
+    s.env(1, &[("MOCK_REVIEW_RENDEZVOUS", &path)]);
+    succeeded(&s.invoke(false));
+    let report = s.report();
+    let reviewers: Vec<_> = report["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|session| session["role"] == "reviewer")
+        .collect();
+    assert_eq!(reviewers.len(), 2);
+    assert_eq!(reviewers[0]["stage"], reviewers[1]["stage"]);
+    assert!(reviewers.iter().all(|s| s["status"] == "completed"));
+    let prompts: Vec<_> = s
+        .prompts("primary")
+        .into_iter()
+        .chain(s.prompts("backup"))
+        .collect();
+    let integrator = prompts
+        .iter()
+        .find(|p| p.to_string().contains("Role: Integrator"))
+        .unwrap();
+    assert_eq!(integrator.to_string().matches("REVIEW_FINDING").count(), 2);
+}
+
+#[test]
+fn old_checkpoint_resumes_with_its_original_review_stages() {
+    let mut s = Scenario::new("coordinator", "rate");
+    let mut second = s.plan.participants[2].clone();
+    second.id = "reviewer-two".into();
+    s.plan.participants.insert(3, second);
+    s.config.agents[1].enabled = false;
+    assert!(!s.invoke(false).status.success());
+    let mut report = s.report();
+    report.as_object_mut().unwrap().remove("parallel_reviews");
+    fs::write(
+        s.output().join("report.json"),
+        serde_json::to_vec(&report).unwrap(),
+    )
+    .unwrap();
+    s.config.agents[1].enabled = true;
+    succeeded(&s.invoke(true));
+    let report = s.report();
+    assert_eq!(report["parallel_reviews"], false);
+    let reviewers: Vec<_> = report["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|session| session["role"] == "reviewer" && session["status"] == "completed")
+        .collect();
+    assert_eq!(reviewers.len(), 2);
+    assert_ne!(reviewers[0]["stage"], reviewers[1]["stage"]);
+}
+
+#[test]
 fn parallel_implementers_are_merged_and_the_integrator_must_clear_conflicts() {
     let mut s = Scenario::new("", "rate");
     fs::write(s.repo().join("shared.txt"), "base\n").unwrap();
@@ -1294,6 +1357,65 @@ fn by_participant<'a>(report: &'a serde_json::Value, id: &str) -> Vec<&'a serde_
         .collect()
 }
 
+#[test]
+fn ready_part_starts_before_an_unrelated_slow_part_finishes() {
+    let mut s = graph_scenario();
+    s.plan.parts[2].after = vec!["alpha".into()];
+    s.plan.parts.push(part("delta", &["delta"], &["alpha"]));
+    let meeting = s.temp.path().join("pipeline");
+    fs::create_dir(&meeting).unwrap();
+    let path = meeting.display().to_string();
+    let shared = [
+        ("MOCK_PIPELINE", path.as_str()),
+        ("MOCK_PART_NEEDS", "gamma:alpha;delta:alpha"),
+        ("MOCK_EXPECT_PARTS", "alpha,beta,gamma,delta"),
+    ];
+    s.env(0, &shared);
+    s.env(1, &shared);
+    succeeded(&s.invoke(false));
+    let report = s.report();
+    assert_eq!(report["status"], "completed");
+    assert!(meeting.join("gamma-started").exists());
+    for id in ["alpha", "beta", "gamma", "delta"] {
+        assert_eq!(
+            by_participant(&report, id).last().unwrap()["status"],
+            "completed"
+        );
+        assert!(
+            s.output()
+                .join("integrator")
+                .join(id)
+                .join("done.txt")
+                .exists()
+        );
+    }
+}
+
+#[test]
+fn old_graph_checkpoint_keeps_wave_stages_on_resume() {
+    let mut s = graph_scenario();
+    let mut coordinator = s.plan.participants[0].clone();
+    coordinator.id = "manager".into();
+    coordinator.role = Role::Coordinator;
+    s.plan.participants.insert(0, coordinator);
+    s.env(0, &[("MOCK_FAIL_ROLE", "coordinator")]);
+    s.config.agents[1].enabled = false;
+    assert!(!s.invoke(false).status.success());
+    let mut report = s.report();
+    report.as_object_mut().unwrap().remove("ready_queue");
+    fs::write(
+        s.output().join("report.json"),
+        serde_json::to_vec(&report).unwrap(),
+    )
+    .unwrap();
+    s.config.agents[1].enabled = true;
+    succeeded(&s.invoke(true));
+    let report = s.report();
+    assert_eq!(report["ready_queue"], false);
+    assert_eq!(by_participant(&report, "alpha")[0]["stage"], 1);
+    assert_eq!(by_participant(&report, "gamma")[0]["stage"], 4);
+}
+
 /// Parts with nothing between them run at the same time, each in its own copy; a part that
 /// needs them starts only from what they merged into, and only the integrated result is
 /// verified.
@@ -1313,9 +1435,9 @@ fn a_later_wave_starts_from_what_the_earlier_wave_merged() {
     let report = s.report();
     assert_eq!(report["status"], "completed");
     assert_eq!(report["outcome"], "success");
-    // wave 0, its merge, wave 1, review, integration
-    assert_eq!(report["next_stage"], 5);
-    for (id, stage) in [("alpha", 0), ("beta", 0), ("gamma", 2)] {
+    // Ready queue, review, integration.
+    assert_eq!(report["next_stage"], 3);
+    for (id, stage) in [("alpha", 0), ("beta", 0), ("gamma", 0)] {
         let sessions = by_participant(&report, id);
         assert_eq!(sessions.len(), 1, "{id}");
         assert_eq!(sessions[0]["stage"], stage, "{id}");
@@ -1325,10 +1447,10 @@ fn a_later_wave_starts_from_what_the_earlier_wave_merged() {
     // Nobody works as a seat: the seats only say who may hold a part.
     assert!(by_participant(&report, "author").is_empty());
     let merge = &report["merges"][0];
-    assert_eq!(merge["stage"], 1);
-    assert_eq!(merge["sources"], json!(["alpha", "beta"]));
+    assert_eq!(merge["stage"], 0);
+    assert_eq!(merge["sources"], json!(["alpha", "beta", "gamma"]));
     assert!(merge["conflicts"].as_array().unwrap().is_empty());
-    assert_eq!(merge["strays"], json!({"alpha": 0, "beta": 0}));
+    assert_eq!(merge["strays"], json!({"alpha": 0, "beta": 0, "gamma": 0}));
     assert!(report["elapsed_ms"].as_u64().is_some());
     let integrated = s.output().join("integrator");
     for id in ["alpha", "beta", "gamma"] {
@@ -1419,8 +1541,8 @@ fn a_conflict_between_parts_is_resolved_before_the_next_wave_builds_on_it() {
     let report = s.report();
     assert_eq!(report["status"], "completed");
     let merge = &report["merges"][0];
-    assert_eq!(merge["conflicts"][0]["path"], "shared.txt");
-    assert_eq!(merge["strays"], json!({"alpha": 1, "beta": 1}));
+    assert!(merge["conflicts"].as_array().unwrap().is_empty());
+    assert_eq!(merge["strays"], json!({"alpha": 1, "beta": 1, "gamma": 0}));
     let resolution: Vec<_> = report["sessions"]
         .as_array()
         .unwrap()
@@ -1428,7 +1550,7 @@ fn a_conflict_between_parts_is_resolved_before_the_next_wave_builds_on_it() {
         .filter(|r| r["turn"] == "resolution")
         .collect();
     assert_eq!(resolution.len(), 1);
-    assert_eq!(resolution[0]["stage"], 1);
+    assert_eq!(resolution[0]["stage"], 0);
     assert_eq!(resolution[0]["participant"], "integrator");
     assert_eq!(by_participant(&report, "gamma")[0]["status"], "completed");
     assert_eq!(
@@ -1455,7 +1577,7 @@ fn a_conflict_between_parts_is_resolved_before_the_next_wave_builds_on_it() {
     assert!(!stuck.invoke(false).status.success());
     let report = stuck.report();
     assert_eq!(report["status"], "blocked");
-    assert_eq!(report["next_stage"], 1);
+    assert_eq!(report["next_stage"], 0);
     assert!(by_participant(&report, "gamma").is_empty());
     let attempts: Vec<_> = report["sessions"]
         .as_array()
@@ -1478,6 +1600,35 @@ fn a_conflict_between_parts_is_resolved_before_the_next_wave_builds_on_it() {
 }
 
 #[test]
+fn binary_dependency_conflict_blocks_the_dependent_part() {
+    let mut s = graph_scenario();
+    fs::write(s.repo().join("shared.txt"), b"base\n").unwrap();
+    let meeting = s.temp.path().join("binary-meeting");
+    fs::create_dir(&meeting).unwrap();
+    let path = meeting.display().to_string();
+    for agent in 0..2 {
+        s.env(
+            agent,
+            &[
+                ("MOCK_RENDEZVOUS", &path),
+                ("MOCK_RENDEZVOUS_PARTS", "alpha,beta"),
+                ("MOCK_PART_BINARY", "1"),
+            ],
+        );
+    }
+    assert!(!s.invoke(false).status.success());
+    let report = s.report();
+    assert_eq!(report["status"], "blocked");
+    assert!(by_participant(&report, "gamma").is_empty());
+    assert!(
+        report["error"]
+            .as_str()
+            .unwrap()
+            .contains("without conflict markers")
+    );
+}
+
+#[test]
 fn a_plan_file_with_parts_is_checked_and_its_order_printed_on_a_dry_run() {
     let s = graph_scenario();
     let output = s.invoke_with(false, &["--dry-run"]);
@@ -1485,7 +1636,7 @@ fn a_plan_file_with_parts_is_checked_and_its_order_printed_on_a_dry_run() {
     let printed: Plan = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(printed.parts, s.plan.parts);
     assert!(
-        String::from_utf8_lossy(&output.stderr).contains("Order: alpha ‖ beta → gamma"),
+        String::from_utf8_lossy(&output.stderr).contains("order preview: alpha ‖ beta → gamma"),
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
@@ -1565,10 +1716,9 @@ fn the_coordinator_divides_the_work_once_and_later_proposals_change_nothing() {
         .map(|p| p["id"].as_str().unwrap())
         .collect();
     assert_eq!(parts, ["alpha", "beta", "gamma"]);
-    // coordinator, wave 1, merge, coordinator, wave 2, coordinator, review, coordinator,
-    // integration, coordinator
-    assert_eq!(report["next_stage"], 10);
-    assert_eq!(by_participant(&report, "gamma")[0]["stage"], 4);
+    // Coordinator, ready queue, coordinator, review, coordinator, integration, coordinator.
+    assert_eq!(report["next_stage"], 7);
+    assert_eq!(by_participant(&report, "gamma")[0]["stage"], 1);
     assert!(by_participant(&report, "late").is_empty());
     assert!(report["management"].get("parts").is_none());
     let prompts = coordinator_prompts(&s);
