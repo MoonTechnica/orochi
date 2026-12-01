@@ -248,7 +248,9 @@ jobs:
           # releases/latest/download/<name>, which must not break on the next release.
           bundle=desktop/src-tauri/target/${{ matrix.target }}/release/bundle
           take() {
-            found=$(find "$bundle" -type f -name "$1")
+            # bundle/<kind>/<file>: the AppImage step leaves its own linuxdeploy*.AppImage tools
+            # one level deeper, under appimage/tools/.
+            found=$(find "$bundle" -mindepth 2 -maxdepth 2 -type f -name "$1")
             [ "$(printf '%s\n' "$found" | grep -c .)" = 1 ] || {
               echo "expected one $1 under $bundle, found: $found" >&2
               exit 1
