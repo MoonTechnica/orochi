@@ -1182,6 +1182,7 @@ impl<'a> Session<'a> {
     fn env(&self) -> background::Env<'a> {
         background::Env {
             config: self.config,
+            config_path: self.options.config_path.clone(),
             store: self.store,
             root: self.root,
             data: self.data,
@@ -2800,6 +2801,17 @@ impl Session<'_> {
     }
 
     async fn run_turn(&mut self, mut message: Message) -> Result<()> {
+        // Settings edited in the window take effect for the next turn, without restarting
+        // a conversation or changing the rules of helpers already running.
+        if let Some(path) = &self.options.config_path
+            && path.is_file()
+            && let Ok(updated) = Config::load(path)
+            && updated.org != self.config.org
+        {
+            let mut fresh = self.config.clone();
+            fresh.org = updated.org;
+            self.config = Box::leak(Box::new(fresh));
+        }
         if message.origin != Some("resume") {
             self.release_hold();
         }
@@ -4528,8 +4540,9 @@ impl Session<'_> {
                 task = format!("{}\n\n{task}", held.join("\n\n"));
             }
         }
-        // The whole request is the lead's to divide; it is told so once, with its session.
-        if resume.is_none() && own_session && self.config.manager.drive == "lead" {
+        // Include the current roles even when resuming a session: settings can change between turns.
+        if own_session && (self.config.manager.drive == "lead" || !self.config.org.roles.is_empty())
+        {
             task = format!(
                 "{}\n\nThe user's request:\n{task}",
                 crate::org::lead_brief(&self.config.org)
@@ -5724,8 +5737,16 @@ fn grant<'a>(
             refuse(&format!("already {live} agents on this conversation"));
             continue;
         }
+        // A role may have been created earlier in this very turn.
+        let current_org = env
+            .config_path
+            .as_ref()
+            .filter(|path| path.is_file())
+            .and_then(|path| Config::load(path).ok())
+            .map(|config| config.org)
+            .unwrap_or_else(|| env.config.org.clone());
         let hired = match background.org.hire(
-            &env.config.org,
+            &current_org,
             sub.as_ref().map(|(name, ..)| name.as_str()),
             request.payload["role"].as_str(),
         ) {
@@ -5965,7 +5986,7 @@ fn grant<'a>(
             .as_ref()
             .map(|r| {
                 background.org.brief(
-                    &env.config.org,
+                    &current_org,
                     &name,
                     r,
                     manager_name.as_deref().unwrap_or(lead),
@@ -6167,6 +6188,48 @@ fn decide_request<'a>(
             .to_owned()
     };
     match request.kind.as_str() {
+        "roles" => {
+            let config = match env.config_path.as_ref().filter(|p| p.is_file()) {
+                Some(path) => match Config::load(path) {
+                    Ok(config) => config,
+                    Err(error) => {
+                        refuse(&format!("cannot read roles: {error:#}"));
+                        return;
+                    }
+                },
+                None => env.config.clone(),
+            };
+            answer(json!({"roles": crate::org::roles(&config.org)}));
+        }
+        "save_role" => {
+            if !by_person || sub.is_some() {
+                refuse("only the conversation's lead can change roles during the user's request");
+                return;
+            }
+            let Some(path) = env.config_path.as_ref() else {
+                refuse("there is no user configuration path in this conversation");
+                return;
+            };
+            let parsed = (|| -> anyhow::Result<_> {
+                let role: crate::org::Role =
+                    serde_json::from_value(request.payload["role"].clone())?;
+                let expected: Option<crate::org::Role> = serde_json::from_value(
+                    request
+                        .payload
+                        .get("expected")
+                        .cloned()
+                        .unwrap_or(Value::Null),
+                )?;
+                let operation = request.payload["operation"].as_str().unwrap_or("");
+                crate::org::save_role(path, operation, &role, expected.as_ref(), env.config)?;
+                Ok(role)
+            })();
+            match parsed {
+                Ok(role) => answer(json!({"saved": role, "note":
+                    "Saved for this user; use it with start_agent now and tell the user what changed."})),
+                Err(error) => refuse(&format!("{error:#}")),
+            }
+        }
         "plan" => match manager.set_plan(&request.payload) {
             Ok(plan) => {
                 if let (Some(recorded), Some(thread)) = (recorded, &thread)

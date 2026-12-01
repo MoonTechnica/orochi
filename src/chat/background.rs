@@ -34,6 +34,8 @@ pub const RESULT_CHARS: usize = 4_000;
 #[derive(Clone)]
 pub struct Env<'a> {
     pub config: &'a Config,
+    /// User configuration, for role changes made during a conversation.
+    pub config_path: Option<std::path::PathBuf>,
     pub store: &'a Store,
     pub root: &'a Path,
     pub data: &'a Path,

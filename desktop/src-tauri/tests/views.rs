@@ -497,6 +497,62 @@ ANTHROPIC_API_KEY = "sk-secret-value"
     );
 }
 
+#[test]
+fn role_catalog_reflects_saved_custom_roles_and_builtin_overrides() {
+    let dir = tempfile::tempdir().unwrap();
+    fixture(dir.path());
+    let config = dir.path().join("roles.toml");
+    let client = Client::open(dir.path()).unwrap().with_config(&config);
+    let catalog = client.org_roles().unwrap();
+    assert!(
+        catalog["builtins"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!("reviewer"))
+    );
+    let mut settings = client.settings().unwrap();
+    settings["org"]["roles"] = serde_json::json!([
+        {"name":"reviewer", "instruction":"Review accessibility.", "writes":false, "lead":false, "may_hire":[], "max_reports":null},
+        {"name":"security", "instruction":"Check security.", "writes":false, "lead":false, "may_hire":[], "max_reports":null}
+    ]);
+    client.save_settings(&settings).unwrap();
+    let roles = client.org_roles().unwrap()["roles"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert_eq!(roles.iter().filter(|r| r["name"] == "reviewer").count(), 1);
+    assert!(
+        roles
+            .iter()
+            .any(|r| r["name"] == "reviewer" && r["instruction"] == "Review accessibility.")
+    );
+    assert!(roles.iter().any(|r| r["name"] == "security"));
+    let security: orochi::org::Role = serde_json::from_value(
+        roles
+            .iter()
+            .find(|r| r["name"] == "security")
+            .unwrap()
+            .clone(),
+    )
+    .unwrap();
+    let revised = orochi::org::Role {
+        instruction: "Review authentication.".into(),
+        ..security.clone()
+    };
+    client
+        .save_org_role("update", &revised, Some(&security))
+        .unwrap();
+    assert!(client.remove_org_role(&security).is_err());
+    client.remove_org_role(&revised).unwrap();
+    assert!(
+        !client.org_roles().unwrap()["roles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["name"] == "security")
+    );
+}
+
 /// Memory is the user's own text, so the window edits it as text and nothing else writes it.
 #[test]
 fn memory_is_readable_and_editable_as_the_text_it_is() {

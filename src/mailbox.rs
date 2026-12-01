@@ -1914,6 +1914,9 @@ pub fn prompt_note_for(peer: &SessionPeer) -> Option<String> {
     if peer.manager {
         note.push_str(" You manage this conversation's team: keep your plan with set_plan (Orochi keeps it between your turns and shows it to the user), see everything at once with list_work, stop a helper with stop_agent, and never merge a worktree with git yourself. finish_workspace merges at once, with no checks run; when you want to see first what the merge would do — the project's checks run on it, the files both sides touched, any conflict — ask Orochi with merge_trial, read its report, then apply_merge the trial you judge ready: the user approves the write unless they chose otherwise, and an applied trial closes its worktree. A helper's message while you are between turns wakes you; answer it and end your turn.");
     }
+    if peer.delegate && !peer.team {
+        note.push_str(" When the user's work needs a specialist, inspect the available definitions with list_roles. If none fits, create one with save_role; if an existing definition needs a lasting correction, update it using the exact definition returned by list_roles. These changes are saved to the user's roles for future conversations, so keep them broadly useful, do not weaken existing permissions or instructions unnecessarily, and tell the user what you changed. A new or updated role can be used with start_agent immediately.");
+    }
     if peer.team && !peer.manager {
         note.push_str(" You lead a team of your own: start your reports with start_agent and a role, see them with list_work and stop one with stop_agent (only your team is listed or stopped), and close a report's worktree with finish_workspace, which merges it into yours. Do not finish while a report is working: read_messages returns their results, as messages from `orochi`, and your own result goes to the lead that hired you.");
     }
@@ -2005,6 +2008,24 @@ fn tools(offer: Offer) -> Value {
                  "how": {"type": "string", "enum": ["merge", "pr", "discard"], "description": "What becomes of its changes; omitted, the configured default (merge unless set otherwise)."}},
                "required": ["name"], "additionalProperties": false}}
         ));
+    }
+    if offer.delegate && !offer.team {
+        tools.as_array_mut().expect("tool list").extend([
+            json!({"name": "list_roles", "description": "Read the current role definitions and their permissions. Use this before deciding whether to reuse, create or update a role.",
+                   "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false}}),
+            json!({"name": "save_role", "description": "Create or update a reusable role for the user's work. The change is saved in the user's configuration and applies to new agents immediately. For an update pass the exact previous role from list_roles as expected; this prevents overwriting a changed definition. Tell the user what you changed.",
+                   "inputSchema": {"type": "object", "properties": {
+                       "operation": {"type": "string", "enum": ["create", "update"]},
+                       "role": {"type": "object", "properties": {
+                           "name": {"type": "string", "pattern": "^[a-z0-9-]{1,24}$"},
+                           "instruction": {"type": "string", "minLength": 1, "maxLength": 4000},
+                           "writes": {"type": "boolean"}, "lead": {"type": "boolean"},
+                           "may_hire": {"type": "array", "items": {"type": "string"}, "maxItems": 32},
+                           "max_reports": {"type": ["integer", "null"], "minimum": 1}
+                       }, "required": ["name", "instruction", "writes", "lead", "may_hire", "max_reports"], "additionalProperties": false},
+                       "expected": {"type": ["object", "null"], "description": "Exact previous role as returned by list_roles; required when updating."}},
+                     "required": ["operation", "role"], "additionalProperties": false}}),
+        ]);
     }
     if offer.manager {
         tools.as_array_mut().expect("tool list").extend([
@@ -2250,14 +2271,21 @@ fn call(
             let id = mailbox.request(peer, "link", &json!({"project": project, "body": body}))?;
             decided(mailbox, &id)?
         }
-        kind @ ("set_plan" | "list_work" | "stop_agent" | "merge_trial" | "apply_merge")
-            if offer.manager || (offer.team && matches!(kind, "list_work" | "stop_agent")) =>
+        kind @ ("set_plan" | "list_work" | "stop_agent" | "merge_trial" | "apply_merge"
+        | "list_roles" | "save_role")
+            if offer.manager
+                || (offer.delegate
+                    && !offer.team
+                    && matches!(kind, "list_roles" | "save_role"))
+                || (offer.team && matches!(kind, "list_work" | "stop_agent")) =>
         {
             let kind = match kind {
                 "set_plan" => "plan",
                 "list_work" => "work",
                 "stop_agent" => "stop",
                 "merge_trial" => "trial",
+                "list_roles" => "roles",
+                "save_role" => "save_role",
                 _ => "apply",
             };
             ensure!(

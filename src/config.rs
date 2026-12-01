@@ -1174,7 +1174,7 @@ impl Default for OneSignalConfig {
 
 /// The shape of the agent organization a conversation may grow (`docs/org-design.md`). The
 /// defaults are today's flat team: only the lead in the user's tree starts helpers.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct OrgConfig {
     /// Off: only the lead in the user's tree may start helpers, whatever a role says.
@@ -1212,7 +1212,7 @@ impl Default for OrgConfig {
 }
 
 /// One role of the organization: what a member is for, and whom it may hire.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct RoleConfig {
     pub name: String,
@@ -1229,7 +1229,7 @@ pub struct RoleConfig {
 }
 
 /// A project that may send messages to another (`*` on one side means every project).
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct LinkConfig {
     pub from: String,
@@ -1350,6 +1350,50 @@ impl Config {
     /// shape `orochi config show` prints: what the window has always done when it saves. A
     /// file written by hand loses its comments here, so the callers say which file they wrote.
     pub fn save(&self, path: &Path) -> Result<()> {
+        let _lock = Self::lock(path)?;
+        self.save_unlocked(path)
+    }
+
+    fn lock(path: &Path) -> Result<std::fs::File> {
+        let parent = path.parent().unwrap_or(Path::new("."));
+        std::fs::create_dir_all(parent)?;
+        let name = path
+            .file_name()
+            .context("configuration needs a file name")?
+            .to_string_lossy();
+        let lock_path = parent.join(format!(".{name}.lock"));
+        ensure!(
+            !lock_path.is_symlink(),
+            "configuration lock must not be a symlink"
+        );
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(lock_path)?;
+        file.try_lock()
+            .context("configuration is being changed; try again")?;
+        Ok(file)
+    }
+
+    /// Read, validate and write while holding the same lock as other configuration writers.
+    pub fn edit(
+        path: &Path,
+        fallback: &Self,
+        change: impl FnOnce(&mut Self) -> Result<()>,
+    ) -> Result<()> {
+        let _lock = Self::lock(path)?;
+        let mut config = if path.is_file() {
+            Self::load(path)?
+        } else {
+            fallback.clone()
+        };
+        change(&mut config)?;
+        config.save_unlocked(path)
+    }
+
+    fn save_unlocked(&self, path: &Path) -> Result<()> {
         self.validate()?;
         let parent = path.parent().unwrap_or(Path::new("."));
         std::fs::create_dir_all(parent)?;

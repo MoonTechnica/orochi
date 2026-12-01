@@ -314,3 +314,39 @@ fn a_wildcard_link_reaches_every_other_project_but_never_the_project_itself() {
         "a project does not message itself"
     );
 }
+
+#[test]
+fn role_updates_check_the_previous_definition_and_preserve_other_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let mut initial = Config::default();
+    initial.org.max_members = 9;
+    let role = orochi::org::Role {
+        name: "security".into(),
+        instruction: "Review security.".into(),
+        writes: false,
+        lead: false,
+        may_hire: vec![],
+        max_reports: None,
+    };
+    orochi::org::save_role(&path, "create", &role, None, &initial).unwrap();
+    let changed = orochi::org::Role {
+        instruction: "Review authentication.".into(),
+        ..role.clone()
+    };
+    orochi::org::save_role(&path, "update", &changed, Some(&role), &initial).unwrap();
+    assert!(orochi::org::save_role(&path, "update", &role, Some(&role), &initial).is_err());
+    assert!(orochi::org::remove_role(&path, &role).is_err());
+    let saved = Config::load(&path).unwrap();
+    assert_eq!(saved.org.max_members, 9);
+    assert_eq!(
+        roles(&saved.org).iter().find(|r| r.name == "security"),
+        Some(&changed)
+    );
+    orochi::org::remove_role(&path, &changed).unwrap();
+    assert!(
+        !roles(&Config::load(&path).unwrap().org)
+            .iter()
+            .any(|r| r.name == "security")
+    );
+}

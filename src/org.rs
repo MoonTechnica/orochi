@@ -108,6 +108,78 @@ pub fn roles(config: &OrgConfig) -> Vec<Role> {
     roles
 }
 
+/// Persist one AI-selected role without replacing a concurrently changed definition.
+pub fn save_role(
+    path: &std::path::Path,
+    operation: &str,
+    role: &Role,
+    expected: Option<&Role>,
+    fallback: &crate::config::Config,
+) -> anyhow::Result<()> {
+    use anyhow::{Context, ensure};
+    ensure!(
+        !role.instruction.trim().is_empty() && role.instruction.len() <= 4000,
+        "role instruction must contain 1–4000 bytes"
+    );
+    ensure!(
+        role.may_hire.len() <= 32,
+        "a role may name at most 32 roles to hire"
+    );
+    crate::config::Config::edit(path, fallback, |config| {
+        let current = roles(&config.org).into_iter().find(|r| r.name == role.name);
+        match operation {
+            "create" => {
+                ensure!(
+                    current.is_none(),
+                    "role already exists; read it before updating"
+                );
+                ensure!(
+                    config.org.roles.len() < 64,
+                    "the user has 64 custom roles already"
+                );
+            }
+            "update" => {
+                let current = current.context("role does not exist")?;
+                ensure!(
+                    expected == Some(&current),
+                    "role changed; read it again before updating"
+                );
+            }
+            _ => anyhow::bail!("operation must be create or update"),
+        }
+        config.org.roles.retain(|r| r.name != role.name);
+        config.org.roles.push(crate::config::RoleConfig {
+            name: role.name.clone(),
+            instruction: role.instruction.clone(),
+            writes: role.writes,
+            lead: role.lead,
+            may_hire: role.may_hire.clone(),
+            max_reports: role.max_reports,
+        });
+        Ok(())
+    })
+}
+
+/// Remove an override or custom role only if it still has the definition the user saw.
+pub fn remove_role(path: &std::path::Path, expected: &Role) -> anyhow::Result<()> {
+    use anyhow::ensure;
+    crate::config::Config::edit(path, &crate::config::Config::default(), |config| {
+        let current = roles(&config.org)
+            .into_iter()
+            .find(|r| r.name == expected.name);
+        ensure!(
+            current.as_ref() == Some(expected),
+            "role changed; read it again before removing"
+        );
+        ensure!(
+            config.org.roles.iter().any(|r| r.name == expected.name),
+            "role has no override to remove"
+        );
+        config.org.roles.retain(|r| r.name != expected.name);
+        Ok(())
+    })
+}
+
 /// What the lead in the user's tree is told when the whole request is its to divide
 /// (`manager.drive = "lead"`): that the division is its decision, what it may hire, and the
 /// limits Orochi will hold it to. The roles are the organization's, not a fixed pipeline.

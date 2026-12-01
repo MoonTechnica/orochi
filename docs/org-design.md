@@ -79,6 +79,21 @@ cannot pay for itself.
 
 ### 4.2 Roles
 
+In the desktop window, **Settings → Agent roles** lists the effective roles and lets the
+user add or edit them. A built-in role can be changed and restored to its default; a custom
+role can be deleted. The page also controls whether team leads can hire and the maximum
+team depth. It saves to the user's Orochi configuration, so the definitions are shared by
+that user's conversations. A running conversation reads role changes on its next turn;
+helpers already running keep the instructions they started with.
+
+During a user's request, the conversation's lead can inspect roles with `list_roles` and
+use `save_role` to create a missing specialist or update a role that needs a lasting
+correction. These are user-wide definitions, so the lead is told to reuse suitable roles,
+keep changes broadly useful, and report them to the user. A created or updated role is
+available to `start_agent` in the same turn; already running members retain their original
+instructions. Updates include the exact previous definition so a stale request is refused.
+Only the root lead can save roles, and unattended routines cannot change them.
+
 ```toml
 [org]
 enabled = true

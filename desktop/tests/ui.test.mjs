@@ -1467,7 +1467,7 @@ test("everything that is not a conversation lives behind the row at the foot", a
   const pages = el("settings-nav").querySelectorAll("button").map((b) => b.dataset.page);
   assert.deepEqual(
     pages,
-    ["roster", "preferences", "accounts", "insights", "decision", "sandboxes", "storage", "mobile", "phone", "conversations", "notifications", "routines", "setup"],
+    ["roster", "roles", "preferences", "accounts", "insights", "decision", "sandboxes", "storage", "mobile", "phone", "conversations", "notifications", "routines", "setup"],
     "every former panel is a page of it",
   );
   el("settings-nav").querySelectorAll("button").find((b) => b.dataset.page === "insights").dispatch("click");
@@ -5144,6 +5144,75 @@ test("e2e: a real agent hands its page to the window, the person fills it in the
   el("doc-body").querySelectorAll("button").find((b) => b.textContent === "Done").dispatch("click");
   await settle(1500);
   await closeBrowsers(el, "w");
+});
+
+test("agent roles can be added, edited and removed without overwriting other settings", async () => {
+  let config = { org: { roles: [] }, activity: { retention_days: 30 } };
+  const builtin = { name: "reviewer", instruction: "Review the work.", writes: false,
+    lead: false, may_hire: [], max_reports: null };
+  const { el } = await open({
+    settings: () => structuredClone(config),
+    org_roles: () => ({ builtins: ["reviewer"], roles: [
+      config.org.roles.find((r) => r.name === "reviewer") || builtin,
+      ...config.org.roles.filter((r) => r.name !== "reviewer"),
+    ] }),
+    save_settings: ({ settings }) => { config = structuredClone(settings); return null; },
+    save_org_role: ({ role }) => {
+      config.org.roles = [...config.org.roles.filter((r) => r.name !== role.name), structuredClone(role)];
+      return null;
+    },
+    remove_org_role: ({ expected }) => {
+      config.org.roles = config.org.roles.filter((r) => r.name !== expected.name);
+      return null;
+    },
+    save_org_team: ({ enabled, maxDepth }) => {
+      config.org.enabled = enabled;
+      config.org.max_depth = maxDepth;
+      return null;
+    },
+  });
+  await openSettingsPage(el, "roles");
+  const host = el("settings-body");
+  const teamCheckbox = host.querySelectorAll("input").find((input) => input.type === "checkbox");
+  const teamDepth = host.querySelectorAll("input").find((input) => input.type === "number");
+  teamCheckbox.checked = true;
+  teamDepth.value = "2";
+  host.querySelectorAll("button").find((b) => b.textContent === "Save team settings").dispatch("click");
+  await settle();
+  assert.equal(config.org.enabled, true);
+  assert.equal(config.org.max_depth, 2);
+  host.querySelectorAll("button").find((b) => b.textContent === "New role").dispatch("click");
+  const newCard = host.querySelectorAll("div").find((d) => d.dataset.role === "new");
+  const field = (card, key) => [...card.querySelectorAll("input"), ...card.querySelectorAll("textarea")]
+    .find((input) => input.dataset.field === key);
+  field(newCard, "name").value = "security";
+  field(newCard, "instruction").value = "Check security.";
+  field(newCard, "lead").checked = true;
+  field(newCard, "may_hire").value = "reviewer";
+  field(newCard, "max_reports").value = "2";
+  newCard.querySelectorAll("button").find((b) => b.textContent === "Add role").dispatch("click");
+  await settle();
+  assert.deepEqual(config.org.roles[0], { name: "security", instruction: "Check security.",
+    writes: false, lead: true, may_hire: ["reviewer"], max_reports: 2 });
+  assert.equal(config.activity.retention_days, 30);
+  let card = host.querySelectorAll("div").find((d) => d.dataset.role === "security");
+  field(card, "instruction").value = "Review security.";
+  card.querySelectorAll("button").find((b) => b.textContent === "Save role").dispatch("click");
+  await settle();
+  assert.equal(config.org.roles[0].instruction, "Review security.");
+  card = host.querySelectorAll("div").find((d) => d.dataset.role === "security");
+  card.querySelectorAll("button").find((b) => b.textContent === "Delete role").dispatch("click");
+  await settle();
+  assert.deepEqual(config.org.roles, []);
+  card = host.querySelectorAll("div").find((d) => d.dataset.role === "reviewer");
+  field(card, "instruction").value = "Check accessibility.";
+  card.querySelectorAll("button").find((b) => b.textContent === "Save role").dispatch("click");
+  await settle();
+  assert.equal(config.org.roles[0].instruction, "Check accessibility.");
+  card = host.querySelectorAll("div").find((d) => d.dataset.role === "reviewer");
+  card.querySelectorAll("button").find((b) => b.textContent === "Restore default").dispatch("click");
+  await settle();
+  assert.deepEqual(config.org.roles, []);
 });
 
 test("the phone page switches the listener, pairs a phone with a code that counts down, and revokes one", async () => {

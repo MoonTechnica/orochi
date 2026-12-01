@@ -782,6 +782,53 @@ fn with_the_lead_driving_the_whole_request_goes_to_the_lead_instead_of_orochis_p
 }
 
 #[test]
+fn changing_roles_between_turns_updates_the_resumed_leads_brief() {
+    use std::io::Write;
+    let mut w = Workspace::new();
+    w.config.manager.drive = "lead".into();
+    let mut child = w
+        .command()
+        .arg("chat")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let output = drain(child.stdout.take().unwrap());
+    let errors = drain(child.stderr.take().unwrap());
+    writeln!(input, "inspect the readme").unwrap();
+    input.flush().unwrap();
+    until("first reply", || {
+        seen(&output).contains("Fixture completed.")
+    });
+    w.config.org.roles.push(orochi::config::RoleConfig {
+        name: "security".into(),
+        instruction: "Review security risks.".into(),
+        ..Default::default()
+    });
+    w.config.save(&w.dir.path().join("config.toml")).unwrap();
+    writeln!(input, "inspect it again").unwrap();
+    input.flush().unwrap();
+    until("second reply", || {
+        seen(&output).matches("Fixture completed.").count() >= 2
+    });
+    drop(input);
+    let status = child.wait().unwrap();
+    assert!(status.success(), "{}", seen(&errors));
+    let prompts: Vec<_> = session_requests(&w)
+        .into_iter()
+        .filter(|r| r.0 == "session/prompt")
+        .map(|r| r.2)
+        .collect();
+    assert!(!prompts[0].contains("`security`"));
+    assert!(
+        prompts[1].contains("`security` (reads only; Review security risks"),
+        "{prompts:?}"
+    );
+}
+
+#[test]
 fn chat_splits_only_the_work_that_needs_more_than_one_agent() {
     let w = Workspace::new();
     // A small request stays one turn; a whole-system rewrite is planned first.
@@ -6042,6 +6089,52 @@ fn a_lead_may_message_only_the_projects_linked_to_its_own_and_the_other_projects
         ),
         "{log}"
     );
+}
+
+#[test]
+fn the_lead_creates_and_updates_a_role_then_hires_it_in_the_same_turn() {
+    for manager_enabled in [true, false] {
+        let mut w = Workspace::new();
+        w.config.mailbox.enabled = true;
+        w.config.manager.drive = "lead".into();
+        w.config.manager.enabled = manager_enabled;
+        w.config.org.cost_gate = false;
+        w.config.agents[0]
+            .env
+            .insert("MOCK_BEHAVIOR".into(), "delegate".into());
+        w.config.agents[0]
+            .env
+            .insert("MOCK_AUTO_ROLE".into(), "1".into());
+        w.config.scheduler.prompt_timeout_secs = 40;
+        let output = chat(&w, "Review the security of the authentication flow\n");
+        success(&output);
+        let root = w.dir.path().join("repo");
+        let replies: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(root.join("roles-result.json")).unwrap())
+                .unwrap();
+        assert_eq!(replies["created"]["saved"]["name"], "security-auditor");
+        assert_eq!(
+            replies["updated"]["saved"]["instruction"],
+            "Inspect security risks and report evidence."
+        );
+        assert!(
+            replies["stale"]["refused"]
+                .as_str()
+                .unwrap()
+                .contains("changed")
+        );
+        assert_eq!(replies["hired"]["started"], "audit", "{replies}");
+        let prompt = std::fs::read_to_string(root.join("helper-audit.txt")).unwrap();
+        assert!(
+            prompt.contains("Inspect security risks and report evidence."),
+            "{prompt}"
+        );
+        let config = Config::load(&w.dir.path().join("config.toml")).unwrap();
+        assert_eq!(
+            config.org.roles[0].instruction,
+            "Inspect security risks and report evidence."
+        );
+    }
 }
 
 #[test]

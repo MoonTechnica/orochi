@@ -140,6 +140,30 @@ const LABELS = {
 /// has no words for gets English; nothing is half-translated.
 const WORDS = {
   ja: {
+    "Agent roles": "エージェントの役割",
+    "The roles could not be read.": "役割を読み取れませんでした。",
+    "Changes apply to new work in the next conversation turn. Running agents keep their current role.": "変更は次の会話ターンから新しい作業に反映されます。実行中のエージェントは現在の役割を使い続けます。",
+    "Role saved.": "役割を保存しました。",
+    "Role name": "役割名",
+    "What this role does": "役割の指示",
+    "May change files": "ファイルを変更できる",
+    "May lead a team": "チームを率いることができる",
+    "Roles this lead may hire (comma-separated; blank means any)": "起動できる役割（カンマ区切り、空欄はすべて）",
+    "Maximum direct reports (blank uses the organization limit)": "直属メンバーの上限（空欄は組織の上限）",
+    "Add role": "役割を追加",
+    "Save role": "役割を保存",
+    "Restore default": "既定に戻す",
+    "Delete role": "役割を削除",
+    "New role": "新しい役割",
+    "That role already exists.": "その役割はすでにあります。",
+    "Team leads can hire members only when organization teams are enabled and the team depth is at least 2.": "役割のリードがメンバーを起動するには、組織チームの有効化とチーム階層の上限を2以上にする必要があります。",
+    "Enable organization teams": "組織チームを有効にする",
+    "Maximum team depth": "チーム階層の上限",
+    "Save team settings": "チーム設定を保存",
+    "Enter a positive team depth.": "チーム階層の上限は1以上で入力してください。",
+    "Team settings saved.": "チーム設定を保存しました。",
+    "Reload roles": "役割を再読み込み",
+    "Enter a role name using lowercase letters, numbers or hyphens, an instruction, and a positive report limit.": "役割名は英小文字・数字・ハイフンで入力し、指示と正の人数上限を指定してください。",
     "New thread": "新しいスレッド",
     "New thread in a worktree": "worktree で新しいスレッド",
     "New conversation": "新しい会話",
@@ -5558,6 +5582,7 @@ el("panel").addEventListener("close", () => {
 // the right, and the sidebar still there, so choosing a thread is how it is left as much as ×.
 const SETTINGS_PAGES = [
   ["roster", "Agents and models"],
+  ["roles", "Agent roles"],
   ["preferences", "Preferences"],
   ["accounts", "Accounts"],
   ["insights", "Insights"],
@@ -5589,6 +5614,7 @@ async function openSettings(page) {
 function closeSettings() {
   if (!state.settings) return;
   state.settings = null;
+  el("settings-body").dataset.page = "";
   el("settings").hidden = true;
   // Leaving settings returns to where it was opened from: the office, or the conversation.
   el("office").hidden = !state.office;
@@ -5622,6 +5648,8 @@ async function drawSettings() {
   el("settings-title").textContent =
     t(SETTINGS_PAGES.find(([p]) => p === state.settings)?.[1] || "Settings");
   const host = el("settings-body");
+  if (state.settings === "roles" && host.dataset.page === "roles" && host.children?.length) return;
+  host.dataset.page = state.settings;
   // A key half typed into the sign-in form is not redrawn away.
   if (state.settings === "sandboxes" && state.secretTyping && host.children?.length) return;
   host.replaceChildren();
@@ -6052,6 +6080,149 @@ setInterval(() => {
   }
 }, 1000);
 
+// Role definitions belong to the user, not to a particular conversation. Read the settings
+// again at save time so editing a role does not overwrite other settings changed meanwhile.
+async function drawAgentRoles(host) {
+  const [catalog, config] = await Promise.all([call("org_roles", {}), call("settings", {})]);
+  if (!catalog || !config) {
+    host.append(text("p", "empty", t("The roles could not be read.")));
+    return;
+  }
+  const overrides = new Set((config.org?.roles || []).map((role) => role.name));
+  const builtins = new Set(catalog.builtins || []);
+  host.append(text("p", "caveat", t("Changes apply to new work in the next conversation turn. Running agents keep their current role.")));
+  host.append(text("p", "caveat", t("Team leads can hire members only when organization teams are enabled and the team depth is at least 2.")));
+
+  const team = text("div", "card");
+  const enabled = document.createElement("input");
+  enabled.type = "checkbox";
+  enabled.checked = Boolean(config.org?.enabled);
+  const enabledLabel = document.createElement("label");
+  enabledLabel.append(text("div", "where", t("Enable organization teams")), enabled);
+  const depth = document.createElement("input");
+  depth.type = "number";
+  depth.min = "1";
+  depth.value = String(config.org?.max_depth ?? 1);
+  const depthLabel = document.createElement("label");
+  depthLabel.append(text("div", "where", t("Maximum team depth")), depth);
+  const saveTeam = document.createElement("button");
+  saveTeam.type = "button";
+  saveTeam.textContent = t("Save team settings");
+  saveTeam.addEventListener("click", async () => {
+    if (!/^\d+$/.test(depth.value) || Number(depth.value) < 1) {
+      report(t("Enter a positive team depth."));
+      return;
+    }
+    try {
+      await invoke("save_org_team", { enabled: enabled.checked, maxDepth: Number(depth.value) });
+      report(t("Team settings saved."));
+    } catch (error) { report(String(error)); }
+  });
+  team.append(enabledLabel, depthLabel, saveTeam);
+  host.append(team);
+
+  const refreshRoles = async () => {
+    host.replaceChildren();
+    if (state.settings === "roles") await drawAgentRoles(host);
+  };
+  const reload = document.createElement("button");
+  reload.type = "button";
+  reload.textContent = t("Reload roles");
+  reload.addEventListener("click", refreshRoles);
+  host.append(reload);
+  const write = async (command, args) => {
+    try {
+      await invoke(command, args);
+      await refreshRoles();
+      report(t("Role saved."));
+    } catch (error) {
+      report(String(error));
+    }
+  };
+  const editor = (role, isNew = false) => {
+    const card = text("div", "card");
+    card.dataset.role = role.name || "new";
+    const field = (caption, input) => {
+      const label = document.createElement("label");
+      label.append(text("div", "where", t(caption)), input);
+      card.append(label);
+    };
+    const name = document.createElement("input");
+    name.type = "text";
+    name.value = role.name || "";
+    name.disabled = !isNew;
+    name.placeholder = "security-reviewer";
+    name.dataset.field = "name";
+    field("Role name", name);
+    const instruction = document.createElement("textarea");
+    instruction.rows = 3;
+    instruction.value = role.instruction || "";
+    instruction.dataset.field = "instruction";
+    field("What this role does", instruction);
+    const writes = document.createElement("input");
+    writes.type = "checkbox";
+    writes.checked = Boolean(role.writes);
+    writes.dataset.field = "writes";
+    field("May change files", writes);
+    const lead = document.createElement("input");
+    lead.type = "checkbox";
+    lead.checked = Boolean(role.lead);
+    lead.dataset.field = "lead";
+    field("May lead a team", lead);
+    const hires = document.createElement("input");
+    hires.type = "text";
+    hires.value = (role.may_hire || []).join(", ");
+    hires.dataset.field = "may_hire";
+    field("Roles this lead may hire (comma-separated; blank means any)", hires);
+    const max = document.createElement("input");
+    max.type = "number";
+    max.min = "1";
+    max.value = role.max_reports == null ? "" : String(role.max_reports);
+    max.dataset.field = "max_reports";
+    field("Maximum direct reports (blank uses the organization limit)", max);
+    const save = document.createElement("button");
+    save.type = "button";
+    save.textContent = t(isNew ? "Add role" : "Save role");
+    save.addEventListener("click", () => {
+      const id = name.value.trim();
+      const limit = max.value.trim();
+      if (!/^[a-z0-9-]{1,24}$/.test(id) || !instruction.value.trim()
+          || (limit && (!/^\d+$/.test(limit) || Number(limit) < 1))) {
+        report(t("Enter a role name using lowercase letters, numbers or hyphens, an instruction, and a positive report limit."));
+        return;
+      }
+      if (isNew && catalog.roles.some((r) => r.name === id)) {
+        report(t("That role already exists."));
+        return;
+      }
+      const entry = { name: id, instruction: instruction.value.trim(), writes: writes.checked,
+        lead: lead.checked, may_hire: hires.value.split(",").map((s) => s.trim()).filter(Boolean),
+        max_reports: limit ? Number(limit) : null };
+      write("save_org_role", { operation: isNew ? "create" : "update", role: entry,
+        expected: isNew ? null : role });
+    });
+    card.append(save);
+    if (!isNew && overrides.has(role.name)) {
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.textContent = t(builtins.has(role.name) ? "Restore default" : "Delete role");
+      remove.addEventListener("click", () => write("remove_org_role", { expected: role }));
+      card.append(remove);
+    }
+    return card;
+  };
+  const add = document.createElement("button");
+  add.type = "button";
+  add.textContent = t("New role");
+  const newRole = document.createElement("div");
+  add.addEventListener("click", () => {
+    add.remove();
+    newRole.append(editor({}, true));
+  });
+  host.append(add, newRole);
+  for (const role of catalog.roles) host.append(editor(role));
+}
+
 async function drawSettingsPage(page, host) {
   const field = (label, node) => {
     const row = text("div", "card");
@@ -6061,6 +6232,10 @@ async function drawSettingsPage(page, host) {
   };
   if (page === "roster") {
     drawRoster(host, await call("roster", {}));
+    return;
+  }
+  if (page === "roles") {
+    await drawAgentRoles(host);
     return;
   }
   if (page === "preferences") {

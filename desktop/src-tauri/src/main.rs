@@ -799,6 +799,43 @@ fn settings(open: State<'_, Open>) -> Result<serde_json::Value, String> {
 }
 
 #[tauri::command]
+fn org_roles(open: State<'_, Open>) -> Result<serde_json::Value, String> {
+    open.0.lock().unwrap().org_roles().map_err(fail)
+}
+
+#[tauri::command]
+fn save_org_role(
+    open: State<'_, Open>,
+    operation: String,
+    role: orochi::org::Role,
+    expected: Option<orochi::org::Role>,
+) -> Result<(), String> {
+    open.0
+        .lock()
+        .unwrap()
+        .save_org_role(&operation, &role, expected.as_ref())
+        .map_err(fail)
+}
+
+#[tauri::command]
+fn remove_org_role(open: State<'_, Open>, expected: orochi::org::Role) -> Result<(), String> {
+    open.0
+        .lock()
+        .unwrap()
+        .remove_org_role(&expected)
+        .map_err(fail)
+}
+
+#[tauri::command]
+fn save_org_team(open: State<'_, Open>, enabled: bool, max_depth: usize) -> Result<(), String> {
+    open.0
+        .lock()
+        .unwrap()
+        .save_org_team(enabled, max_depth)
+        .map_err(fail)
+}
+
+#[tauri::command]
 fn save_settings(open: State<'_, Open>, settings: serde_json::Value) -> Result<(), String> {
     open.0
         .lock()
@@ -1409,6 +1446,10 @@ fn main() {
             open_path,
             comment,
             settings,
+            org_roles,
+            save_org_role,
+            remove_org_role,
+            save_org_team,
             save_settings,
             roster,
             set_roster,

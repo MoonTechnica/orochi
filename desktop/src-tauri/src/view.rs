@@ -699,6 +699,42 @@ impl Client {
         Ok(serde_json::to_value(config)?)
     }
 
+    /// Effective built-in and user-defined roles, after overrides.
+    pub fn org_roles(&self) -> Result<serde_json::Value> {
+        let config = orochi::config::Config::load(&self.config)?;
+        Ok(serde_json::json!({
+            "roles": orochi::org::roles(&config.org),
+            "builtins": orochi::org::BUILTIN.iter().map(|role| role.name).collect::<Vec<_>>()
+        }))
+    }
+
+    pub fn save_org_role(
+        &self,
+        operation: &str,
+        role: &orochi::org::Role,
+        expected: Option<&orochi::org::Role>,
+    ) -> Result<()> {
+        orochi::org::save_role(
+            &self.config,
+            operation,
+            role,
+            expected,
+            &orochi::config::Config::default(),
+        )
+    }
+
+    pub fn remove_org_role(&self, expected: &orochi::org::Role) -> Result<()> {
+        orochi::org::remove_role(&self.config, expected)
+    }
+
+    pub fn save_org_team(&self, enabled: bool, max_depth: usize) -> Result<()> {
+        orochi::config::Config::edit(&self.config, &orochi::config::Config::default(), |config| {
+            config.org.enabled = enabled;
+            config.org.max_depth = max_depth;
+            Ok(())
+        })
+    }
+
     /// Writes settings back, through the same validation the CLI uses, so an invalid one is
     /// refused here rather than discovered at the next run. Redacted secrets are put back
     /// from the file, never written as the word `[redacted]`.
@@ -717,12 +753,7 @@ impl Client {
                 }
             }
         }
-        config.validate()?;
-        if let Some(parent) = self.config.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(&self.config, toml::to_string_pretty(&config)?)?;
-        Ok(())
+        config.save(&self.config)
     }
 
     /// The roster as the core sees it: every agent, what of it is on, and the models it last

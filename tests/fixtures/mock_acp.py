@@ -52,12 +52,13 @@ def mailbox_tools():
     # tools only beside it.
     assert names[:4] == ["list_peers", "send_message", "read_messages", "set_status"], names
     manager = ["set_plan", "list_work", "stop_agent", "merge_trial", "apply_merge"]
-    lead = ["start_agent", "finish_workspace"]
+    lead = ["start_agent", "finish_workspace", "list_roles", "save_role"]
+    sublead = ["start_agent", "finish_workspace"]
     assert names[4:8] == ["post", "read_channel", "read_thread", "share_file"], names
     team = ["list_work", "stop_agent"]
     link = ["list_projects", "message_project"]
     schedule = ["schedule", "list_schedules", "cancel_schedule", "pause_schedule", "resume_schedule"]
-    ranks = [[], lead, [*lead, *manager], [*lead, *team]]
+    ranks = [[], lead, [*lead, *manager], [*sublead, *team]]
     ranks += [[*r, *schedule] for r in ranks]
     assert names[8:] in [*ranks, *[[*r, *link] for r in ranks]], names
     offered.extend(names)
@@ -287,6 +288,21 @@ def delegate(request):
     with open(root / "offered.txt", "a") as out:
         out.write(",".join(offered) + "\n")
     if "start_agent" not in offered:
+        proc.terminate()
+        return
+    if os.environ.get("MOCK_AUTO_ROLE"):
+        before = tool("list_roles")
+        role = {"name": "security-auditor", "instruction": "Inspect security risks.",
+                "writes": False, "lead": False, "may_hire": [], "max_reports": None}
+        created = tool("save_role", operation="create", role=role)
+        changed = dict(role, instruction="Inspect security risks and report evidence.")
+        updated = tool("save_role", operation="update", role=changed, expected=role)
+        stale = tool("save_role", operation="update", role=role, expected=role)
+        hired = tool("start_agent", name="audit", role="security-auditor",
+                     title="Audit security", task="Inspect the authentication flow")
+        (root / "roles-result.json").write_text(json.dumps({
+            "before": before, "created": created, "updated": updated, "stale": stale, "hired": hired
+        }))
         proc.terminate()
         return
     answers = []
