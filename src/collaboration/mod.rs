@@ -740,7 +740,39 @@ async fn drive(cx: &Cx<'_>, report: &mut Report) -> Result<()> {
         };
         report.error = Some(format!("{error:#}"));
     }
+    if report.status != RunStatus::Cancelled {
+        retrospective(cx, report);
+    }
     save(cx.output, report)
+}
+
+/// What a team's run came to, in numbers only, for the growth log (`docs/growth-design.md` T1):
+/// the roles that sat at the table, the verified outcome, and the friction — merge conflicts,
+/// files outside declared paths, sessions that failed. Written once per run; a resumed run that
+/// ends again writes again, which counts the same team twice rather than guessing.
+fn retrospective(cx: &Cx<'_>, report: &Report) {
+    let Some(memory) = crate::memory::Memory::open(cx.store.data_dir(), &cx.config.memory) else {
+        return;
+    };
+    let Ok(place) = memory.place(cx.store, &report.root) else {
+        return;
+    };
+    let mut roles: Vec<String> = report
+        .plan
+        .participants
+        .iter()
+        .map(|p| format!("{:?}", p.role).to_lowercase())
+        .collect();
+    roles.sort();
+    memory.record_growth(&serde_json::json!({
+        "at": crate::types::now(), "place": place, "team": roles.join("+"),
+        "outcome": format!("{:?}", report.outcome).to_lowercase(),
+        "completed": report.status == RunStatus::Completed,
+        "conflicts": report.merges.iter().map(|m| m.conflicts.len()).sum::<usize>(),
+        "strays": report.merges.iter().flat_map(|m| m.strays.values()).sum::<usize>(),
+        "failed_sessions": report.sessions.iter().filter(|s| s.outcome == Outcome::Failure).count(),
+        "sessions": report.sessions.len(),
+    }));
 }
 
 async fn drive_steps(cx: &Cx<'_>, report: &mut Report) -> Result<()> {

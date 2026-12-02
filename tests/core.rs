@@ -1733,6 +1733,17 @@ mod memory {
             "{note}"
         );
         assert!(!note.contains("reviewer"), "{note}");
+        for outcome in ["success", "success", "failure"] {
+            memory.record_growth(&serde_json::json!({
+                "place": "p1", "team": "implementer+reviewer", "outcome": outcome,
+                "completed": true,
+            }));
+        }
+        let note = memory.record_note("p1").unwrap();
+        assert!(
+            note.contains("team implementer+reviewer: checks passed 2 of 3 runs"),
+            "{note}"
+        );
     }
 
     /// The user's words join places no owner ties together, and what one learns for the group

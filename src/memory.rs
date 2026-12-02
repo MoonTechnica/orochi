@@ -473,9 +473,33 @@ impl Memory {
                 format!("- {role} on {route}: finished {done} of {counted}")
             })
             .collect();
+        let mut teams: BTreeMap<String, (usize, usize)> = BTreeMap::new();
+        for entry in self.growth(usize::MAX) {
+            let (Some(team), Some(outcome)) = (entry["team"].as_str(), entry["outcome"].as_str())
+            else {
+                continue;
+            };
+            if entry["place"].as_str() != Some(place) || entry["completed"] != true {
+                continue;
+            }
+            let row = teams.entry(team.to_owned()).or_default();
+            row.0 += usize::from(outcome == "success");
+            row.1 += 1;
+        }
+        let lines: Vec<String> = lines
+            .into_iter()
+            .chain(
+                teams
+                    .into_iter()
+                    .filter(|(_, (_, counted))| *counted >= MIN)
+                    .map(|(team, (done, counted))| {
+                        format!("- team {team}: checks passed {done} of {counted} runs")
+                    }),
+            )
+            .collect();
         (!lines.is_empty()).then(|| {
             format!(
-                "How members you started have fared in this project (Orochi's count of helpers that finished their report, not of checks passed; use it only to choose whom to ask):\n{}",
+                "How members you started have fared in this project (a member counts as finished when it handed its report back, which is not checks passed; a team counts as passed when its integrated result passed the checks; use it only to choose whom to ask):\n{}",
                 lines.join("\n")
             )
         })

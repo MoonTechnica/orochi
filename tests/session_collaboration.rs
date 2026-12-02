@@ -165,6 +165,14 @@ MOCK_LOG = {}
         fs::read_to_string(root.join("seed.txt")).unwrap(),
         "original"
     );
+    // The team's run is written down in numbers, never in words from the task or the replies.
+    let growth = fs::read_to_string(temp.path().join("data/memory/growth.jsonl")).unwrap();
+    let line: serde_json::Value = serde_json::from_str(growth.lines().last().unwrap()).unwrap();
+    assert_eq!(line["outcome"], "success");
+    assert_eq!(line["completed"], true);
+    assert_eq!(line["sessions"], 3);
+    assert!(line["team"].as_str().unwrap().contains("reviewer"));
+    assert!(!growth.contains("Implement the task"));
 }
 #[test]
 fn workspace_copy_rejects_symlinks() {
