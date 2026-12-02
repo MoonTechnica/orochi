@@ -246,9 +246,9 @@ export function buildTimeline(input: TimelineInput): Entry[] {
       flush();
       turnFirst.set(item.turn, item);
       const origin = item.turn_origin;
-      // A routine's wake is Orochi's text, not something anyone said, and nobody needs to be
-      // told it woke: what it produced is the reply under it.
-      if (origin === 'routine') {
+      // A routine's wake, or the greeting asked of an assistant just turned on, is Orochi's
+      // text, not something anyone said: what it produced is the reply under it.
+      if (origin === 'routine' || origin === 'greeting') {
         voice = null;
         continue;
       }

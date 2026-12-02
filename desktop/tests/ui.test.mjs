@@ -5340,3 +5340,27 @@ test("no card while nothing newer is ready", async () => {
   const { el } = await open();
   assert.equal(el("update").hidden, true);
 });
+
+test("an assistant is turned on with one button, asks for no name or purpose, and opens to its greeting", async () => {
+  globalThis.document = document;
+  const calls = [];
+  let opened = null;
+  const page = document.createElement("section");
+  assistant.drawStart(page, {
+    t: (w) => w,
+    lang: "ja-JP",
+    call: async (name, args) => {
+      calls.push([name, args]);
+      return name === "resident_add" ? { thread: "t-1", home: "/h" } : true;
+    },
+    openThread: async (id) => { opened = id; },
+  });
+  assert.equal(page.querySelectorAll("input").length, 0, "no name to type");
+  assert.equal(page.querySelectorAll("textarea").length, 0, "no purpose to describe");
+  const go = page.querySelectorAll("button").find((b) => b.textContent === "Turn on my assistant");
+  go.dispatch("click");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual(calls.map(([name]) => name), ["resident_add", "ensure_host"], "made, then its greeting is run");
+  assert.equal(calls[0][1].language, "ja-JP");
+  assert.equal(opened, "t-1");
+});

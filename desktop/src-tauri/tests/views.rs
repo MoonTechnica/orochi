@@ -1928,3 +1928,29 @@ fn a_source_link_opens_only_a_web_page_this_conversation_fetched() {
         "a page another conversation fetched is not this one's"
     );
 }
+
+/// Turned on, an assistant greets the person before being asked anything: its first turn is
+/// queued with it, marked as Orochi's text so only the reply is drawn.
+#[test]
+fn turning_on_an_assistant_queues_its_greeting() {
+    let dir = tempfile::tempdir().unwrap();
+    let _ = fixture(dir.path());
+    let client = Client::open(dir.path()).unwrap();
+
+    let made = client.resident_add("assistant", "", Some("ja-JP")).unwrap();
+    let thread = made["thread"].as_str().unwrap().to_owned();
+    let activity = Activity::attach(dir.path(), 30).unwrap();
+    let (turn, text) = activity
+        .next_queued(&thread)
+        .unwrap()
+        .expect("a greeting waits");
+    assert!(text.contains("Greet them"), "{text}");
+    assert!(text.contains("`ja-JP`"), "in the person's language: {text}");
+    let origin: Option<String> = activity
+        .connection()
+        .query_row("SELECT origin FROM turns WHERE id=?1", [&turn], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(origin.as_deref(), Some("greeting"));
+}

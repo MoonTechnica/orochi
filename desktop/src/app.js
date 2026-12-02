@@ -690,21 +690,20 @@ const WORDS = {
     "Assistant": "アシスタント",
     "Talk to your assistant": "アシスタントと話す",
     "Your assistant": "あなたのアシスタント",
-    "An assistant lives on your desktop with a folder and notes of its own. Talk to it here; ask it to check something every morning and it proposes a routine for you to allow.": "アシスタントはこのデスクトップに常駐し、自分のフォルダとメモを持ちます。ここで話しかけてください。「毎朝〜を確認して」と頼むと、予定を提案するので、許可すると始まります。",
+    "Your assistant leads a team of agents: it brings in the members each job needs and lets them go when the job is done. Talk to it here; ask it to check something every morning and it proposes a routine for you to allow.": "アシスタントは AI エージェントのチームを率います。仕事ごとに必要なメンバーを集め、終われば解散します。ここで話しかけてください。「毎朝〜を確認して」と頼むと予定を提案するので、許可すると始まります。",
+    "Turn on my assistant": "アシスタントを有効にする",
     "Ask it anything, or for something every morning: it proposes, you allow.": "何でも聞いてください。「毎朝〜して」と頼めば予定を提案します。許可すると始まります。",
     "Conversation": "会話",
     "Full conversation": "会話の詳細",
     "Stops everything it has scheduled until you resume it": "再開するまで、予定したことをすべて止めます",
     "Nobody is there when it runs: it reads, and asks you before it changes anything.": "誰もいないときに動きます。読み取りだけを行い、何かを変えるときは先にあなたに確認します。",
     "This command runs here with nobody present. The agent it wakes reads, and asks you before it changes anything.": "このコマンドは、誰もいないときにこの Mac で動きます。起こされたエージェントは読み取りだけを行い、何かを変えるときは先にあなたに確認します。",
-    "Make my assistant": "アシスタントを作る",
     "Message {name}": "{name} にメッセージを送信",
     "Write to {name}": "{name} に書く",
     "Run by {name}": "担当: {name}",
     "Proposed routine": "予定の提案",
     "Proposed watch": "監視の提案",
     "Show less": "折りたたむ",
-    "Who is it, and what is it for?": "どんなアシスタントで、何をしてほしいですか？",
     "Working…": "作業中…",
     "That did not open.": "開けませんでした。",
     "proposed by an agent": "エージェントの提案",
@@ -1817,9 +1816,9 @@ function drawTimeline(thread, said = []) {
       // A turn Orochi wrote to hand the helpers' results back is not the person's: one line
       // naming whose reports it carries, each a way into that thread.
       const origin = item.turn_origin;
-      // A routine's wake is Orochi's text, not something anyone said, and nobody needs to be
-      // told it woke: what it produced is the reply under it.
-      if (origin === "routine") {
+      // A routine's wake, or the greeting asked of an assistant just turned on, is Orochi's
+      // text, not something anyone said: what it produced is the reply under it.
+      if (origin === "routine" || origin === "greeting") {
         host.append(turn);
         voice = null;
         continue;

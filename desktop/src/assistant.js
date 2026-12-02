@@ -61,7 +61,9 @@
     return card;
   }
 
-  /// No resident yet: one is made here, with a name and who it is.
+  /// No resident yet: it is turned on, and that is all. What it does is decided by the work,
+  /// through the team it brings in, so nothing is asked up front — not even a name, which
+  /// nobody calls it by. Turned on, its conversation opens and its lead greets the person.
   function drawStart(page, ctx) {
     const { t, call } = ctx;
     const box = node("div", "as-start");
@@ -74,28 +76,18 @@
       node(
         "p",
         "",
-        t("An assistant lives on your desktop with a folder and notes of its own. Talk to it here; ask it to check something every morning and it proposes a routine for you to allow."),
+        t("Your assistant leads a team of agents: it brings in the members each job needs and lets them go when the job is done. Talk to it here; ask it to check something every morning and it proposes a routine for you to allow."),
       ),
     );
-    const name = node("input");
-    name.value = "assistant";
-    name.setAttribute("aria-label", t("Name"));
-    name.addEventListener("input", () => {
-      name.value = name.value.toLowerCase().replace(/[^a-z0-9-]/g, "");
-    });
-    const about = node("textarea");
-    about.rows = 3;
-    about.placeholder = t("Who is it, and what is it for?");
-    about.setAttribute("aria-label", t("Who it is"));
-    const make = button(t("Make my assistant"), async () => {
-      if (!name.value) return;
+    const make = button(t("Turn on my assistant"), async () => {
       make.disabled = true;
-      const made = await call("resident_add", { name: name.value, instruction: about.value });
+      const made = await call("resident_add", { name: "assistant", instruction: "", language: ctx.lang });
       make.disabled = false;
       if (!made) return ctx.report?.(t("The resident was not made."));
+      await call("ensure_host", { thread: made.thread });
       await ctx.openThread(made.thread);
     }, "primary");
-    box.append(name, about, make);
+    box.append(make);
     page.append(box);
   }
 

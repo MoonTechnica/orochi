@@ -122,3 +122,15 @@ asking what a company does.
 Nothing in §4 has been built or run. §2's last two rows describe the state after the work of
 2026-11-23 (`residents.access`, `routines.approval`, a helper writing in its lead's folder), which
 is covered by automated tests against the mock agent only, with no real agent.
+
+## Turning an assistant on (built 2026-12-02)
+
+The user's decision (2026-12-02): an assistant is a team, so the person is not asked what it is
+for, nor for a name nobody calls it by. The desktop's and the phone's assistant page is one
+**Turn on my assistant** button. It makes the resident `assistant` with an empty standing
+instruction and queues its first turn (`resident::greeting`, in the window's language), whose
+`turns.origin` is `greeting`: the window and the phone draw only the reply, as they do for a
+routine's wake. The lead greets the person, says it brings in the members each job needs, and
+asks what they want help with. The standing instruction stays editable in the assistant's
+settings. Tests: `turning_on_an_assistant_queues_its_greeting` (`desktop/src-tauri/tests/views.rs`)
+and the matching case in `desktop/tests/ui.test.mjs`; not yet run against a real agent.

@@ -59,8 +59,8 @@ export const api = (c: RemoteClient) => ({
   routineAction: (id: string, action: 'run' | 'pause' | 'resume' | 'approve' | 'decline') =>
     c.rpc<boolean>('routine_action', { id, action }),
   /** Makes a resident: a pinned conversation with a folder of its own, to talk to. */
-  residentAdd: (name: string, instruction: string) =>
-    c.rpc<{ thread: string; home: string }>('resident_add', { name, instruction }),
+  residentAdd: (name: string, instruction: string, language?: string) =>
+    c.rpc<{ thread: string; home: string }>('resident_add', { name, instruction, language }),
   /** Pauses or resumes a resident: the one switch for everything it has scheduled. */
   residentAction: (name: string, action: 'pause' | 'resume') =>
     c.rpc<boolean>('resident_action', { name, action }),

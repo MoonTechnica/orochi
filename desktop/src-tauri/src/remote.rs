@@ -1130,6 +1130,7 @@ fn call(
                 args.get("instruction")
                     .and_then(Value::as_str)
                     .unwrap_or(""),
+                args.get("language").and_then(Value::as_str),
             ),
         ),
         // The phone pauses or resumes a resident, its one switch for everything the resident
