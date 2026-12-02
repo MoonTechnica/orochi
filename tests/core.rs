@@ -1028,7 +1028,7 @@ mod memory {
         let raw = std::fs::read(dir.path().join("telemetry.sqlite3")).unwrap();
         assert!(!String::from_utf8_lossy(&raw).contains("PRIVATE CONVENTION"));
         // The path names the salted hash, not the project.
-        let path = memory.path(Scope::Repo, &a);
+        let path = memory.path(Scope::Repo, &a).unwrap();
         assert!(!path.display().to_string().contains("/a/"));
     }
 
@@ -1093,7 +1093,7 @@ mod memory {
         let dir = tempfile::tempdir().unwrap();
         let memory = open(dir.path());
         let repo = "abc123";
-        let path = memory.path(Scope::Repo, repo);
+        let path = memory.path(Scope::Repo, repo).unwrap();
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, "# Notes\n\n- written by hand\n").unwrap();
         memory
@@ -1149,7 +1149,7 @@ mod memory {
         let dir = tempfile::tempdir().unwrap();
         let memory = open(dir.path());
         let repo = "abc123";
-        let path = memory.path(Scope::Repo, repo);
+        let path = memory.path(Scope::Repo, repo).unwrap();
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, "- use npm\n").unwrap();
         memory
@@ -1201,10 +1201,11 @@ mod memory {
                 enabled: true,
                 user_chars: 300,
                 repo_chars: 300,
+                ..MemoryConfig::default()
             },
         )
         .unwrap();
-        let path = memory.path(Scope::Repo, "abc123");
+        let path = memory.path(Scope::Repo, "abc123").unwrap();
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         let lines: String = (0..200)
             .map(|i| format!("- note number {i} {}\n", "y".repeat(40)))
@@ -1227,6 +1228,530 @@ mod memory {
             )
             .is_none()
         );
+    }
+
+    fn git(dir: &std::path::Path, args: &[&str]) {
+        let status = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(status.status.success(), "{status:?}");
+    }
+    /// A repository of its own under `parent`, with `remote` as its origin.
+    fn repository(
+        parent: &std::path::Path,
+        name: &str,
+        remote: Option<&str>,
+    ) -> std::path::PathBuf {
+        let root = parent.join(name);
+        std::fs::create_dir_all(&root).unwrap();
+        git(&root, &["init", "-q"]);
+        if let Some(remote) = remote {
+            git(&root, &["remote", "add", "origin", remote]);
+        }
+        root.canonicalize().unwrap()
+    }
+    fn says(memory: &Memory, place: &str, text: &str) -> bool {
+        memory
+            .note(place, 1000)
+            .is_some_and(|note| note.contains(text))
+    }
+
+    /// Every worktree of a repository is one place, keyed as its main checkout always was, and
+    /// what was remembered under a worktree's own identity before places existed moves into it.
+    #[test]
+    fn every_worktree_of_a_repository_is_one_place_and_notes_kept_under_a_worktree_move_into_it() {
+        let data = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let store = Store::open(data.path()).unwrap();
+        let memory = open(data.path());
+        let main = repository(work.path(), "main", None);
+        git(&main, &["commit", "-q", "--allow-empty", "-m", "first"]);
+        git(&main, &["worktree", "add", "-q", "--detach", "../side"]);
+        let side = work.path().join("side").canonicalize().unwrap();
+        let legacy = store.repository_id(&side).unwrap();
+        memory
+            .apply(
+                &legacy,
+                &remember(Scope::Repo, "LEARNED IN A WORKTREE"),
+                1000,
+            )
+            .unwrap();
+
+        let place = memory.place(&store, &side).unwrap();
+        assert_eq!(place, memory.place(&store, &main).unwrap());
+        assert_eq!(place, store.repository_id(&main).unwrap());
+        assert!(says(&memory, &place, "LEARNED IN A WORKTREE"));
+        assert_eq!(memory.note(&legacy, 1000), None);
+
+        // A folder that is no repository is a place of its own.
+        let plain = work.path().join("plain");
+        std::fs::create_dir_all(&plain).unwrap();
+        let plain = plain.canonicalize().unwrap();
+        assert_eq!(
+            memory.place(&store, &plain).unwrap(),
+            store.repository_id(&plain).unwrap()
+        );
+    }
+
+    /// What holds for one owner's projects is shared by them and by nobody else; what holds
+    /// for every project follows the user everywhere.
+    #[test]
+    fn a_group_shares_what_holds_for_one_owners_projects_and_nothing_reaches_another_owner() {
+        let data = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let store = Store::open(data.path()).unwrap();
+        let memory = open(data.path());
+        let web = memory
+            .place(
+                &store,
+                &repository(work.path(), "web", Some("git@github.com:acme/web.git")),
+            )
+            .unwrap();
+        let api = memory
+            .place(
+                &store,
+                &repository(work.path(), "api", Some("https://github.com/Acme/api")),
+            )
+            .unwrap();
+        let other = memory
+            .place(
+                &store,
+                &repository(
+                    work.path(),
+                    "site",
+                    Some("https://github.com/zeta/site.git"),
+                ),
+            )
+            .unwrap();
+        let lone = memory
+            .place(&store, &repository(work.path(), "lone", None))
+            .unwrap();
+        memory
+            .apply(
+                &web,
+                &Update {
+                    remember: vec![
+                        (Scope::Group, "prefer small pull requests".into()),
+                        (Scope::User, "answer in Japanese".into()),
+                    ],
+                    ..Update::default()
+                },
+                1000,
+            )
+            .unwrap();
+        assert!(says(&memory, &api, "prefer small pull requests"));
+        assert!(
+            memory.listing(&api, 1000)["group"][0]
+                .as_str()
+                .unwrap()
+                .starts_with("g1: ")
+        );
+        for place in [&other, &lone] {
+            assert!(!says(&memory, place, "prefer small pull requests"));
+            assert!(says(&memory, place, "answer in Japanese"));
+        }
+        // A place in no group asked to share with one keeps it home.
+        memory
+            .apply(&lone, &remember(Scope::Group, "LONE CONVENTION"), 1000)
+            .unwrap();
+        assert!(
+            memory
+                .items(Scope::Repo, &lone, 1000)
+                .iter()
+                .any(|i| i.text == "LONE CONVENTION")
+        );
+        assert!(memory.path(Scope::Group, &lone).is_none());
+        // Group and place files name hashes, never a project or an owner.
+        let group = memory
+            .path(Scope::Group, &web)
+            .unwrap()
+            .display()
+            .to_string();
+        assert!(!group.contains("acme") && !group.contains("web"), "{group}");
+    }
+
+    /// Asked to travel, an item still stays home when it names its place, a sealed place, a
+    /// credential or a path on this machine: a leak cannot be taken back.
+    #[test]
+    fn an_item_that_names_its_place_a_sealed_place_a_secret_or_a_path_stays_home() {
+        let data = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let store = Store::open(data.path()).unwrap();
+        let memory = open(data.path());
+        let web = memory
+            .place(
+                &store,
+                &repository(work.path(), "web", Some("git@github.com:acme/web.git")),
+            )
+            .unwrap();
+        let api = memory
+            .place(
+                &store,
+                &repository(work.path(), "api", Some("git@github.com:acme/api.git")),
+            )
+            .unwrap();
+        let billing = memory
+            .place(
+                &store,
+                &repository(
+                    work.path(),
+                    "billing",
+                    Some("git@github.com:client/billing.git"),
+                ),
+            )
+            .unwrap();
+        memory
+            .apply(
+                &billing,
+                &Update {
+                    seal: Some(true),
+                    ..Update::default()
+                },
+                1000,
+            )
+            .unwrap();
+        for (scope, text) in [
+            (Scope::User, "the web app listens on 3000"),
+            (Scope::User, "acme reviews on Fridays"),
+            (Scope::Group, "mirror the Billing rules"),
+            (Scope::Group, "the token is ghp_abcdefghijklmnop1234"),
+            (Scope::User, "tools live in /Users/me/bin"),
+        ] {
+            memory.apply(&web, &remember(scope, text), 1000).unwrap();
+            assert!(says(&memory, &web, text), "{text}");
+            assert!(!says(&memory, &api, text), "{text} travelled");
+        }
+        // The owner is the group's own ground, so a group item may name it.
+        memory
+            .apply(&web, &remember(Scope::Group, "acme wants changelogs"), 1000)
+            .unwrap();
+        assert!(says(&memory, &api, "acme wants changelogs"));
+        // A word that merely contains a name is not the name.
+        memory
+            .apply(&web, &remember(Scope::User, "check webhooks twice"), 1000)
+            .unwrap();
+        assert!(says(&memory, &api, "check webhooks twice"));
+    }
+
+    /// Said to be kept to itself, a place takes home what it had let travel, leaves its group,
+    /// and lets nothing more out; it still hears what holds everywhere. Said open again, it
+    /// rejoins its group.
+    #[test]
+    fn sealing_a_place_takes_home_what_it_let_travel_and_keeps_it_out_of_its_group() {
+        let data = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let store = Store::open(data.path()).unwrap();
+        let memory = open(data.path());
+        let web = memory
+            .place(
+                &store,
+                &repository(work.path(), "web", Some("git@github.com:acme/web.git")),
+            )
+            .unwrap();
+        let api = memory
+            .place(
+                &store,
+                &repository(work.path(), "api", Some("git@github.com:acme/api.git")),
+            )
+            .unwrap();
+        memory
+            .apply(
+                &web,
+                &Update {
+                    remember: vec![
+                        (Scope::User, "keep commits small".into()),
+                        (Scope::Group, "use pnpm".into()),
+                    ],
+                    ..Update::default()
+                },
+                1000,
+            )
+            .unwrap();
+        memory
+            .apply(&api, &remember(Scope::User, "answer briefly"), 1000)
+            .unwrap();
+        assert!(says(&memory, &api, "keep commits small") && says(&memory, &api, "use pnpm"));
+
+        let reply = classifier::parse(
+            r#"{"task_type":"general","complexity":"simple",
+                "place":{"share":"sealed"},"remember":[{"text":"CLIENT RULE","scope":"user"}]}"#,
+        )
+        .unwrap();
+        let cached = serde_json::to_string(&reply).unwrap();
+        assert!(
+            !cached.contains("sealed") && !cached.contains("CLIENT RULE"),
+            "{cached}"
+        );
+        memory.apply(&web, &reply.memory(), 1000).unwrap();
+
+        for text in ["keep commits small", "use pnpm", "CLIENT RULE"] {
+            assert!(!says(&memory, &api, text), "{text} still travels");
+            assert!(
+                memory
+                    .items(Scope::Repo, &web, 1000)
+                    .iter()
+                    .any(|i| i.text == text),
+                "{text}"
+            );
+        }
+        assert!(memory.path(Scope::Group, &web).is_none());
+        assert!(says(&memory, &web, "answer briefly"));
+        let user = std::fs::read_to_string(memory.path(Scope::User, &web).unwrap()).unwrap();
+        assert!(!user.contains("keep commits small"), "{user}");
+
+        memory
+            .apply(
+                &web,
+                &Update {
+                    seal: Some(false),
+                    ..Update::default()
+                },
+                1000,
+            )
+            .unwrap();
+        assert_eq!(memory.group_of(&web), memory.group_of(&api));
+        assert!(memory.group_of(&web).is_some());
+    }
+
+    /// A role's notes are its own: the user's memory never hears them, another role never reads
+    /// them, and what holds in every project for the role stays out of other roles' notes.
+    #[test]
+    fn a_roles_notes_are_kept_apart_from_the_users_and_from_other_roles() {
+        let data = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let store = Store::open(data.path()).unwrap();
+        let memory = open(data.path());
+        let web = memory
+            .place(
+                &store,
+                &repository(work.path(), "web", Some("git@github.com:acme/web.git")),
+            )
+            .unwrap();
+        let api = memory
+            .place(
+                &store,
+                &repository(work.path(), "api", Some("git@github.com:acme/api.git")),
+            )
+            .unwrap();
+        let lone = memory
+            .place(&store, &repository(work.path(), "lone", None))
+            .unwrap();
+        let reviewer = memory.member("reviewer");
+        reviewer
+            .apply(
+                &web,
+                &Update {
+                    remember: vec![
+                        (Scope::User, "Quote the failing line first".into()),
+                        (Scope::Group, "Acme reviews want a risk section".into()),
+                    ],
+                    ..Update::default()
+                },
+                1000,
+            )
+            .unwrap();
+        let note = reviewer.note(&lone, 1000).unwrap();
+        assert!(
+            note.contains("the role `reviewer`") && note.contains("Quote the failing line first")
+        );
+        assert!(!note.contains("risk section"), "{note}");
+        assert!(reviewer.note(&api, 1000).unwrap().contains("risk section"));
+        assert_eq!(memory.note(&web, 1000), None);
+        assert_eq!(memory.member("designer").note(&web, 1000), None);
+        // The member's files live below `members/`, named by role and by hashes only.
+        let path = reviewer.path(Scope::User, &web).unwrap();
+        assert!(path.starts_with(data.path().join("memory/members/reviewer")));
+        let raw = std::fs::read(data.path().join("telemetry.sqlite3")).unwrap();
+        assert!(!String::from_utf8_lossy(&raw).contains("failing line"));
+    }
+
+    /// Said to be kept to itself, a place takes home what its members let travel too.
+    #[test]
+    fn sealing_a_place_also_takes_home_what_its_members_let_travel() {
+        let data = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let store = Store::open(data.path()).unwrap();
+        let memory = open(data.path());
+        let web = memory
+            .place(
+                &store,
+                &repository(work.path(), "web", Some("git@github.com:acme/web.git")),
+            )
+            .unwrap();
+        let api = memory
+            .place(
+                &store,
+                &repository(work.path(), "api", Some("git@github.com:acme/api.git")),
+            )
+            .unwrap();
+        let reviewer = memory.member("reviewer");
+        reviewer
+            .apply(
+                &web,
+                &remember(Scope::User, "Quote the failing line first"),
+                1000,
+            )
+            .unwrap();
+        assert!(
+            reviewer
+                .note(&api, 1000)
+                .unwrap()
+                .contains("Quote the failing line")
+        );
+        memory
+            .apply(
+                &web,
+                &Update {
+                    seal: Some(true),
+                    ..Update::default()
+                },
+                1000,
+            )
+            .unwrap();
+        assert_eq!(reviewer.note(&api, 1000), None);
+        assert!(
+            reviewer
+                .note(&web, 1000)
+                .unwrap()
+                .contains("Quote the failing line")
+        );
+    }
+
+    /// What a member's reply ends with is read, bounded, and taken out of what the lead gets.
+    #[test]
+    fn lessons_are_read_from_the_end_of_a_reply_and_taken_out_of_it() {
+        let (kept, lessons) = orochi::memory::split_lessons(
+            "Found it in parser.rs.\n<lesson scope=\"general\">Read the tests first.</lesson>\n\
+             <lesson scope=\"group\">Acme wants changelogs.</lesson><lesson>third</lesson>",
+        );
+        assert_eq!(kept, "Found it in parser.rs.");
+        assert_eq!(
+            lessons,
+            vec![
+                (Scope::User, "Read the tests first.".to_owned()),
+                (Scope::Group, "Acme wants changelogs.".to_owned()),
+            ]
+        );
+        // An unclosed tag is left as it was, and a lesson with no scope is the place's.
+        assert_eq!(
+            orochi::memory::split_lessons("a <lesson b").0,
+            "a <lesson b"
+        );
+        assert_eq!(
+            orochi::memory::split_lessons("<lesson>x</lesson>").1[0].0,
+            Scope::Repo
+        );
+    }
+
+    /// Growth is recorded where the memory is, bounded and readable back, never in telemetry.
+    #[test]
+    fn growth_is_logged_beside_memory_and_stays_bounded() {
+        let data = tempfile::tempdir().unwrap();
+        let memory = open(data.path());
+        for i in 0..4000 {
+            memory.record_growth(&serde_json::json!({"at": i, "learned": "x".repeat(100)}));
+        }
+        let size = std::fs::metadata(data.path().join("memory/growth.jsonl"))
+            .unwrap()
+            .len();
+        assert!(size < 400 * 1024, "{size}");
+        let last = memory.growth(3);
+        assert_eq!(last.len(), 3);
+        assert_eq!(last[2]["at"], 3999);
+    }
+
+    /// A lesson after which helpers finished clearly less often is withdrawn by itself; one with
+    /// too few runs, or no worse, stays, and the user's own lines are never touched.
+    #[test]
+    fn a_lesson_that_does_worse_is_withdrawn_and_the_log_says_so() {
+        let data = tempfile::tempdir().unwrap();
+        let memory = open(data.path()).member("tester");
+        let (bad, fine) = ("Always run the slow suite first", "Prefer small commits");
+        let learned = Update {
+            remember: vec![(Scope::Repo, bad.into()), (Scope::Repo, fine.into())],
+            ..Update::default()
+        };
+        memory.apply("p1", &learned, 1).unwrap();
+        memory
+            .add(Scope::Repo, "p1", "The user's own line", 1)
+            .unwrap();
+        let bad_key = orochi::memory::lesson_key(bad);
+        let fine_key = orochi::memory::lesson_key(fine);
+        let run = |saw: &[&str], ended: &str| {
+            memory.record_growth(&serde_json::json!({
+                "at": 1, "role": "tester", "place": "p1", "saw": saw, "ended": ended,
+            }));
+        };
+        for _ in 0..4 {
+            run(&[&bad_key, &fine_key], "failed");
+        }
+        // Too few runs on either side: nothing yet.
+        assert!(memory.withdraw_worse("p1", 2).is_empty());
+        run(&[&bad_key, &fine_key], "failed");
+        for _ in 0..5 {
+            run(&[&fine_key], "finished");
+        }
+        let gone = memory.withdraw_worse("p1", 3);
+        assert_eq!(gone, [bad]);
+        let left = memory.items(Scope::Repo, "p1", 3);
+        assert!(left.iter().any(|i| i.text == fine), "{left:?}");
+        assert!(left.iter().all(|i| i.text != bad));
+        assert!(left.iter().any(|i| i.text == "The user's own line"));
+        let log = memory.growth(1);
+        assert_eq!(log[0]["withdrawn"], bad);
+    }
+
+    /// The user's words join places no owner ties together, and what one learns for the group
+    /// reaches the other.
+    #[test]
+    fn the_users_words_join_places_of_different_owners_into_one_group() {
+        let data = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let store = Store::open(data.path()).unwrap();
+        let memory = open(data.path());
+        let web = memory
+            .place(
+                &store,
+                &repository(work.path(), "web", Some("git@github.com:acme/web.git")),
+            )
+            .unwrap();
+        let docs = memory
+            .place(
+                &store,
+                &repository(
+                    work.path(),
+                    "handbook",
+                    Some("https://gitlab.com/zeta/docs-site.git"),
+                ),
+            )
+            .unwrap();
+        let lone = memory
+            .place(&store, &repository(work.path(), "lone", None))
+            .unwrap();
+        assert_ne!(memory.group_of(&web), memory.group_of(&docs));
+        let reply = classifier::parse(
+            r#"{"task_type":"general","complexity":"simple","place":{"with":["docs-site","nowhere"]}}"#,
+        )
+        .unwrap();
+        memory.apply(&web, &reply.memory(), 1000).unwrap();
+        assert_eq!(memory.group_of(&web), memory.group_of(&docs));
+        assert!(memory.group_of(&lone).is_none());
+        memory
+            .apply(&docs, &remember(Scope::Group, "write in plain words"), 1000)
+            .unwrap();
+        assert!(says(&memory, &web, "write in plain words"));
+        assert!(!says(&memory, &lone, "write in plain words"));
+        // Recording a place again keeps what the user said about it.
+        let again = memory
+            .place(
+                &store,
+                &work.path().join("handbook").canonicalize().unwrap(),
+            )
+            .unwrap();
+        assert_eq!(memory.group_of(&again), memory.group_of(&web));
     }
 }
 

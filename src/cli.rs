@@ -252,6 +252,12 @@ pub enum Command {
         /// With --add: keep it for this repository only, not for every project.
         #[arg(long)]
         repo: bool,
+        /// Look at, add to or forget from what members of this role have learned.
+        #[arg(long, value_name = "ROLE")]
+        role: Option<String>,
+        /// What members learned lately, and what the work that used their notes came to.
+        #[arg(long)]
+        growth: bool,
         #[arg(long)]
         json: bool,
     },
@@ -2074,7 +2080,10 @@ pub async fn execute(mut cli: Cli) -> Result<u8> {
                     }
                     let mut config = config;
                     let memory = crate::memory::Memory::open(&paths.data, &config.memory);
-                    let repository = store.repository_id(&root)?;
+                    let repository = match &memory {
+                        Some(memory) => memory.place(&store, &root)?,
+                        None => store.repository_id(&root)?,
+                    };
                     let applied = crate::roster::apply(
                         &mut config,
                         &suggestion,
@@ -2100,12 +2109,46 @@ pub async fn execute(mut cli: Cli) -> Result<u8> {
             forget,
             add,
             repo,
+            role,
+            growth,
             json,
         }) => {
             use crate::memory::{Memory, Scope};
             let memory = Memory::open(&paths.data, &config.memory)
                 .context("memory is off (memory.enabled = false)")?;
-            let repository = store.repository_id(&root)?;
+            if growth {
+                let entries = memory.growth(50);
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&entries)?);
+                } else if entries.is_empty() {
+                    println!("nothing learned yet");
+                }
+                for entry in entries.iter().filter(|_| !json) {
+                    let text = |key: &str| entry[key].as_str().unwrap_or("").to_owned();
+                    if entry.get("learned").is_some() {
+                        println!(
+                            "{}  {} learned: {}",
+                            entry["at"],
+                            text("role"),
+                            crate::memory::clean(&text("learned"), 400)
+                        );
+                    } else {
+                        println!(
+                            "{}  {} {} ({} lessons used)",
+                            entry["at"],
+                            text("role"),
+                            text("ended"),
+                            entry["used"]
+                        );
+                    }
+                }
+                return Ok(0);
+            }
+            let memory = match &role {
+                Some(role) => memory.member(role),
+                None => memory,
+            };
+            let repository = memory.place(&store, &root)?;
             let time = now();
             if let Some(text) = add {
                 let scope = if repo { Scope::Repo } else { Scope::User };
@@ -2122,9 +2165,14 @@ pub async fn execute(mut cli: Cli) -> Result<u8> {
                 println!("forgot: {text}");
                 return Ok(0);
             }
-            let listing: Vec<_> = [(Scope::User, "u", "user"), (Scope::Repo, "r", "repository")]
-                .into_iter()
-                .map(|(scope, prefix, name)| {
+            let listing: Vec<_> = [
+                (Scope::User, "u", "user"),
+                (Scope::Group, "g", "group"),
+                (Scope::Repo, "r", "repository"),
+            ]
+            .into_iter()
+            .filter(|(scope, _, _)| memory.path(*scope, &repository).is_some())
+            .map(|(scope, prefix, name)| {
                     let items: Vec<_> = memory
                         .items(scope, &repository, time)
                         .iter()

@@ -1242,6 +1242,10 @@ pub struct MemoryConfig {
     pub enabled: bool,
     pub user_chars: usize,
     pub repo_chars: usize,
+    /// What the places of one group share (`memory.rs`).
+    pub group_chars: usize,
+    /// What a member's own notes put in front of it, for each of their three scopes.
+    pub member_chars: usize,
 }
 impl Default for MemoryConfig {
     fn default() -> Self {
@@ -1249,6 +1253,8 @@ impl Default for MemoryConfig {
             enabled: true,
             user_chars: 1500,
             repo_chars: 2500,
+            group_chars: 1500,
+            member_chars: 1200,
         }
     }
 }
@@ -1665,7 +1671,10 @@ impl Config {
             );
         }
         ensure!(
-            self.memory.user_chars <= 20_000 && self.memory.repo_chars <= 20_000,
+            self.memory.user_chars <= 20_000
+                && self.memory.repo_chars <= 20_000
+                && self.memory.group_chars <= 20_000
+                && self.memory.member_chars <= 20_000,
             "memory budgets must be at most 20000 characters"
         );
         let classifier = &self.classifier;

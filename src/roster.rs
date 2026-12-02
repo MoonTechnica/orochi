@@ -283,7 +283,7 @@ pub async fn suggest(
         "no agent has been discovered here yet; run `orochi agents --discover` first"
     );
     let remembered = Memory::open(store.data_dir(), &config.memory)
-        .zip(store.repository_id(root).ok())
+        .and_then(|memory| memory.place(store, root).ok().map(|place| (memory, place)))
         .map(|(memory, repository)| memory.listing(&repository, crate::types::now()))
         .unwrap_or_else(|| json!({}));
     let text = request(config, policies, store, &remembered);

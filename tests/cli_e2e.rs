@@ -6138,6 +6138,110 @@ fn the_lead_creates_and_updates_a_role_then_hires_it_in_the_same_turn() {
 }
 
 #[test]
+fn a_member_writes_down_what_it_learned_and_the_next_member_in_that_role_reads_it() {
+    let mut w = Workspace::new();
+    w.config.mailbox.enabled = true;
+    w.config.manager.drive = "lead".into();
+    w.config.org.cost_gate = false;
+    for (key, value) in [
+        ("MOCK_BEHAVIOR", "delegate"),
+        ("MOCK_AUTO_ROLE", "1"),
+        ("MOCK_HELPER_LESSON", "1"),
+    ] {
+        w.config.agents[0].env.insert(key.into(), value.into());
+    }
+    w.config.scheduler.prompt_timeout_secs = 40;
+    let root = w.dir.path().join("repo");
+    success(&chat(
+        &w,
+        "Review the security of the authentication flow\n",
+    ));
+
+    // The first member was told how to write a lesson, and had none to read.
+    let first = std::fs::read_to_string(root.join("helper-audit.txt")).unwrap();
+    assert!(first.contains("<lesson scope="), "{first}");
+    assert!(!first.contains("What you have learned"), "{first}");
+
+    let members = w.dir.path().join("data/memory/members/security-auditor");
+    let read = |path: std::path::PathBuf| std::fs::read_to_string(path).unwrap_or_default();
+    // What holds anywhere went to the role; what names the project, though it called itself
+    // general, went to this place only; and none of it was handed to the lead.
+    let everywhere = read(members.join("USER.md"));
+    assert!(everywhere.contains("Quote a failing line"), "{everywhere}");
+    assert!(!everywhere.contains("two passes"), "{everywhere}");
+    let places: Vec<_> = std::fs::read_dir(members.join("repos")).unwrap().collect();
+    assert_eq!(places.len(), 1);
+    let here = read(places[0].as_ref().unwrap().path().join("MEMORY.md"));
+    assert!(here.contains("two passes"), "{here}");
+    // A reply adds two at most.
+    assert!(!here.contains("Auth lives under"), "{here}");
+    let results = std::fs::read_to_string(root.join("completions.txt")).unwrap_or_default();
+    assert!(!results.contains("<lesson"), "{results}");
+    // The user's own memory heard nothing of it.
+    assert!(!w.dir.path().join("data/memory/USER.md").exists());
+
+    // The growth log says what was learned and that the work used no lessons.
+    let log = read(w.dir.path().join("data/memory/growth.jsonl"));
+    assert!(
+        log.contains("\"learned\":\"Quote a failing line before judging it.\""),
+        "{log}"
+    );
+    assert!(
+        log.contains("\"ended\":\"finished\"") && log.contains("\"used\":0"),
+        "{log}"
+    );
+
+    // The next member in the same role reads them, in a conversation of its own.
+    success(&chat(&w, "Review the security of the login flow again\n"));
+    let second = std::fs::read_to_string(root.join("helper-audit.txt")).unwrap();
+    assert!(
+        second.contains("earlier work in the role `security-auditor`"),
+        "{second}"
+    );
+    assert!(
+        second.contains("Quote a failing line before judging it."),
+        "{second}"
+    );
+    assert!(
+        second.contains("The repo needs two passes of the checks."),
+        "{second}"
+    );
+    let log = read(w.dir.path().join("data/memory/growth.jsonl"));
+    assert!(log.contains("\"used\":2"), "{log}");
+}
+
+/// A page can be written to be remembered, so what a member learned in a run that fetched one
+/// is the place's at most, whatever scope it claims.
+#[test]
+fn what_a_member_learned_after_reading_the_open_web_stays_in_its_place() {
+    let mut w = Workspace::new();
+    w.config.mailbox.enabled = true;
+    w.config.manager.drive = "lead".into();
+    w.config.org.cost_gate = false;
+    for (key, value) in [
+        ("MOCK_BEHAVIOR", "delegate"),
+        ("MOCK_AUTO_ROLE", "1"),
+        ("MOCK_HELPER_LESSON", "1"),
+        ("MOCK_HELPER_BROWSE", "1"),
+    ] {
+        w.config.agents[0].env.insert(key.into(), value.into());
+    }
+    w.config.scheduler.prompt_timeout_secs = 40;
+    success(&chat(
+        &w,
+        "Review the security of the authentication flow\n",
+    ));
+    let members = w.dir.path().join("data/memory/members/security-auditor");
+    assert!(!members.join("USER.md").exists());
+    let places: Vec<_> = std::fs::read_dir(members.join("repos")).unwrap().collect();
+    let here =
+        std::fs::read_to_string(places[0].as_ref().unwrap().path().join("MEMORY.md")).unwrap();
+    assert!(here.contains("Quote a failing line"), "{here}");
+    let log = std::fs::read_to_string(w.dir.path().join("data/memory/growth.jsonl")).unwrap();
+    assert!(log.contains("\"untrusted\":true"), "{log}");
+}
+
+#[test]
 fn writable_helpers_work_in_their_own_worktrees_which_the_lead_closes_and_the_end_sweeps() {
     let mut w = Workspace::new();
     let root = w.dir.path().join("repo");

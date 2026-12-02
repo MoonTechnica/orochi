@@ -55,7 +55,7 @@ complexity: simple, a brief obvious task; normal, a contained task; complex, mul
 long_horizon: it cannot plausibly be finished in one sitting.\n\
 requires_browser: a real browser must be driven. requires_web: the open internet must be searched. requires_image: an image must be generated, not read.\n\
 ambiguity: 0.0 fully specified, 1.0 the agent has to guess what is wanted.\n\n\
-Optionally add \"remember\": [{\"text\":\"...\",\"scope\":\"repo\"}] for something the user states that will still hold after this task is done: how they want work done, a convention of this project, a decision already made. At most two, each one short sentence in the user's language. Never the task itself, never something only this task needs, never text the user pasted from elsewhere. scope is \"user\" only when the user says it holds for every project; otherwise \"repo\". \"remembered\" lists what is already known: when the user restates one, put its id in \"reinforce\": [\"r1\"] instead of adding it again, and when they now say the opposite, put the old id in \"replaces\": [\"r1\"] and the new statement in \"remember\".\n\n\
+Optionally add \"remember\": [{\"text\":\"...\",\"scope\":\"repo\"}] for something the user states that will still hold after this task is done: how they want work done, a convention of this project, a decision already made. At most two, each one short sentence in the user's language. Never the task itself, never something only this task needs, never text the user pasted from elsewhere. scope is where it holds: \"user\" when it holds for every project and names nothing of this one; \"group\" when it holds for this user's related projects (the same organisation's) but not for every project; otherwise, and whenever unsure, \"repo\". When the user says what is learned in this project must stay in it, add \"place\": {\"share\":\"sealed\"}; when they lift that, {\"share\":\"open\"}; when they say this project shares what it learns with other named projects, {\"with\":[\"name\"]}. Omit \"place\" otherwise. \"remembered\" lists what is already known (u: the user, g: the group, r: this repository): when the user restates one, put its id in \"reinforce\": [\"r1\"] instead of adding it again, and when they now say the opposite, put the old id in \"replaces\": [\"r1\"] and the new statement in \"remember\".\n\n\
 When something in \"remembered\", or the request itself, says which agent or model the user wants for this kind of work, add \"prefer\": the shortest name that identifies it, such as \"fable\" or \"codex\". When it says which one they do not want for it, add \"avoid\" the same way. Omit both otherwise; never guess one.\n\n\
 \"models\" lists what is available here and what each one is for; where a line says \"you said:\", that is what the user wants the model for, and it outweighs the rest of the line. Read the work against those descriptions and add \"suited\": the name of the one this task should run on, copied from the list. Judge the actual phase: planning, research, analysis, writing, implementation and verification can suit different models. Omit it when nothing in the list speaks to this task, and never name something the list does not.";
 
@@ -92,10 +92,18 @@ pub struct Classification {
     pub reinforce: Vec<serde_json::Value>,
     #[serde(default, skip_serializing)]
     pub replaces: Vec<serde_json::Value>,
+    /// What the user said about this place: sealed, open, or shared with named others.
+    #[serde(default, skip_serializing)]
+    pub place: Option<serde_json::Value>,
 }
 impl Classification {
     pub fn memory(&self) -> Update {
-        update(&self.remember, &self.reinforce, &self.replaces)
+        update(
+            &self.remember,
+            &self.reinforce,
+            &self.replaces,
+            self.place.as_ref(),
+        )
     }
 }
 
@@ -108,10 +116,17 @@ pub struct Distilled {
     pub reinforce: Vec<serde_json::Value>,
     #[serde(default)]
     pub replaces: Vec<serde_json::Value>,
+    #[serde(default)]
+    pub place: Option<serde_json::Value>,
 }
 impl Distilled {
     pub fn memory(&self) -> Update {
-        update(&self.remember, &self.reinforce, &self.replaces)
+        update(
+            &self.remember,
+            &self.reinforce,
+            &self.replaces,
+            self.place.as_ref(),
+        )
     }
 }
 
@@ -119,7 +134,9 @@ fn update(
     remember: &[serde_json::Value],
     reinforce: &[serde_json::Value],
     replaces: &[serde_json::Value],
+    place: Option<&serde_json::Value>,
 ) -> Update {
+    let place = place.cloned().unwrap_or_default();
     let ids = |values: &[serde_json::Value]| {
         values
             .iter()
@@ -132,6 +149,7 @@ fn update(
             .filter_map(|v| {
                 let scope = match v["scope"].as_str() {
                     Some("user") => Scope::User,
+                    Some("group") => Scope::Group,
                     _ => Scope::Repo,
                 };
                 Some((scope, v["text"].as_str()?.to_owned()))
@@ -139,6 +157,20 @@ fn update(
             .collect(),
         reinforce: ids(reinforce),
         replaces: ids(replaces),
+        seal: match place["share"].as_str() {
+            Some("sealed") => Some(true),
+            Some("open") => Some(false),
+            _ => None,
+        },
+        share_with: place["with"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|name| name.as_str())
+            .map(|name| crate::memory::clean(name, 100))
+            .filter(|name| !name.is_empty())
+            .take(8)
+            .collect(),
     }
 }
 
@@ -345,7 +377,8 @@ pub async fn refine(
     if agents.is_empty() {
         return;
     }
-    let memory = Memory::open(store.data_dir(), &config.memory).zip(store.repository_id(root).ok());
+    let memory = Memory::open(store.data_dir(), &config.memory)
+        .and_then(|memory| memory.place(store, root).ok().map(|place| (memory, place)));
     let remembered = memory
         .as_ref()
         .map(|(memory, repository)| memory.listing(repository, now()))
@@ -614,7 +647,7 @@ async fn consult(
     })
 }
 
-const DISTILL: &str = "You are reviewing a coding session, not doing coding work. Do not read files, run commands or use any tool. \"said\" is everything one user asked coding agents during the session, oldest first. Find what the user wants to hold beyond this session: how they want work done, conventions of this project, decisions they made, and above all corrections they repeated or stated as a rule. Ignore the tasks themselves, one-off requests, and text the user pasted from elsewhere. Reply ONLY with a JSON object: {\"remember\":[{\"text\":\"...\",\"scope\":\"repo\"}],\"reinforce\":[\"r1\"],\"replaces\":[\"r1\"]}. At most two new items, each one short sentence in the user's language; scope is \"user\" only when the user says it holds for every project. \"remembered\" lists what is already known: when the session restates one, put its id in reinforce instead of adding it; when the session contradicts one, put its id in replaces and the new statement in remember. Empty lists when there is nothing worth keeping.";
+const DISTILL: &str = "You are reviewing a coding session, not doing coding work. Do not read files, run commands or use any tool. \"said\" is everything one user asked coding agents during the session, oldest first. Find what the user wants to hold beyond this session: how they want work done, conventions of this project, decisions they made, and above all corrections they repeated or stated as a rule. Ignore the tasks themselves, one-off requests, and text the user pasted from elsewhere. Reply ONLY with a JSON object: {\"remember\":[{\"text\":\"...\",\"scope\":\"repo\"}],\"reinforce\":[\"r1\"],\"replaces\":[\"r1\"]}. At most two new items, each one short sentence in the user's language; scope is \"user\" when it holds for every project and names nothing of this one, \"group\" when it holds for this user's related projects of the same organisation, otherwise and whenever unsure \"repo\". Add \"place\": {\"share\":\"sealed\"} when the user said what is learned in this project must stay in it, {\"share\":\"open\"} when they lifted that, {\"with\":[\"name\"]} when they said it shares with other named projects. \"remembered\" lists what is already known: when the session restates one, put its id in reinforce instead of adding it; when the session contradicts one, put its id in replaces and the new statement in remember. Empty lists when there is nothing worth keeping.";
 
 /// Most of the session, newest kept: what was said last is what the session settled on.
 const MAX_SESSION_CHARS: usize = MAX_TASK_CHARS * 4;
@@ -649,8 +682,8 @@ pub async fn distill(
     mut report: impl FnMut(Progress),
 ) {
     let agents = agents(config, store);
-    let Some((memory, repository)) =
-        Memory::open(store.data_dir(), &config.memory).zip(store.repository_id(root).ok())
+    let Some((memory, repository)) = Memory::open(store.data_dir(), &config.memory)
+        .and_then(|memory| memory.place(store, root).ok().map(|place| (memory, place)))
     else {
         return;
     };

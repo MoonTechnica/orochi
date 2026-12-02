@@ -3085,7 +3085,7 @@ impl Session<'_> {
             self.view.note("memory is off (memory.enabled = false)");
             return;
         };
-        let Ok(repository) = self.store.repository_id(self.root) else {
+        let Ok(repository) = memory.place(self.store, self.root) else {
             return;
         };
         let now = crate::types::now();
@@ -3106,16 +3106,21 @@ impl Session<'_> {
         let mut rows = vec![];
         for (scope, prefix, title) in [
             (crate::memory::Scope::User, "u", "About you"),
+            (
+                crate::memory::Scope::Group,
+                "g",
+                "Shared by your related projects",
+            ),
             (crate::memory::Scope::Repo, "r", "About this repository"),
         ] {
+            let Some(path) = memory.path(scope, &repository) else {
+                continue;
+            };
             let items = memory.items(scope, &repository, now);
             rows.push(format!(
                 "{} · {}",
                 self.view.paint(BOLD, title),
-                self.view.paint(
-                    MUTED,
-                    &memory.path(scope, &repository).display().to_string()
-                )
+                self.view.paint(MUTED, &path.display().to_string())
             ));
             if items.is_empty() {
                 rows.push(self.view.paint(MUTED, "  nothing yet"));
@@ -3313,7 +3318,9 @@ impl Session<'_> {
         }
         let mut fresh = self.config.clone();
         let memory = crate::memory::Memory::open(self.data, &self.config.memory);
-        let repository = self.store.repository_id(self.root).ok();
+        let repository = memory
+            .as_ref()
+            .and_then(|memory| memory.place(self.store, self.root).ok());
         let applied = match crate::roster::apply(
             &mut fresh,
             &suggestion,

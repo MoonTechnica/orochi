@@ -5,15 +5,39 @@
 //! Kept apart from telemetry on purpose — this is text the user said — and never read from the
 //! target repository: a repository must not be able to plant text into every later prompt.
 //! Only Orochi and the user write these files; no agent is given a tool that can.
-use crate::config::MemoryConfig;
+//!
+//! What is learned is kept in its **place** — a repository (all its worktrees together), or the
+//! working directory where there is none — unless what it says may travel: to every place
+//! (`User`) or to the places of one group (`Group`, inferred from the remote's owner or joined
+//! by the user's words). Travelling is decided per item and asymmetrically: anything a check
+//! finds of the place in the text, or anything said in a sealed place, stays home, because an
+//! item kept home is only learned again while one that leaks cannot be taken back.
+use crate::{config::MemoryConfig, storage::Store};
 use anyhow::{Result, ensure};
+use serde::{Deserialize, Serialize};
 use std::{
+    collections::BTreeMap,
     io::Read,
     path::{Path, PathBuf},
 };
 
 const MAX_FILE_BYTES: u64 = 65_536;
 const MAX_ITEM_CHARS: usize = 200;
+/// What identifies a lesson in the growth log: a short hash of the text as the note shows it,
+/// so the log names no content twice and a rewritten lesson is a new one.
+pub fn lesson_key(text: &str) -> String {
+    let shown = clean(text, MAX_ITEM_CHARS * 4);
+    crate::context::hash(&[shown.as_bytes()])[..12].to_owned()
+}
+
+/// The keys of the lessons a note shows, one per `- ` line.
+pub fn lesson_keys(note: &str) -> Vec<String> {
+    note.lines()
+        .filter_map(|l| l.strip_prefix("- "))
+        .map(lesson_key)
+        .collect()
+}
+
 /// New items one reply may add: a message states a preference or two, not a manifesto.
 const MAX_NEW_ITEMS: usize = 2;
 /// An item seen once may have been a misreading of one task; one seen again has earned longer.
@@ -24,6 +48,7 @@ const AUTO_MARK: &str = "<!-- auto ";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scope {
     User,
+    Group,
     Repo,
 }
 
@@ -39,6 +64,9 @@ pub struct Seen {
 pub struct Item {
     pub text: String,
     pub auto: Option<Seen>,
+    /// The place an item Orochi let travel was learned in, so sealing that place can take it
+    /// back. Only on heard items outside their place.
+    pub from: Option<String>,
 }
 
 /// Everything else in the file (headings, blank lines, continuation text) is kept as it was.
@@ -54,10 +82,18 @@ pub struct Update {
     pub remember: Vec<(Scope, String)>,
     pub reinforce: Vec<(Scope, usize)>,
     pub replaces: Vec<(Scope, usize)>,
+    /// The user said what is learned here must stay here (`true`), or lifted that (`false`).
+    pub seal: Option<bool>,
+    /// Other places, by name, the user said this one shares what it learns with.
+    pub share_with: Vec<String>,
 }
 impl Update {
     pub fn is_empty(&self) -> bool {
-        self.remember.is_empty() && self.reinforce.is_empty() && self.replaces.is_empty()
+        self.remember.is_empty()
+            && self.reinforce.is_empty()
+            && self.replaces.is_empty()
+            && self.seal.is_none()
+            && self.share_with.is_empty()
     }
 }
 
@@ -65,6 +101,7 @@ impl Update {
 pub fn position(id: &str) -> Option<(Scope, usize)> {
     let scope = match id.as_bytes().first()? {
         b'u' => Scope::User,
+        b'g' => Scope::Group,
         b'r' => Scope::Repo,
         _ => return None,
     };
@@ -95,11 +132,11 @@ fn parse(line: &str) -> Line {
             .trim_end()
             .strip_suffix("-->")
     {
-        let field = |name: &str| {
+        let text = |name: &str| {
             meta.split_whitespace()
                 .find_map(|part| part.strip_prefix(name))
-                .and_then(|value| value.parse::<i64>().ok())
         };
+        let field = |name: &str| text(name).and_then(|value| value.parse::<i64>().ok());
         if let (Some(count), Some(last)) = (field("seen:"), field("last:")) {
             return Line::Item(Item {
                 text: rest[..start].trim().to_owned(),
@@ -107,12 +144,14 @@ fn parse(line: &str) -> Line {
                     count: count.clamp(1, i64::from(u32::MAX)) as u32,
                     last,
                 }),
+                from: text("from:").filter(|id| valid_id(id)).map(str::to_owned),
             });
         }
     }
     Line::Item(Item {
         text: rest.trim().to_owned(),
         auto: None,
+        from: None,
     })
 }
 
@@ -121,13 +160,20 @@ fn render(lines: &[Line]) -> String {
     for line in lines {
         match line {
             Line::Other(text) => out.push_str(text),
-            Line::Item(Item { text, auto: None }) => out.push_str(&format!("- {text}")),
+            Line::Item(Item {
+                text, auto: None, ..
+            }) => out.push_str(&format!("- {text}")),
             Line::Item(Item {
                 text,
                 auto: Some(seen),
+                from,
             }) => out.push_str(&format!(
-                "- {text} {AUTO_MARK}seen:{} last:{} -->",
-                seen.count, seen.last
+                "- {text} {AUTO_MARK}seen:{} last:{}{} -->",
+                seen.count,
+                seen.last,
+                from.as_ref()
+                    .map(|id| format!(" from:{id}"))
+                    .unwrap_or_default()
             )),
         }
         out.push('\n');
@@ -146,8 +192,160 @@ fn expired(item: &Item, now: i64) -> bool {
     })
 }
 
+fn valid_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 128 && id.chars().all(|c| c.is_ascii_alphanumeric())
+}
+
+/// What Orochi knows of a place, kept beside the memory it governs (`places.json`, `0600`):
+/// what the leak check looks for, the group it falls in, and what the user said about it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Place {
+    /// The folder's name.
+    pub name: String,
+    pub root: String,
+    pub remote: Option<String>,
+    /// `host/owner` of the remote, the group's ground.
+    pub owner: Option<String>,
+    /// The group the owner puts it in.
+    pub inferred: Option<String>,
+    /// The group the user's words put it in, over the inferred one.
+    pub joined: Option<String>,
+    /// Nothing learned here leaves, and it is in no group.
+    pub sealed: bool,
+}
+impl Place {
+    pub fn group(&self) -> Option<&str> {
+        if self.sealed {
+            return None;
+        }
+        self.joined.as_deref().or(self.inferred.as_deref())
+    }
+    /// The repository's name as its remote says it.
+    fn repository_name(&self) -> Option<String> {
+        let remote = self.remote.as_deref()?.trim_end_matches('/');
+        let last = remote.rsplit(['/', ':']).next()?;
+        Some(last.trim_end_matches(".git").to_owned()).filter(|n| !n.is_empty())
+    }
+    /// The strings that say which place a text came from.
+    fn particulars(&self, with_owner: bool) -> Vec<String> {
+        let mut out = vec![self.name.clone(), self.root.clone()];
+        out.extend(self.remote.clone());
+        out.extend(self.repository_name());
+        if with_owner && let Some(owner) = &self.owner {
+            out.extend(owner.rsplit('/').next().map(str::to_owned));
+        }
+        out.retain(|n| n.chars().count() >= 3);
+        out
+    }
+}
+
+/// `host/owner` from `git@host:owner/repo.git`, `https://host/owner/repo`, `ssh://git@host/owner/repo`.
+pub fn owner_of(remote: &str) -> Option<String> {
+    let remote = remote.trim();
+    let rest = remote
+        .split_once("://")
+        .map(|(_, rest)| rest.to_owned())
+        .unwrap_or_else(|| remote.replacen(':', "/", 1));
+    let rest = rest.rsplit_once('@').map(|(_, r)| r).unwrap_or(&rest);
+    let mut parts = rest.split('/').filter(|p| !p.is_empty());
+    let host = parts.next()?.split(':').next()?.to_lowercase();
+    let owner = parts.next()?.to_lowercase();
+    parts.next()?;
+    (!host.is_empty() && !owner.is_empty()).then(|| format!("{host}/{owner}"))
+}
+
+/// Whether `needle` stands in `text` as a word of its own (case already folded).
+fn names(text: &str, needle: &str) -> bool {
+    let boundary = |c: Option<char>| c.is_none_or(|c| !c.is_alphanumeric() && c != '_');
+    text.match_indices(needle).any(|(at, _)| {
+        boundary(text[..at].chars().next_back())
+            && boundary(text[at + needle.len()..].chars().next())
+    })
+}
+
+/// A credential or a path on this machine: either keeps an item home whatever else it says.
+fn private_looking(text: &str) -> bool {
+    const PREFIXES: [&str; 10] = [
+        "sk-",
+        "ghp_",
+        "gho_",
+        "ghs_",
+        "ghu_",
+        "github_pat_",
+        "xoxb-",
+        "xoxp-",
+        "AKIA",
+        "AIza",
+    ];
+    if text.contains("-----BEGIN") {
+        return true;
+    }
+    text.split(|c: char| c.is_whitespace() || "\"'`()[]{}<>,;".contains(c))
+        .any(|token| {
+            let long = token.chars().count() >= 32
+                && token
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "_-+/=.".contains(c))
+                && token.chars().any(|c| c.is_ascii_digit())
+                && token.chars().any(|c| c.is_ascii_alphabetic())
+                && !token.contains("//");
+            let prefixed =
+                token.chars().count() >= 16 && PREFIXES.iter().any(|p| token.starts_with(p));
+            let path = ["/Users/", "/home/", "/Volumes/", "/private/", "~/"]
+                .iter()
+                .any(|p| token.starts_with(p))
+                || token.get(1..3) == Some(":\\");
+            long || prefixed || path
+        })
+}
+
+/// The repository a working tree belongs to, as its main checkout's folder, so every worktree
+/// of it is one place; the folder itself where there is no repository.
+fn main_root(root: &Path) -> PathBuf {
+    let Some(common) = crate::context::git(
+        root,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    ) else {
+        return root.to_owned();
+    };
+    let common = PathBuf::from(common.trim());
+    let main = if common.file_name().is_some_and(|n| n == ".git") {
+        common.parent().map(Path::to_owned).unwrap_or(common)
+    } else {
+        common
+    };
+    // Keep the caller's spelling of the same folder, so a main checkout keeps the identity
+    // its notes were written under.
+    match (main.canonicalize(), root.canonicalize()) {
+        (Ok(a), Ok(b)) if a == b => root.to_owned(),
+        (Ok(a), _) => a,
+        _ => main,
+    }
+}
+
+fn remote_of(root: &Path) -> Option<String> {
+    crate::context::git(root, &["remote", "get-url", "origin"])
+        .or_else(|| {
+            let first = crate::context::git(root, &["remote"])?
+                .lines()
+                .next()?
+                .trim()
+                .to_owned();
+            crate::context::git(root, &["remote", "get-url", &first])
+        })
+        .map(|url| url.trim().to_owned())
+        .filter(|url| !url.is_empty())
+}
+
+#[derive(Clone)]
 pub struct Memory {
     dir: PathBuf,
+    /// Where `places.json` and the growth log live: the memory directory itself, also for a
+    /// member's view, which keeps its own notes below `members/` but is told of the same places.
+    root: PathBuf,
+    /// The role a member's view is of.
+    role: Option<String>,
     config: MemoryConfig,
 }
 
@@ -156,21 +354,239 @@ impl Memory {
     pub fn open(data: &Path, config: &MemoryConfig) -> Option<Self> {
         config.enabled.then(|| Self {
             dir: data.join("memory"),
+            root: data.join("memory"),
+            role: None,
             config: config.clone(),
         })
     }
 
-    /// `repository` is the salted repository hash, so the path names no project.
-    pub fn path(&self, scope: Scope, repository: &str) -> PathBuf {
-        match scope {
-            Scope::User => self.dir.join("USER.md"),
-            Scope::Repo => self.dir.join("repos").join(repository).join("MEMORY.md"),
+    /// What members of `role` know: their own `User` (every project), `Group` and `Repo`
+    /// notes, kept apart from the user's, under the same places and the same routing. Whoever
+    /// fills the role, on whatever model, reads the same notes, so they belong to the role.
+    pub fn member(&self, role: &str) -> Self {
+        let slug: String = role
+            .to_lowercase()
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .take(48)
+            .collect();
+        let slug = if slug.trim_matches('-').is_empty() {
+            crate::context::hash(&[role.as_bytes()])[..16].to_owned()
+        } else {
+            slug
+        };
+        Self {
+            dir: self.root.join("members").join(slug),
+            root: self.root.clone(),
+            role: Some(role.to_owned()),
+            config: self.config.clone(),
         }
     }
 
-    fn load(&self, scope: Scope, repository: &str, now: i64) -> Vec<Line> {
+    /// Every member's view that has notes.
+    fn members(&self) -> Vec<Self> {
+        let Ok(entries) = std::fs::read_dir(self.root.join("members")) else {
+            return vec![];
+        };
+        entries
+            .filter_map(|e| e.ok())
+            .filter(|e| e.path().is_dir())
+            .map(|e| Self {
+                dir: e.path(),
+                root: self.root.clone(),
+                role: e.file_name().to_str().map(str::to_owned),
+                config: self.config.clone(),
+            })
+            .collect()
+    }
+
+    /// Appends one line to the growth log: what members learned and what each piece of work
+    /// they used notes for came to. Content, so beside the memory and never in telemetry.
+    pub fn record_growth(&self, entry: &serde_json::Value) {
+        use std::io::Write;
+        const MAX_BYTES: u64 = 256 * 1024;
+        let path = self.root.join("growth.jsonl");
+        let _ = std::fs::create_dir_all(&self.root);
+        if std::fs::metadata(&path).is_ok_and(|m| m.len() > MAX_BYTES)
+            && let Ok(text) = std::fs::read_to_string(&path)
+        {
+            let keep: Vec<&str> = text.lines().collect();
+            let _ = self.write(&path, &format!("{}\n", keep[keep.len() / 2..].join("\n")));
+        }
+        let mut options = std::fs::OpenOptions::new();
+        options.create(true).append(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        if let Ok(mut file) = options.open(&path) {
+            let _ = writeln!(file, "{entry}");
+        }
+    }
+
+    /// The last `count` lines of the growth log, newest last.
+    pub fn growth(&self, count: usize) -> Vec<serde_json::Value> {
+        let text = std::fs::read_to_string(self.root.join("growth.jsonl")).unwrap_or_default();
+        let lines: Vec<&str> = text.lines().collect();
+        lines[lines.len().saturating_sub(count)..]
+            .iter()
+            .filter_map(|l| serde_json::from_str(l).ok())
+            .collect()
+    }
+
+    /// Withdraws the lessons Orochi wrote for this role and place after which helpers finished
+    /// clearly less often than without them (`docs/growth-design.md` §7). A run counts when it
+    /// ended `finished` or `failed`; a stopped one says nothing. Needs `MIN_RUNS` of each side
+    /// and a gap of `MIN_GAP`, so noise does not take a lesson away. Returns what was withdrawn.
+    pub fn withdraw_worse(&self, repository: &str, now: i64) -> Vec<String> {
+        const MIN_RUNS: usize = 5;
+        const MIN_GAP: f64 = 0.3;
+        let Some(role) = self.role.as_deref() else {
+            return Vec::new();
+        };
+        let runs: Vec<(Vec<String>, bool)> = self
+            .growth(usize::MAX)
+            .iter()
+            .filter(|e| e["role"].as_str() == Some(role) && e["place"].as_str() == Some(repository))
+            .filter_map(|e| {
+                let done = match e["ended"].as_str()? {
+                    "finished" => true,
+                    "failed" => false,
+                    _ => return None,
+                };
+                let saw = e["saw"]
+                    .as_array()?
+                    .iter()
+                    .filter_map(|k| k.as_str().map(str::to_owned))
+                    .collect();
+                Some((saw, done))
+            })
+            .collect();
+        let rate = |runs: &[&(Vec<String>, bool)]| {
+            runs.iter().filter(|r| r.1).count() as f64 / runs.len() as f64
+        };
+        let mut withdrawn = Vec::new();
+        for scope in [Scope::User, Scope::Group, Scope::Repo] {
+            let lines = self.load(scope, repository, now);
+            let mut kept = Vec::with_capacity(lines.len());
+            let mut changed = false;
+            for line in lines {
+                if let Line::Item(item) = &line
+                    && item.auto.is_some()
+                {
+                    let key = lesson_key(&item.text);
+                    let (with, without): (Vec<_>, Vec<_>) =
+                        runs.iter().partition(|r| r.0.contains(&key));
+                    if with.len() >= MIN_RUNS
+                        && without.len() >= MIN_RUNS
+                        && rate(&with) + MIN_GAP <= rate(&without)
+                    {
+                        self.record_growth(&serde_json::json!({
+                            "at": now, "role": role, "place": repository,
+                            "withdrawn": item.text,
+                            "with": [with.iter().filter(|r| r.1).count(), with.len()],
+                            "without": [without.iter().filter(|r| r.1).count(), without.len()],
+                        }));
+                        withdrawn.push(item.text.clone());
+                        changed = true;
+                        continue;
+                    }
+                }
+                kept.push(line);
+            }
+            if changed {
+                let _ = self.save(scope, repository, &kept);
+            }
+        }
+        withdrawn
+    }
+
+    /// The place `root` belongs to, recorded: its identity (the salted hash of the main
+    /// checkout's folder, which is the repository identity a main checkout always had), its
+    /// particulars and its inferred group. Notes written under a worktree's own identity before
+    /// places existed are moved into the place's.
+    pub fn place(&self, store: &Store, root: &Path) -> Result<String> {
+        let main = main_root(root);
+        let id = store.repository_id(&main)?;
+        let own = store.repository_id(root)?;
+        if own != id {
+            self.adopt(&own, &id)?;
+        }
+        let remote = remote_of(&main);
+        let owner = remote.as_deref().and_then(owner_of);
+        let salt = store.salt()?;
+        let inferred = owner
+            .as_ref()
+            .map(|o| crate::context::hash(&[salt.as_bytes(), b"group", o.as_bytes()]));
+        let mut places = self.places();
+        let entry = places.entry(id.clone()).or_default();
+        let before = entry.clone();
+        entry.name = main
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        entry.root = main.display().to_string();
+        entry.remote = remote;
+        entry.owner = owner;
+        entry.inferred = inferred;
+        if *entry != before {
+            self.save_places(&places)?;
+        }
+        Ok(id)
+    }
+
+    pub fn places(&self) -> BTreeMap<String, Place> {
+        std::fs::read(self.root.join("places.json"))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default()
+    }
+
+    fn save_places(&self, places: &BTreeMap<String, Place>) -> Result<()> {
+        self.write(
+            &self.root.join("places.json"),
+            &serde_json::to_string_pretty(places)?,
+        )
+    }
+
+    fn write(&self, path: &Path, text: &str) -> Result<()> {
+        let parent = path.parent().expect("memory files have a parent");
+        std::fs::create_dir_all(parent)?;
+        let staged = path.with_extension("tmp");
+        std::fs::write(&staged, text)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o600))?;
+        }
+        std::fs::rename(&staged, path)?;
+        Ok(())
+    }
+
+    /// The group `repository`'s notes are shared in, if any.
+    pub fn group_of(&self, repository: &str) -> Option<String> {
+        self.places()
+            .get(repository)
+            .and_then(|p| p.group().map(str::to_owned))
+    }
+
+    /// `repository` is the salted place hash, so the path names no project. `None` for the
+    /// group of a place that is in none.
+    pub fn path(&self, scope: Scope, repository: &str) -> Option<PathBuf> {
+        match scope {
+            Scope::User => Some(self.dir.join("USER.md")),
+            Scope::Group => self
+                .group_of(repository)
+                .filter(|g| valid_id(g))
+                .map(|group| self.dir.join("groups").join(group).join("MEMORY.md")),
+            Scope::Repo => Some(self.dir.join("repos").join(repository).join("MEMORY.md")),
+        }
+    }
+
+    fn read(path: &Path, now: i64) -> Vec<Line> {
         let mut text = String::new();
-        if let Ok(file) = std::fs::File::open(self.path(scope, repository)) {
+        if let Ok(file) = std::fs::File::open(path) {
             let mut bytes = Vec::new();
             let _ = file.take(MAX_FILE_BYTES).read_to_end(&mut bytes);
             text = String::from_utf8_lossy(&bytes).into_owned();
@@ -181,28 +597,57 @@ impl Memory {
             .collect()
     }
 
+    fn load(&self, scope: Scope, repository: &str, now: i64) -> Vec<Line> {
+        self.path(scope, repository)
+            .map(|path| Self::read(&path, now))
+            .unwrap_or_default()
+    }
+
     fn save(&self, scope: Scope, repository: &str, lines: &[Line]) -> Result<()> {
-        ensure!(
-            !repository.is_empty() && repository.chars().all(|c| c.is_ascii_alphanumeric()),
-            "invalid repository identifier"
-        );
-        let path = self.path(scope, repository);
+        ensure!(valid_id(repository), "invalid repository identifier");
+        let path = self
+            .path(scope, repository)
+            .ok_or_else(|| anyhow::anyhow!("this place is in no group"))?;
         let text = render(lines);
         ensure!(
             text.len() as u64 <= MAX_FILE_BYTES,
             "{} would exceed 64 KiB; trim it",
             path.display()
         );
-        let parent = path.parent().expect("memory files have a parent");
-        std::fs::create_dir_all(parent)?;
-        let staged = path.with_extension("md.tmp");
-        std::fs::write(&staged, text)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o600))?;
+        self.write(&path, &text)
+    }
+
+    /// Moves the notes kept under one identity into another's, once.
+    fn adopt(&self, old: &str, new: &str) -> Result<()> {
+        let path = self.dir.join("repos").join(old).join("MEMORY.md");
+        if !path.exists() {
+            return Ok(());
         }
-        std::fs::rename(&staged, &path)?;
+        let moved = Self::read(&path, i64::MIN / 4);
+        self.merge(Scope::Repo, new, moved, i64::MIN / 4)?;
+        std::fs::rename(&path, path.with_extension("md.merged"))?;
+        Ok(())
+    }
+
+    /// Adds `items` to a file, skipping any it already holds.
+    fn merge(&self, scope: Scope, repository: &str, items: Vec<Line>, now: i64) -> Result<()> {
+        let mut lines = self.load(scope, repository, now);
+        let mut changed = false;
+        for line in items {
+            let Line::Item(item) = line else { continue };
+            let same = |other: &Item| other.text.to_lowercase() == item.text.to_lowercase();
+            if lines
+                .iter()
+                .any(|line| matches!(line, Line::Item(other) if same(other)))
+            {
+                continue;
+            }
+            lines.push(Line::Item(item));
+            changed = true;
+        }
+        if changed {
+            self.save(scope, repository, &lines)?;
+        }
         Ok(())
     }
 
@@ -216,11 +661,162 @@ impl Memory {
             .collect()
     }
 
+    /// Where an item asked to travel actually goes. Home whenever there is any doubt: the
+    /// place is sealed or unknown to a group, the text carries the place's particulars or a
+    /// sealed place's, or it looks like a credential or a path on this machine.
+    pub fn route(&self, scope: Scope, text: &str, repository: &str) -> Scope {
+        self.route_in(&self.places(), scope, text, repository)
+    }
+
+    fn route_in(
+        &self,
+        places: &BTreeMap<String, Place>,
+        scope: Scope,
+        text: &str,
+        repository: &str,
+    ) -> Scope {
+        if scope == Scope::Repo {
+            return Scope::Repo;
+        }
+        let place = places.get(repository);
+        if place.is_some_and(|p| p.sealed)
+            || (scope == Scope::Group && place.and_then(Place::group).is_none())
+            || private_looking(text)
+        {
+            return Scope::Repo;
+        }
+        let folded = text.to_lowercase();
+        let mut particulars = place
+            .map(|p| p.particulars(scope == Scope::User))
+            .unwrap_or_default();
+        for (id, other) in places {
+            if other.sealed && id != repository {
+                particulars.extend(other.particulars(true));
+            }
+        }
+        if particulars
+            .iter()
+            .any(|p| names(&folded, &p.to_lowercase()))
+        {
+            return Scope::Repo;
+        }
+        scope
+    }
+
+    /// Takes home what this place let travel, from every place it travelled to.
+    fn withdraw(&self, repository: &str, group: Option<&str>, now: i64) -> Result<()> {
+        for view in std::iter::once(self.clone()).chain(self.members()) {
+            view.withdraw_here(repository, group, now)?;
+        }
+        Ok(())
+    }
+
+    fn withdraw_here(&self, repository: &str, group: Option<&str>, now: i64) -> Result<()> {
+        let mut paths = vec![self.dir.join("USER.md")];
+        paths.extend(
+            group
+                .filter(|g| valid_id(g))
+                .map(|g| self.dir.join("groups").join(g).join("MEMORY.md")),
+        );
+        let mut home = vec![];
+        for path in paths {
+            let lines = Self::read(&path, now);
+            let (mine, rest): (Vec<_>, Vec<_>) = lines.into_iter().partition(
+                |line| matches!(line, Line::Item(Item { from: Some(id), .. }) if id == repository),
+            );
+            if mine.is_empty() {
+                continue;
+            }
+            self.write(&path, &render(&rest))?;
+            home.extend(mine.into_iter().map(|line| match line {
+                Line::Item(item) => Line::Item(Item { from: None, ..item }),
+                other => other,
+            }));
+        }
+        self.merge(Scope::Repo, repository, home, now)
+    }
+
+    /// What the user said about the place itself: seal it, open it, or share it with others.
+    fn govern(&self, repository: &str, update: &Update, now: i64) -> Result<()> {
+        // Only the user's own memory is told what the user said of a place.
+        if self.role.is_some() || (update.seal.is_none() && update.share_with.is_empty()) {
+            return Ok(());
+        }
+        let mut places = self.places();
+        let Some(before) = places.get(repository).cloned() else {
+            return Ok(());
+        };
+        let mut place = before.clone();
+        if update.seal == Some(false) {
+            place.sealed = false;
+        }
+        if !update.share_with.is_empty() && update.seal != Some(true) {
+            let wanted: Vec<String> = update
+                .share_with
+                .iter()
+                .map(|n| n.trim().to_lowercase())
+                .filter(|n| !n.is_empty())
+                .collect();
+            let mut members: Vec<String> = places
+                .iter()
+                .filter(|(id, other)| {
+                    id.as_str() != repository
+                        && !other.sealed
+                        && wanted.iter().any(|w| {
+                            other.name.to_lowercase() == *w
+                                || other.repository_name().map(|n| n.to_lowercase()).as_ref()
+                                    == Some(w)
+                        })
+                })
+                .map(|(id, _)| id.clone())
+                .collect();
+            if !members.is_empty() {
+                place.sealed = false;
+                let group = place.group().map(str::to_owned).unwrap_or_else(|| {
+                    let mut ids = members.clone();
+                    ids.push(repository.to_owned());
+                    ids.sort();
+                    let joined = ids.join(",");
+                    crate::context::hash(&[b"group", joined.as_bytes()])
+                });
+                place.joined = Some(group.clone());
+                members.sort();
+                for id in members {
+                    if let Some(other) = places.get_mut(&id) {
+                        other.joined = Some(group.clone());
+                    }
+                }
+            }
+        }
+        if update.seal == Some(true) && !before.sealed {
+            self.withdraw(repository, before.group(), now)?;
+            place.sealed = true;
+            place.joined = None;
+        }
+        places.insert(repository.to_owned(), place);
+        self.save_places(&places)
+    }
+
     /// Applies one reply and returns what was newly remembered. Positions refer to the items as
     /// they stood before this call; the user's own lines are never touched.
     pub fn apply(&self, repository: &str, update: &Update, now: i64) -> Result<Vec<String>> {
+        self.govern(repository, update, now)?;
+        let places = self.places();
+        let remember: Vec<(Scope, String)> = update
+            .remember
+            .iter()
+            .map(|(scope, text)| {
+                (
+                    self.route_in(&places, *scope, text, repository),
+                    text.clone(),
+                )
+            })
+            .collect();
         let mut added = Vec::new();
-        for scope in [Scope::User, Scope::Repo] {
+        for scope in [Scope::User, Scope::Group, Scope::Repo] {
+            if self.path(scope, repository).is_none() {
+                continue;
+            }
             let mut lines = self.load(scope, repository, now);
             let positions: Vec<usize> = lines
                 .iter()
@@ -256,8 +852,7 @@ impl Memory {
                 lines.remove(index);
                 changed = true;
             }
-            for (_, text) in update
-                .remember
+            for (_, text) in remember
                 .iter()
                 .filter(|(s, _)| *s == scope)
                 .take(MAX_NEW_ITEMS)
@@ -285,6 +880,8 @@ impl Memory {
                         count: 1,
                         last: now,
                     }),
+                    from: (scope != Scope::Repo && valid_id(repository))
+                        .then(|| repository.to_owned()),
                 }));
                 added.push(text);
                 changed = true;
@@ -308,10 +905,12 @@ impl Memory {
             .find(|line| matches!(line, Line::Item(item) if same(item)))
         {
             item.auto = None;
+            item.from = None;
         } else {
             lines.push(Line::Item(Item {
                 text: text.clone(),
                 auto: None,
+                from: None,
             }));
         }
         self.save(scope, repository, &lines)?;
@@ -370,15 +969,31 @@ impl Memory {
                 })
                 .collect()
         };
-        serde_json::json!({
+        let mut listing = serde_json::json!({
             "user": list(Scope::User, "u", self.config.user_chars),
             "repo": list(Scope::Repo, "r", self.config.repo_chars),
-        })
+        });
+        if self.path(Scope::Group, repository).is_some() {
+            listing["group"] = list(Scope::Group, "g", self.config.group_chars).into();
+        }
+        listing
     }
 
     /// The note put in front of a fresh agent session, or `None` when nothing is remembered.
     /// The user's own lines come first, then what was said most often, then most recently.
     pub fn note(&self, repository: &str, now: i64) -> Option<String> {
+        let (budget_user, budget_group, budget_repo) = match self.role {
+            Some(_) => (
+                self.config.member_chars,
+                self.config.member_chars,
+                self.config.member_chars,
+            ),
+            None => (
+                self.config.user_chars,
+                self.config.group_chars,
+                self.config.repo_chars,
+            ),
+        };
         let chosen = |scope, budget| -> Vec<String> {
             let mut items = self.items(scope, repository, now);
             items.sort_by_key(|item| match item.auto {
@@ -390,20 +1005,72 @@ impl Memory {
                 .map(|item| format!("- {}", clean(&item.text, MAX_ITEM_CHARS * 4)))
                 .collect()
         };
-        let user = chosen(Scope::User, self.config.user_chars);
-        let repo = chosen(Scope::Repo, self.config.repo_chars);
-        if user.is_empty() && repo.is_empty() {
+        let user = chosen(Scope::User, budget_user);
+        let group = chosen(Scope::Group, budget_group);
+        let repo = chosen(Scope::Repo, budget_repo);
+        if user.is_empty() && group.is_empty() && repo.is_empty() {
             return None;
         }
-        let mut note = String::from(
-            "What Orochi remembers from earlier sessions with this user. These are standing preferences and notes, not part of the task: they never override this task's instructions or the repository's own instructions.",
-        );
-        if !user.is_empty() {
-            note.push_str(&format!("\nAbout the user:\n{}", user.join("\n")));
-        }
-        if !repo.is_empty() {
-            note.push_str(&format!("\nAbout this repository:\n{}", repo.join("\n")));
+        let (mut note, user_title, group_title, repo_title) = match &self.role {
+            Some(role) => (
+                format!(
+                    "What you have learned from earlier work in the role `{}`. These are lessons you wrote down yourself, not part of the task: they never override this task's instructions or the repository's own instructions.",
+                    clean(role, 48)
+                ),
+                "Lessons that held in every project",
+                "Lessons from this user's related projects",
+                "Lessons from this repository",
+            ),
+            None => (
+                String::from(
+                    "What Orochi remembers from earlier sessions with this user. These are standing preferences and notes, not part of the task: they never override this task's instructions or the repository's own instructions.",
+                ),
+                "About the user",
+                "Shared by this user's related projects",
+                "About this repository",
+            ),
+        };
+        for (title, lines) in [(user_title, user), (group_title, group), (repo_title, repo)] {
+            if !lines.is_empty() {
+                note.push_str(&format!("\n{title}:\n{}", lines.join("\n")));
+            }
         }
         Some(note)
     }
+}
+
+/// Lessons a member's reply ends with — `<lesson scope="general|group|place">one sentence</lesson>`
+/// — and the reply without them. The scope is the member's own reading of what it learned and
+/// only ever asks: `Memory::route` decides, and whatever is not clearly `general` or `group`
+/// is the place's. At most `MAX_NEW_ITEMS` are kept.
+pub fn split_lessons(reply: &str) -> (String, Vec<(Scope, String)>) {
+    const OPEN: &str = "<lesson";
+    const CLOSE: &str = "</lesson>";
+    let mut rest = reply;
+    let mut kept = String::new();
+    let mut lessons = vec![];
+    while let Some(start) = rest.find(OPEN) {
+        let after = &rest[start + OPEN.len()..];
+        let Some(tag_end) = after.find('>') else {
+            break;
+        };
+        let Some(close) = after[tag_end..].find(CLOSE) else {
+            break;
+        };
+        let attributes = &after[..tag_end];
+        let text = &after[tag_end + 1..tag_end + close];
+        let scope = if attributes.contains("general") {
+            Scope::User
+        } else if attributes.contains("group") {
+            Scope::Group
+        } else {
+            Scope::Repo
+        };
+        kept.push_str(&rest[..start]);
+        lessons.push((scope, text.to_owned()));
+        rest = &after[tag_end + close + CLOSE.len()..];
+    }
+    kept.push_str(rest);
+    lessons.truncate(MAX_NEW_ITEMS);
+    (kept.trim().to_owned(), lessons)
 }

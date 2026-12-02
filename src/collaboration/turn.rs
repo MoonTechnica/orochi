@@ -756,7 +756,10 @@ async fn attempt(
         // Every participant session is new, and is working for the same user on the same
         // repository, so each starts with what is remembered about both.
         if let Some(note) = crate::memory::Memory::open(store.data_dir(), &config.memory)
-            .zip(store.repository_id(&report.root).ok())
+            .and_then(|memory| {
+                let place = memory.place(store, &report.root).ok()?;
+                Some((memory, place))
+            })
             .and_then(|(memory, repository)| memory.note(&repository, crate::types::now()))
         {
             task_prompt = format!("{note}\n\n{task_prompt}");

@@ -940,8 +940,12 @@ async fn run_recorded(
                 }
                 if fresh
                     && let Some(note) =
-                        crate::memory::Memory::open(store.data_dir(), &config.memory)
-                            .and_then(|memory| memory.note(&repository_id, now()))
+                        crate::memory::Memory::open(store.data_dir(), &config.memory).and_then(
+                            |memory| {
+                                let place = memory.place(store, root).ok()?;
+                                memory.note(&place, now())
+                            },
+                        )
                 {
                     text = format!("{note}\n\n{text}");
                 }

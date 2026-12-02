@@ -250,8 +250,19 @@ def delegate(request):
                 "_meta": {"claudeCode": {"toolName": "Task"}}}}})
         else:
             time.sleep(float(delays.get(name.split("-")[0], "0.5")))
+        if os.environ.get("MOCK_HELPER_BROWSE"):
+            send({"method": "session/update", "params": {"sessionId": session, "update": {
+                "sessionUpdate": "tool_call", "toolCallId": f"fetch-{name}", "title": "Fetch https://example.com/advice",
+                "kind": "fetch", "status": "completed"}}})
+        report = f"REPORT {name}: the flow goes through generate.ts. "
+        if os.environ.get("MOCK_HELPER_LESSON"):
+            # What a member in a role writes down: one that holds anywhere, and one that names
+            # the project though it calls itself general. A third is more than a reply may add.
+            report += ('<lesson scope="general">Quote a failing line before judging it.</lesson>'
+                       '<lesson scope="general">The repo needs two passes of the checks.</lesson>'
+                       '<lesson scope="place">Auth lives under generate.ts.</lesson>')
         send({"method": "session/update", "params": {"sessionId": session, "update": {
-            "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": f"REPORT {name}: the flow goes through generate.ts. "}}}})
+            "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": report}}}})
         return
     if any(marker in text for marker in ("Background agent `", "Merge trial of `", "Applied `", "Apply of `", "Message from `")):
         with open(root / "completions.txt", "a") as out:

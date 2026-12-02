@@ -610,12 +610,13 @@ pub async fn refine(
     if !chosen(&config.decision) {
         return false;
     }
-    let memory = Memory::open(store.data_dir(), &config.memory).zip(store.repository_id(root).ok());
+    let memory = Memory::open(store.data_dir(), &config.memory)
+        .and_then(|memory| memory.place(store, root).ok().map(|place| (memory, place)));
     let remembered = memory
         .as_ref()
         .map(|(memory, repository)| memory.listing(repository, now()))
         .filter(|listing| {
-            ["user", "repo"]
+            ["user", "group", "repo"]
                 .iter()
                 .any(|scope| listing[scope].as_array().is_some_and(|l| !l.is_empty()))
         });
