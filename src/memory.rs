@@ -439,7 +439,7 @@ impl Memory {
     /// counted runs, a stopped one not counted. This is the role axis of §4's M5 read from what
     /// members did, not from verified outcomes — a helper never runs the checks — so it informs
     /// who a lead asks (T4) and never the router's own learning.
-    pub fn track(&self) -> BTreeMap<(String, String), (usize, usize)> {
+    pub fn track(&self, place: Option<&str>) -> BTreeMap<(String, String), (usize, usize)> {
         let mut table: BTreeMap<(String, String), (usize, usize)> = BTreeMap::new();
         for entry in self.growth(usize::MAX) {
             let (Some(role), Some(route), Some(ended)) = (
@@ -449,7 +449,7 @@ impl Memory {
             ) else {
                 continue;
             };
-            if ended == "stopped" {
+            if ended == "stopped" || place.is_some_and(|p| entry["place"].as_str() != Some(p)) {
                 continue;
             }
             let row = table
@@ -459,6 +459,26 @@ impl Memory {
             row.1 += 1;
         }
         table
+    }
+
+    /// What a lead is told of how its members have fared here: one line per role and route
+    /// with at least `MIN` counted runs. A finish rate, not a verdict, and said so.
+    pub fn record_note(&self, place: &str) -> Option<String> {
+        const MIN: usize = 3;
+        let lines: Vec<String> = self
+            .track(Some(place))
+            .into_iter()
+            .filter(|(_, (_, counted))| *counted >= MIN)
+            .map(|((role, route), (done, counted))| {
+                format!("- {role} on {route}: finished {done} of {counted}")
+            })
+            .collect();
+        (!lines.is_empty()).then(|| {
+            format!(
+                "How members you started have fared in this project (Orochi's count of helpers that finished their report, not of checks passed; use it only to choose whom to ask):\n{}",
+                lines.join("\n")
+            )
+        })
     }
 
     /// Withdraws the lessons Orochi wrote for this role and place after which helpers finished

@@ -4583,8 +4583,16 @@ impl Session<'_> {
         // Include the current roles even when resuming a session: settings can change between turns.
         if own_session && (self.config.manager.drive == "lead" || !self.config.org.roles.is_empty())
         {
+            let record = crate::memory::Memory::open(self.data, &self.config.memory)
+                .and_then(|m| {
+                    m.place(self.store, self.root)
+                        .ok()
+                        .and_then(|p| m.record_note(&p))
+                })
+                .map(|note| format!("\n\n{note}"))
+                .unwrap_or_default();
             task = format!(
-                "{}\n\nThe user's request:\n{task}",
+                "{}{record}\n\nThe user's request:\n{task}",
                 crate::org::lead_brief(&self.config.org)
             );
         }

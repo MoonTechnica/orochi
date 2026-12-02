@@ -1718,9 +1718,21 @@ mod memory {
             memory
                 .record_growth(&serde_json::json!({"role": role, "route": route, "ended": ended}));
         }
-        let table = memory.track();
+        let table = memory.track(None);
+        assert!(memory.record_note("p1").is_none());
         assert_eq!(table[&("reviewer".into(), "codex · gpt".into())], (1, 2));
         assert_eq!(table[&("reviewer".into(), "claude · opus".into())], (1, 1));
+        for _ in 0..3 {
+            memory.record_growth(&serde_json::json!({
+                "role": "tester", "route": "codex · gpt", "place": "p1", "ended": "finished",
+            }));
+        }
+        let note = memory.record_note("p1").unwrap();
+        assert!(
+            note.contains("tester on codex · gpt: finished 3 of 3"),
+            "{note}"
+        );
+        assert!(!note.contains("reviewer"), "{note}");
     }
 
     /// The user's words join places no owner ties together, and what one learns for the group
