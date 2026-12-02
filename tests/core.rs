@@ -1704,6 +1704,48 @@ mod memory {
         assert_eq!(log[0]["withdrawn"], bad);
     }
 
+    /// Lines saying the same thing are folded into one with both counts; the user's own lines
+    /// are never touched and cover an Orochi line that repeats them.
+    #[test]
+    fn what_says_the_same_twice_is_folded_and_the_users_own_lines_stay() {
+        let data = tempfile::tempdir().unwrap();
+        let memory = open(data.path());
+        memory
+            .add(Scope::Repo, "p1", "Keep diffs small and focused", 1)
+            .unwrap();
+        let heard = |text: &str| Update {
+            remember: vec![(Scope::Repo, text.into())],
+            ..Update::default()
+        };
+        // `apply` already folds an exact repeat; these differ in wording only.
+        for text in [
+            "Keep the diffs small and focused.",
+            "Run cargo fmt before every commit",
+            "Always run cargo fmt before every commit!",
+        ] {
+            memory.apply("p1", &heard(text), 2).unwrap();
+        }
+        let before = memory.items(Scope::Repo, "p1", 3).len();
+        let gone = memory.consolidate("p1", 3);
+        let after = memory.items(Scope::Repo, "p1", 3);
+        assert_eq!(before - after.len(), gone);
+        assert_eq!(gone, 2, "{after:?}");
+        assert!(
+            after
+                .iter()
+                .any(|i| i.text == "Keep diffs small and focused" && i.auto.is_none())
+        );
+        assert_eq!(
+            after
+                .iter()
+                .filter(|i| i.text.to_lowercase().contains("cargo fmt"))
+                .count(),
+            1,
+            "{after:?}"
+        );
+        assert_eq!(memory.consolidate("p1", 4), 0);
+    }
+
     /// How each role fared on each route is read back from the growth log, stopped runs aside.
     #[test]
     fn a_roles_record_per_route_is_read_from_the_growth_log() {

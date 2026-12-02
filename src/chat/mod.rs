@@ -663,6 +663,7 @@ pub async fn run_with(
     session.sweep_workspaces("still open");
     session.distill().await;
     session.skills().await;
+    session.tidy();
     session.view.term.restore();
     // What deleted threads left behind goes when a conversation ends, quietly and without
     // starting the sandbox VM for it: `threads delete` and `workspaces prune` say what they took.
@@ -3465,6 +3466,15 @@ impl Session<'_> {
             "  /mcp login <name> signs in to a remote server for every agent",
         ));
         self.view.rows(rows);
+    }
+
+    /// What the notes say twice is folded into one where nothing is waiting: at the end, locally.
+    fn tidy(&self) {
+        if let Some(memory) = crate::memory::Memory::open(self.data, &self.config.memory)
+            && let Ok(place) = memory.place(self.store, self.root)
+        {
+            memory.consolidate(&place, crate::types::now());
+        }
     }
 
     /// The session's one look at the turns whose checks passed, for a skill worth keeping.

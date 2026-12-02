@@ -192,6 +192,24 @@ fn expired(item: &Item, now: i64) -> bool {
     })
 }
 
+/// How alike two lines are, by the character pairs they share, so it reads a language that
+/// has no spaces as well as one that has.
+fn likeness(a: &str, b: &str) -> f64 {
+    let pairs = |text: &str| -> std::collections::BTreeSet<(char, char)> {
+        let chars: Vec<char> = text
+            .to_lowercase()
+            .chars()
+            .filter(|c| c.is_alphanumeric())
+            .collect();
+        chars.windows(2).map(|w| (w[0], w[1])).collect()
+    };
+    let (a, b) = (pairs(a), pairs(b));
+    if a.is_empty() || b.is_empty() {
+        return 0.0;
+    }
+    a.intersection(&b).count() as f64 / a.union(&b).count() as f64
+}
+
 fn valid_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 128 && id.chars().all(|c| c.is_ascii_alphanumeric())
 }
@@ -528,6 +546,71 @@ impl Memory {
                 lines.join("\n")
             )
         })
+    }
+
+    /// Folds what says the same thing twice into one, in every scope of this place and in every
+    /// member's notes (`docs/growth-design.md` G4's consolidation, done where nothing is
+    /// waiting: at a session's end, locally, without asking an agent). Of two alike lines Orochi
+    /// wrote, the one seen more often stays with both counts and the later time; a line the
+    /// user wrote is never touched, and an Orochi line it already covers is dropped. Returns how
+    /// many lines went.
+    pub fn consolidate(&self, repository: &str, now: i64) -> usize {
+        const ALIKE: f64 = 0.8;
+        let mut removed = 0;
+        let stores: Vec<Memory> = std::iter::once(self.clone())
+            .chain(self.members())
+            .collect();
+        for store in stores {
+            for scope in [Scope::User, Scope::Group, Scope::Repo] {
+                let lines = store.load(scope, repository, now);
+                let mut kept: Vec<Line> = Vec::with_capacity(lines.len());
+                let mut changed = false;
+                for line in lines {
+                    let Line::Item(item) = &line else {
+                        kept.push(line);
+                        continue;
+                    };
+                    let twin = kept.iter().position(|l| {
+                        matches!(l, Line::Item(other)
+                            if (item.auto.is_some() || other.auto.is_some())
+                                && likeness(&item.text, &other.text) >= ALIKE)
+                    });
+                    let Some(twin) = twin else {
+                        kept.push(line);
+                        continue;
+                    };
+                    changed = true;
+                    removed += 1;
+                    let Line::Item(other) = &mut kept[twin] else {
+                        continue;
+                    };
+                    match (item.auto, other.auto) {
+                        // The user's own line stays as it is; the heard one it covers goes.
+                        (Some(_), None) => {}
+                        (None, Some(_)) => *other = item.clone(),
+                        (Some(new), Some(old)) => {
+                            if new.count > old.count {
+                                other.text = item.text.clone();
+                            }
+                            other.auto = Some(Seen {
+                                count: new.count.saturating_add(old.count),
+                                last: new.last.max(old.last),
+                            });
+                        }
+                        (None, None) => unreachable!("one of the two is Orochi's"),
+                    }
+                }
+                if changed {
+                    let _ = store.save(scope, repository, &kept);
+                }
+            }
+        }
+        if removed > 0 {
+            self.record_growth(&serde_json::json!({
+                "at": now, "place": repository, "consolidated": removed,
+            }));
+        }
+        removed
     }
 
     /// Withdraws the lessons Orochi wrote for this role and place after which helpers finished
