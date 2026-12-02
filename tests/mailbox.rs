@@ -1087,7 +1087,7 @@ fn a_skill_is_learned_only_from_a_turn_whose_checks_passed() {
             ),
             (
                 "MOCK_SKILLS",
-                r#"{"skills":[{"name":"readme typo","steps":"edit README.md, rerun the checks"}]}"#,
+                r#"{"skills":[{"name":"readme typo","task_type":"small_edit","steps":"1. edit README.md\n2. rerun the checks"}]}"#,
             ),
         ] {
             agent.env.insert(key.into(), value.into());
@@ -1143,19 +1143,50 @@ fn a_skill_is_learned_only_from_a_turn_whose_checks_passed() {
             .filter(|l| l.contains("already passed this project"))
             .count();
         assert_eq!(asked, usize::from(learns), "{check}: {stderr}");
-        let notes: String = std::fs::read_dir(dir.path().join("data/memory/repos"))
-            .map(|d| {
-                d.map(|e| {
-                    std::fs::read_to_string(e.unwrap().path().join("MEMORY.md")).unwrap_or_default()
-                })
-                .collect()
-            })
-            .unwrap_or_default();
-        assert_eq!(
-            notes.contains("Skill readme typo"),
-            learns,
-            "{check}: {notes}"
-        );
+        let skills: Vec<std::path::PathBuf> =
+            std::fs::read_dir(dir.path().join("data/memory/repos"))
+                .into_iter()
+                .flatten()
+                .filter_map(|e| std::fs::read_dir(e.ok()?.path().join("skills")).ok())
+                .flat_map(|d| d.map(|e| e.unwrap().path()))
+                .collect();
+        assert_eq!(skills.len(), usize::from(learns), "{check}: {skills:?}");
+        if learns {
+            let text = std::fs::read_to_string(&skills[0]).unwrap();
+            assert!(text.contains("task:small_edit"), "{text}");
+            assert!(
+                text.contains("# readme typo\n1. edit README.md\n2. rerun the checks"),
+                "{text}"
+            );
+            // The next fresh session on this kind of work is shown the steps.
+            let mut again = Command::new(env!("CARGO_BIN_EXE_orochi"))
+                .arg("--config")
+                .arg(&path)
+                .arg("--data-dir")
+                .arg(dir.path().join("data"))
+                .arg("-C")
+                .arg(&repo)
+                .arg("chat")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            again
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(b"fix another typo\n")
+                .unwrap();
+            assert!(again.wait_with_output().unwrap().status.success());
+            let log = std::fs::read_to_string(dir.path().join("agent.jsonl")).unwrap_or_default();
+            assert!(
+                log.lines().any(|l| l.contains("session/prompt")
+                    && l.contains("### readme typo")
+                    && !l.contains("already passed this project")),
+                "{log}"
+            );
+        }
     }
 }
 

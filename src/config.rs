@@ -1246,6 +1246,8 @@ pub struct MemoryConfig {
     pub group_chars: usize,
     /// What a member's own notes put in front of it, for each of their three scopes.
     pub member_chars: usize,
+    /// The steps of this place's skills a fresh session is shown, for work of their kind.
+    pub skill_chars: usize,
 }
 impl Default for MemoryConfig {
     fn default() -> Self {
@@ -1255,6 +1257,7 @@ impl Default for MemoryConfig {
             repo_chars: 2500,
             group_chars: 1500,
             member_chars: 1200,
+            skill_chars: 2400,
         }
     }
 }
@@ -1674,7 +1677,8 @@ impl Config {
             self.memory.user_chars <= 20_000
                 && self.memory.repo_chars <= 20_000
                 && self.memory.group_chars <= 20_000
-                && self.memory.member_chars <= 20_000,
+                && self.memory.member_chars <= 20_000
+                && self.memory.skill_chars <= 20_000,
             "memory budgets must be at most 20000 characters"
         );
         let classifier = &self.classifier;

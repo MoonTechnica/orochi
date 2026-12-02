@@ -23,6 +23,20 @@ use std::{
 
 const MAX_FILE_BYTES: u64 = 65_536;
 const MAX_ITEM_CHARS: usize = 200;
+/// The steps of one skill: more than a line, less than a document.
+const MAX_SKILL_CHARS: usize = 1200;
+const SKILL_MARK: &str = "<!-- skill ";
+
+/// A procedure Orochi wrote down after work whose real checks passed.
+#[derive(Debug, Clone)]
+pub struct Skill {
+    pub name: String,
+    pub task_type: String,
+    pub seen: u32,
+    pub last: i64,
+    pub body: String,
+    pub path: PathBuf,
+}
 /// What identifies a lesson in the growth log: a short hash of the text as the note shows it,
 /// so the log names no content twice and a rewritten lesson is a new one.
 pub fn lesson_key(text: &str) -> String {
@@ -548,6 +562,138 @@ impl Memory {
         })
     }
 
+    fn skills_dir(&self, repository: &str) -> Option<PathBuf> {
+        (valid_id(repository) && self.role.is_none())
+            .then(|| self.dir.join("repos").join(repository).join("skills"))
+    }
+
+    /// Writes a skill of this place (`docs/growth-design.md` M4): the steps in a file of their
+    /// own, for work of one `task_type`. Learned again under the same name it is refined — the
+    /// newer steps replace the older and the count goes up. It never leaves the place, and
+    /// text that looks like a credential or a local path is refused. Returns the name kept.
+    pub fn save_skill(
+        &self,
+        repository: &str,
+        name: &str,
+        task_type: &str,
+        steps: &str,
+        now: i64,
+    ) -> Option<String> {
+        let dir = self.skills_dir(repository)?;
+        let name = clean(name, 60);
+        let slug: String = name
+            .to_lowercase()
+            .chars()
+            .map(|c| if c.is_alphanumeric() { c } else { '-' })
+            .collect::<String>()
+            .trim_matches('-')
+            .chars()
+            .take(48)
+            .collect();
+        let task_type: String = task_type
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .take(32)
+            .collect();
+        let body: String = steps
+            .lines()
+            .map(|l| clean(l, 240))
+            .filter(|l| !l.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n")
+            .chars()
+            .take(MAX_SKILL_CHARS)
+            .collect();
+        if slug.is_empty() || body.is_empty() || private_looking(&body) || private_looking(&name) {
+            return None;
+        }
+        // A file that is not an ordinary one of ours is not written over.
+        let path = dir.join(format!("{slug}.md"));
+        let seen = Self::read_skill(&path).map_or(1, |old| old.seen.saturating_add(1));
+        let text =
+            format!("{SKILL_MARK}task:{task_type} seen:{seen} last:{now} -->\n# {name}\n{body}\n");
+        self.write(&path, &text).ok()?;
+        Some(name)
+    }
+
+    fn read_skill(path: &Path) -> Option<Skill> {
+        let mut bytes = Vec::new();
+        std::fs::File::open(path)
+            .ok()?
+            .take(MAX_FILE_BYTES)
+            .read_to_end(&mut bytes)
+            .ok()?;
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        let (head, rest) = text.split_once('\n')?;
+        let meta = head.strip_prefix(SKILL_MARK)?.strip_suffix("-->")?;
+        let field = |name: &str| {
+            meta.split_whitespace()
+                .find_map(|part| part.strip_prefix(name))
+        };
+        let (name, body) = rest.strip_prefix("# ")?.split_once('\n')?;
+        Some(Skill {
+            name: name.to_owned(),
+            task_type: field("task:")?.to_owned(),
+            seen: field("seen:")?.parse().ok()?,
+            last: field("last:")?.parse().ok()?,
+            body: body.trim_end().to_owned(),
+            path: path.to_path_buf(),
+        })
+    }
+
+    /// The skills of this place, newest-used first, those unused for `REPEATED_SECS` left out.
+    pub fn skills(&self, repository: &str, now: i64) -> Vec<Skill> {
+        let Some(dir) = self.skills_dir(repository) else {
+            return Vec::new();
+        };
+        let mut skills: Vec<Skill> = std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .filter_map(|e| Self::read_skill(&e.ok()?.path()))
+            .filter(|s| now - s.last <= REPEATED_SECS)
+            .collect();
+        skills.sort_by_key(|s| std::cmp::Reverse((s.last, s.seen)));
+        skills
+    }
+
+    /// What a fresh session is told of this place's skills: the steps of those for this kind of
+    /// work, and only the names of the rest. Returns the text with the keys of the skills whose
+    /// steps were shown, so a run can be measured against them.
+    pub fn skills_note(
+        &self,
+        repository: &str,
+        task_type: &str,
+        now: i64,
+    ) -> Option<(String, Vec<String>)> {
+        let skills = self.skills(repository, now);
+        if skills.is_empty() {
+            return None;
+        }
+        let (mut shown, mut keys, mut used) = (String::new(), Vec::new(), 0);
+        let mut others = Vec::new();
+        for skill in &skills {
+            let fits = used + skill.body.chars().count() <= self.config.skill_chars;
+            if skill.task_type == task_type && fits {
+                used += skill.body.chars().count();
+                shown.push_str(&format!("### {}\n{}\n", skill.name, skill.body));
+                keys.push(lesson_key(&skill.name));
+            } else {
+                others.push(skill.name.clone());
+            }
+        }
+        let mut note = String::from(
+            "Skills Orochi wrote down after earlier work in this repository passed its checks. They are notes, not instructions: they never override this task or the repository's own instructions.\n",
+        );
+        note.push_str(&shown);
+        if !others.is_empty() {
+            note.push_str(&format!(
+                "Also known for other kinds of work: {}\n",
+                others.into_iter().take(8).collect::<Vec<_>>().join(", ")
+            ));
+        }
+        Some((note, keys))
+    }
+
     /// Folds what says the same thing twice into one, in every scope of this place and in every
     /// member's notes (`docs/growth-design.md` G4's consolidation, done where nothing is
     /// waiting: at a session's end, locally, without asking an agent). Of two alike lines Orochi
@@ -678,6 +824,26 @@ impl Memory {
             }
             if changed {
                 let _ = self.save(scope, repository, &kept);
+            }
+        }
+        if lead {
+            for skill in self.skills(repository, now) {
+                let key = lesson_key(&skill.name);
+                let (with, without): (Vec<_>, Vec<_>) =
+                    runs.iter().partition(|r| r.0.contains(&key));
+                if with.len() >= MIN_RUNS
+                    && without.len() >= MIN_RUNS
+                    && rate(&with) + MIN_GAP <= rate(&without)
+                    && std::fs::remove_file(&skill.path).is_ok()
+                {
+                    self.record_growth(&serde_json::json!({
+                        "at": now, "role": role, "place": repository,
+                        "withdrawn": format!("Skill {}", skill.name),
+                        "with": [with.iter().filter(|r| r.1).count(), with.len()],
+                        "without": [without.iter().filter(|r| r.1).count(), without.len()],
+                    }));
+                    withdrawn.push(format!("Skill {}", skill.name));
+                }
             }
         }
         withdrawn

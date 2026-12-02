@@ -362,7 +362,7 @@ struct Session<'a> {
     said: VecDeque<String>,
     /// Turns whose real checks passed: what was asked and the closing report, for the one look
     /// at what is worth keeping as a skill. Memory only, like `said`.
-    worked: VecDeque<(String, String)>,
+    worked: VecDeque<(String, String, String)>,
     /// What each member's thread has held since this session began, for the status row.
     threads: BTreeMap<String, ThreadStat>,
     /// What the host's pane was saying before an agent mentioned the user: it waits on them
@@ -5064,8 +5064,11 @@ impl Session<'_> {
         if !reply.is_empty() && phase.is_none() {
             self.conversation.remember(&message.text, &reply);
             if verified && !guest {
-                self.worked
-                    .push_back((bounded(&message.text, USER_CHARS), bounded(&reply, 1500)));
+                self.worked.push_back((
+                    bounded(&message.text, USER_CHARS),
+                    bounded(&reply, 1500),
+                    profile.task_type.clone(),
+                ));
                 while self.worked.len() > 3 {
                     self.worked.pop_front();
                 }

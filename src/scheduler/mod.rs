@@ -941,17 +941,25 @@ async fn run_recorded(
                     text = format!("{note}\n\n{text}");
                 }
                 if fresh
-                    && let Some((place, note)) =
-                        crate::memory::Memory::open(store.data_dir(), &config.memory).and_then(
-                            |memory| {
-                                let place = memory.place(store, root).ok()?;
-                                let note = memory.note(&place, now())?;
-                                Some((place, note))
-                            },
-                        )
+                    && let Some(memory) =
+                        crate::memory::Memory::open(store.data_dir(), &config.memory)
+                    && let Ok(place) = memory.place(store, root)
                 {
-                    noted = Some((place, crate::memory::lesson_keys(&note)));
-                    text = format!("{note}\n\n{text}");
+                    let note = memory.note(&place, now());
+                    let skills = memory.skills_note(&place, &descriptor.task_type, now());
+                    if note.is_some() || skills.is_some() {
+                        let mut saw = note
+                            .as_deref()
+                            .map(crate::memory::lesson_keys)
+                            .unwrap_or_default();
+                        let mut parts: Vec<String> = note.into_iter().collect();
+                        if let Some((skills, keys)) = skills {
+                            saw.extend(keys);
+                            parts.push(skills);
+                        }
+                        noted = Some((place, saw));
+                        text = format!("{}\n\n{text}", parts.join("\n\n"));
+                    }
                 }
                 clients[index]
                     .prompt_with(

@@ -1741,6 +1741,81 @@ mod memory {
         assert!(left.iter().any(|i| i.text == preference), "{left:?}");
     }
 
+    /// A skill is a file of its own, shown in full for its kind of work and by name otherwise,
+    /// refined when learned again, and refused when it carries a secret.
+    #[test]
+    fn a_skill_is_shown_in_full_for_its_kind_of_work_and_refined_when_learned_again() {
+        let data = tempfile::tempdir().unwrap();
+        let memory = open(data.path());
+        assert!(
+            memory
+                .save_skill("p1", "fix typo", "small_edit", "1. edit\n2. run checks", 1)
+                .is_some()
+        );
+        memory.save_skill(
+            "p1",
+            "add endpoint",
+            "implementation",
+            "1. route\n2. test",
+            2,
+        );
+        assert!(
+            memory
+                .save_skill(
+                    "p1",
+                    "deploy",
+                    "small_edit",
+                    "export TOKEN=ghp_abcdefghijklmnopqrstuvwxyz0123456789",
+                    3
+                )
+                .is_none()
+        );
+        let (note, keys) = memory.skills_note("p1", "small_edit", 4).unwrap();
+        assert!(
+            note.contains("### fix typo\n1. edit\n2. run checks"),
+            "{note}"
+        );
+        assert!(!note.contains("1. route"), "{note}");
+        assert!(note.contains("add endpoint"), "{note}");
+        assert_eq!(keys, [orochi::memory::lesson_key("fix typo")]);
+        memory.save_skill(
+            "p1",
+            "fix typo",
+            "small_edit",
+            "1. edit README\n2. run checks",
+            5,
+        );
+        let skills = memory.skills("p1", 6);
+        let typo = skills.iter().find(|s| s.name == "fix typo").unwrap();
+        assert_eq!(
+            (typo.seen, typo.body.as_str()),
+            (2, "1. edit README\n2. run checks")
+        );
+        // Unused for half a year, it is no longer shown.
+        assert!(memory.skills("p1", 5 + 181 * 24 * 3600).is_empty());
+    }
+
+    /// A skill after which the lead's runs failed clearly more often goes with its file.
+    #[test]
+    fn a_skill_file_is_withdrawn_when_runs_shown_it_do_worse() {
+        let data = tempfile::tempdir().unwrap();
+        let memory = open(data.path());
+        memory.save_skill("p1", "fix typo", "small_edit", "1. edit", 1);
+        let key = orochi::memory::lesson_key("fix typo");
+        for ended in ["failed"; 5].into_iter().chain(["finished"; 5]) {
+            let saw = if ended == "failed" {
+                vec![key.clone()]
+            } else {
+                vec![]
+            };
+            memory.record_growth(&serde_json::json!({
+                "role": "lead", "place": "p1", "saw": saw, "ended": ended,
+            }));
+        }
+        assert_eq!(memory.withdraw_worse("p1", 2), ["Skill fix typo"]);
+        assert!(memory.skills("p1", 2).is_empty());
+    }
+
     /// Lines saying the same thing are folded into one with both counts; the user's own lines
     /// are never touched and cover an Orochi line that repeats them.
     #[test]
