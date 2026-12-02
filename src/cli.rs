@@ -1937,6 +1937,18 @@ pub async fn execute(mut cli: Cli) -> Result<u8> {
                         .await;
                     }
                     let plan = crate::collaboration::plan::derive(&descriptor, &root);
+                    let plan = match crate::memory::Memory::open(store.data_dir(), &config.memory)
+                        .and_then(|m| m.place(&store, &root).ok().map(|p| m.team_rates(&p)))
+                    {
+                        Some(rates) => {
+                            let (plan, why) = crate::collaboration::plan::adjust(plan, &rates);
+                            if let Some(why) = why {
+                                eprintln!("Team adjusted from what ran here: {why}");
+                            }
+                            plan
+                        }
+                        None => plan,
+                    };
                     eprintln!(
                         "Team: {} ({} / {}{})",
                         plan.summary(),

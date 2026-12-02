@@ -362,7 +362,9 @@ struct Session<'a> {
     said: VecDeque<String>,
     /// Turns whose real checks passed: what was asked and the closing report, for the one look
     /// at what is worth keeping as a skill. Memory only, like `said`.
-    worked: VecDeque<(String, String, String)>,
+    worked: VecDeque<(String, String, String, String)>,
+    /// Roles of the helpers whose reports came back since a turn last passed its checks.
+    hired: BTreeSet<String>,
     /// What each member's thread has held since this session began, for the status row.
     threads: BTreeMap<String, ThreadStat>,
     /// What the host's pane was saying before an agent mentioned the user: it waits on them
@@ -611,6 +613,7 @@ pub async fn run_with(
         waiting: None,
         said: VecDeque::new(),
         worked: VecDeque::new(),
+        hired: BTreeSet::new(),
         threads: BTreeMap::new(),
         mentioned: None,
         echoed: BTreeSet::new(),
@@ -2001,6 +2004,12 @@ impl<'a> Session<'a> {
         let finished = std::mem::take(&mut self.results);
         let stopped = std::mem::take(&mut self.stopped);
         self.helper_descriptor = finished.first().map(|f| f.descriptor.clone());
+        self.hired.extend(
+            finished
+                .iter()
+                .filter(|f| matches!(f.ending, background::Ending::Finished))
+                .filter_map(|f| f.post.role.as_ref().map(|r| r.name.to_string())),
+        );
         let names: Vec<&str> = finished.iter().map(|f| f.name.as_str()).collect();
         self.view.note(&if names.is_empty() {
             "waking the lead with what arrived".to_owned()
@@ -5068,6 +5077,10 @@ impl Session<'_> {
                     bounded(&message.text, USER_CHARS),
                     bounded(&reply, 1500),
                     profile.task_type.clone(),
+                    std::mem::take(&mut self.hired)
+                        .into_iter()
+                        .collect::<Vec<_>>()
+                        .join("+"),
                 ));
                 while self.worked.len() > 3 {
                     self.worked.pop_front();

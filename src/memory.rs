@@ -493,6 +493,25 @@ impl Memory {
         table
     }
 
+    /// Per team (its roles joined with `+`): completed `collaborate` runs here whose integrated
+    /// result passed the checks, and completed runs counted.
+    pub fn team_rates(&self, place: &str) -> BTreeMap<String, (usize, usize)> {
+        let mut teams: BTreeMap<String, (usize, usize)> = BTreeMap::new();
+        for entry in self.growth(usize::MAX) {
+            let (Some(team), Some(outcome)) = (entry["team"].as_str(), entry["outcome"].as_str())
+            else {
+                continue;
+            };
+            if entry["place"].as_str() != Some(place) || entry["completed"] != true {
+                continue;
+            }
+            let row = teams.entry(team.to_owned()).or_default();
+            row.0 += usize::from(outcome == "success");
+            row.1 += 1;
+        }
+        teams
+    }
+
     /// What a lead is told of how its members have fared here: one line per role and route
     /// with at least `MIN` counted runs. A finish rate, not a verdict, and said so.
     pub fn record_note(&self, place: &str) -> Option<String> {
@@ -530,19 +549,7 @@ impl Memory {
             })
             .collect();
         let lines: Vec<String> = lines.into_iter().chain(credit_lines).collect();
-        let mut teams: BTreeMap<String, (usize, usize)> = BTreeMap::new();
-        for entry in self.growth(usize::MAX) {
-            let (Some(team), Some(outcome)) = (entry["team"].as_str(), entry["outcome"].as_str())
-            else {
-                continue;
-            };
-            if entry["place"].as_str() != Some(place) || entry["completed"] != true {
-                continue;
-            }
-            let row = teams.entry(team.to_owned()).or_default();
-            row.0 += usize::from(outcome == "success");
-            row.1 += 1;
-        }
+        let teams = self.team_rates(place);
         let lines: Vec<String> = lines
             .into_iter()
             .chain(
@@ -766,6 +773,8 @@ impl Memory {
     pub fn withdraw_worse(&self, repository: &str, now: i64) -> Vec<String> {
         const MIN_RUNS: usize = 5;
         const MIN_GAP: f64 = 0.3;
+        const EARNED_RUNS: usize = 8;
+        const EARNED_COUNT: u32 = 5;
         // The lead's own notes are measured only where they are procedures — the skills Orochi
         // wrote. A preference or a convention is not a claim about success, and a run that
         // happens to fail beside one says nothing about it.
@@ -817,6 +826,31 @@ impl Memory {
                         }));
                         withdrawn.push(item.text.clone());
                         changed = true;
+                        continue;
+                    }
+                    // Earned its place: shown often, finished nearly every time and no worse
+                    // than without it. Its count is raised so it outlasts the lessons nobody
+                    // has tested and is told first; it stays measured, so a later turn for
+                    // the worse still takes it back out.
+                    if with.len() >= EARNED_RUNS
+                        && rate(&with) >= 0.9
+                        && (without.len() < MIN_RUNS || rate(&with) >= rate(&without))
+                        && let Some(seen) = item.auto
+                        && seen.count < EARNED_COUNT
+                    {
+                        kept.push(Line::Item(Item {
+                            auto: Some(Seen {
+                                count: EARNED_COUNT,
+                                ..seen
+                            }),
+                            ..item.clone()
+                        }));
+                        changed = true;
+                        self.record_growth(&serde_json::json!({
+                            "at": now, "role": role, "place": repository,
+                            "earned": item.text,
+                            "with": [with.iter().filter(|r| r.1).count(), with.len()],
+                        }));
                         continue;
                     }
                 }

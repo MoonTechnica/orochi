@@ -2019,3 +2019,58 @@ fn the_decision_model_names_the_replacement_for_an_exhausted_account() {
         "the decision model was asked"
     );
 }
+
+/// A second reviewer is dropped only where this place has shown the team with one reviewer to
+/// do at least as well over enough runs of each; nothing else about the plan changes.
+#[test]
+fn a_second_reviewer_is_dropped_only_where_the_leaner_team_has_done_as_well_here() {
+    use orochi::{collaboration::plan, router::profiler, types::Complexity};
+    let dir = tempfile::tempdir().unwrap();
+    let mut task = profiler::profile("rewrite the entire system from scratch", dir.path());
+    task.complexity = Complexity::Extreme;
+    task.candidate_files = vec![
+        "src/one.rs".into(),
+        "src/two.rs".into(),
+        "web/app.ts".into(),
+        "docs/guide.md".into(),
+    ];
+    task.seats = Some(6);
+    let mut derived = plan::derive(&task, dir.path());
+    let mut second = derived
+        .participants
+        .iter()
+        .find(|p| p.role == orochi::collaboration::Role::Reviewer)
+        .unwrap()
+        .clone();
+    second.id = "review-extra".into();
+    derived.participants.push(second);
+    let reviewers = |p: &orochi::collaboration::Plan| {
+        p.participants
+            .iter()
+            .filter(|x| x.role == orochi::collaboration::Role::Reviewer)
+            .count()
+    };
+    assert!(reviewers(&derived) >= 2, "{}", derived.summary());
+    let mut lean = derived.clone();
+    let last = lean
+        .participants
+        .iter()
+        .rposition(|p| p.role == orochi::collaboration::Role::Reviewer)
+        .unwrap();
+    lean.participants.remove(last);
+    let (wide, narrow) = (plan::team_key(&derived), plan::team_key(&lean));
+    let rates = |lean_passed, lean_runs| {
+        std::collections::BTreeMap::from([
+            (wide.clone(), (3, 5)),
+            (narrow.clone(), (lean_passed, lean_runs)),
+        ])
+    };
+    // Too few runs of the leaner team, or it did worse: unchanged.
+    for (passed, runs) in [(4, 4), (2, 5)] {
+        let (kept, note) = plan::adjust(derived.clone(), &rates(passed, runs));
+        assert_eq!((reviewers(&kept), note), (reviewers(&derived), None));
+    }
+    let (kept, note) = plan::adjust(derived.clone(), &rates(4, 5));
+    assert_eq!(reviewers(&kept), reviewers(&derived) - 1);
+    assert!(note.unwrap().contains("one reviewer fewer"));
+}

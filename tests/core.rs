@@ -1816,6 +1816,35 @@ mod memory {
         assert!(memory.skills("p1", 2).is_empty());
     }
 
+    /// A lesson shown often with nearly every run finishing is moved up: it outlasts untested
+    /// ones and is told first, and the log says it earned that.
+    #[test]
+    fn a_lesson_that_keeps_working_earns_a_longer_life() {
+        let data = tempfile::tempdir().unwrap();
+        let memory = open(data.path()).member("tester");
+        let text = "Run the narrowest test first";
+        let learned = Update {
+            remember: vec![(Scope::Repo, text.into())],
+            ..Update::default()
+        };
+        memory.apply("p1", &learned, 1).unwrap();
+        let key = orochi::memory::lesson_key(text);
+        for _ in 0..8 {
+            memory.record_growth(&serde_json::json!({
+                "role": "tester", "place": "p1", "saw": [&key], "ended": "finished",
+            }));
+        }
+        assert!(memory.withdraw_worse("p1", 2).is_empty());
+        let item = &memory.items(Scope::Repo, "p1", 2)[0];
+        assert_eq!(item.auto.unwrap().count, 5);
+        assert!(memory.growth(1)[0]["earned"] == text);
+        // At a count of five it is still there well past the 90 days an untested one gets.
+        assert_eq!(
+            memory.items(Scope::Repo, "p1", 1 + 150 * 24 * 3600).len(),
+            1
+        );
+    }
+
     /// Lines saying the same thing are folded into one with both counts; the user's own lines
     /// are never touched and cover an Orochi line that repeats them.
     #[test]

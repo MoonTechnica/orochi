@@ -1143,6 +1143,15 @@ fn a_skill_is_learned_only_from_a_turn_whose_checks_passed() {
             .filter(|l| l.contains("already passed this project"))
             .count();
         assert_eq!(asked, usize::from(learns), "{check}: {stderr}");
+        if learns {
+            let log = std::fs::read_to_string(dir.path().join("agent.jsonl")).unwrap_or_default();
+            // Whose reports the turn used goes with it, so a playbook can name the roles.
+            assert!(
+                log.lines()
+                    .any(|l| l.contains("already passed this project") && l.contains("team")),
+                "{log}"
+            );
+        }
         let skills: Vec<std::path::PathBuf> =
             std::fs::read_dir(dir.path().join("data/memory/repos"))
                 .into_iter()

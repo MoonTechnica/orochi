@@ -209,3 +209,58 @@ pub fn derive(task: &TaskDescriptor, root: &Path) -> Plan {
         parts: vec![],
     }
 }
+
+/// The team a plan's roles make, as the growth log names it: roles sorted, joined with `+`.
+pub fn team_key(plan: &Plan) -> String {
+    let mut roles: Vec<String> = plan
+        .participants
+        .iter()
+        .map(|p| format!("{:?}", p.role).to_lowercase())
+        .collect();
+    roles.sort();
+    roles.join("+")
+}
+
+/// Takes a second reviewer out where this place has shown the team with one reviewer to do at
+/// least as well (`docs/growth-design.md` T3). Orochi's own bar, not a measured one: at least
+/// `MIN_RUNS` completed runs of each team, so a handful of runs never changes the plan, and
+/// never more than that one seat. The note says what it did and why.
+pub fn adjust(
+    mut plan: Plan,
+    rates: &std::collections::BTreeMap<String, (usize, usize)>,
+) -> (Plan, Option<String>) {
+    const MIN_RUNS: usize = 5;
+    let reviewers: Vec<usize> = plan
+        .participants
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| p.role == Role::Reviewer)
+        .map(|(i, _)| i)
+        .collect();
+    if reviewers.len() < 2 {
+        return (plan, None);
+    }
+    let derived = team_key(&plan);
+    let mut leaner = plan.clone();
+    leaner
+        .participants
+        .remove(*reviewers.last().expect("two reviewers"));
+    let lean = team_key(&leaner);
+    let (Some(&(derived_passed, derived_runs)), Some(&(lean_passed, lean_runs))) =
+        (rates.get(&derived), rates.get(&lean))
+    else {
+        return (plan, None);
+    };
+    let rate = |passed: usize, runs: usize| passed as f64 / runs as f64;
+    if derived_runs >= MIN_RUNS
+        && lean_runs >= MIN_RUNS
+        && rate(lean_passed, lean_runs) >= rate(derived_passed, derived_runs)
+    {
+        let note = format!(
+            "one reviewer fewer: {lean} passed {lean_passed} of {lean_runs} runs here, {derived} {derived_passed} of {derived_runs}"
+        );
+        plan = leaner;
+        return (plan, Some(note));
+    }
+    (plan, None)
+}
