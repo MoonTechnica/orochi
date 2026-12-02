@@ -435,6 +435,32 @@ impl Memory {
             .collect()
     }
 
+    /// How helpers fared per role and route (`agent · model`), from the growth log: finished and
+    /// counted runs, a stopped one not counted. This is the role axis of §4's M5 read from what
+    /// members did, not from verified outcomes — a helper never runs the checks — so it informs
+    /// who a lead asks (T4) and never the router's own learning.
+    pub fn track(&self) -> BTreeMap<(String, String), (usize, usize)> {
+        let mut table: BTreeMap<(String, String), (usize, usize)> = BTreeMap::new();
+        for entry in self.growth(usize::MAX) {
+            let (Some(role), Some(route), Some(ended)) = (
+                entry["role"].as_str(),
+                entry["route"].as_str(),
+                entry["ended"].as_str(),
+            ) else {
+                continue;
+            };
+            if ended == "stopped" {
+                continue;
+            }
+            let row = table
+                .entry((role.to_owned(), route.to_owned()))
+                .or_default();
+            row.0 += usize::from(ended == "finished");
+            row.1 += 1;
+        }
+        table
+    }
+
     /// Withdraws the lessons Orochi wrote for this role and place after which helpers finished
     /// clearly less often than without them (`docs/growth-design.md` §7). A run counts when it
     /// ended `finished` or `failed`; a stopped one says nothing. Needs `MIN_RUNS` of each side

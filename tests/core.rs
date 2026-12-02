@@ -1704,6 +1704,25 @@ mod memory {
         assert_eq!(log[0]["withdrawn"], bad);
     }
 
+    /// How each role fared on each route is read back from the growth log, stopped runs aside.
+    #[test]
+    fn a_roles_record_per_route_is_read_from_the_growth_log() {
+        let data = tempfile::tempdir().unwrap();
+        let memory = open(data.path());
+        for (role, route, ended) in [
+            ("reviewer", "codex · gpt", "finished"),
+            ("reviewer", "codex · gpt", "failed"),
+            ("reviewer", "codex · gpt", "stopped"),
+            ("reviewer", "claude · opus", "finished"),
+        ] {
+            memory
+                .record_growth(&serde_json::json!({"role": role, "route": route, "ended": ended}));
+        }
+        let table = memory.track();
+        assert_eq!(table[&("reviewer".into(), "codex · gpt".into())], (1, 2));
+        assert_eq!(table[&("reviewer".into(), "claude · opus".into())], (1, 1));
+    }
+
     /// The user's words join places no owner ties together, and what one learns for the group
     /// reaches the other.
     #[test]

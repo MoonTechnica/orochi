@@ -531,7 +531,7 @@ impl<'a> Background<'a> {
             }
             learn.memory.record_growth(&serde_json::json!({
                 "at": crate::types::now(), "role": learn.role, "place": learn.place,
-                "helper": helper.name, "used": learn.used, "saw": learn.saw, "untrusted": helper.untrusted,
+                "helper": helper.name, "route": helper.route, "used": learn.used, "saw": learn.saw, "untrusted": helper.untrusted,
                 "ended": match &ending {
                     Ending::Finished => "finished",
                     Ending::Failed(_) => "failed",
