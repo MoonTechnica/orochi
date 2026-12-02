@@ -197,7 +197,13 @@ impl Client {
         Ok(json!(true))
     }
 
-    pub fn resident_add(&self, name: &str, instruction: &str) -> Result<Value> {
+    /// Makes the resident and queues its greeting; the caller starts the host that runs it.
+    pub fn resident_add(
+        &self,
+        name: &str,
+        instruction: &str,
+        language: Option<&str>,
+    ) -> Result<Value> {
         let config = Config::load(&self.config)?;
         let (thread, home) = orochi::resident::create(
             &config,
@@ -208,6 +214,14 @@ impl Client {
             instruction,
             "read",
         )?;
+        let turn = self.activity.queue_turn(
+            &thread,
+            &orochi::resident::greeting(language),
+            &[],
+            "auto",
+            "desktop",
+        )?;
+        self.activity.turn_origin(&turn, "greeting")?;
         Ok(json!({ "thread": thread, "home": home }))
     }
 

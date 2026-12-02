@@ -5,7 +5,9 @@ set -eu
 
 cd "$(dirname "$0")/.."
 
-target=${1:?usage: $0 <triple>}
+target=${1:?usage: $0 <triple> [binary]}
+# The binary may be one built elsewhere for this target (the macOS window's own slices).
+binary=${2:-target/$target/release/orochi}
 . scripts/read-versions.sh
 version=$cli
 [ -n "$version" ] || {
@@ -16,7 +18,7 @@ version=$cli
 name="orochi-$version-$target"
 rm -rf "dist/$name"
 mkdir -p "dist/$name"
-cp "target/$target/release/orochi" "dist/$name/orochi"
+cp "$binary" "dist/$name/orochi"
 cp README.md LICENSE "dist/$name/"
 tar -C dist -czf "dist/$name.tar.gz" "$name"
 rm -rf "dist/$name"

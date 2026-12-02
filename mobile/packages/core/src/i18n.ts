@@ -458,12 +458,11 @@ const ja: Record<string, string> = {
   'Talk to {name}': '{name} と話す',
   'Run by {name}': '担当: {name}',
   'Your assistant': 'あなたのアシスタント',
-  'An assistant lives on your desktop with a folder and notes of its own. Talk to it here; ask it to check something every morning and it proposes a routine for you to allow.':
-    'アシスタントはデスクトップに住み、専用のフォルダとメモを持っています。ここで話しかけてください。「毎朝〜を確認して」と頼むと、予定を提案するので、あなたが許可します。',
+  'Your assistant leads a team of agents: it brings in the members each job needs and lets them go when the job is done. Talk to it here; ask it to check something every morning and it proposes a routine for you to allow.':
+    'アシスタントは AI エージェントのチームを率います。仕事ごとに必要なメンバーを集め、終われば解散します。ここで話しかけてください。「毎朝〜を確認して」と頼むと予定を提案するので、許可すると始まります。',
+  'Turn on my assistant': 'アシスタントを有効にする',
   Name: '名前',
   'Who it is': '役割',
-  'Who is it, and what is it for?': '誰で、何のためのアシスタントですか？',
-  'Make my assistant': 'アシスタントを作る',
   'None yet. Ask your assistant for something every morning, and allow what it proposes.':
     'まだありません。アシスタントに「毎朝〜して」と頼み、提案を許可してください。',
   Allow: '許可',

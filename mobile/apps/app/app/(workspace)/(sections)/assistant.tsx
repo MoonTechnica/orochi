@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Pressable, ScrollView, Text, TextInput, View } from 'react-native';
+import { Pressable, ScrollView, Text, View } from 'react-native';
 import { useLocalSearchParams } from 'expo-router';
 import type { ResidentRow } from '@orochi/protocol';
 import { usePrefs } from '../../../src/state/prefs';
@@ -83,7 +83,11 @@ export default function Assistant() {
   );
 }
 
-/** No resident yet on this desktop: one is made here, with a name and who it is. */
+/**
+ * No resident yet on this desktop: it is turned on, and that is all. What it does is decided by
+ * the work, through the team it brings in, so nothing is asked up front, not even a name.
+ * Turned on, its conversation opens and its lead greets the person.
+ */
 function Start({
   error,
   onMade,
@@ -92,21 +96,9 @@ function Start({
   onMade: (thread: string) => Promise<void>;
 }) {
   const { api } = useSession();
-  const { colors, t } = usePrefs();
-  const [name, setName] = useState('assistant');
-  const [about, setAbout] = useState('');
+  const { colors, lang, t } = usePrefs();
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(error);
-  const field = {
-    minHeight: 48,
-    borderRadius: radius.card,
-    borderWidth: 1,
-    borderColor: colors.line,
-    backgroundColor: colors.card,
-    color: colors.text,
-    paddingHorizontal: 14,
-    fontSize: 16,
-  };
   return (
     <View style={{ flex: 1, backgroundColor: colors.bg }}>
       <Header title={t('Your assistant')} back={false} safeArea={false} />
@@ -116,25 +108,9 @@ function Start({
       >
         <Text style={{ color: colors.sub, fontSize: 15, lineHeight: 22 }}>
           {t(
-            'An assistant lives on your desktop with a folder and notes of its own. Talk to it here; ask it to check something every morning and it proposes a routine for you to allow.',
+            'Your assistant leads a team of agents: it brings in the members each job needs and lets them go when the job is done. Talk to it here; ask it to check something every morning and it proposes a routine for you to allow.',
           )}
         </Text>
-        <TextInput
-          accessibilityLabel={t('Name')}
-          value={name}
-          onChangeText={(v) => setName(v.toLowerCase().replace(/[^a-z0-9-]/g, ''))}
-          autoCapitalize="none"
-          style={field}
-        />
-        <TextInput
-          accessibilityLabel={t('Who it is')}
-          placeholder={t('Who is it, and what is it for?')}
-          placeholderTextColor={colors.sub}
-          value={about}
-          onChangeText={setAbout}
-          multiline
-          style={{ ...field, minHeight: 96, paddingTop: 12, textAlignVertical: 'top' }}
-        />
         {message ? (
           <Text accessibilityRole="alert" style={{ color: colors.dangerInk }}>
             {message}
@@ -143,11 +119,12 @@ function Start({
         <Pressable
           testID="assistant-make"
           accessibilityRole="button"
-          disabled={busy || !name}
+          disabled={busy}
           onPress={async () => {
             setBusy(true);
             try {
-              const made = await api!.residentAdd(name, about);
+              const made = await api!.residentAdd('assistant', '', lang);
+              await api!.ensureHost(made.thread);
               await onMade(made.thread);
             } catch (e) {
               setMessage(String((e as Error)?.message ?? e));
@@ -161,11 +138,11 @@ function Start({
             backgroundColor: colors.primary,
             alignItems: 'center',
             justifyContent: 'center',
-            opacity: busy || !name ? 0.5 : 1,
+            opacity: busy ? 0.5 : 1,
           }}
         >
           <Text style={{ color: colors.onPrimary, fontWeight: '700', fontSize: 16 }}>
-            {t('Make my assistant')}
+            {t('Turn on my assistant')}
           </Text>
         </Pressable>
       </ScrollView>

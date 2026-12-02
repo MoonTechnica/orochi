@@ -92,6 +92,24 @@ pub fn create(
     Ok((thread, home))
 }
 
+/// What a resident's first turn asks of it, queued as soon as it is turned on so the person is
+/// greeted by the lead rather than asked to describe it first: what it does is decided by the
+/// work, through the team it brings in. The turn's origin is `greeting`, so the window shows
+/// only the reply.
+pub fn greeting(language: Option<&str>) -> String {
+    let language = language
+        .filter(|l| {
+            !l.is_empty()
+                && l.len() <= 35
+                && l.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+        })
+        .map(|l| format!(" Write it in the language tagged `{l}`."))
+        .unwrap_or_default();
+    format!(
+        "You have just been turned on as the person's assistant, and this is the first thing they see. Greet them in two or three short sentences: you lead a team, bringing in the members each job needs and letting them go when it is done; they can ask you for anything, and ask you to check something on a schedule. End by asking what they would like help with. Start nobody and use no tool for this.{language}"
+    )
+}
+
 /// The first `limit` characters of the notes.
 pub fn notes(home: &Path, limit: usize) -> String {
     let text = std::fs::read_to_string(home.join(NOTES)).unwrap_or_default();

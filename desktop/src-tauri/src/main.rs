@@ -517,11 +517,12 @@ fn resident_add(
     open: State<'_, Open>,
     name: String,
     instruction: String,
+    language: Option<String>,
 ) -> Result<serde_json::Value, String> {
     open.0
         .lock()
         .unwrap()
-        .resident_add(&name, &instruction)
+        .resident_add(&name, &instruction, language.as_deref())
         .map_err(fail)
 }
 
