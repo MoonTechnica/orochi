@@ -1899,6 +1899,8 @@ button.link { background: none; border: 0; color: var(--accent, #3b82f6); cursor
 .as-command { display: block; font-size: 12px; white-space: pre-wrap; word-break: break-all; padding: 6px 8px; background: var(--raised); border-radius: 6px; }
 .as-answer { display: flex; gap: 8px; margin-top: 4px; }
 .as-answer button { flex: 1; }
+.as-start-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.as-start-head h2 { margin: 0; }
 .as-start { max-width: 520px; margin: 12vh auto 0; display: flex; flex-direction: column; gap: 10px; padding: 0 var(--gutter); }
 .as-start input, .as-start textarea { padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel); color: var(--text); font: inherit; }
 

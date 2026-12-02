@@ -65,7 +65,11 @@
   function drawStart(page, ctx) {
     const { t, call } = ctx;
     const box = node("div", "as-start");
-    box.append(node("h2", "", t("Your assistant")));
+    // Closed from where the title is, as every other dialog in the window is.
+    const head = node("div", "as-start-head");
+    head.append(node("h2", "", t("Your assistant")));
+    if (ctx.close) head.append(button("×", () => ctx.close(), "as-close"));
+    box.append(head);
     box.append(
       node(
         "p",
@@ -92,7 +96,6 @@
       await ctx.openThread(made.thread);
     }, "primary");
     box.append(name, about, make);
-    if (ctx.close) box.append(button("×", () => ctx.close(), "as-close"));
     page.append(box);
   }
 
