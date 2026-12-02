@@ -1014,6 +1014,101 @@ fn notify(app: tauri::AppHandle, title: String, body: String, sound: bool) -> Re
     builder.show().map_err(|error| error.to_string())
 }
 
+/// A newer version, downloaded and its signature checked, waiting for the person to say so.
+#[derive(Default)]
+struct Waiting(tokio::sync::Mutex<Option<(tauri_plugin_updater::Update, Vec<u8>)>>);
+
+const RELEASES: &str = "https://github.com/MoonTechnica/orochi/releases/tag/v";
+
+#[derive(serde::Serialize)]
+struct Ready {
+    version: String,
+    /// Terminal tabs end with the window; conversations do not, their hosts are processes of
+    /// their own.
+    terminals: usize,
+    /// On macOS the bundle is swapped under hosts that keep running from the old one; elsewhere
+    /// the installer replaces files a running host holds, which has not been tried.
+    conversations_keep: bool,
+}
+
+/// Whether a newer version is ready. It is downloaded before the window is told, so "Update"
+/// only has to swap and restart. A failed check (offline, no release yet) is not the person's
+/// problem: it says nothing and is tried again on the next look.
+#[tauri::command]
+async fn update_check(
+    app: tauri::AppHandle,
+    waiting: State<'_, Waiting>,
+    shells: State<'_, Shells>,
+) -> Result<Option<Ready>, String> {
+    // A development build would replace itself with the release.
+    if cfg!(debug_assertions) {
+        return Ok(None);
+    }
+    let mut held = waiting.0.lock().await;
+    if held.is_none() {
+        use tauri_plugin_updater::UpdaterExt;
+        let found = async {
+            let Some(update) = app.updater()?.check().await? else {
+                return Ok(None);
+            };
+            let bytes = update.download(|_, _| {}, || {}).await?;
+            Ok::<_, tauri_plugin_updater::Error>(Some((update, bytes)))
+        };
+        match found.await {
+            Ok(found) => *held = found,
+            Err(error) => eprintln!("update check failed: {error}"),
+        }
+    }
+    Ok(held.as_ref().map(|(update, _)| Ready {
+        version: update.version.clone(),
+        terminals: shells.0.count(),
+        conversations_keep: cfg!(target_os = "macos"),
+    }))
+}
+
+/// Puts the waiting version in place and starts it.
+#[tauri::command]
+async fn update_install(app: tauri::AppHandle, waiting: State<'_, Waiting>) -> Result<(), String> {
+    let Some((update, bytes)) = waiting.0.lock().await.take() else {
+        return Err("no update is waiting".into());
+    };
+    update.install(&bytes).map_err(|error| error.to_string())?;
+    app.state::<Shells>().0.close_all();
+    app.restart();
+}
+
+/// The waiting version's release page, in the browser: that page and no other.
+#[tauri::command]
+async fn update_notes(waiting: State<'_, Waiting>) -> Result<(), String> {
+    let Some(version) = waiting
+        .0
+        .lock()
+        .await
+        .as_ref()
+        .map(|(update, _)| update.version.clone())
+    else {
+        return Err("no update is waiting".into());
+    };
+    let url = format!("{RELEASES}{version}");
+    let mut command = if cfg!(target_os = "macos") {
+        std::process::Command::new("/usr/bin/open")
+    } else if cfg!(windows) {
+        let mut command = std::process::Command::new("rundll32");
+        command.arg("url.dll,FileProtocolHandler");
+        command
+    } else {
+        std::process::Command::new("xdg-open")
+    };
+    command
+        .arg(url)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map(|_| ())
+        .map_err(|error| format!("could not open the browser: {error}"))
+}
+
 /// The open questions, on the dock.
 #[tauri::command]
 fn badge(app: tauri::AppHandle, count: i64) -> Result<(), String> {
@@ -1367,10 +1462,12 @@ fn main() {
             });
             app.manage(Shells(orochi_desktop::term::Terminals::default()));
             app.manage(Views::default());
+            app.manage(Waiting::default());
             Ok(())
         })
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
             add_project,
             members,
@@ -1490,7 +1587,10 @@ fn main() {
             remote_set_clone_dir,
             remote_devices,
             remote_revoke,
-            browser_admin
+            browser_admin,
+            update_check,
+            update_install,
+            update_notes
         ])
         .build(tauri::generate_context!())
         .expect("orochi desktop failed to start")

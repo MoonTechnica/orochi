@@ -39,6 +39,8 @@ it checks what this machine has and offers to set up whatever is missing.
 | **Linux** (x86_64, glibc 2.35+) | [**Orochi-linux-x86_64.AppImage**](https://github.com/MoonTechnica/orochi/releases/latest/download/Orochi-linux-x86_64.AppImage) · [.deb](https://github.com/MoonTechnica/orochi/releases/latest/download/Orochi-linux-amd64.deb) |
 
 Every build, checksum and older version is on the [releases page](https://github.com/MoonTechnica/orochi/releases).
+
+From the release after 0.1.1 on, the window checks for a newer version when it opens and every six hours, downloads it and checks its signature, then offers it in a card in the corner; **Update** puts it in place and restarts the window. On macOS conversations keep running across the restart (their hosts are processes of their own); terminal tabs close. Versions up to 0.1.1 have no updater and are updated by downloading again. Not yet tried against a real release: the first one to carry the updater can only be updated *from* by the release after it.
 The macOS app is signed with a Developer ID and notarized by Apple when the release workflow has
 the signing secrets. A build that was not notarized is stopped by macOS the first time it opens:
 allow it under **System Settings → Privacy & Security → Open Anyway** (on macOS 14 and earlier,

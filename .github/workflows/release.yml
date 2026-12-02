@@ -177,6 +177,11 @@ jobs:
           APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          # The window's own updates (`plugins.updater` in tauri.conf.json): the bundler signs
+          # each updater artifact with this key, and the window refuses one the public key there
+          # does not verify. Losing it means the windows already out can no longer be updated.
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         # A universal build lipos only the main binary, yet bundles every [[bin]] of the crate, so
         # it stopped at `orochi-remote` missing from target/universal-apple-darwin. There it is
         # built without bundling, `orochi-remote` is joined by hand from the two slices just
@@ -259,15 +264,25 @@ jobs:
             }
             cp "$found" "dist/$2"
           }
+          # Each with the signature the window's updater checks it against; `publish` reads
+          # those into latest.json.
           case "${{ runner.os }}" in
-          macOS) take '*.dmg' Orochi-macos-universal.dmg ;;
+          macOS)
+            take '*.dmg' Orochi-macos-universal.dmg
+            take '*.app.tar.gz' Orochi-macos-universal.app.tar.gz
+            take '*.app.tar.gz.sig' Orochi-macos-universal.app.tar.gz.sig
+            ;;
           Linux)
             take '*.AppImage' Orochi-linux-x86_64.AppImage
+            take '*.AppImage.sig' Orochi-linux-x86_64.AppImage.sig
             take '*.deb' Orochi-linux-amd64.deb
+            take '*.deb.sig' Orochi-linux-amd64.deb.sig
             ;;
           Windows)
             take '*-setup.exe' Orochi-windows-x64-setup.exe
+            take '*-setup.exe.sig' Orochi-windows-x64-setup.exe.sig
             take '*.msi' Orochi-windows-x64.msi
+            take '*.msi.sig' Orochi-windows-x64.msi.sig
             ;;
           esac
           ls -l dist
@@ -282,6 +297,44 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
+      # What a running window asks for at releases/latest/download/latest.json: the version and,
+      # per platform and installer, where the new bundle is and its signature. Written before the
+      # release is published, so the moment it is "latest" it can be updated to.
+      - name: Write latest.json
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          mkdir sigs
+          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --pattern '*.sig' --dir sigs
+          python3 - <<'PY'
+          import datetime, json, os
+          tag = os.environ["GITHUB_REF_NAME"]
+          base = f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/releases/download/{tag}/"
+          def entry(name):
+              with open(f"sigs/{name}.sig") as sig:
+                  return {"signature": sig.read().strip(), "url": base + name}
+          mac = entry("Orochi-macos-universal.app.tar.gz")
+          appimage = entry("Orochi-linux-x86_64.AppImage")
+          nsis = entry("Orochi-windows-x64-setup.exe")
+          platforms = {
+              "darwin-aarch64": mac, "darwin-x86_64": mac,
+              "darwin-aarch64-app": mac, "darwin-x86_64-app": mac,
+              "linux-x86_64": appimage, "linux-x86_64-appimage": appimage,
+              "linux-x86_64-deb": entry("Orochi-linux-amd64.deb"),
+              "windows-x86_64": nsis, "windows-x86_64-nsis": nsis,
+              "windows-x86_64-msi": entry("Orochi-windows-x64.msi"),
+          }
+          with open("latest.json", "w") as out:
+              json.dump({
+                  "version": tag.removeprefix("v"),
+                  "notes": f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/releases/tag/{tag}",
+                  "pub_date": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                  "platforms": platforms,
+              }, out, indent=2)
+          PY
+          cat latest.json
+          gh release upload "$GITHUB_REF_NAME" latest.json --repo "$GITHUB_REPOSITORY" --clobber
       - env:
           GH_TOKEN: ${{ github.token }}
         run: |

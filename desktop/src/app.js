@@ -339,6 +339,14 @@ const WORDS = {
       "インストール中です。Node.js と選んだ CLI は Orochi のデータディレクトリに入り、システムには何も変更を加えません。",
     "Setup failed. Fix what it says below and try again.": "初期設定に失敗しました。下の内容を確認して再試行してください。",
     Later: "後で",
+    "Update available": "利用可能なアップデート",
+    "Orochi {version} is ready.": "Orochi {version} の準備ができています。",
+    "Conversations keep running.": "会話は中断されません。",
+    "Conversations keep running; open terminals close.": "会話は中断されません。開いているターミナルは閉じます。",
+    "Open terminals close.": "開いているターミナルは閉じます。",
+    "Release notes": "リリースノート",
+    Update: "更新",
+    "Updating…": "更新中…",
     Done: "完了",
     "Sign-in opens in Terminal: the CLI opens a browser and takes the result at the keyboard.":
       "サインインはターミナルで開きます。CLI がブラウザを開き、結果をキーボードで受け取ります。",
@@ -9772,6 +9780,48 @@ el("message").addEventListener("keydown", (event) => {
 
 el("interrupt").addEventListener("click", () => call("interrupt", { thread: state.thread }));
 
+// A newer version of the window, downloaded and its signature checked before it is offered,
+// so "Update" only swaps and restarts. Put away, it stays away until the next launch.
+const update = { dismissed: null, installing: false };
+async function checkUpdate() {
+  if (update.installing) return;
+  let ready = null;
+  try {
+    ready = await invoke("update_check", {});
+  } catch {
+    return;
+  }
+  if (!ready || ready.version === update.dismissed) return;
+  el("update-ready").textContent = t("Orochi {version} is ready.").replace("{version}", `v${ready.version}`);
+  el("update-note").textContent = ready.conversations_keep
+    ? t(ready.terminals > 0 ? "Conversations keep running; open terminals close." : "Conversations keep running.")
+    : ready.terminals > 0 ? t("Open terminals close.") : "";
+  el("update").dataset.version = ready.version;
+  el("update").hidden = false;
+}
+el("update-title").textContent = t("Update available");
+el("update-notes").textContent = t("Release notes");
+el("update-go").textContent = t("Update");
+el("update-close").addEventListener("click", () => {
+  update.dismissed = el("update").dataset.version;
+  el("update").hidden = true;
+});
+el("update-notes").addEventListener("click", () => call("update_notes", {}));
+el("update-go").addEventListener("click", async () => {
+  update.installing = true;
+  el("update-go").disabled = true;
+  el("update-go").textContent = t("Updating…");
+  try {
+    await invoke("update_install", {});
+  } catch (error) {
+    report(String(error));
+    update.installing = false;
+    el("update-go").disabled = false;
+    el("update-go").textContent = t("Update");
+  }
+});
+setInterval(checkUpdate, 6 * 60 * 60 * 1000);
+
 // A quiet tick costs one query over the change feed; the conversation is re-read only when
 // the feed says this thread moved.
 setInterval(async () => {
@@ -9848,3 +9898,4 @@ for (const [id, word] of [
 
 enterOffice();
 refresh(true);
+checkUpdate();

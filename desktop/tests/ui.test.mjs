@@ -61,6 +61,7 @@ async function open(answers = {}, { prompt, pick, language, stored = {}, setup }
     "newproject", "newproject-head", "newproject-title", "newproject-close", "newproject-body", "newproject-label", "newproject-root", "newproject-error", "newproject-foot", "newproject-cancel", "newproject-go",
     "spawn", "spawn-head", "spawn-title", "spawn-close", "spawn-body", "spawn-project-label", "spawn-project", "spawn-project-picker", "spawn-project-menu", "spawn-place-label", "spawn-picker", "spawn-place", "spawn-menu", "spawn-about", "spawn-worktree", "spawn-docker", "spawn-error", "spawn-foot", "spawn-cancel", "spawn-go", "spawn-go-label", "spawn-kbd",
     "context-menu", "confirm", "confirm-title", "confirm-body", "confirm-foot", "confirm-cancel", "confirm-go",
+    "update", "update-head", "update-title", "update-close", "update-ready", "update-note", "update-notes", "update-go",
   ], markup);
   const localStorage = {
     store: new Map(Object.entries(stored)),
@@ -5308,4 +5309,34 @@ const assistant = createRequire(import.meta.url)("../src/assistant.js");
 test("a proposed watch shows its command, and a proposed schedule its time", () => {
   assert.deepEqual(assistant.proposalWords({ watch: "gh run list", every_secs: 900 }), { when: "every 15m", command: "gh run list" });
   assert.deepEqual(assistant.proposalWords({ schedule: "daily at 07:30" }), { when: "daily at 07:30", command: null });
+});
+
+test("a newer version that is ready is offered in a card, in the window's language", async () => {
+  const { el, calls } = await open(
+    { update_check: { version: "0.1.2", terminals: 0, conversations_keep: true } },
+    { language: "ja-JP" },
+  );
+  assert.equal(el("update").hidden, false);
+  assert.equal(el("update-title").textContent, "利用可能なアップデート");
+  assert.equal(el("update-ready").textContent, "Orochi v0.1.2 の準備ができています。");
+  assert.equal(el("update-note").textContent, "会話は中断されません。");
+  el("update-notes").dispatch("click");
+  el("update-go").dispatch("click");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.ok(calls.some(([name]) => name === "update_notes"));
+  assert.ok(calls.some(([name]) => name === "update_install"));
+});
+
+test("the update card says what a restart closes, and stays away once put away", async () => {
+  const { el, intervals } = await open({ update_check: { version: "0.1.2", terminals: 2, conversations_keep: false } });
+  assert.equal(el("update-note").textContent, "Open terminals close.");
+  el("update-close").dispatch("click");
+  assert.equal(el("update").hidden, true);
+  await intervals.find((i) => i.ms === 6 * 60 * 60 * 1000).fn();
+  assert.equal(el("update").hidden, true, "the same version is not offered again");
+});
+
+test("no card while nothing newer is ready", async () => {
+  const { el } = await open();
+  assert.equal(el("update").hidden, true);
 });

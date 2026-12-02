@@ -258,6 +258,16 @@
       <button type="button" class="danger" id="confirm-go"></button>
     </footer>
   </dialog>
+  <aside id="update" role="status" aria-labelledby="update-title" hidden>
+    <header id="update-head">
+      <h2 id="update-title">Update available</h2>
+      <button type="button" id="update-close" aria-label="Close">×</button>
+    </header>
+    <p id="update-ready"></p>
+    <p id="update-note"></p>
+    <button type="button" id="update-notes">Release notes</button>
+    <button type="button" class="primary" id="update-go">Update</button>
+  </aside>
   <div id="context-menu" role="menu" hidden></div>
 </div>
 <script src="routines.js"></script>
@@ -267,7 +277,6 @@
 <script src="preview-channel.js"></script>
 <script src="preview-office.js"></script>
 <script src="preview-routines.js"></script>
-<script src="preview-roles.js"></script>
 <script type="module" src="app.js"></script>
 </body>
 </html>
