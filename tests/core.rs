@@ -1739,7 +1739,17 @@ mod memory {
                 "completed": true,
             }));
         }
+        for passed in [true, true, false] {
+            memory.record_growth(&serde_json::json!({
+                "place": "p1",
+                "members": [{"role": "implementer", "route": "claude · opus", "passed": passed}],
+            }));
+        }
         let note = memory.record_note("p1").unwrap();
+        assert!(
+            note.contains("implementer on claude · opus, in teams: checks passed 2 of 3"),
+            "{note}"
+        );
         assert!(
             note.contains("team implementer+reviewer: checks passed 2 of 3 runs"),
             "{note}"

@@ -473,6 +473,31 @@ impl Memory {
                 format!("- {role} on {route}: finished {done} of {counted}")
             })
             .collect();
+        let mut credit: BTreeMap<(String, String), (usize, usize)> = BTreeMap::new();
+        for entry in self.growth(usize::MAX) {
+            if entry["place"].as_str() != Some(place) {
+                continue;
+            }
+            for member in entry["members"].as_array().into_iter().flatten() {
+                let (Some(role), Some(route)) = (member["role"].as_str(), member["route"].as_str())
+                else {
+                    continue;
+                };
+                let row = credit
+                    .entry((role.to_owned(), route.to_owned()))
+                    .or_default();
+                row.0 += usize::from(member["passed"] == true);
+                row.1 += 1;
+            }
+        }
+        let credit_lines: Vec<String> = credit
+            .into_iter()
+            .filter(|(_, (_, counted))| *counted >= MIN)
+            .map(|((role, route), (passed, counted))| {
+                format!("- {role} on {route}, in teams: checks passed {passed} of {counted}")
+            })
+            .collect();
+        let lines: Vec<String> = lines.into_iter().chain(credit_lines).collect();
         let mut teams: BTreeMap<String, (usize, usize)> = BTreeMap::new();
         for entry in self.growth(usize::MAX) {
             let (Some(team), Some(outcome)) = (entry["team"].as_str(), entry["outcome"].as_str())

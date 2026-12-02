@@ -770,6 +770,18 @@ fn retrospective(cx: &Cx<'_>, report: &Report) {
         "completed": report.status == RunStatus::Completed,
         "conflicts": report.merges.iter().map(|m| m.conflicts.len()).sum::<usize>(),
         "strays": report.merges.iter().flat_map(|m| m.strays.values()).sum::<usize>(),
+        // Credit (T5): each scheduled session that was judged by real checks, by role and route.
+        // A session that failed for its account, not its work, says nothing about the member.
+        "members": report.sessions.iter()
+            .filter(|s| s.turn == TurnKind::Scheduled
+                && matches!(s.outcome, Outcome::Success | Outcome::Failure)
+                && !matches!(s.error_kind, Some(ErrorKind::RateLimit | ErrorKind::Authentication | ErrorKind::Unavailable)))
+            .map(|s| serde_json::json!({
+                "role": format!("{:?}", s.role).to_lowercase(),
+                "route": format!("{} · {}", s.candidate.agent, s.candidate.model),
+                "passed": s.outcome == Outcome::Success,
+            }))
+            .collect::<Vec<_>>(),
         "failed_sessions": report.sessions.iter().filter(|s| s.outcome == Outcome::Failure).count(),
         "sessions": report.sessions.len(),
     }));
