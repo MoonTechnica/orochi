@@ -360,6 +360,9 @@ struct Session<'a> {
     /// What the user asked this session, in memory only, for the one distillation at its end.
     /// Kept apart from `conversation`, which `/new` clears.
     said: VecDeque<String>,
+    /// Turns whose real checks passed: what was asked and the closing report, for the one look
+    /// at what is worth keeping as a skill. Memory only, like `said`.
+    worked: VecDeque<(String, String)>,
     /// What each member's thread has held since this session began, for the status row.
     threads: BTreeMap<String, ThreadStat>,
     /// What the host's pane was saying before an agent mentioned the user: it waits on them
@@ -607,6 +610,7 @@ pub async fn run_with(
         queue: VecDeque::new(),
         waiting: None,
         said: VecDeque::new(),
+        worked: VecDeque::new(),
         threads: BTreeMap::new(),
         mentioned: None,
         echoed: BTreeSet::new(),
@@ -658,6 +662,7 @@ pub async fn run_with(
     // Whatever the lead did not close, the conversation's end closes: no worktree outlives it.
     session.sweep_workspaces("still open");
     session.distill().await;
+    session.skills().await;
     session.view.term.restore();
     // What deleted threads left behind goes when a conversation ends, quietly and without
     // starting the sandbox VM for it: `threads delete` and `workspaces prune` say what they took.
@@ -3462,6 +3467,34 @@ impl Session<'_> {
         self.view.rows(rows);
     }
 
+    /// The session's one look at the turns whose checks passed, for a skill worth keeping.
+    async fn skills(&mut self) {
+        if self.worked.is_empty() {
+            return;
+        }
+        let Ok(policies) = Registry::load(self.data) else {
+            return;
+        };
+        let worked: Vec<_> = self.worked.drain(..).collect();
+        let mut notes = vec![];
+        crate::router::classifier::learn_skills(
+            self.config,
+            &policies,
+            self.store,
+            self.root,
+            &worked,
+            |progress| {
+                if let Progress::Note(note) = progress {
+                    notes.push(note);
+                }
+            },
+        )
+        .await;
+        for note in notes {
+            self.view.note(&note);
+        }
+    }
+
     /// The session's one look back at everything the user said, for what held across it.
     /// The user is on their way out, so it says it is happening and Esc skips it.
     async fn distill(&mut self) {
@@ -4971,6 +5004,7 @@ impl Session<'_> {
             let line = launch_line(screen.view, started);
             screen.interject(line);
         }
+        let verified = screen.verified;
         screen.done();
         sync_pane(screen.view, helpers, results);
         // A helper's question outlives the turn, and is put back after the turn's end: the end
@@ -5011,6 +5045,13 @@ impl Session<'_> {
         }
         if !reply.is_empty() && phase.is_none() {
             self.conversation.remember(&message.text, &reply);
+            if verified && !guest {
+                self.worked
+                    .push_back((bounded(&message.text, USER_CHARS), bounded(&reply, 1500)));
+                while self.worked.len() > 3 {
+                    self.worked.pop_front();
+                }
+            }
         }
         // Between turns the lead keeps its place in the room, so a helper's question reaches
         // the console and wakes it rather than waiting for the user's next message.
@@ -8020,6 +8061,8 @@ struct Screen<'v> {
     live: Live,
     denied: bool,
     failures: usize,
+    /// The last attempt passed real checks.
+    verified: bool,
     // Agent text streams raw, then each finished row is redrawn with markdown styling.
     in_text: bool,
     first_row: bool,
@@ -8113,6 +8156,7 @@ impl<'v> Screen<'v> {
             live: Live::Nothing,
             denied: false,
             failures: 0,
+            verified: false,
             in_text: false,
             first_row: false,
             partial: String::new(),
@@ -8515,6 +8559,9 @@ impl<'v> Screen<'v> {
     ) {
         if outcome == Outcome::Failure {
             self.failures += 1;
+        }
+        if outcome != Outcome::PartialSuccess {
+            self.verified = outcome == Outcome::Success;
         }
         let names = |passed: bool| {
             checks

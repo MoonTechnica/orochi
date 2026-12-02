@@ -758,6 +758,10 @@ for line in sys.stdin:
             send({"method": "session/update", "params": {"sessionId": session, "update": {
                 "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": os.environ["MOCK_DISTILLED"]}}}})
             result(request, {"stopReason": "end_turn", "usage": {"totalTokens": 20, "inputTokens": 15, "outputTokens": 5}})
+        elif os.environ.get("MOCK_SKILLS") and "already passed this project's real checks" in request["params"]["prompt"][0]["text"]:
+            send({"method": "session/update", "params": {"sessionId": session, "update": {
+                "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": os.environ["MOCK_SKILLS"]}}}})
+            result(request, {"stopReason": "end_turn", "usage": {"totalTokens": 20, "inputTokens": 15, "outputTokens": 5}})
         elif os.environ.get("MOCK_CLASSIFICATION") and "You are a task classifier" in request["params"]["prompt"][0]["text"]:
             # One fixture serves as both the classifier and the executing agent: only the
             # classification request gets the labels back.

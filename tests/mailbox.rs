@@ -1068,6 +1068,97 @@ fn a_session_is_looked_back_over_once_at_its_end() {
     assert!(!String::from_utf8_lossy(&telemetry).contains("PRIVATE please stop"));
 }
 
+/// A skill is written only from work whose real checks passed: the same session, with the
+/// check failing, asks nothing and keeps nothing.
+#[test]
+fn a_skill_is_learned_only_from_a_turn_whose_checks_passed() {
+    for (check, learns) in [("true", true), ("false", false)] {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mock_acp.py");
+        let mut agent = AgentConfig::preset("test", Provider::OPENAI, "python3", &[]);
+        agent.args = vec![script.display().to_string()];
+        for (key, value) in [
+            ("MOCK_MODELS", "sol-test"),
+            (
+                "MOCK_CLASSIFICATION",
+                r#"{"task_type":"small_edit","complexity":"simple"}"#,
+            ),
+            (
+                "MOCK_SKILLS",
+                r#"{"skills":[{"name":"readme typo","steps":"edit README.md, rerun the checks"}]}"#,
+            ),
+        ] {
+            agent.env.insert(key.into(), value.into());
+        }
+        agent.env.insert(
+            "MOCK_LOG".into(),
+            dir.path().join("agent.jsonl").display().to_string(),
+        );
+        let mut config = Config::default();
+        config.discovery.auto_add = false;
+        config.evaluator.auto = false;
+        config.evaluator.checks = vec![orochi::config::CheckCommand {
+            name: "check".into(),
+            command: check.into(),
+            args: vec![],
+        }];
+        config.scheduler.discovery_timeout_secs = 10;
+        config.scheduler.prompt_timeout_secs = 60;
+        config.agents = vec![agent];
+        config.classifier = orochi::config::ClassifierConfig {
+            enabled: true,
+            agent: Some("test".into()),
+            model: Some("sol-test".into()),
+            timeout_secs: 30,
+            ..Default::default()
+        };
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, toml::to_string(&config).unwrap()).unwrap();
+        let mut chat = Command::new(env!("CARGO_BIN_EXE_orochi"))
+            .arg("--config")
+            .arg(&path)
+            .arg("--data-dir")
+            .arg(dir.path().join("data"))
+            .arg("-C")
+            .arg(&repo)
+            .arg("chat")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        chat.stdin
+            .take()
+            .unwrap()
+            .write_all(b"fix the typo in README\n")
+            .unwrap();
+        let output = chat.wait_with_output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert!(output.status.success(), "{stderr}");
+        let asked = std::fs::read_to_string(dir.path().join("agent.jsonl"))
+            .unwrap_or_default()
+            .lines()
+            .filter(|l| l.contains("already passed this project"))
+            .count();
+        assert_eq!(asked, usize::from(learns), "{check}: {stderr}");
+        let notes: String = std::fs::read_dir(dir.path().join("data/memory/repos"))
+            .map(|d| {
+                d.map(|e| {
+                    std::fs::read_to_string(e.unwrap().path().join("MEMORY.md")).unwrap_or_default()
+                })
+                .collect()
+            })
+            .unwrap_or_default();
+        assert_eq!(
+            notes.contains("Skill readme typo"),
+            learns,
+            "{check}: {notes}"
+        );
+    }
+}
+
 /// A seat claims its route the moment it chooses, so the next seat of the same process sees it
 /// without waiting for the first to register with the mailbox — or for a clock to run out.
 #[test]
