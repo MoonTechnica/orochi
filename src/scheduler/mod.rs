@@ -761,6 +761,8 @@ async fn run_recorded(
         let resume = options.resume.take();
         // A resumed session already carries what was remembered when it began.
         let fresh = resume.is_none();
+        // The place and the keys of the notes this run was shown, for `Memory::withdraw_worse`.
+        let mut noted: Option<(String, Vec<String>)> = None;
         if resume.is_some() {
             candidate.session_strategy = "resume".into();
             candidate
@@ -939,14 +941,16 @@ async fn run_recorded(
                     text = format!("{note}\n\n{text}");
                 }
                 if fresh
-                    && let Some(note) =
+                    && let Some((place, note)) =
                         crate::memory::Memory::open(store.data_dir(), &config.memory).and_then(
                             |memory| {
                                 let place = memory.place(store, root).ok()?;
-                                memory.note(&place, now())
+                                let note = memory.note(&place, now())?;
+                                Some((place, note))
                             },
                         )
                 {
+                    noted = Some((place, crate::memory::lesson_keys(&note)));
                     text = format!("{note}\n\n{text}");
                 }
                 clients[index]
@@ -1041,6 +1045,22 @@ async fn run_recorded(
             "execution",
         );
         store.record(&record)?;
+        // Only a verdict from real checks teaches anything about a note: an unverified or
+        // cancelled run, or one lost to its account, is left out.
+        if let Some((place, saw)) = noted.take().filter(|_| {
+            matches!(record.outcome, Outcome::Success | Outcome::Failure)
+                && !matches!(
+                    record.error_kind.as_deref(),
+                    Some("rate_limit" | "authentication" | "unavailable")
+                )
+        }) && let Some(memory) = crate::memory::Memory::open(store.data_dir(), &config.memory)
+        {
+            memory.record_growth(&serde_json::json!({
+                "at": now(), "role": "lead", "place": place, "saw": saw,
+                "ended": if record.outcome == Outcome::Success { "finished" } else { "failed" },
+            }));
+            memory.withdraw_worse(&place, now());
+        }
         // The one-way link between the two files, plus the labels and numbers a thread's UI
         // needs, so reading a conversation never has to open the telemetry file.
         if let (Some(attempt), Some(seat)) = (&recorded_attempt, &options.seat)

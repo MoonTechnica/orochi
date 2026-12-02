@@ -620,9 +620,11 @@ impl Memory {
     pub fn withdraw_worse(&self, repository: &str, now: i64) -> Vec<String> {
         const MIN_RUNS: usize = 5;
         const MIN_GAP: f64 = 0.3;
-        let Some(role) = self.role.as_deref() else {
-            return Vec::new();
-        };
+        // The lead's own notes are measured only where they are procedures — the skills Orochi
+        // wrote. A preference or a convention is not a claim about success, and a run that
+        // happens to fail beside one says nothing about it.
+        let lead = self.role.is_none();
+        let role = self.role.as_deref().unwrap_or("lead");
         let runs: Vec<(Vec<String>, bool)> = self
             .growth(usize::MAX)
             .iter()
@@ -652,6 +654,7 @@ impl Memory {
             for line in lines {
                 if let Line::Item(item) = &line
                     && item.auto.is_some()
+                    && (!lead || item.text.starts_with("Skill "))
                 {
                     let key = lesson_key(&item.text);
                     let (with, without): (Vec<_>, Vec<_>) =

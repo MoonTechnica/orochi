@@ -1704,6 +1704,43 @@ mod memory {
         assert_eq!(log[0]["withdrawn"], bad);
     }
 
+    /// The lead's notes are measured only where they are procedures: a failing streak beside a
+    /// preference withdraws nothing, beside a skill it does.
+    #[test]
+    fn the_leads_skill_is_withdrawn_when_runs_with_it_fail_but_a_preference_is_not() {
+        let data = tempfile::tempdir().unwrap();
+        let memory = open(data.path());
+        let (skill, preference) = (
+            "Skill readme typo: edit README.md then rerun the checks",
+            "The user wants answers in Japanese",
+        );
+        let learned = Update {
+            remember: vec![
+                (Scope::Repo, skill.into()),
+                (Scope::Repo, preference.into()),
+            ],
+            ..Update::default()
+        };
+        memory.apply("p1", &learned, 1).unwrap();
+        let both = [
+            orochi::memory::lesson_key(skill),
+            orochi::memory::lesson_key(preference),
+        ];
+        for ended in ["failed"; 5].into_iter().chain(["finished"; 5]) {
+            let saw: Vec<&String> = if ended == "failed" {
+                both.iter().collect()
+            } else {
+                vec![]
+            };
+            memory.record_growth(&serde_json::json!({
+                "role": "lead", "place": "p1", "saw": saw, "ended": ended,
+            }));
+        }
+        assert_eq!(memory.withdraw_worse("p1", 2), [skill]);
+        let left = memory.items(Scope::Repo, "p1", 2);
+        assert!(left.iter().any(|i| i.text == preference), "{left:?}");
+    }
+
     /// Lines saying the same thing are folded into one with both counts; the user's own lines
     /// are never touched and cover an Orochi line that repeats them.
     #[test]
