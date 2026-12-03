@@ -1248,6 +1248,17 @@ pub struct MemoryConfig {
     pub member_chars: usize,
     /// The steps of this place's skills a fresh session is shown, for work of their kind.
     pub skill_chars: usize,
+    /// Earlier versions of each memory file kept so a change Orochi made can be undone
+    /// (`orochi memory --history`); 0 keeps none.
+    pub history: usize,
+    /// A lesson shown in many runs that finished nearly every time has its count raised.
+    /// Off: no run here has yet shown that it pays (`docs/growth-design.md` §14).
+    pub earn: bool,
+    /// `collaborate` drops a second reviewer where the place's own record shows it did as
+    /// well without one. Off for the same reason.
+    pub adjust_teams: bool,
+    /// A lead's brief carries how each member and team has fared here. Off for the same reason.
+    pub lead_record: bool,
 }
 impl Default for MemoryConfig {
     fn default() -> Self {
@@ -1258,6 +1269,10 @@ impl Default for MemoryConfig {
             group_chars: 1500,
             member_chars: 1200,
             skill_chars: 2400,
+            history: 8,
+            earn: false,
+            adjust_teams: false,
+            lead_record: false,
         }
     }
 }
@@ -1680,6 +1695,10 @@ impl Config {
                 && self.memory.member_chars <= 20_000
                 && self.memory.skill_chars <= 20_000,
             "memory budgets must be at most 20000 characters"
+        );
+        ensure!(
+            self.memory.history <= 100,
+            "memory.history must be at most 100"
         );
         let classifier = &self.classifier;
         ensure!(

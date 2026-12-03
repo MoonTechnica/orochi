@@ -258,6 +258,12 @@ pub enum Command {
         /// What members learned lately, and what the work that used their notes came to.
         #[arg(long)]
         growth: bool,
+        /// What Orochi changed in what it remembers, newest first, each with an id.
+        #[arg(long)]
+        history: bool,
+        /// Take one change back (an id from --history); what it replaces is kept in turn.
+        #[arg(long, value_name = "ID")]
+        restore: Option<String>,
         #[arg(long)]
         json: bool,
     },
@@ -1938,6 +1944,7 @@ pub async fn execute(mut cli: Cli) -> Result<u8> {
                     }
                     let plan = crate::collaboration::plan::derive(&descriptor, &root);
                     let plan = match crate::memory::Memory::open(store.data_dir(), &config.memory)
+                        .filter(|_| config.memory.adjust_teams)
                         .and_then(|m| m.place(&store, &root).ok().map(|p| m.team_rates(&p)))
                     {
                         Some(rates) => {
@@ -2123,11 +2130,27 @@ pub async fn execute(mut cli: Cli) -> Result<u8> {
             repo,
             role,
             growth,
+            history,
+            restore,
             json,
         }) => {
             use crate::memory::{Memory, Scope};
             let memory = Memory::open(&paths.data, &config.memory)
                 .context("memory is off (memory.enabled = false)")?;
+            if let Some(id) = restore {
+                println!("restored {}", memory.restore(&id)?);
+                return Ok(0);
+            }
+            if history {
+                let changes = memory.history(30);
+                if changes.is_empty() {
+                    println!("nothing changed yet");
+                }
+                for change in &changes {
+                    println!("{}  {}  {}", change.id, change.at, change.file);
+                }
+                return Ok(0);
+            }
             if growth {
                 let entries = memory.growth(50);
                 if json {
@@ -2137,20 +2160,25 @@ pub async fn execute(mut cli: Cli) -> Result<u8> {
                 }
                 for entry in entries.iter().filter(|_| !json) {
                     let text = |key: &str| entry[key].as_str().unwrap_or("").to_owned();
-                    if entry.get("learned").is_some() {
+                    let kind = ["learned", "withdrawn", "earned", "skill", "consolidated"]
+                        .into_iter()
+                        .find(|k| entry.get(*k).is_some());
+                    if let Some(kind) = kind {
                         println!(
-                            "{}  {} learned: {}",
+                            "{}  {} {kind}: {}",
                             entry["at"],
                             text("role"),
-                            crate::memory::clean(&text("learned"), 400)
+                            crate::memory::clean(&entry[kind].to_string().replace('"', ""), 400)
                         );
+                    } else if entry.get("team").is_some() {
+                        println!("{}  team {} {}", entry["at"], text("team"), text("outcome"));
                     } else {
                         println!(
                             "{}  {} {} ({} lessons used)",
                             entry["at"],
                             text("role"),
                             text("ended"),
-                            entry["used"]
+                            entry["used"].as_u64().unwrap_or(0)
                         );
                     }
                 }

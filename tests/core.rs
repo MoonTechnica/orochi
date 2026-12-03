@@ -701,6 +701,79 @@ fn codex_usage_limit_inside_a_generic_internal_error_is_an_account_rate_limit() 
     );
 }
 
+/// Measured with a real agent: one failed turn took a lone model's estimate from just over the
+/// bar to just under it and the next message found nothing able to run.
+#[test]
+fn one_failed_turn_does_not_rule_out_the_only_model_but_several_do() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.py"), "x = 1\n").unwrap();
+    let store = Store::open(&dir.path().join("data")).unwrap();
+    let task = profiler::profile("Add a function to a.py", dir.path());
+    let policies = Registry::bundled().unwrap();
+    let agent = AgentConfig::preset("claude", Provider::ANTHROPIC, "test", &[]);
+    let capabilities = caps(&["haiku"]);
+    let config = Config::default();
+    let runtime = RuntimeMap::new();
+    let overrides = Overrides::default();
+    let route = || {
+        scorer::candidates(
+            &[(&agent, &capabilities)],
+            &ScoringContext {
+                task: &task,
+                overrides: &overrides,
+                config: &config,
+                policies: &policies,
+                store: &store,
+                runtime: &runtime,
+                sessions: &[],
+                busy: &[],
+                taken: &[],
+                difficulty: None,
+                root: dir.path(),
+                time: now(),
+            },
+        )
+        .unwrap()
+    };
+    let first = route();
+    assert_eq!(first.len(), 1, "{first:?}");
+    let bar = config.scheduler.required_success;
+    assert!(first[0].success_probability >= bar);
+    let failed = |n: i64| RunRecord {
+        id: uuid::Uuid::new_v4().to_string(),
+        task_id: "t".into(),
+        repository_id: store.repository_id(dir.path()).unwrap(),
+        task_type: task.task_type.clone(),
+        language: task.language.clone(),
+        framework: None,
+        scope: 4,
+        context_size: 1000,
+        candidate: first[0].clone(),
+        usage: Usage {
+            total_tokens: Some(1000),
+            ..Default::default()
+        },
+        duration_ms: 1000,
+        attempt: 0,
+        outcome: Outcome::Failure,
+        checks: vec![],
+        error_kind: None,
+        started_at: n,
+        purpose: "execution".into(),
+        complexity: Some(task.complexity),
+        prediction: first[0].prediction.clone(),
+        feedback: None,
+    };
+    store.record(&failed(1)).unwrap();
+    let after_one = route();
+    assert_eq!(after_one.len(), 1, "one failure must leave the only model");
+    assert!(after_one[0].success_probability < first[0].success_probability);
+    for n in 2..=4 {
+        store.record(&failed(n)).unwrap();
+    }
+    assert!(route().is_empty(), "four failures in a row rule it out");
+}
+
 #[test]
 fn pooled_evidence_moves_only_the_starting_point_of_an_unseen_context() {
     use orochi::{config::LearningConfig, learning};
@@ -1789,10 +1862,108 @@ mod memory {
         let typo = skills.iter().find(|s| s.name == "fix typo").unwrap();
         assert_eq!(
             (typo.seen, typo.body.as_str()),
-            (2, "1. edit README\n2. run checks")
+            (1, "1. edit README\n2. run checks")
         );
         // Unused for half a year, it is no longer shown.
         assert!(memory.skills("p1", 5 + 181 * 24 * 3600).is_empty());
+    }
+
+    /// What no run here has yet shown to pay is off until it is asked for.
+    #[test]
+    fn the_unmeasured_adjustments_are_off_and_undo_is_on_by_default() {
+        let config = MemoryConfig::default();
+        assert!(!config.earn && !config.adjust_teams && !config.lead_record);
+        assert!(config.history > 0);
+    }
+
+    /// Nothing Orochi writes on its own is final: the version before a change is kept, listed,
+    /// and put back by its id, and putting it back is itself something that can be undone.
+    #[test]
+    fn what_orochi_changed_by_itself_can_be_taken_back() {
+        let data = tempfile::tempdir().unwrap();
+        let memory = open(data.path());
+        memory.save_skill("p1", "fix typo", "small_edit", "1. edit", 1);
+        memory.save_skill("p1", "fix typo", "small_edit", "1. edit\n2. run checks", 2);
+        let changes = memory.history(10);
+        assert_eq!(changes.len(), 1, "{changes:?}");
+        assert!(changes[0].file.ends_with("fix-typo.md"), "{changes:?}");
+        memory.restore(&changes[0].id).unwrap();
+        assert_eq!(memory.skills("p1", 3)[0].body, "1. edit");
+        // The undo kept what it replaced.
+        assert_eq!(memory.history(10).len(), 2);
+        // A withdrawn skill comes back the same way.
+        let key = orochi::memory::lesson_key("fix typo");
+        for ended in ["failed"; 5].into_iter().chain(["finished"; 5]) {
+            let saw = if ended == "failed" {
+                vec![key.clone()]
+            } else {
+                vec![]
+            };
+            memory.record_growth(&serde_json::json!({
+                "role": "lead", "place": "p1", "saw": saw, "ended": ended,
+            }));
+        }
+        assert_eq!(memory.withdraw_worse("p1", 4), ["Skill fix typo"]);
+        assert!(memory.skills("p1", 5).is_empty());
+        let latest = memory.history(1).remove(0);
+        memory.restore(&latest.id).unwrap();
+        assert_eq!(memory.skills("p1", 6).len(), 1);
+        assert!(memory.restore("../../etc/passwd.1").is_err());
+        assert!(memory.restore("aaaaaaaaaaaa.1").is_err());
+    }
+
+    /// A line only said again from what the writer was shown is not a new lesson.
+    #[test]
+    fn a_lesson_that_only_repeats_the_note_it_was_shown_is_not_new() {
+        let shown =
+            "What you have learned:\n- Run the narrowest test first\n- Quote a failing line";
+        assert!(orochi::memory::restates(
+            shown,
+            "Run the narrowest test first."
+        ));
+        assert!(!orochi::memory::restates(
+            shown,
+            "Check the changelog before release"
+        ));
+    }
+
+    /// The same procedure said again under another name refines the skill kept, rather than
+    /// leaving two (measured with a real agent); a different procedure stays its own.
+    #[test]
+    fn the_same_procedure_under_another_name_refines_the_skill_kept() {
+        let data = tempfile::tempdir().unwrap();
+        let memory = open(data.path());
+        let first = "1. Read registry.py and CHANGES.md\n2. Add plugins/<name>.py with the owner header\n3. Register the name in registry.py\n4. Add the CHANGES.md line\n5. Run scripts/gate.py";
+        let again = "1. Read registry.py and CHANGES.md first\n2. Create plugins/<name>.py starting with the owner header\n3. Register the name in registry.py PLUGINS\n4. Add the CHANGES.md line\n5. Run scripts/gate.py and the tests";
+        memory.save_skill(
+            "p1",
+            "Add a plugin with gate conventions",
+            "implementation",
+            first,
+            1,
+        );
+        let name = memory
+            .save_skill(
+                "p1",
+                "Add plugin passing the project gate",
+                "implementation",
+                again,
+                2,
+            )
+            .unwrap();
+        let kept = memory.skills("p1", 3);
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        assert_eq!(name, "Add a plugin with gate conventions");
+        assert_eq!(kept[0].seen, 1, "saying it again is not more evidence");
+        assert!(kept[0].body.contains("and the tests"));
+        memory.save_skill(
+            "p1",
+            "Rotate the staging keys",
+            "implementation",
+            "1. Open the vault\n2. Rotate each key\n3. Restart the workers",
+            4,
+        );
+        assert_eq!(memory.skills("p1", 5).len(), 2);
     }
 
     /// A skill after which the lead's runs failed clearly more often goes with its file.
@@ -1821,7 +1992,11 @@ mod memory {
     #[test]
     fn a_lesson_that_keeps_working_earns_a_longer_life() {
         let data = tempfile::tempdir().unwrap();
-        let memory = open(data.path()).member("tester");
+        let config = MemoryConfig {
+            earn: true,
+            ..MemoryConfig::default()
+        };
+        let memory = Memory::open(data.path(), &config).unwrap().member("tester");
         let text = "Run the narrowest test first";
         let learned = Update {
             remember: vec![(Scope::Repo, text.into())],

@@ -13,7 +13,7 @@
 //! finds of the place in the text, or anything said in a sealed place, stays home, because an
 //! item kept home is only learned again while one that leaks cannot be taken back.
 use crate::{config::MemoryConfig, storage::Store};
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -24,8 +24,19 @@ use std::{
 const MAX_FILE_BYTES: u64 = 65_536;
 const MAX_ITEM_CHARS: usize = 200;
 /// The steps of one skill: more than a line, less than a document.
+/// How alike two skills of one kind of work must be (by name or by steps) to be one skill.
+const SAME_SKILL: f64 = 0.55;
 const MAX_SKILL_CHARS: usize = 1200;
 const SKILL_MARK: &str = "<!-- skill ";
+
+/// One change Orochi made to a memory file, which `Memory::restore` can take back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Change {
+    pub id: String,
+    /// The file, relative to the memory directory.
+    pub file: String,
+    pub at: i64,
+}
 
 /// A procedure Orochi wrote down after work whose real checks passed.
 #[derive(Debug, Clone)]
@@ -50,6 +61,15 @@ pub fn lesson_keys(note: &str) -> Vec<String> {
         .filter_map(|l| l.strip_prefix("- "))
         .map(lesson_key)
         .collect()
+}
+
+/// Whether `text` only says again a line of `note`, which was put in front of whoever wrote it.
+/// Such a line is not new evidence for itself: counting it would make what is shown more
+/// believed for being shown (OpenClaw keeps recalled text from ever being learned again).
+pub fn restates(note: &str, text: &str) -> bool {
+    note.lines()
+        .filter_map(|l| l.strip_prefix("- "))
+        .any(|line| likeness(line, text) >= 0.8)
 }
 
 /// New items one reply may add: a message states a preference or two, not a manifesto.
@@ -615,8 +635,27 @@ impl Memory {
             return None;
         }
         // A file that is not an ordinary one of ours is not written over.
-        let path = dir.join(format!("{slug}.md"));
-        let seen = Self::read_skill(&path).map_or(1, |old| old.seen.saturating_add(1));
+        let mut path = dir.join(format!("{slug}.md"));
+        let mut name = name;
+        // Said under another name, the same procedure refines the one already kept (measured:
+        // two sessions on one kind of work left "…with gate conventions" and "…passing the gate").
+        if !path.exists()
+            && let Some(near) = self
+                .skills(repository, now)
+                .into_iter()
+                .filter(|s| s.task_type == task_type)
+                .max_by(|a, b| {
+                    let rank = |s: &Skill| likeness(&s.name, &name).max(likeness(&s.body, &body));
+                    rank(a).total_cmp(&rank(b))
+                })
+                .filter(|s| likeness(&s.name, &name).max(likeness(&s.body, &body)) >= SAME_SKILL)
+        {
+            path = near.path;
+            name = near.name;
+        }
+        // Saying it again is a refinement, not more evidence: the session that wrote it was
+        // very likely shown the skill first, and a thing recalled a hundred times stays one thing.
+        let seen = Self::read_skill(&path).map_or(1, |old| old.seen);
         let text =
             format!("{SKILL_MARK}task:{task_type} seen:{seen} last:{now} -->\n# {name}\n{body}\n");
         self.write(&path, &text).ok()?;
@@ -832,7 +871,8 @@ impl Memory {
                     // than without it. Its count is raised so it outlasts the lessons nobody
                     // has tested and is told first; it stays measured, so a later turn for
                     // the worse still takes it back out.
-                    if with.len() >= EARNED_RUNS
+                    if self.config.earn
+                        && with.len() >= EARNED_RUNS
                         && rate(&with) >= 0.9
                         && (without.len() < MIN_RUNS || rate(&with) >= rate(&without))
                         && let Some(seen) = item.auto
@@ -868,7 +908,10 @@ impl Memory {
                 if with.len() >= MIN_RUNS
                     && without.len() >= MIN_RUNS
                     && rate(&with) + MIN_GAP <= rate(&without)
-                    && std::fs::remove_file(&skill.path).is_ok()
+                    && {
+                        self.keep_version(&skill.path);
+                        std::fs::remove_file(&skill.path).is_ok()
+                    }
                 {
                     self.record_growth(&serde_json::json!({
                         "at": now, "role": role, "place": repository,
@@ -931,9 +974,121 @@ impl Memory {
         )
     }
 
+    /// The file as it was before Orochi replaced or removed it, kept under `history/` beside the
+    /// memory so the person can say "undo that" and nothing learned on its own is final. Bounded
+    /// to `memory.history` versions of each file; a failure to keep one never stops the change.
+    fn keep_version(&self, path: &Path) {
+        let keep = self.config.history;
+        let Ok(rel) = path.strip_prefix(&self.root) else {
+            return;
+        };
+        if keep == 0 || rel.starts_with("history") {
+            return;
+        }
+        let Ok(old) = std::fs::read(path) else {
+            return;
+        };
+        let rel = rel.to_string_lossy().into_owned();
+        let dir = self.root.join("history").join(lesson_key(&rel));
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_micros());
+        let mut versions = Self::versions(&dir);
+        if versions
+            .last()
+            .is_some_and(|(_, last)| std::fs::read(last).is_ok_and(|b| b == old))
+        {
+            return;
+        }
+        if std::fs::create_dir_all(&dir).is_err() {
+            return;
+        }
+        let _ = std::fs::write(dir.join("path"), &rel);
+        let saved = dir.join(format!("{stamp}.bak"));
+        if std::fs::write(&saved, &old).is_err() {
+            return;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&saved, std::fs::Permissions::from_mode(0o600));
+        }
+        versions.push((stamp, saved));
+        while versions.len() > keep {
+            let (_, oldest) = versions.remove(0);
+            let _ = std::fs::remove_file(oldest);
+        }
+    }
+
+    fn versions(dir: &Path) -> Vec<(u128, PathBuf)> {
+        let mut found: Vec<(u128, PathBuf)> = std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .filter_map(|e| {
+                let path = e.ok()?.path();
+                let stamp = path.file_stem()?.to_str()?.parse().ok()?;
+                (path.extension()? == "bak").then_some((stamp, path))
+            })
+            .collect();
+        found.sort();
+        found
+    }
+
+    /// What Orochi changed, newest first: an id to `restore` by, when, which file.
+    pub fn history(&self, limit: usize) -> Vec<Change> {
+        let mut all: Vec<Change> = std::fs::read_dir(self.root.join("history"))
+            .into_iter()
+            .flatten()
+            .filter_map(|e| {
+                let dir = e.ok()?.path();
+                let file = std::fs::read_to_string(dir.join("path")).ok()?;
+                let key = dir.file_name()?.to_str()?.to_owned();
+                Some(
+                    Self::versions(&dir)
+                        .into_iter()
+                        .map(move |(stamp, _)| Change {
+                            id: format!("{key}.{stamp}"),
+                            file: file.clone(),
+                            at: (stamp / 1_000_000) as i64,
+                        }),
+                )
+            })
+            .flatten()
+            .collect();
+        all.sort_by(|a, b| b.id.rsplit('.').next().cmp(&a.id.rsplit('.').next()));
+        all.truncate(limit);
+        all
+    }
+
+    /// Puts a kept version back. The file it replaces is kept in turn, so an undo can be undone.
+    pub fn restore(&self, id: &str) -> Result<String> {
+        let (key, stamp) = id.split_once('.').context("not a change id")?;
+        anyhow::ensure!(
+            key.len() == 12
+                && key.chars().all(|c| c.is_ascii_alphanumeric())
+                && stamp.chars().all(|c| c.is_ascii_digit()),
+            "not a change id"
+        );
+        let dir = self.root.join("history").join(key);
+        let rel = std::fs::read_to_string(dir.join("path")).context("no such change")?;
+        let rel = Path::new(&rel);
+        anyhow::ensure!(
+            rel.is_relative()
+                && !rel
+                    .components()
+                    .any(|c| matches!(c, std::path::Component::ParentDir)),
+            "not a memory file"
+        );
+        let old =
+            std::fs::read_to_string(dir.join(format!("{stamp}.bak"))).context("no such change")?;
+        self.write(&self.root.join(rel), &old)?;
+        Ok(rel.display().to_string())
+    }
+
     fn write(&self, path: &Path, text: &str) -> Result<()> {
         let parent = path.parent().expect("memory files have a parent");
         std::fs::create_dir_all(parent)?;
+        self.keep_version(path);
         let staged = path.with_extension("tmp");
         std::fs::write(&staged, text)?;
         #[cfg(unix)]

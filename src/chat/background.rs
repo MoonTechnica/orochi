@@ -125,6 +125,8 @@ struct Learn {
     used: usize,
     /// Keys of the lessons that were put in front of it (`memory::lesson_key`).
     saw: Vec<String>,
+    /// The note itself, so a lesson that only repeats it is not learned as something new.
+    shown: String,
 }
 
 /// How a helper ended.
@@ -254,6 +256,7 @@ impl<'a> Background<'a> {
                 role: role.name.clone(),
                 used: 0,
                 saw: Vec::new(),
+                shown: String::new(),
                 place,
             })
         });
@@ -266,6 +269,7 @@ impl<'a> Background<'a> {
                 .as_deref()
                 .map(crate::memory::lesson_keys)
                 .unwrap_or_default(),
+            shown: notes.clone().unwrap_or_default(),
             ..l
         });
         let options = RunOptions {
@@ -688,6 +692,7 @@ fn learned(learn: &Learn, helper: &Helper, lessons: Vec<(crate::memory::Scope, S
     }
     let lessons: Vec<_> = lessons
         .into_iter()
+        .filter(|(_, text)| !crate::memory::restates(&learn.shown, text))
         .map(|(scope, text)| {
             let scope = if helper.untrusted {
                 crate::memory::Scope::Repo
@@ -697,6 +702,9 @@ fn learned(learn: &Learn, helper: &Helper, lessons: Vec<(crate::memory::Scope, S
             (scope, text)
         })
         .collect();
+    if lessons.is_empty() {
+        return;
+    }
     let update = crate::memory::Update {
         remember: lessons,
         ..Default::default()

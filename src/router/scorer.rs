@@ -74,6 +74,9 @@ pub struct ScoringContext<'a> {
     pub difficulty: Option<Complexity>,
 }
 
+/// Evaluated runs it takes for what ran here to rule out a model the policy allows.
+const EVIDENCE_TO_REFUSE: usize = 3;
+
 pub fn candidates(
     agents: &[(&AgentConfig, &Capabilities)],
     cx: &ScoringContext<'_>,
@@ -270,7 +273,13 @@ pub fn candidates(
             );
             c.success_probability = estimate.success;
             c.expected_tokens = estimate.tokens;
-            if c.success_probability < cx.config.scheduler.required_success {
+            // The bar is the policy's word on whether a model suits this difficulty. What the
+            // runs here have shown moves it only once there are enough of them: one failed
+            // turn took a lone model from 0.74 to 0.69 and left nothing able to run (measured).
+            let bar = cx.config.scheduler.required_success;
+            if c.success_probability < bar
+                && (prior < bar || estimate.samples >= EVIDENCE_TO_REFUSE)
+            {
                 continue;
             }
             c.prediction = Some(Prediction {

@@ -260,3 +260,41 @@ has been asked to write a lesson, so how well real models follow the instruction
 | Role axis (M5), reduced | **Not a new stratum of `learning`**, on purpose: helpers are read-only and never run the checks, so no role but the one writing has a verified outcome, and splitting `storage::history` by role would only thin the strata the EWMA learns from. Instead each helper's growth line carries its `route`, and `Memory::track` reads finished/counted runs per (role, route). It is a finish rate, not a success rate, and it is read by nothing yet: the lead's choice of whom to ask (T4) is the intended reader. Pinned by a test only |
 | Team record (T1, T3 reduced; T4) | A `collaborate` run that is not cancelled writes one growth line (`collaboration::retrospective`): the roles at the table (`implementer+reviewer`), the integrated result's outcome (the real checks), whether it completed, merge conflicts, files outside declared paths, failed sessions and session count — numbers only, never task text or replies. `Memory::record_note(place)` turns those and the role/route record into lines (a role/route with at least 3 counted runs: "reviewer on codex · gpt: finished 7 of 8"; a team with at least 3 completed runs: "team implementer+reviewer: checks passed 2 of 3 runs"), and the console lead's brief carries them when roles are configured, with the words that a member's "finished" is a handed-back report and not a passed check. **The lead reads it to choose whom to ask, and `orochi collaborate` reads it once (T3, reduced):** `plan::adjust` takes a second reviewer out of a derived plan where this place has at least 5 completed runs of each of the two teams and the leaner passed at least as often (Orochi's bar, not a measured one; one seat at most, and it says so on stderr). A console team's run writes no line (only `collaborate`), a resumed run that ends again counts twice, **Credit (T5), reduced:** the same line lists each scheduled session judged by real checks as (role, route, passed) — a session lost to rate limit, sign-in or availability is left out — and `record_note` says "implementer on claude · opus, in teams: checks passed 2 of 3" from at least 3. It credits a session's own checks, not a member's share of a merged result, and a role at the table with others cannot be told apart from its team's fate beyond that |
 | Not built | M1 (identity), M5 (a role axis in routing), the lead's own notes and the resident's `NOTES.md` are untouched; nothing yet reads a lesson to keep a member's lessons from contradicting each other. An unclosed or malformed `<lesson>` tag is left in the reply as written. A lesson also leaves by expiry (90/180 days by use), by being replaced, or by the user's word |
+
+## 14. Measured against OpenClaw's own documentation, and what was changed (2026-12-03)
+
+§2 leaned on community write-ups of OpenClaw. Its own documentation (docs.openclaw.ai: *Memory
+architecture*, *Dreaming*, *Skill Workshop*, read for OpenClaw 2026.10.4, not run against Orochi)
+was read for this section, and the first measurement with a real agent was made
+(`examples/compare_growth.py`; 16 sessions of Claude haiku, each arm 2 × 4 jobs).
+
+**What the measurement showed.** All 16 passed; the arm that carried what it learned used 8 % fewer
+tool calls, 8 % fewer tokens and 19 % less time, which is inside the run-to-run spread (±19 % on
+tool calls, two runs a cell). Learning costs about 2.7 k tokens a session, 0.6 % of one. No effect
+of growth is established; the jobs were easy for the model. Two faults were found and fixed:
+near-duplicate skills under different names, and one failed run taking a lone model under
+`scheduler.required_success` so that nothing could run (`scorer::EVIDENCE_TO_REFUSE`: what ran here
+rules out a model the policy allows only after three evaluated runs).
+
+**Where Orochi follows a proven design.** Notes in scopes injected at a session's start; learning
+at a session's end; skills from work that was verified (OpenClaw Skill Workshop, Hermes, Voyager);
+folding near-duplicates (Dreaming); provenance and taking back what travelled.
+
+**Where it goes past OpenClaw.** Places, groups and sealing (OpenClaw has a project annotation);
+notes per role; a team's record.
+
+**What OpenClaw has that was missing, now built.** Undo: before Orochi replaces or removes any
+memory file (notes, a folded line, a refined or withdrawn skill) the version before is kept
+(`memory.history`, 8 each; `orochi memory --history`, `--restore <id>`, and a restore keeps what it
+replaces). No recall loop: a lesson that only repeats the note its writer was shown is dropped
+(`memory::restates`), and refining a skill does not count as seeing it again — a thing shown
+a hundred times stays one thing.
+
+**What no one else does, and nothing has yet shown to pay.** Measured withdrawal stays (it only ever
+removes, and now it can be undone). Earned promotion, `plan::adjust` and the lead's record note are
+**off** (`memory.earn`, `memory.adjust_teams`, `memory.lead_record`), because each needs 5–8 runs of
+the same thing in one place before it acts and no run has yet. The growth log that feeds them stays.
+
+**Still missing.** Mending a skill the moment it misleads (OpenClaw does; here a skill waits for
+five runs on each side), saying a preference again near the work in a long or resumed conversation
+(PrefEval), learning from earlier conversations while idle, per-line triggers and importance.

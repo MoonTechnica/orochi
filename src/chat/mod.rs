@@ -4603,6 +4603,7 @@ impl Session<'_> {
         if own_session && (self.config.manager.drive == "lead" || !self.config.org.roles.is_empty())
         {
             let record = crate::memory::Memory::open(self.data, &self.config.memory)
+                .filter(|_| self.config.memory.lead_record)
                 .and_then(|m| {
                     m.place(self.store, self.root)
                         .ok()
