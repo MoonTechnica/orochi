@@ -850,6 +850,33 @@ fn roster(open: State<'_, Open>) -> Result<orochi::roster::Listing, String> {
     open.0.lock().unwrap().roster().map_err(fail)
 }
 
+/// The simulators on this Mac, for the Simulator tab.
+#[tauri::command]
+async fn simulator_devices(
+    open: State<'_, Open>,
+) -> Result<Vec<orochi::simulator::ctl::Device>, String> {
+    let (config, _) = open.0.lock().unwrap().paths();
+    tauri::async_runtime::spawn_blocking(move || orochi_desktop::view::simulators(&config))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(fail)
+}
+
+/// The stream of a booted simulator, to look at; the window never sends it a touch.
+#[tauri::command]
+async fn simulator_watch(
+    open: State<'_, Open>,
+    device: Option<String>,
+) -> Result<orochi::simulator::Watch, String> {
+    let (config, data) = open.0.lock().unwrap().paths();
+    tauri::async_runtime::spawn_blocking(move || {
+        orochi_desktop::view::simulator_watch(&config, &data, device.as_deref())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(fail)
+}
+
 /// Where worktrees, a local decision model and the sandbox VM are kept. Reading the VM's
 /// state runs `limactl`, so it is off the window's connection.
 #[tauri::command]
@@ -1580,6 +1607,8 @@ fn main() {
             term_close,
             browser_status,
             browser_call,
+            simulator_devices,
+            simulator_watch,
             remote_status,
             remote_enable,
             remote_disable,

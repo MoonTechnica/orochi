@@ -691,6 +691,7 @@ pub async fn run(
         Host,
         Image,
         Servo,
+        ServeSim,
     }
     let mut todo = vec![Todo::Config, Todo::Node, Todo::Gh];
     for id in &plan.install {
@@ -736,6 +737,9 @@ pub async fn run(
     if servo_wanted(config) {
         todo.push(Todo::Servo);
     }
+    if serve_sim_wanted(config, data) {
+        todo.push(Todo::ServeSim);
+    }
     let names = todo
         .iter()
         .map(|step| match step {
@@ -748,6 +752,7 @@ pub async fn run(
             Todo::Host => "Preparing the sandbox VM and Incus".to_owned(),
             Todo::Image => "Building the container image".to_owned(),
             Todo::Servo => "Installing the browser engine".to_owned(),
+            Todo::ServeSim => "Installing serve-sim for the iOS Simulator".to_owned(),
         })
         .collect();
     let mut progress = Progress::new(data, names)?;
@@ -851,6 +856,12 @@ pub async fn run(
                 ))
             }),
             Todo::Servo => install_servo_step(config, data, servo_releases).await,
+            Todo::ServeSim => install_serve_sim(data).await.map(|()| {
+                Outcome::Done(format!(
+                    "serve-sim {SERVE_SIM_VERSION} under {}",
+                    toolchain(data).join("serve-sim").display()
+                ))
+            }),
             Todo::Host | Todo::Image => {
                 let host_only = matches!(step, Todo::Host);
                 let (sandbox, data) = (config.sandbox.clone(), data.to_path_buf());
@@ -867,6 +878,10 @@ pub async fn run(
             Err(error) if matches!(step, Todo::Servo) => {
                 progress.end(index, "failed", Some(format!("{error:#}")));
                 eprintln!("orochi: the browser engine was not installed: {error:#}");
+            }
+            Err(error) if matches!(step, Todo::ServeSim) => {
+                progress.end(index, "failed", Some(format!("{error:#}")));
+                eprintln!("orochi: serve-sim was not installed: {error:#}");
             }
             Ok(Outcome::Done(detail)) => {
                 progress.end(index, "done", (!detail.is_empty()).then_some(detail))
@@ -1150,6 +1165,86 @@ pub async fn install_gh(data: &Path, releases: &str) -> Result<()> {
     point(&gh.join("current"), Path::new(GH_VERSION))?;
     std::fs::create_dir_all(bin(data))?;
     point(&bin(data).join("gh"), &gh.join("current/bin/gh"))?;
+    Ok(())
+}
+
+/// serve-sim, the helper that carries touches to the iOS Simulator and reads its screen as text
+/// (<https://github.com/EvanBacon/serve-sim>, Apache-2.0): pinned, and the registry's integrity
+/// checked against the pin, since the package ships executables.
+const SERVE_SIM_VERSION: &str = "0.1.49";
+const SERVE_SIM_INTEGRITY: &str = "sha512-Q2SC29YDY30+qrfNA7Auv4etGqe++FYT3bionmpnKi3kd1xgisI/ohSyrrLqD9N5UsBMXjITcVecxMCQAV5sgg==";
+
+/// Wanted on a Mac that has Xcode's simulator tools, where the simulator is on and serve-sim is
+/// not already there. Never fatal: Orochi still screenshots, installs and reads logs without it.
+fn serve_sim_wanted(config: &Config, data: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        config.simulator.enabled
+            && cfg!(target_os = "macos")
+            && cfg!(target_arch = "aarch64")
+            && crate::simulator::find_serve_sim(&config.simulator, data).is_none()
+            && crate::simulator::available(&config.simulator)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (config, data);
+        false
+    }
+}
+
+/// serve-sim into `<data>/toolchain/serve-sim/`, install scripts off as for every package here.
+pub async fn install_serve_sim(data: &Path) -> Result<()> {
+    let path = search_path(Some(data));
+    let npm = discovery::find_in("npm", &path).context("npm was not found")?;
+    let root = toolchain(data);
+    std::fs::create_dir_all(&root)?;
+    let stage = tempfile::Builder::new()
+        .prefix(".setup-")
+        .tempdir_in(&root)?;
+    let output = tokio::process::Command::new(npm)
+        .args(["install", "--prefix"])
+        .arg(stage.path())
+        .arg("--cache")
+        .arg(root.join("npm-cache"))
+        .args([
+            "--registry=https://registry.npmjs.org",
+            "--ignore-scripts",
+            "--no-audit",
+            "--no-fund",
+        ])
+        .arg(format!("serve-sim@{SERVE_SIM_VERSION}"))
+        .current_dir(stage.path())
+        .env("PATH", &path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .output()
+        .await?;
+    ensure!(
+        output.status.success(),
+        "npm install of serve-sim failed: {}",
+        crate::context::bounded(&String::from_utf8_lossy(&output.stderr), 2000)
+    );
+    let lock: serde_json::Value = serde_json::from_slice(&std::fs::read(
+        stage.path().join("node_modules/.package-lock.json"),
+    )?)?;
+    ensure!(
+        lock["packages"]["node_modules/serve-sim"]["integrity"] == SERVE_SIM_INTEGRITY,
+        "the serve-sim the registry served is not the pinned {SERVE_SIM_VERSION}"
+    );
+    ensure!(
+        stage
+            .path()
+            .join("node_modules/serve-sim/dist/serve-sim.js")
+            .is_file(),
+        "serve-sim installed no dist/serve-sim.js"
+    );
+    let destination = root.join("serve-sim");
+    if destination.exists() {
+        std::fs::remove_dir_all(&destination)?;
+    }
+    std::fs::rename(stage.keep(), &destination)?;
     Ok(())
 }
 

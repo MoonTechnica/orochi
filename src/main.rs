@@ -37,6 +37,12 @@ fn main() -> std::process::ExitCode {
         }
         if args
             .get(1)
+            .is_some_and(|a| a == orochi::simulator::MCP_FLAG)
+        {
+            return orochi::simulator::serve_mcp(&args[2..]);
+        }
+        if args
+            .get(1)
             .is_some_and(|a| a == orochi::sandbox::runner::SERVE_FLAG)
         {
             return orochi::sandbox::runner::serve(&args[2..]);

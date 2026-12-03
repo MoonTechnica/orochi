@@ -5364,3 +5364,32 @@ test("an assistant is turned on with one button, asks for no name or purpose, an
   assert.equal(calls[0][1].language, "ja-JP");
   assert.equal(opened, "t-1");
 });
+
+test("the Simulator tab lists the simulators, streams a booted one and sends it nothing", async () => {
+  const devices = [
+    { udid: "U-OFF", name: "iPad mini", state: "Shutdown", runtime: "iOS 27.0" },
+    { udid: "U-ON", name: "iPhone 18 Pro", state: "Booted", runtime: "iOS 27.0" },
+  ];
+  const { el, calls } = await open({
+    simulator_devices: devices,
+    simulator_watch: { udid: "U-ON", name: "iPhone 18 Pro", runtime: "iOS 27.0", stream: "http://127.0.0.1:3100/helper/U-ON/stream.mjpeg" },
+  });
+  await newIn(el, 0, "simulator");
+  await settle(80);
+  assert.deepEqual(tabIds(el), ["chat", "s1"]);
+  assert.match(el("doc-tabs").render(), /Simulator/);
+  const options = el("doc-body").querySelectorAll("option");
+  assert.deepEqual(options.map((o) => [o.value, Boolean(o.disabled)]), [["U-OFF", true], ["U-ON", false]],
+    "a simulator that is not booted cannot be chosen");
+  const watched = calls.filter(([name]) => name === "simulator_watch");
+  assert.deepEqual(watched.map(([, a]) => a.device), ["U-ON"], "the booted one is watched without being asked");
+  const frame = el("doc-body").querySelectorAll(".simulator-frame")[0];
+  assert.match(frame.src, /^http:\/\/127\.0\.0\.1:3100\/helper\/U-ON\/stream\.mjpeg\?t=\d+$/);
+  assert.equal(frame.hidden, false);
+  // Looking only: nothing the window can do reaches the simulator but asking where to look.
+  assert.deepEqual([...new Set(calls.map(([name]) => name).filter((n) => n.startsWith("simulator")))].sort(),
+    ["simulator_devices", "simulator_watch"]);
+  // A second request for the tab shows the one there is.
+  await newIn(el, 0, "simulator");
+  assert.deepEqual(tabIds(el), ["chat", "s1"]);
+});

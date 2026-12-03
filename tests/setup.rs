@@ -284,6 +284,8 @@ impl Machine {
             .env("OROCHI_GH_RELEASES", format!("{dist}/gh"))
             // Never this repository's real releases: a test reaches nothing outside the machine.
             .env("OROCHI_SERVO_RELEASES", format!("{dist}/servo"))
+            // Nor this machine's Xcode: the iOS Simulator's helper is not what these test.
+            .env("OROCHI_XCRUN", "/nonexistent/xcrun")
             .args(["--config", self.config().to_str().unwrap()])
             .args(["--data-dir", self.data().to_str().unwrap()]);
         cmd

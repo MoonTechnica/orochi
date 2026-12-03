@@ -379,6 +379,12 @@ pub fn profile(task: &str, root: &Path) -> TaskDescriptor {
             "screenshot",
             "スクリーンショット",
         ]),
+        requires_simulator: has(&[
+            "simulator",
+            "シミュレータ",
+            "シミュレーター",
+            "xcrun simctl",
+        ]),
         requires_web: has(&["web search", "search the web", "ウェブ検索", "ネットで調べ"]),
         requires_image: has(&[
             "generate an image",

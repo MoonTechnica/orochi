@@ -367,6 +367,24 @@ pub fn places(config: &Path, data: &Path) -> Result<Vec<orochi::places::Place>> 
     Ok(orochi::places::read(&loaded, data))
 }
 
+/// The simulators on this Mac, for the Simulator tab.
+#[cfg(unix)]
+pub fn simulators(config: &Path) -> Result<Vec<orochi::simulator::ctl::Device>> {
+    let loaded = orochi::config::Config::load(config).unwrap_or_default();
+    orochi::simulator::devices(&loaded.simulator)
+}
+
+/// Where to watch a booted simulator (its helper is started if none runs): looking only.
+#[cfg(unix)]
+pub fn simulator_watch(
+    config: &Path,
+    data: &Path,
+    device: Option<&str>,
+) -> Result<orochi::simulator::Watch> {
+    let loaded = orochi::config::Config::load(config).unwrap_or_default();
+    orochi::simulator::watch(&loaded.simulator, data, device)
+}
+
 /// Stores the cloud decision model's key, from the Setup screen's field; it never reaches a
 /// command line.
 pub fn decision_key(config: &Path, data: &Path, provider: &str, key: &str) -> Result<()> {

@@ -105,11 +105,13 @@ pub fn candidates(
         browser: needed.browser && offered.browser,
         web: needed.web && offered.web,
         image: needed.image && offered.image,
+        simulator: needed.simulator && offered.simulator,
     };
     let ungated: Vec<&str> = Abilities {
         browser: needed.browser && !gate.browser,
         web: needed.web && !gate.web,
         image: needed.image && !gate.image,
+        simulator: needed.simulator && !gate.simulator,
     }
     .names();
     for (agent, capabilities) in agents {
@@ -120,6 +122,7 @@ pub fn candidates(
         if gate.browser && !abilities.browser
             || gate.web && !abilities.web
             || gate.image && !abilities.image
+            || gate.simulator && !abilities.simulator
         {
             continue;
         }

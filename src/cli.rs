@@ -220,6 +220,13 @@ pub enum Command {
         #[command(subcommand)]
         command: crate::routines::cli::KeeperCommand,
     },
+    /// The iOS Simulator the agents drive: list simulators, where to watch one, and repair
+    /// one whose touches stopped arriving.
+    #[cfg(unix)]
+    Simulator {
+        #[command(subcommand)]
+        command: Option<SimulatorCommand>,
+    },
     /// The worktrees Orochi's conversations opened for their helpers under this repository's
     /// `.orochi/sessions/`, and the patches of closed ones.
     Workspaces {
@@ -520,6 +527,19 @@ pub enum McpCommand {
     ResetProjectChoices,
 }
 
+#[cfg(unix)]
+#[derive(Debug, Subcommand)]
+pub enum SimulatorCommand {
+    /// The simulators on this Mac (the default).
+    Devices,
+    /// Start the screen stream of a booted simulator and print where it is: open it in a
+    /// browser to watch what an agent is doing. Looking only.
+    Watch { device: Option<String> },
+    /// Reconnect a simulator's touch input after Xcode 27's Device Hub dropped it. This
+    /// restarts SpringBoard, which closes the apps running in that simulator.
+    RepairInput { device: Option<String> },
+}
+
 #[derive(Debug, Subcommand)]
 pub enum WorkspacesCommand {
     /// Close every worktree of every conversation no process is running any more, keeping each
@@ -800,6 +820,10 @@ pub async fn execute(mut cli: Cli) -> Result<u8> {
     if let Some(Command::Places { command }) = cli.command {
         return places(&mut config, &paths.config, &paths.data, command, cli.json);
     }
+    #[cfg(unix)]
+    if let Some(Command::Simulator { command }) = cli.command {
+        return simulator(&config, &paths.data, command, cli.json);
+    }
     if let Some(Command::Decision(command)) = cli.command {
         return decision(&mut config, &paths.config, &paths.data, command, cli.json).await;
     }
@@ -968,6 +992,11 @@ pub async fn execute(mut cli: Cli) -> Result<u8> {
         } else {
             tracing::debug!("no browser for the agents (build orochi-servo with `mise run servo`)");
         }
+    }
+    // The iOS Simulator's tools, where this Mac has Xcode's simulator tools.
+    #[cfg(unix)]
+    if joins && config.simulator.enabled && crate::simulator::available(&config.simulator) {
+        crate::simulator::register(&paths.data, std::env::current_exe()?, &config.simulator);
     }
     let _membership =
         if joins && config.mailbox.enabled && !matches!(cli.command, Some(Command::Host { .. })) {
@@ -2321,6 +2350,8 @@ pub async fn execute(mut cli: Cli) -> Result<u8> {
             | Command::Decision(_)
             | Command::Places { .. },
         ) => unreachable!(),
+        #[cfg(unix)]
+        Some(Command::Simulator { .. }) => unreachable!(),
         None => {
             let Some(task) = cli.task else {
                 use clap::CommandFactory;
@@ -3097,6 +3128,45 @@ async fn decision(
                     "no server was running"
                 }
             );
+        }
+    }
+    Ok(0)
+}
+
+#[cfg(unix)]
+fn simulator(
+    config: &Config,
+    data: &std::path::Path,
+    command: Option<SimulatorCommand>,
+    json: bool,
+) -> Result<u8> {
+    use crate::simulator;
+    match command.unwrap_or(SimulatorCommand::Devices) {
+        SimulatorCommand::Devices => {
+            let devices = simulator::devices(&config.simulator)?;
+            if json {
+                println!("{}", serde_json::to_string(&devices)?);
+            } else {
+                for device in &devices {
+                    println!("{}", device.line());
+                }
+            }
+        }
+        SimulatorCommand::Watch { device } => {
+            let watch = simulator::watch(&config.simulator, data, device.as_deref())?;
+            if json {
+                println!("{}", serde_json::to_string(&watch)?);
+            } else {
+                println!("{} ({}): {}", watch.name, watch.runtime, watch.stream);
+            }
+        }
+        SimulatorCommand::RepairInput { device } => {
+            let name = simulator::repair_input(&config.simulator, data, device.as_deref())?;
+            if json {
+                println!("{}", serde_json::json!({"repaired": name}));
+            } else {
+                println!("Reconnected the touch input of {name}; its apps were restarted.");
+            }
         }
     }
     Ok(0)

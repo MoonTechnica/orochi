@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="theme-color" content="#141416">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Orochi simulator</title>
+<style>
+:root { color-scheme: light dark; --bg:#f5f5f7; --panel:#fff; --fg:#1c1c1e; --mut:#6b6b70; --line:#d8d8dc; --acc:#2f6fed; --on:#fff; --warn:#b36b00; }
+@media (prefers-color-scheme: dark) { :root { --bg:#0e0e10; --panel:#1b1b1e; --fg:#f2f2f4; --mut:#9a9aa0; --line:#38383c; --acc:#6b9cff; --on:#0e0e10; --warn:#f0b24d; } }
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+html, body { margin:0; height:100%; overflow:hidden; background:var(--bg); color:var(--fg); font:15px/1.35 -apple-system, system-ui, sans-serif; overscroll-behavior:none; }
+#app { position:fixed; inset:0; display:flex; flex-direction:column; padding-left:env(safe-area-inset-left); padding-right:env(safe-area-inset-right); }
+button, select { font:inherit; color:inherit; background:var(--panel); border:1px solid var(--line); border-radius:9px; height:38px; padding:0 10px; touch-action:manipulation; }
+button.primary { background:var(--acc); color:var(--on); border-color:var(--acc); }
+button[hidden], [hidden] { display:none !important; }
+#bar, #keys { display:flex; gap:6px; align-items:center; padding:6px 8px; background:var(--panel); }
+#bar { padding-top:calc(6px + env(safe-area-inset-top)); border-bottom:1px solid var(--line); }
+#keys { padding-bottom:calc(6px + env(safe-area-inset-bottom)); border-top:1px solid var(--line); overflow-x:auto; }
+#device { flex:1; min-width:0; }
+#stage { position:relative; flex:1; min-height:0; display:flex; align-items:center; justify-content:center; background:#000; overflow:hidden; }
+#screen { max-width:100%; max-height:100%; touch-action:none; -webkit-user-select:none; user-select:none; background:#111; border-radius:14px; }
+#screen.control { outline:3px solid var(--acc); }
+#note { position:absolute; left:8px; right:8px; top:8px; padding:8px 10px; background:var(--panel); border:1px solid var(--line); border-radius:10px; color:var(--warn); }
+a { color:var(--acc); }
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="bar">
+    <a href="/" aria-label="Browser">&#8249;</a>
+    <select id="device" aria-label="Simulator"></select>
+    <button id="control" type="button">Control</button>
+  </div>
+  <div id="stage"><canvas id="screen" width="2" height="2"></canvas><div id="note" hidden></div></div>
+  <div id="keys">
+    <button type="button" data-button="home">Home</button>
+    <button type="button" data-button="volume-up">Vol +</button>
+    <button type="button" data-button="volume-down">Vol &minus;</button>
+    <button type="button" data-button="side-button">Side</button>
+  </div>
+</div>
+<script>
+(function () {
+  var screen = document.getElementById("screen"), g = screen.getContext("2d");
+  var pick = document.getElementById("device"), note = document.getElementById("note");
+  var control = document.getElementById("control");
+  var ws, next = 1, waiting = {}, since = 0, device = "", holding = false, looping = false, beat = 0;
+  function say(text) { note.hidden = !text; note.textContent = text || ""; }
+  function open() {
+    ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws");
+    ws.binaryType = "arraybuffer";
+    ws.onopen = function () { list(); };
+    ws.onclose = function () { say("Disconnected. Reload to reconnect."); looping = false; };
+    ws.onmessage = function (e) {
+      var head, jpeg;
+      if (typeof e.data === "string") { head = JSON.parse(e.data); }
+      else {
+        var n = new DataView(e.data).getUint32(0);
+        head = JSON.parse(new TextDecoder().decode(new Uint8Array(e.data, 4, n)));
+        jpeg = new Blob([new Uint8Array(e.data, 4 + n)], { type: "image/jpeg" });
+      }
+      var done = waiting[head.id]; delete waiting[head.id];
+      if (done) done(head, jpeg);
+    };
+  }
+  function call(tool, args) {
+    return new Promise(function (resolve) {
+      var id = next++;
+      waiting[id] = function (head, jpeg) { resolve({ head: head, jpeg: jpeg }); };
+      ws.send(JSON.stringify({ id: id, tool: tool, args: args || {} }));
+    });
+  }
+  function list() {
+    call("simulator_list").then(function (r) {
+      if (r.head.error) { say(r.head.error); return; }
+      var sims = r.head.ok.simulators || [];
+      var current = pick.value;
+      pick.replaceChildren();
+      sims.forEach(function (s) {
+        var o = document.createElement("option");
+        o.value = s.udid; o.textContent = s.name + " (" + s.runtime + ")" + (s.agent ? " – agent" : "");
+        pick.appendChild(o);
+      });
+      if (!sims.length) { device = ""; say("No simulator is booted."); setTimeout(list, 3000); return; }
+      if (sims.some(function (s) { return s.udid === current; })) pick.value = current;
+      var chosen = sims.filter(function (s) { return s.udid === pick.value; })[0];
+      if (pick.value !== device) { device = pick.value; since = 0; }
+      say(chosen && chosen.agent && !holding ? "An agent is working on this simulator (" + chosen.agent + ")." : "");
+      if (!looping) { looping = true; frames(); }
+      setTimeout(list, 3000);
+    });
+  }
+  function frames() {
+    if (!device) { looping = false; return; }
+    var asked = device;
+    call("simulator_frame", { device: asked, since: since }).then(function (r) {
+      if (r.head.error) { say(r.head.error); setTimeout(frames, 1500); return; }
+      if (!r.jpeg || asked !== device) { setTimeout(frames, 50); return; }
+      since = r.head.ok.seq;
+      createImageBitmap(r.jpeg).then(function (bitmap) {
+        if (screen.width !== bitmap.width || screen.height !== bitmap.height) { screen.width = bitmap.width; screen.height = bitmap.height; }
+        g.drawImage(bitmap, 0, 0); bitmap.close();
+        frames();
+      }, function () { setTimeout(frames, 200); });
+    });
+  }
+  pick.addEventListener("change", function () { device = pick.value; since = 0; holding && give(); });
+  function take() {
+    call("simulator_control", { device: device, on: true }).then(function (r) {
+      if (r.head.error) { say(r.head.error); return; }
+      holding = true; control.textContent = "Done"; control.className = "primary"; screen.className = "control"; say("");
+      beat = setInterval(function () { call("simulator_control", { device: device, on: true }); }, 8000);
+    });
+  }
+  function give() {
+    clearInterval(beat); holding = false; control.textContent = "Control"; control.className = ""; screen.className = "";
+    call("simulator_control", { device: device, on: false });
+  }
+  control.addEventListener("click", function () { if (!device) return; holding ? give() : take(); });
+  var pressed = false, last = 0;
+  function at(e) {
+    var r = screen.getBoundingClientRect();
+    return { x: (e.clientX - r.left) / r.width, y: (e.clientY - r.top) / r.height };
+  }
+  function touch(phase, e) {
+    var p = at(e);
+    call("simulator_touch", { device: device, phase: phase, x: p.x, y: p.y }).then(function (r) { if (r.head.error) say(r.head.error); });
+  }
+  screen.addEventListener("pointerdown", function (e) {
+    if (!holding) { say("Press Control to touch the screen."); return; }
+    e.preventDefault(); screen.setPointerCapture(e.pointerId); pressed = true; touch("begin", e);
+  });
+  screen.addEventListener("pointermove", function (e) {
+    if (!pressed) return;
+    var now = Date.now(); if (now - last < 33) return; last = now; touch("move", e);
+  });
+  function up(e) { if (!pressed) return; pressed = false; touch("end", e); }
+  screen.addEventListener("pointerup", up);
+  screen.addEventListener("pointercancel", up);
+  document.querySelectorAll("[data-button]").forEach(function (b) {
+    b.addEventListener("click", function () {
+      if (!holding) { say("Press Control first."); return; }
+      call("simulator_button", { device: device, name: b.dataset.button }).then(function (r) { if (r.head.error) say(r.head.error); });
+    });
+  });
+  window.addEventListener("pagehide", function () { if (holding) give(); });
+  open();
+})();
+</script>
+</body>
+</html>

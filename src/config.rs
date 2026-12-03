@@ -31,6 +31,7 @@ pub struct Config {
     pub console: ConsoleConfig,
     pub sandbox: SandboxConfig,
     pub browser: BrowserConfig,
+    pub simulator: SimulatorConfig,
     pub routines: RoutinesConfig,
     pub residents: ResidentsConfig,
     pub notify: NotifyConfig,
@@ -76,6 +77,7 @@ impl Default for Config {
             console: ConsoleConfig::default(),
             sandbox: SandboxConfig::default(),
             browser: BrowserConfig::default(),
+            simulator: SimulatorConfig::default(),
             routines: RoutinesConfig::default(),
             residents: ResidentsConfig::default(),
             notify: NotifyConfig::default(),
@@ -474,6 +476,38 @@ impl Default for BrowserConfig {
     }
 }
 
+/// The iOS Simulator the agents can see and drive (`docs/simulator-design.md`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SimulatorConfig {
+    /// Offers every agent session the `simulator_*` tools, and says so in its prompt, when
+    /// this Mac has Xcode's simulator tools. Nothing is started until a tool is used.
+    pub enabled: bool,
+    /// May an agent boot a simulator that is shut down. Off: it can only use one the person
+    /// started. Erasing or deleting a simulator is never offered.
+    pub boot: bool,
+    /// An agent that finds the simulator it asked for taken gets one of its own (a copy of it,
+    /// or a new one of the same kind), removed when its session ends, instead of an error.
+    pub clone_when_busy: bool,
+    /// The `xcrun` to run `simctl` through, when not `/usr/bin/xcrun`.
+    pub xcrun: Option<std::path::PathBuf>,
+    /// The `serve-sim` (a `.js` file run with Node, or an executable) that carries touches and
+    /// reads the accessibility tree, when not the one `orochi setup` puts in
+    /// `<data>/toolchain/serve-sim/`.
+    pub serve_sim: Option<std::path::PathBuf>,
+}
+impl Default for SimulatorConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            boot: true,
+            clone_when_busy: true,
+            xcrun: None,
+            serve_sim: None,
+        }
+    }
+}
+
 /// Messages between agents that separate Orochi processes run in the same repository.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -674,10 +708,21 @@ impl LeanConfig {
         self.meta.is_none() && self.env.is_empty()
     }
 }
+fn simulator_active() -> bool {
+    #[cfg(unix)]
+    {
+        crate::simulator::active()
+    }
+    #[cfg(not(unix))]
+    {
+        false
+    }
+}
 const WEB: crate::types::Abilities = crate::types::Abilities {
     browser: false,
     web: true,
     image: false,
+    simulator: false,
 };
 impl AgentConfig {
     /// What the user said this agent can do, and what Orochi gives every agent it can: its own
@@ -688,6 +733,7 @@ impl AgentConfig {
                 || (!self.sandboxed && !self.routing_only && crate::browser::active()),
             web: self.web,
             image: self.image,
+            simulator: !self.sandboxed && !self.routing_only && simulator_active(),
         }
     }
     fn able(mut self, abilities: crate::types::Abilities) -> Self {
@@ -1453,6 +1499,8 @@ impl Config {
         for (name, place) in [
             ("decision.models_dir", &self.decision.models_dir),
             ("sandbox.lima_home", &self.sandbox.lima_home),
+            ("simulator.xcrun", &self.simulator.xcrun),
+            ("simulator.serve_sim", &self.simulator.serve_sim),
         ] {
             if let Some(place) = place {
                 ensure!(place.is_absolute(), "{name} must be an absolute path");

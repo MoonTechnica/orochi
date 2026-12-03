@@ -106,6 +106,8 @@ pub struct Abilities {
     pub browser: bool,
     pub web: bool,
     pub image: bool,
+    /// Drive an iOS Simulator: Orochi's own tools, wherever they reach the agent.
+    pub simulator: bool,
 }
 impl Abilities {
     pub fn or(self, other: Self) -> Self {
@@ -113,6 +115,7 @@ impl Abilities {
             browser: self.browser || other.browser,
             web: self.web || other.web,
             image: self.image || other.image,
+            simulator: self.simulator || other.simulator,
         }
     }
     /// Everything this task needs is here.
@@ -120,6 +123,7 @@ impl Abilities {
         (!task.requires_browser || self.browser)
             && (!task.requires_web || self.web)
             && (!task.requires_image || self.image)
+            && (!task.requires_simulator || self.simulator)
     }
     /// What this task needs and nothing else, for saying which requirement stood in the way.
     pub fn needed(task: &TaskDescriptor) -> Self {
@@ -127,6 +131,7 @@ impl Abilities {
             browser: task.requires_browser,
             web: task.requires_web,
             image: task.requires_image,
+            simulator: task.requires_simulator,
         }
     }
     pub fn names(self) -> Vec<&'static str> {
@@ -134,6 +139,7 @@ impl Abilities {
             (self.browser, "browser"),
             (self.web, "web"),
             (self.image, "image"),
+            (self.simulator, "simulator"),
         ]
         .into_iter()
         .filter_map(|(set, name)| set.then_some(name))
@@ -207,6 +213,9 @@ pub struct TaskDescriptor {
     pub requires_web: bool,
     #[serde(default)]
     pub requires_image: bool,
+    /// The work is an iOS app that has to be run and looked at in the Simulator.
+    #[serde(default)]
+    pub requires_simulator: bool,
     /// The user asked for the agents themselves to work together on this.
     #[serde(default)]
     pub collaborative: bool,
@@ -255,6 +264,7 @@ impl TaskDescriptor {
             requires_browser: false,
             requires_web: false,
             requires_image: false,
+            requires_simulator: false,
             collaborative: false,
             seats: None,
             tests_available: false,

@@ -87,6 +87,7 @@ use tokio::{
 };
 
 const VIEWER: &str = include_str!("viewer.html");
+const SIMULATOR_PAGE: &str = include_str!("simulator.html");
 const COOKIE: &str = "orochi_remote";
 const CODE_SECS: u64 = 300;
 const MAX_HEADERS: usize = 16 * 1024;
@@ -165,6 +166,8 @@ struct Shared {
     activity: Arc<dyn Fn() + Send + Sync>,
     address: SocketAddr,
     state: Mutex<State>,
+    #[cfg(unix)]
+    simulators: Arc<crate::simulator::remote::Bridge>,
     stop: watch::Sender<bool>,
     slots: tokio::sync::Semaphore,
 }
@@ -388,6 +391,8 @@ impl Remote {
                 file,
                 ..State::default()
             }),
+            #[cfg(unix)]
+            simulators: crate::simulator::remote::Bridge::new(data),
             stop,
             slots: tokio::sync::Semaphore::new(MAX_CONNECTIONS),
         });
@@ -672,7 +677,14 @@ async fn handle(shared: Arc<Shared>, mut stream: TcpStream, peer: SocketAddr) ->
             &[],
             VIEWER.as_bytes(),
         ),
-        ("GET", "/" | "/pair") => response(
+        ("GET", "/simulator") if device.is_some() => response(
+            200,
+            "OK",
+            "text/html; charset=utf-8",
+            &[],
+            SIMULATOR_PAGE.as_bytes(),
+        ),
+        ("GET", "/" | "/pair" | "/simulator") => response(
             200,
             "OK",
             "text/html; charset=utf-8",
@@ -922,7 +934,7 @@ async fn websocket(
                     let _ = out.send(Out::Text(json!({"error": "not JSON"}).to_string())).await;
                     continue;
                 };
-                if call["tool"] == "view_frame" {
+                if call["tool"] == "view_frame" || call["tool"] == "simulator_frame" {
                     if in_flight.swap(true, Ordering::SeqCst) {
                         let _ = out.send(Out::Text(json!({"id": call["id"], "ok": {"busy": true}}).to_string())).await;
                         continue;
@@ -1087,6 +1099,9 @@ async fn answer(shared: &Shared, device: &str, call: &Value) -> Out {
     if tool == "ping" {
         return Out::Text(json!({"id": id, "ok": {"device": device}}).to_string());
     }
+    if tool.starts_with("simulator_") {
+        return simulator(shared, device, id, tool, &args).await;
+    }
     if tool != "take_control" && !TOOLS.contains(&tool) {
         return error(id, format!("{tool} is not available here"));
     }
@@ -1167,6 +1182,70 @@ async fn answer(shared: &Shared, device: &str, call: &Value) -> Out {
         }
         Err(why) => error(id, why),
     }
+}
+
+/// The simulators a phone may look at and, once it has taken control, touch. Every call names a
+/// device by its identifier, which `simulator_list` shows; nothing else about the machine is
+/// reachable from here.
+#[cfg(unix)]
+async fn simulator(shared: &Shared, device: &str, id: &Value, tool: &str, args: &Value) -> Out {
+    let bridge = shared.simulators.clone();
+    let phone = device.to_owned();
+    let args = args.clone();
+    let tool = tool.to_owned();
+    let work = tokio::task::spawn_blocking(move || -> anyhow::Result<(Value, Option<Vec<u8>>)> {
+        let udid = args["device"].as_str().unwrap_or("");
+        let valid = !udid.is_empty()
+            && udid.len() <= 64
+            && udid.chars().all(|c| c.is_ascii_hexdigit() || c == '-');
+        if tool != "simulator_list" && !valid {
+            anyhow::bail!("name a simulator");
+        }
+        let number = |key: &str| args[key].as_f64().unwrap_or(f64::NAN);
+        match tool.as_str() {
+            "simulator_list" => Ok((bridge.list(&phone)?, None)),
+            "simulator_frame" => {
+                let since = args["since"].as_u64().unwrap_or(0);
+                Ok(match bridge.frame(udid, since)? {
+                    Some((seq, jpeg)) => (crate::simulator::remote::frame_header(seq), Some(jpeg)),
+                    None => (json!({}), None),
+                })
+            }
+            "simulator_control" => Ok((
+                bridge.control(udid, &phone, args["on"].as_bool().unwrap_or(false))?,
+                None,
+            )),
+            "simulator_touch" => {
+                let phase = args["phase"].as_str().unwrap_or("");
+                bridge.touch(udid, &phone, phase, number("x"), number("y"))?;
+                Ok((json!({}), None))
+            }
+            "simulator_button" => {
+                bridge.button(udid, &phone, args["name"].as_str().unwrap_or(""))?;
+                Ok((json!({}), None))
+            }
+            other => anyhow::bail!("{other} is not available here"),
+        }
+    })
+    .await;
+    match work {
+        Ok(Ok((value, Some(jpeg)))) => {
+            let header = json!({"id": id, "ok": value}).to_string().into_bytes();
+            let mut message = Vec::with_capacity(4 + header.len() + jpeg.len());
+            message.extend_from_slice(&(header.len() as u32).to_be_bytes());
+            message.extend_from_slice(&header);
+            message.extend_from_slice(&jpeg);
+            Out::Binary(message)
+        }
+        Ok(Ok((value, None))) => Out::Text(json!({"id": id, "ok": value}).to_string()),
+        Ok(Err(why)) => error(id, format!("{why:#}")),
+        Err(_) => error(id, "the simulator call failed"),
+    }
+}
+
+#[cfg(not(unix))]
+async fn simulator(_: &Shared, _: &str, id: &Value, _: &str, _: &Value) -> Out {
+    error(id, "simulators are only on a Mac")
 }
 
 const PAIR_PAGE: &str = r##"<!doctype html>

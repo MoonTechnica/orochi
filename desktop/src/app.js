@@ -542,6 +542,14 @@ const WORDS = {
     "Open in editor": "エディタで開く",
     "Opening…": "開いています…",
     "Agents' browser": "エージェントのブラウザ",
+    "Simulator": "シミュレータ",
+    "Refresh": "更新",
+    "Looking for simulators…": "シミュレータを探しています…",
+    "Starting the stream…": "映像を開始しています…",
+    "This simulator is not booted, or serve-sim is not installed (`orochi setup`).": "このシミュレータは起動していないか、serve-sim が入っていません（`orochi setup`）。",
+    "The stream ended. Choose Refresh to start it again.": "映像が止まりました。「更新」でもう一度始めます。",
+    "No simulator is booted. An agent boots one when it needs it.": "起動中のシミュレータはありません。エージェントが必要なときに起動します。",
+    "not booted": "未起動",
     Watching: "表示中",
     "An agent's page": "エージェントのページ",
     "No agent has a page open yet.": "ページを開いているエージェントはまだいません。",
@@ -8186,7 +8194,7 @@ function syncTabs(thread) {
   tabs.panels.clear();
   tabs.thread = thread;
   const saved = storedTabs(thread);
-  const known = new Set(["file", "media", "terminal", "browser"]);
+  const known = new Set(["file", "media", "terminal", "browser", "simulator"]);
   tabs.tabs = inWorkspace() ? { chat: { kind: "terminal", title: t("Terminal") } } : {};
   tabs.order = ["chat"];
   tabs.seq = 0;
@@ -8232,7 +8240,9 @@ const inWorkspace = () => String(tabs.thread || "").startsWith("ws:");
 function tabTitle(id) {
   if (id === "chat") return t(inWorkspace() ? "Terminal" : "Chat");
   const tab = tabs.tabs[id];
-  if (tab.kind === "terminal" || tab.kind === "browser") return tab.title || t(tab.kind === "browser" ? "Browser" : "Terminal");
+  if (tab.kind === "terminal" || tab.kind === "browser" || tab.kind === "simulator") {
+    return tab.title || t(tab.kind === "browser" ? "Browser" : tab.kind === "simulator" ? "Simulator" : "Terminal");
+  }
   return tab.kind === "media" ? tab.name : tab.path.split("/").pop();
 }
 
@@ -8258,8 +8268,8 @@ function drawStrip(g) {
     // Two sides: the tab the keys go to is marked apart from the one the other side shows.
     if (tabs.groups.length === 2 && id === group.active) button.dataset.pane = g === tabs.focus ? "focus" : "shown";
     if (tab?.preview) button.dataset.preview = "true";
-    if (tab && tab.kind !== "terminal") button.title = tab.kind === "media" ? tab.name : tab.kind === "browser" ? tab.url || tab.title : tab.path;
-    const icon = id === "chat" ? (inWorkspace() ? "terminal" : "message") : { media: "eye", terminal: "terminal", browser: "globe" }[tab.kind] || "file";
+    if (tab && tab.kind !== "terminal") button.title = tab.kind === "media" ? tab.name : tab.kind === "browser" ? tab.url || tab.title : tab.kind === "simulator" ? tab.title : tab.path;
+    const icon = id === "chat" ? (inWorkspace() ? "terminal" : "message") : { media: "eye", terminal: "terminal", browser: "globe", simulator: "eye" }[tab.kind] || "file";
     button.append(drawn(icon));
     button.append(text("span", "doc-name", tabTitle(id)));
     button.addEventListener("click", () => showTab(id));
@@ -8519,6 +8529,89 @@ function buildPanel(id) {
   if (tab.kind === "media") drawMediaTab(id, panel);
   if (tab.kind === "terminal") startTerminal(id, panel);
   if (tab.kind === "browser") (tab.watch ? startWatch : startBrowser)(id, panel);
+  if (tab.kind === "simulator") startSimulator(id, panel);
+}
+
+/// The iOS Simulator the agents drive, to look at: its screen as the helper streams it, never a
+/// touch from here. Only one such tab per conversation.
+function openSimulatorTab() {
+  if (!tabs.thread) return;
+  const existing = tabs.order.find((id) => tabs.tabs[id]?.kind === "simulator");
+  if (existing) {
+    showTab(existing);
+    return;
+  }
+  if (tabs.order.length >= TAB_LIMIT) {
+    report(`${t("Tabs are full")} (${TAB_LIMIT})`);
+    return;
+  }
+  const id = `s${++tabs.seq}`;
+  tabs.order.push(id);
+  tabs.tabs[id] = { kind: "simulator", title: t("Simulator") };
+  showTab(id);
+}
+
+async function startSimulator(id, panel) {
+  const bar = text("div", "browser-bar");
+  bar.append(text("span", "watch-label", t("Watching")));
+  const choose = document.createElement("select");
+  choose.className = "browser-address";
+  choose.setAttribute("aria-label", t("Simulator"));
+  const refresh = text("button", "link", t("Refresh"));
+  refresh.type = "button";
+  bar.append(choose, refresh);
+  const view = text("div", "simulator-view");
+  const note = text("p", "empty", t("Looking for simulators…"));
+  const frame = document.createElement("img");
+  frame.className = "simulator-frame";
+  frame.alt = t("Simulator");
+  frame.hidden = true;
+  view.append(note, frame);
+  panel.append(bar, view);
+  const alive = () => tabs.panels.get(id) === panel;
+  const show = async (device) => {
+    frame.hidden = true;
+    note.hidden = false;
+    note.textContent = t("Starting the stream…");
+    const watch = await call("simulator_watch", { device });
+    if (!alive()) return;
+    if (!watch) {
+      note.textContent = t("This simulator is not booted, or serve-sim is not installed (`orochi setup`).");
+      return;
+    }
+    frame.onerror = () => {
+      frame.hidden = true;
+      note.hidden = false;
+      note.textContent = t("The stream ended. Choose Refresh to start it again.");
+    };
+    frame.src = `${watch.stream}${watch.stream.includes("?") ? "&" : "?"}t=${Date.now()}`;
+    frame.hidden = false;
+    note.hidden = true;
+  };
+  const load = async () => {
+    const devices = await call("simulator_devices");
+    if (!alive()) return;
+    choose.replaceChildren();
+    for (const device of devices || []) {
+      const option = document.createElement("option");
+      option.value = device.udid;
+      option.textContent = `${device.name} (${device.runtime})${device.state === "Booted" ? "" : ` – ${t("not booted")}`}`;
+      option.disabled = device.state !== "Booted";
+      choose.append(option);
+    }
+    const booted = (devices || []).find((device) => device.state === "Booted");
+    if (!booted) {
+      note.hidden = false;
+      frame.hidden = true;
+      note.textContent = t("No simulator is booted. An agent boots one when it needs it.");
+      return;
+    }
+    choose.value = booted.udid;
+    await show(booted.udid);
+  };
+  choose.addEventListener("change", () => show(choose.value));
+  refresh.addEventListener("click", load);
+  load();
 }
 
 async function drawFileTab(id, panel, source) {
@@ -8579,11 +8672,12 @@ function openNewMenu() {
     ["terminal", t("Terminal"), () => { closeQuickOpen(); openTerminalTab(); }],
     ["browser", t("Browser"), () => { closeQuickOpen(); openBrowserTab(); }],
     ["agents", t("Agents' browser"), () => { closeQuickOpen(); openAgentBrowserTab(); }],
+    ["simulator", t("Simulator"), () => { closeQuickOpen(); openSimulatorTab(); }],
     ["file", t("File…"), () => openQuickOpen()],
   ]) {
     const row = text("div", "doc-item");
     row.dataset.item = what;
-    row.append(drawn(what === "terminal" ? "terminal" : what === "browser" || what === "agents" ? "globe" : "file"), text("span", null, label));
+    row.append(drawn(what === "terminal" ? "terminal" : what === "browser" || what === "agents" ? "globe" : what === "simulator" ? "eye" : "file"), text("span", null, label));
     row.addEventListener("click", (event) => {
       event.stopPropagation();
       run();

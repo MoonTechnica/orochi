@@ -28,6 +28,8 @@ pub mod places;
 pub mod policy;
 #[cfg(unix)]
 pub mod process;
+#[cfg(unix)]
+pub mod simulator;
 /// Off Unix nothing is supervised, but the mailbox and the activity store still record who owns
 /// a peer or a host. Without a start time a reused pid cannot be told apart, so an owner is
 /// taken to be alive.

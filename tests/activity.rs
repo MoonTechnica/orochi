@@ -608,6 +608,7 @@ fn an_older_binarys_writes_still_work_after_the_telemetry_migration() {
         requires_browser: false,
         requires_web: false,
         requires_image: false,
+        requires_simulator: false,
         collaborative: false,
         seats: None,
         tests_available: false,
