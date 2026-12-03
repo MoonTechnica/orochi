@@ -5076,12 +5076,12 @@ test("while a conversation works, the window opens the tab of an agent that show
   agents = [{ ...agent, shown: true, handoff: "sign in to the shop" }];
   await fire();
   await settle(60);
-  assert.match(el("doc-body").render(), /sign in to the shop/, "what the person is to do is on the page");
+  assert.match(el("doc-body").render() + el("doc-body-2").render(), /sign in to the shop/, "what the person is to do is on the page");
   assert.equal(tabIds(el).filter((id) => id.startsWith("w")).length, 1, "one tab, not one per ask");
 
   tabButton(el, "chat").dispatch("click");
   await fire();
-  assert.equal(shownPanels(el).length, 0, "the same ask does not pull the person back to it again");
+  assert.equal(tabButton(el, "chat").dataset.pane, "focus", "the same ask does not pull the person back to it again");
   await closeBrowsers(el, "w");
 });
 
@@ -5365,19 +5365,22 @@ test("an assistant is turned on with one button, asks for no name or purpose, an
   assert.equal(opened, "t-1");
 });
 
-test("a simulator that boots gets its tab by itself, marked new, without the window switching to it", async () => {
+test("a simulator that boots opens beside the tab being looked at, which stays where it is", async () => {
   const { el, intervals } = await open({
     ...tree(),
     simulator_devices: [{ udid: "U-ON", name: "iPhone 18 Pro", state: "Booted", runtime: "iOS 27.0" }],
+    simulator_watch: { udid: "U-ON", name: "iPhone 18 Pro", runtime: "iOS 27.0", stream: "http://127.0.0.1:3100/helper/U-ON/stream.mjpeg" },
   });
   await intervals.find((i) => i.ms === 4000).fn();
   await settle(30);
-  assert.deepEqual(tabIds(el), ["chat", "s1"]);
-  const strip = el("doc-tabs");
-  assert.match(strip.render(), /Simulator/);
-  assert.equal(strip.querySelectorAll(".doc-tab").find((t) => t.dataset.tab === "s1").dataset.fresh, "true");
-  assert.equal(strip.querySelectorAll(".doc-tab").find((t) => t.dataset.tab === "chat").getAttribute("aria-selected"), "true",
-    "the chat stays in front");
+  assert.deepEqual(el("doc-tabs").querySelectorAll(".doc-tab").map((t) => t.dataset.tab), ["chat"]);
+  assert.deepEqual(el("doc-tabs-2").querySelectorAll(".doc-tab").map((t) => t.dataset.tab), ["s1"], "the simulator is on the other side");
+  assert.equal(tabButton(el, "chat").getAttribute("aria-selected"), "true", "the tab being looked at stays");
+  assert.equal(tabButton(el, "s1").getAttribute("aria-selected"), "true", "and the simulator is already shown");
+  assert.equal(el("group-1").hidden, false);
+  await intervals.find((i) => i.ms === 4000).fn();
+  await settle(30);
+  assert.deepEqual(tabIds(el), ["chat", "s1"], "a tab closed or kept is not added twice");
 });
 
 test("the Simulator tab lists the simulators, streams a booted one and sends it nothing", async () => {

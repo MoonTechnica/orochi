@@ -7965,15 +7965,23 @@ async function startBrowser(id, panel) {
 
 /// The agents' own pages, watched from here: a list of the agents that have a page open and
 /// the newest frame of the one chosen. Nothing in it sends input — the page is the agent's.
-/// A tab that appears by itself: it joins the strip marked as new and nothing is switched to,
-/// so the person sees it come and opens it when they like.
+/// A tab that appears by itself opens beside what the person is looking at: the screen splits
+/// and the new tab is shown on the other side, while the tab they were in and the side the keys
+/// go to stay as they are. Where the screen is already split it joins the other side, marked
+/// as new, without taking over what that side shows.
 function addTabQuietly(prefix, tab) {
   if (!tabs.thread || tabs.order.length >= TAB_LIMIT) return null;
   const id = `${prefix}${++tabs.seq}`;
   tabs.order.push(id);
-  tabs.tabs[id] = { ...tab, fresh: true };
-  const g = Math.min(tabs.focus, tabs.groups.length - 1);
-  tabs.groups[g].ids.push(id);
+  if (tabs.groups.length === 1) {
+    tabs.tabs[id] = { ...tab };
+    tabs.groups.push({ ids: [id], active: id });
+  } else {
+    tabs.tabs[id] = { ...tab, fresh: true };
+    tabs.groups[1].ids.push(id);
+    if (!tabs.groups[1].active) tabs.groups[1].active = id;
+  }
+  layoutGroups();
   persistTabs();
   drawTabs();
   return id;
