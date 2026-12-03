@@ -1940,3 +1940,4 @@ button.link { background: none; border: 0; color: var(--accent, #3b82f6); cursor
 }
 #update-notes:hover { color: var(--text); }
 #update-go { width: 100%; padding: 9px; margin-top: 4px; }
+.doc-tab[data-fresh="true"] .doc-name::after { content: ""; display: inline-block; width: 6px; height: 6px; margin-left: 6px; border-radius: 50%; background: var(--brand); vertical-align: middle; }

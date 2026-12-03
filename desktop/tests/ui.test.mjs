@@ -5365,6 +5365,21 @@ test("an assistant is turned on with one button, asks for no name or purpose, an
   assert.equal(opened, "t-1");
 });
 
+test("a simulator that boots gets its tab by itself, marked new, without the window switching to it", async () => {
+  const { el, intervals } = await open({
+    ...tree(),
+    simulator_devices: [{ udid: "U-ON", name: "iPhone 18 Pro", state: "Booted", runtime: "iOS 27.0" }],
+  });
+  await intervals.find((i) => i.ms === 4000).fn();
+  await settle(30);
+  assert.deepEqual(tabIds(el), ["chat", "s1"]);
+  const strip = el("doc-tabs");
+  assert.match(strip.render(), /Simulator/);
+  assert.equal(strip.querySelectorAll(".doc-tab").find((t) => t.dataset.tab === "s1").dataset.fresh, "true");
+  assert.equal(strip.querySelectorAll(".doc-tab").find((t) => t.dataset.tab === "chat").getAttribute("aria-selected"), "true",
+    "the chat stays in front");
+});
+
 test("the Simulator tab lists the simulators, streams a booted one and sends it nothing", async () => {
   const devices = [
     { udid: "U-OFF", name: "iPad mini", state: "Shutdown", runtime: "iOS 27.0" },

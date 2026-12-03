@@ -61,6 +61,10 @@ button[hidden], [hidden] { display: none !important; }
 #keys button { flex: 0 0 auto; min-width: 44px; }
 #typing { position: fixed; left: 0; bottom: 0; width: 1px; height: 1px; opacity: 0.01; border: 0; padding: 0;
   font-size: 16px; resize: none; background: transparent; color: transparent; caret-color: transparent; }
+.ico { display: inline-block; width: 14px; height: 14px; vertical-align: -2px; margin-right: 3px; }
+.ico svg { width: 100%; height: 100%; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.new { display: inline-block; width: 7px; height: 7px; margin-left: 4px; border-radius: 50%; background: var(--acc); vertical-align: middle; }
+#tabbtn .new { margin-left: 6px; }
 .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: var(--mut); margin-right: 6px; }
 .dot.on { background: #34c759; }
 </style>
@@ -68,8 +72,8 @@ button[hidden], [hidden] { display: none !important; }
 <body>
 <div id="app">
   <div id="bar">
-    <a id="simlink" href="/simulator" aria-label="Simulator" style="color:var(--acc);text-decoration:none">Sim</a>
-    <button id="tabbtn" type="button" aria-haspopup="true" aria-expanded="false"><span class="dot" id="dot"></span><span id="tabname">Tabs</span></button>
+    <a id="simlink" href="/simulator" aria-label="Simulator" hidden style="color:var(--acc);text-decoration:none;white-space:nowrap"><span class="ico" id="simico"></span>Sim<span class="new" id="simnew" hidden></span></a>
+    <button id="tabbtn" type="button" aria-haspopup="true" aria-expanded="false"><span class="dot" id="dot"></span><span id="tabname">Tabs</span><span class="new" id="tabnew" hidden></span></button>
     <button id="back" type="button" aria-label="Back">&#8249;</button>
     <button id="forward" type="button" aria-label="Forward">&#8250;</button>
     <button id="reload" type="button" aria-label="Reload">&#8635;</button>
@@ -306,7 +310,9 @@ function drawTabs() {
   tabs.forEach(function (tab) {
     var row = document.createElement("div"); row.className = "row";
     var pick = document.createElement("button"); pick.type = "button"; pick.className = "pick";
-    var title = document.createElement("div"); title.textContent = labelOf(tab) + (tab.scope === scope ? " ✓" : "");
+    var title = document.createElement("div");
+    var tico = document.createElement("span"); tico.className = "ico"; tico.innerHTML = ICON.globe;
+    title.append(tico, document.createTextNode(labelOf(tab) + (tab.scope === scope ? " ✓" : "")));
     var small = document.createElement("small");
     var yours = own && tab.scope.indexOf(own) === 0;
     small.textContent = (yours ? "this phone" : "on the computer") + (tab.engine ? " · " + tab.engine : "") + (tab.url ? " · " + tab.url : "");
@@ -326,10 +332,39 @@ function drawTabs() {
   add.append(plus); list.append(add);
 }
 
+// -- things that appear by themselves ------------------------------------------------------------
+// A simulator that boots, or a tab that opens on the computer, shows up here as a marked chip
+// and a dot; nothing is switched to, and the person opens it when they like.
+
+var ICON = {
+  phone: '<svg viewBox="0 0 24 24"><path d="M7 2h10a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2z"/><path d="M11 18h2"/></svg>',
+  globe: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>'
+};
+$("simico").innerHTML = ICON.phone;
+var knownSims = null, knownTabs = null;
+function watchArrivals() {
+  call("simulator_list", {}, null).then(function (r) {
+    var sims = (r.ok && r.ok.simulators) || [];
+    var ids = sims.map(function (x) { return x.udid; });
+    var link = $("simlink");
+    link.hidden = !sims.length;
+    if (knownSims && ids.some(function (id) { return knownSims.indexOf(id) < 0; })) $("simnew").hidden = false;
+    knownSims = ids;
+  }).catch(function () {});
+  refreshTabs().then(function () {
+    var ids = tabs.map(function (t) { return t.scope; });
+    if (knownTabs && ids.some(function (id) { return knownTabs.indexOf(id) < 0; }) && $("tablist").hidden) $("tabnew").hidden = false;
+    knownTabs = ids;
+  }).catch(function () {});
+}
+$("simlink").addEventListener("click", function () { $("simnew").hidden = true; });
+setInterval(watchArrivals, 3000);
+
 function toggleTabs(open) {
   var list = $("tablist");
   var show = open === undefined ? list.hidden : open;
   list.hidden = !show;
+  if (show) $("tabnew").hidden = true;
   $("tabbtn").setAttribute("aria-expanded", String(show));
   if (show) { refreshTabs().then(drawTabs).catch(function () { drawTabs(); }); drawTabs(); }
 }

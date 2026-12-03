@@ -2014,6 +2014,7 @@ function drawTimeline(thread, said = []) {
 const ICONS = {
   user: ["M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2", "circle:12,7,4"],
   terminal: ["m4 17 6-6-6-6", "M12 19h8"],
+  phone: ["M7 2h10a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2z", "M11 18h2"],
   globe: ["circle:12,12,10", "M2 12h20", "M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"],
   columns: ["rect:3,3,18,18", "M12 3v18"],
   eye: ["M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7z", "circle:12,12,3"],
@@ -7964,6 +7965,43 @@ async function startBrowser(id, panel) {
 
 /// The agents' own pages, watched from here: a list of the agents that have a page open and
 /// the newest frame of the one chosen. Nothing in it sends input — the page is the agent's.
+/// A tab that appears by itself: it joins the strip marked as new and nothing is switched to,
+/// so the person sees it come and opens it when they like.
+function addTabQuietly(prefix, tab) {
+  if (!tabs.thread || tabs.order.length >= TAB_LIMIT) return null;
+  const id = `${prefix}${++tabs.seq}`;
+  tabs.order.push(id);
+  tabs.tabs[id] = { ...tab, fresh: true };
+  const g = Math.min(tabs.focus, tabs.groups.length - 1);
+  tabs.groups[g].ids.push(id);
+  persistTabs();
+  drawTabs();
+  return id;
+}
+
+/// A simulator that boots gets its tab, once per device: a tab the person closed stays closed
+/// until another one boots.
+const seenSimulators = new Set();
+let askingSimulators = false;
+setInterval(async () => {
+  if (askingSimulators || !tabs.thread || document.hidden) return;
+  askingSimulators = true;
+  try {
+    const booted = ((await call("simulator_devices")) || []).filter((d) => d.state === "Booted");
+    const live = new Set(booted.map((d) => d.udid));
+    for (const udid of [...seenSimulators]) if (!live.has(udid)) seenSimulators.delete(udid);
+    const fresh = booted.filter((d) => !seenSimulators.has(d.udid));
+    for (const d of fresh) seenSimulators.add(d.udid);
+    if (fresh.length && !tabs.order.some((id) => tabs.tabs[id]?.kind === "simulator")) {
+      addTabQuietly("s", { kind: "simulator", title: t("Simulator") });
+    }
+  } catch {
+    // No simulator tooling on this machine: nothing to announce.
+  } finally {
+    askingSimulators = false;
+  }
+}, 4000);
+
 function openAgentBrowserTab(agent = null) {
   if (!tabs.thread) return;
   const existing = tabs.order.find((id) => tabs.tabs[id]?.watch);
@@ -7996,6 +8034,9 @@ setInterval(async () => {
     const status = await call("browser_status");
     if (!status?.enabled || (!status.chrome && !status.servo)) return;
     const listed = await viewCall(state.thread, "agents", "view_agents");
+    if ((listed.ok?.agents || []).length && !tabs.order.some((id) => tabs.tabs[id]?.watch)) {
+      addTabQuietly("w", { kind: "browser", watch: true, title: t("Agents' browser"), url: "", agent: null });
+    }
     for (const agent of listed.ok?.agents || []) {
       const key = agent.handoff ? `${agent.scope}:handoff:${agent.handoff}` : agent.shown ? `${agent.scope}:shown` : null;
       if (!key || announced.has(key)) continue;
@@ -8265,11 +8306,12 @@ function drawStrip(g) {
     button.setAttribute("role", "tab");
     button.setAttribute("aria-selected", String(id === group.active));
     button.dataset.tab = id;
+    if (tab?.fresh) button.dataset.fresh = "true";
     // Two sides: the tab the keys go to is marked apart from the one the other side shows.
     if (tabs.groups.length === 2 && id === group.active) button.dataset.pane = g === tabs.focus ? "focus" : "shown";
     if (tab?.preview) button.dataset.preview = "true";
     if (tab && tab.kind !== "terminal") button.title = tab.kind === "media" ? tab.name : tab.kind === "browser" ? tab.url || tab.title : tab.kind === "simulator" ? tab.title : tab.path;
-    const icon = id === "chat" ? (inWorkspace() ? "terminal" : "message") : { media: "eye", terminal: "terminal", browser: "globe", simulator: "eye" }[tab.kind] || "file";
+    const icon = id === "chat" ? (inWorkspace() ? "terminal" : "message") : { media: "eye", terminal: "terminal", browser: "globe", simulator: "phone" }[tab.kind] || "file";
     button.append(drawn(icon));
     button.append(text("span", "doc-name", tabTitle(id)));
     button.addEventListener("click", () => showTab(id));
@@ -8459,6 +8501,7 @@ function showTab(id) {
   tabs.groups[g].active = id;
   tabs.focus = g;
   tabs.active = id;
+  if (tabs.tabs[id]) delete tabs.tabs[id].fresh;
   layoutGroups();
   if (tabs.tabs[id]?.kind === "terminal") focusShell(id);
   persistTabs();
