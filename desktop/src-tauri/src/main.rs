@@ -854,7 +854,7 @@ fn roster(open: State<'_, Open>) -> Result<orochi::roster::Listing, String> {
 #[tauri::command]
 async fn simulator_devices(
     open: State<'_, Open>,
-) -> Result<Vec<orochi::simulator::ctl::Device>, String> {
+) -> Result<serde_json::Value, String> {
     let (config, _) = open.0.lock().unwrap().paths();
     tauri::async_runtime::spawn_blocking(move || orochi_desktop::view::simulators(&config))
         .await
@@ -867,7 +867,7 @@ async fn simulator_devices(
 async fn simulator_watch(
     open: State<'_, Open>,
     device: Option<String>,
-) -> Result<orochi::simulator::Watch, String> {
+) -> Result<serde_json::Value, String> {
     let (config, data) = open.0.lock().unwrap().paths();
     tauri::async_runtime::spawn_blocking(move || {
         orochi_desktop::view::simulator_watch(&config, &data, device.as_deref())
