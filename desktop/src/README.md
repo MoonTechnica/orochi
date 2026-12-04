@@ -102,7 +102,12 @@ Terminal on `gh auth login` and the page reads again when the window is come bac
 **Start a thread** (or **Start in a worktree**) makes a thread in that project the way any
 thread is made, names it `#N title`, and puts the issue and its latest comments, quoted, in the
 message box with the first line left empty. Nothing is sent until the person writes what should
-be done and sends it. Nothing here writes to GitHub.
+be done and sends it.
+
+Under an issue is a box for the person's own comment. **Comment on GitHub** (or Cmd-Enter) posts
+it as the account `gh` is signed in to, and it appears under the issue as GitHub made it; a
+refused comment keeps what was typed and says why, and a draft stays with its issue while others
+are read. It is the only thing the page writes to GitHub.
 
 ## Vendored libraries
 

@@ -5733,3 +5733,61 @@ test("a thread made any other way does not inherit an issue that was looked at",
   assert.equal(calls.some(([name]) => name === "rename_thread"), false);
   assert.equal(el("message").value, "");
 });
+
+const replyBox = (page) => page.querySelectorAll("textarea")[0];
+const replySend = (page) => page.querySelectorAll("button").find((b) => b.dataset.action === "comment");
+async function readIssue(answers) {
+  const opened = await open({ ...ISSUES, ...answers });
+  issuesButton(opened.el).dispatch("click");
+  await settle();
+  const page = opened.el("issues-page");
+  page.querySelectorAll("button").find((b) => b.dataset.number === "9").dispatch("click");
+  await settle();
+  return { ...opened, page };
+}
+const type = (box, value) => {
+  box.value = value;
+  box.dispatch("input");
+};
+
+test("a comment typed under an issue is posted to GitHub as typed and appears under it", async () => {
+  const { calls, page } = await readIssue({
+    issue_comment: ({ body }) => ({ author: "octocat", body, created_at: "2026-12-04T12:00:00Z", url: "" }),
+  });
+  assert.equal(replySend(page).disabled, true, "nothing typed, nothing to send");
+  assert.match(page.render(), /Posted to GitHub as you/, "where it goes is said before it is sent");
+  type(replyBox(page), "Fixed in main.");
+  assert.equal(replySend(page).disabled, false);
+  replyBox(page).parent.dispatch("submit");
+  await settle();
+  assert.deepEqual(
+    calls.find(([name]) => name === "issue_comment")?.[1],
+    { root: recorded.sidebar[0].root, number: 9, body: "Fixed in main." },
+  );
+  assert.match(page.render(), /octocat/);
+  assert.match(page.render(), /Fixed in main\./);
+  assert.equal(replyBox(page).value, "", "the box is empty once the comment is there");
+  assert.equal(calls.filter(([name]) => name === "issue_comment").length, 1);
+});
+
+test("a comment GitHub refused keeps what was typed and says why", async () => {
+  const { page } = await readIssue({
+    issue_comment: () => Promise.reject({ kind: "other", message: "acme/widgets: gh: Resource not accessible (HTTP 403)" }),
+  });
+  type(replyBox(page), "Please reopen.");
+  replyBox(page).parent.dispatch("submit");
+  await settle();
+  assert.match(page.render(), /HTTP 403/);
+  assert.equal(replyBox(page).value, "Please reopen.", "nothing typed is lost to a failure");
+});
+
+test("what was typed under one issue is still there after reading another", async () => {
+  const { page } = await readIssue({});
+  type(replyBox(page), "half a thought");
+  page.querySelectorAll("button").find((b) => b.dataset.number === "7").dispatch("click");
+  await settle();
+  assert.equal(replyBox(page).value, "");
+  page.querySelectorAll("button").find((b) => b.dataset.number === "9").dispatch("click");
+  await settle();
+  assert.equal(replyBox(page).value, "half a thought");
+});

@@ -308,6 +308,18 @@ pub fn issue(data: &Path, root: &Path, number: u64) -> Result<orochi::github::Is
     github::show(&github::gh(data)?, &issue_repository(root)?, number)
 }
 
+/// Says the person's words under the issue on GitHub, as the account `gh` is signed in to.
+/// This is the one thing the page writes to GitHub, and only what was typed into it.
+pub fn issue_comment(
+    data: &Path,
+    root: &Path,
+    number: u64,
+    body: &str,
+) -> Result<orochi::github::Comment> {
+    use orochi::github;
+    github::comment(&github::gh(data)?, &issue_repository(root)?, number, body)
+}
+
 /// The draft a conversation started from an issue opens with. It is put in the composer, never
 /// sent: an issue is someone else's text, and what to do about it is the person's to say.
 pub fn issue_draft(data: &Path, root: &Path, number: u64) -> Result<IssueDraft> {

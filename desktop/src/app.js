@@ -158,6 +158,10 @@ const WORDS = {
     "Choose an issue to read it.": "Issue を選ぶと内容を表示します。",
     "No description.": "説明はありません。",
     "Start a thread": "スレッドを開始",
+    "Leave a comment…": "コメントを書く…",
+    "Comment on GitHub": "GitHub にコメント",
+    "Commenting…": "コメント中…",
+    "Posted to GitHub as you, for everyone who can see the issue · Cmd-Enter": "あなたの名前で GitHub に投稿され、Issue を見られる全員に公開されます · Cmd-Enter",
     "Sign in to GitHub…": "GitHub にサインイン…",
     "It opens Terminal on `gh auth login`. The page reads GitHub again when you come back.": "ターミナルで `gh auth login` を開きます。戻ってくると GitHub を読み直します。",
     "Install the GitHub CLI": "GitHub CLI をインストール",
@@ -9789,7 +9793,8 @@ async function openIssues(project) {
   closeSettings();
   state.panel = "issues";
   if (state.issues?.project !== project.id) {
-    state.issues = { project: project.id, number: null, issue: null, issueError: null, which: "open" };
+    // `replies`: what was typed under each issue and not sent, kept while the page is redrawn.
+    state.issues = { project: project.id, number: null, issue: null, issueError: null, which: "open", replies: new Map() };
   }
   Object.assign(state.issues, { root: project.root, name: project.name, github: project.github });
   el("thread").hidden = true;
@@ -9897,7 +9902,7 @@ if (typeof window !== "undefined" && window.addEventListener) {
 
 async function showIssue(number) {
   const view = state.issues;
-  Object.assign(view, { number, issue: null, issueError: null });
+  Object.assign(view, { number, issue: null, issueError: null, commentError: null });
   drawIssues();
   try {
     const issue = await invoke("issue", { root: view.root, number });
@@ -10044,10 +10049,66 @@ function drawIssues() {
     }
     const more = issue.comments - (issue.thread || []).length;
     if (more > 0) detail.append(text("p", "empty", t("{n} more comments are on GitHub.").replace("{n}", more)));
+    detail.append(issueReply(view, issue));
   }
   const body = text("div", "issues-body");
   body.append(list, detail);
   page.replaceChildren(head, body);
+}
+
+/// The box under an issue: the person's own comment, posted to GitHub as the account `gh` is
+/// signed in to. It is public the moment it is sent, so the button says where it goes, and it
+/// is only ever what was typed here — no agent's text is put in it.
+function issueReply(view, issue) {
+  const form = text("form", "issue-reply");
+  const box = document.createElement("textarea");
+  box.className = "issue-reply-box";
+  box.setAttribute("rows", "3");
+  box.setAttribute("placeholder", t("Leave a comment…"));
+  box.setAttribute("aria-label", t("Leave a comment…"));
+  box.value = view.replies.get(issue.number) || "";
+  box.disabled = Boolean(view.commenting);
+  const send = text("button", "primary", t(view.commenting ? "Commenting…" : "Comment on GitHub"));
+  send.type = "submit";
+  send.dataset.action = "comment";
+  send.disabled = Boolean(view.commenting) || !box.value.trim();
+  box.addEventListener("input", () => {
+    view.replies.set(issue.number, box.value);
+    send.disabled = Boolean(view.commenting) || !box.value.trim();
+  });
+  box.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+      event.preventDefault?.();
+      form.requestSubmit?.();
+    }
+  });
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault?.();
+    const body = (view.replies.get(issue.number) || "").trim();
+    if (!body || view.commenting) return;
+    view.commenting = true;
+    view.commentError = null;
+    drawIssues();
+    try {
+      const made = await invoke("issue_comment", { root: view.root, number: issue.number, body });
+      // What GitHub made of it goes under the issue; the typed text is gone only now that it is there.
+      view.replies.delete(issue.number);
+      if (made) issue.thread = [...(issue.thread || []), made];
+      issue.comments += 1;
+      const row = view.listing?.issues.find((r) => r.number === issue.number);
+      if (row) row.comments += 1;
+    } catch (error) {
+      view.commentError = issueTrouble(error).message;
+    }
+    view.commenting = false;
+    if (state.issues === view) drawIssues();
+  });
+  const foot = text("div", "issue-reply-foot");
+  foot.append(text("span", "issue-meta", t("Posted to GitHub as you, for everyone who can see the issue · Cmd-Enter")), send);
+  form.append(box);
+  if (view.commentError) form.append(text("p", "empty issues-error", view.commentError));
+  form.append(foot);
+  return form;
 }
 
 /// Starts a conversation about the issue being read: a thread in the project, asked for the way

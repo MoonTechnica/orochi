@@ -292,6 +292,9 @@ pub enum Command {
         /// With a number: print what a conversation started from the issue opens with.
         #[arg(long, requires = "number")]
         brief: bool,
+        /// With a number: say this under the issue on GitHub, as the account gh is signed in to.
+        #[arg(long, requires = "number", conflicts_with = "brief")]
+        comment: Option<String>,
     },
     /// Where helpers' worktrees, a local decision model and the sandbox VM are kept.
     Places {
@@ -838,8 +841,22 @@ pub async fn execute(mut cli: Cli) -> Result<u8> {
         state,
         limit,
         brief,
+        comment,
     }) = cli.command
     {
+        if let (Some(number), Some(body)) = (number, comment) {
+            let repo = crate::github::repository(&root).context(
+                "this folder's remote is not a GitHub repository, so it has no issues to comment on",
+            )?;
+            let made =
+                crate::github::comment(&crate::github::gh(&paths.data)?, &repo, number, &body)?;
+            if cli.json {
+                println!("{}", serde_json::to_string_pretty(&made)?);
+            } else {
+                println!("commented on {}#{number}: {}", repo.slug(), made.url);
+            }
+            return Ok(0);
+        }
         return issues(&root, &paths.data, number, &state, limit, brief, cli.json);
     }
     #[cfg(unix)]

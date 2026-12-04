@@ -3,7 +3,8 @@
 //! stores nothing it reads: every look asks GitHub again.
 //!
 //! The repository is the one the folder's remote names — never a GitHub Project, an
-//! organization or a search — and nothing here writes to GitHub.
+//! organization or a search. The one thing written to GitHub is a comment the person typed
+//! and sent (`comment`), as the account `gh` is signed in to: no agent is given a way to it.
 //!
 //! An issue is text written by whoever could open one. `brief` is the only way it reaches an
 //! agent, it says so above the text, and it is a draft the person sends, never sent for them.
@@ -315,19 +316,47 @@ impl RawIssue {
 /// One GET of GitHub's REST API through `gh`, which carries the sign-in. Never a prompt: with
 /// nobody signed in it fails and says how to sign in.
 fn api<T: serde::de::DeserializeOwned>(gh: &Path, repo: &Repo, path: &str) -> Result<T> {
+    call(gh, repo, path, None)
+}
+
+/// `send` is a JSON body, which makes the call a POST. It goes in on stdin: a command line is
+/// visible to every process on the machine.
+fn call<T: serde::de::DeserializeOwned>(
+    gh: &Path,
+    repo: &Repo,
+    path: &str,
+    send: Option<&serde_json::Value>,
+) -> Result<T> {
+    use std::io::Write;
     let mut command = Command::new(gh);
     command.arg("api");
     if repo.host != "github.com" {
         command.args(["--hostname", &repo.host]);
     }
-    let output = command
+    if send.is_some() {
+        command.args(["--method", "POST", "--input", "-"]);
+    }
+    let mut child = command
         .arg(format!("repos/{}/{}/{path}", repo.owner, repo.name))
         .env("GH_PROMPT_DISABLED", "1")
         .env("GH_NO_UPDATE_NOTIFIER", "1")
         .env("NO_COLOR", "1")
-        .stdin(Stdio::null())
-        .output()
+        .stdin(if send.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .context("running gh")?;
+    if let Some(body) = send {
+        // Dropped at the end of the block, which closes the pipe; a `gh` that left early is
+        // heard from its exit status below, not from the broken pipe.
+        let mut stdin = child.stdin.take().context("gh takes no input")?;
+        let _ = stdin.write_all(body.to_string().as_bytes());
+    }
+    let output = child.wait_with_output().context("running gh")?;
     if !output.status.success() {
         let said = String::from_utf8_lossy(&output.stderr);
         if said.contains("gh auth login") || said.contains("HTTP 401") {
@@ -391,6 +420,33 @@ pub fn show(gh: &Path, repo: &Repo, number: u64) -> Result<Issue> {
         .collect()
     };
     Ok(Issue { row, body, thread })
+}
+
+/// GitHub's own limit on a comment, in characters.
+pub const COMMENT_LIMIT: usize = 65_536;
+
+/// Says `body` under the issue, as the account `gh` is signed in to. It is on GitHub for
+/// everyone who can see the issue the moment this returns, so it is only ever the person's own
+/// words, sent by them.
+pub fn comment(gh: &Path, repo: &Repo, number: u64, body: &str) -> Result<Comment> {
+    let body = body.trim();
+    ensure!(!body.is_empty(), "a comment says something");
+    ensure!(
+        body.chars().count() <= COMMENT_LIMIT,
+        "a comment on GitHub is at most {COMMENT_LIMIT} characters"
+    );
+    let made: RawComment = call(
+        gh,
+        repo,
+        &format!("issues/{number}/comments"),
+        Some(&serde_json::json!({ "body": body })),
+    )?;
+    Ok(Comment {
+        author: login(made.user),
+        body: made.body.unwrap_or_default(),
+        created_at: made.created_at,
+        url: made.html_url,
+    })
 }
 
 fn capped(text: &str, limit: usize) -> String {
