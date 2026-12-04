@@ -64,7 +64,8 @@ export type Entry =
       starting: boolean;
     }
   | { type: 'ask'; key: string; prompt: Prompt }
-  | { type: 'day'; key: string; at: number };
+  | { type: 'day'; key: string; at: number }
+  | { type: 'new'; key: string };
 
 export interface TimelineInput {
   thread: Thread;
@@ -410,7 +411,8 @@ export type ThreadLine =
   | { type: 'post'; key: string; voice: Voice; run: boolean; report: boolean }
   | { type: 'work'; key: string; items: ItemRow[]; tools: number; thoughts: number }
   | { type: 'divider'; key: string; at: number; where: string | null }
-  | { type: 'day'; key: string; at: number };
+  | { type: 'day'; key: string; at: number }
+  | { type: 'new'; key: string };
 
 export function buildMemberThread(input: TimelineInput & { name: string }): {
   head: BarData;

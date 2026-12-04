@@ -1406,6 +1406,143 @@ test("a conversation opens at its newest end, and one being read further up is l
   assert.equal(timeline.scrollTop, 1000, "a reader is not taken from the place they are at");
 });
 
+test("a conversation keeps to its newest end as what is drawn grows, until the reader scrolls up", async () => {
+  const resized = [];
+  const project = structuredClone(recorded.sidebar[0]);
+  const answers = { sidebar: [project], thread: recorded.thread, changed: [] };
+  const { el } = await open(answers, {
+    setup: () => {
+      globalThis.ResizeObserver = class {
+        constructor(callback) { resized.push(callback); }
+        observe() {}
+        disconnect() {}
+      };
+    },
+  });
+  try {
+    const timeline = el("timeline");
+    timeline.scrollHeight = 5000;
+    timeline.clientHeight = 500;
+    timeline.scrollTop = 0;
+    const another = structuredClone(recorded.thread);
+    another.thread.id = "another-conversation";
+    answers.thread = another;
+    (el("projects").querySelectorAll(".thread")[1] || el("projects").querySelectorAll(".thread")[0]).dispatch("click");
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    assert.equal(timeline.scrollTop, 5000);
+    assert.ok(resized.length, "nothing watches what is drawn change size");
+    const grow = (height) => {
+      timeline.scrollHeight = height;
+      for (const callback of resized) callback([]);
+    };
+
+    // Something below settles after the first layout: a picture, a font, a bar drawn later.
+    grow(6000);
+    assert.equal(timeline.scrollTop, 6000, "left above the newest end once the conversation grew");
+
+    // The reader scrolls up: what grows below no longer moves them.
+    timeline.scrollTop = 1000;
+    timeline.dispatch("scroll");
+    grow(7000);
+    assert.equal(timeline.scrollTop, 1000, "a reader further up was pulled down");
+
+    // Back at the bottom, it follows again.
+    timeline.scrollTop = 6500;
+    timeline.dispatch("scroll");
+    grow(8000);
+    assert.equal(timeline.scrollTop, 8000);
+  } finally {
+    delete globalThis.ResizeObserver;
+  }
+});
+
+test("as Slack does, a conversation opens at the first message since it was last open, under a New line", async () => {
+  const project = structuredClone(recorded.sidebar[0]);
+  // Last open after the first turn: the second turn's question is the person's own, so the
+  // first new message is the answer to it.
+  const thread = structuredClone(recorded.thread);
+  thread.thread.seen_at = 1769000004500;
+  const answers = { sidebar: [project], thread: recorded.thread, changed: [] };
+  const { el } = await open(answers);
+  const timeline = el("timeline");
+  timeline.scrollHeight = 5000;
+  timeline.clientHeight = 500;
+  timeline.scrollTop = 4500;
+  thread.thread.id = "another-conversation";
+  answers.thread = thread;
+  (el("projects").querySelectorAll(".thread")[1] || el("projects").querySelectorAll(".thread")[0]).dispatch("click");
+  await new Promise((resolve) => setTimeout(resolve, 40));
+
+  const lines = timeline.querySelectorAll(".new-line");
+  assert.equal(lines.length, 1, "one New line");
+  const turn = lines[0].parentNode;
+  const after = turn.children.slice(turn.children.indexOf(lines[0]) + 1);
+  assert.ok(after.some((node) => /post/.test(node.className)), "the line stands above the reply");
+  assert.ok(!after.some((node) => node.dataset.mine), "the person's own message is not new to them");
+  assert.ok(turn.children.slice(0, turn.children.indexOf(lines[0])).some((node) => node.dataset.mine),
+    "the question asked before it stays above it");
+  // Opened at the line, not at the bottom: the line's own offset, less a little room above it.
+  assert.equal(timeline.scrollTop, 0);
+  const jump = el("chat").querySelectorAll(".to-latest")[0];
+  assert.ok(jump && !jump.hidden, "away from the bottom, a way back to it");
+  assert.match(jump.textContent, /Jump to recent/);
+  jump.dispatch("click");
+  assert.equal(timeline.scrollTop, 5000);
+  timeline.dispatch("scroll");
+  assert.ok(jump.hidden, "at the bottom there is nothing to jump to");
+
+  // The line stays while the conversation is open, and goes once the person writes.
+  answers.changed = ["another-conversation"];
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  el("message").value = "thanks";
+  el("composer").dispatch("submit");
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  assert.equal(timeline.querySelectorAll(".new-line").length, 0, "writing reads everything above it");
+});
+
+test("a conversation with nothing new since it was last open opens at its bottom, with no New line", async () => {
+  const project = structuredClone(recorded.sidebar[0]);
+  const thread = structuredClone(recorded.thread);
+  thread.thread.seen_at = 1769000009000;
+  const answers = { sidebar: [project], thread: recorded.thread, changed: [] };
+  const { el } = await open(answers);
+  const timeline = el("timeline");
+  timeline.scrollHeight = 5000;
+  timeline.clientHeight = 500;
+  timeline.scrollTop = 0;
+  thread.thread.id = "another-conversation";
+  answers.thread = thread;
+  (el("projects").querySelectorAll(".thread")[1] || el("projects").querySelectorAll(".thread")[0]).dispatch("click");
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  assert.equal(timeline.querySelectorAll(".new-line").length, 0);
+  assert.equal(timeline.scrollTop, 5000);
+});
+
+test("a conversation opened while its pane is hidden still opens where it would have once shown", async () => {
+  // Opened from the office: drawn while hidden, where nothing scrolls, then drawn again when shown.
+  for (const [seen, where] of [[1769000004500, 0], [1769000009000, 5000]]) {
+    const project = structuredClone(recorded.sidebar[0]);
+    const thread = structuredClone(recorded.thread);
+    thread.thread.seen_at = seen;
+    const answers = { sidebar: [project], thread: recorded.thread, changed: [] };
+    const { el, tick } = await open(answers);
+    const timeline = el("timeline");
+    timeline.scrollHeight = 5000;
+    timeline.clientHeight = 0;
+    timeline.scrollTop = 2500;
+    thread.thread.id = "another-conversation";
+    answers.thread = thread;
+    const row = el("projects").querySelectorAll(".thread")[1] || el("projects").querySelectorAll(".thread")[0];
+    row.dispatch("click");
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    timeline.clientHeight = 500;
+    timeline.scrollTop = 2500;
+    answers.changed = project.threads.map((th) => th.id);
+    await tick();
+    assert.equal(timeline.scrollTop, where, seen === 1769000004500 ? "at the New line" : "at the bottom");
+  }
+});
+
 test("the office shows who is at work, and leaves the conversations that are not to the list at the side", async () => {
   const project = structuredClone(recorded.sidebar[0]);
   for (const th of project.threads) th.status = "idle";

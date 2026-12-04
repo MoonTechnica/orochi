@@ -15,6 +15,8 @@ import {
   threadView,
   unreadThreads,
   withDays,
+  withNewLine,
+  withNewThreadLine,
   type Entry,
 } from '../src';
 import { fixture } from './fixtures';
@@ -223,5 +225,57 @@ describe('relative time and the accessibility label', () => {
     expect(text).toContain(`${s.replies} repl`);
     expect(text).toContain('last reply 4 minutes ago');
     expect(text).toContain('unread');
+  });
+});
+
+describe("Slack's New line", () => {
+  const entries = withDays(buildTimeline(input()));
+  const others = entries.filter(
+    (e): e is Extract<Entry, { type: 'post' }> => e.type === 'post' && !e.voice.mine,
+  );
+  const at = (e: Extract<Entry, { type: 'post' }>) => Number(e.voice.at);
+
+  it('stands before the first message someone else wrote after the last read, and before what came with it', () => {
+    const target = others[others.length - 1]!;
+    const shown = withNewLine(entries, at(target) - 1);
+    const line = shown.findIndex((e) => e.type === 'new');
+    expect(line).toBeGreaterThanOrEqual(0);
+    expect(shown.filter((e) => e.type === 'new')).toHaveLength(1);
+    const next = shown.slice(line + 1).find((e) => e.type === 'post');
+    expect(next).toBe(target);
+    // Nothing between the line and the message but the route, work and notes that came with it.
+    const between = shown.slice(line + 1, shown.indexOf(target));
+    expect(between.every((e) => ['route', 'work', 'aside'].includes(e.type))).toBe(true);
+  });
+  it("never marks the person's own message new", () => {
+    const mine = entries.find(
+      (e): e is Extract<Entry, { type: 'post' }> => e.type === 'post' && e.voice.mine,
+    );
+    if (!mine) return;
+    const shown = withNewLine(entries, Number(mine.voice.at) - 1);
+    const line = shown.findIndex((e) => e.type === 'new');
+    const next = shown.slice(line + 1).find((e) => e.type === 'post') as any;
+    expect(next?.voice.mine).not.toBe(true);
+  });
+  it('is not there when nothing came since, or when no read position is known', () => {
+    const last = Math.max(...others.map(at));
+    expect(withNewLine(entries, last)).toBe(entries);
+    expect(withNewLine(entries, null)).toBe(entries);
+    expect(withNewLine(entries, undefined)).toBe(entries);
+  });
+  it("stands before a member thread's first reply after the last read", () => {
+    const names = channel.members.map((m: { name: string }) => m.name);
+    for (const name of names) {
+      const { lines } = buildMemberThread({ ...input(), name });
+      const replies = threadView(lines).replies;
+      const posts = replies.filter((l) => l.type === 'post' && !(l as any).voice.mine) as any[];
+      if (!posts.length) continue;
+      const shown = withNewThreadLine(replies, Number(posts[0].voice.at) - 1);
+      const line = shown.findIndex((l) => l.type === 'new');
+      expect(shown.slice(line + 1).find((l) => l.type === 'post')).toBe(posts[0]);
+      expect(withNewThreadLine(replies, null)).toBe(replies);
+      return;
+    }
+    throw new Error('no member thread with replies in the fixture');
   });
 });

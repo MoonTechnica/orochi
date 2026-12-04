@@ -529,6 +529,27 @@ export function DayRow({ at }: { at: number }) {
   );
 }
 
+/** Slack's "New" line above the first message since the conversation was last open, in the colour of what waits for you (red here is an error). */
+export function NewLine() {
+  const { colors, t } = usePrefs();
+  return (
+    <View
+      testID="new-line"
+      accessibilityRole="header"
+      style={{
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 8,
+        marginVertical: 10,
+        paddingHorizontal: 12,
+      }}
+    >
+      <View style={{ flex: 1, height: 1, backgroundColor: colors.primary }} />
+      <Text style={{ color: colors.primary, fontSize: 12, fontWeight: '700' }}>{t('New')}</Text>
+    </View>
+  );
+}
+
 export function DividerView({ at, where }: { at: number; where: string | null }) {
   const { colors, t } = usePrefs();
   return (

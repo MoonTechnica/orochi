@@ -852,9 +852,7 @@ fn roster(open: State<'_, Open>) -> Result<orochi::roster::Listing, String> {
 
 /// The simulators on this Mac, for the Simulator tab.
 #[tauri::command]
-async fn simulator_devices(
-    open: State<'_, Open>,
-) -> Result<serde_json::Value, String> {
+async fn simulator_devices(open: State<'_, Open>) -> Result<serde_json::Value, String> {
     let (config, _) = open.0.lock().unwrap().paths();
     tauri::async_runtime::spawn_blocking(move || orochi_desktop::view::simulators(&config))
         .await

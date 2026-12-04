@@ -49,6 +49,8 @@ export interface ThreadRow {
   seats: number;
   asking: number;
   unread: number;
+  /** When the person last had this conversation open (ms); absent where it never recorded one. */
+  seen_at?: number | null;
   held_until?: number | null;
   terminal: boolean;
   doing: string | null;

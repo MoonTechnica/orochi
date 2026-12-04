@@ -336,6 +336,9 @@ pub struct ThreadRow {
     pub seats: i64,
     pub asking: i64,
     pub unread: i64,
+    /// When the person last had this conversation open (milliseconds), so a client can open it
+    /// at the first message after that, as a chat app does; None where it never recorded one.
+    pub seen_at: Option<i64>,
     /// When a request held for an agent's limit resumes (unix seconds), if one is held.
     pub held_until: Option<i64>,
     /// The thread is being run by a terminal rather than a headless host.
@@ -1139,7 +1142,8 @@ impl Activity {
                     running, queued, asking, seats, last_state, last_item, last_seen_item,
                     host_kind, host_pid, host_start, doing, background, running_since, overrides,
                     lead_route,
-                    (SELECT wake FROM holds WHERE holds.thread_id = v_sidebar.id) AS held_until
+                    (SELECT wake FROM holds WHERE holds.thread_id = v_sidebar.id) AS held_until,
+                    (SELECT seen_at FROM ui_state WHERE ui_state.thread_id = v_sidebar.id) AS seen_at
              FROM v_sidebar WHERE (?1 OR archived_at IS NULL)
                AND (?2 OR project_id IN (SELECT id FROM projects WHERE hidden_at IS NULL))
              ORDER BY project_pinned DESC, project_sort, pinned DESC, updated_at DESC",
@@ -1211,6 +1215,7 @@ impl Activity {
                     seats: r.get(17)?,
                     asking,
                     unread: (last_item.unwrap_or(0) - last_seen).max(0),
+                    seen_at: r.get(30)?,
                     terminal: host.as_deref() == Some("terminal") && alive,
                     doing: r.get::<_, Option<String>>(24)?.filter(|_| alive),
                     background: if alive { background } else { 0 },
@@ -3221,6 +3226,7 @@ const ADDED: &[(&str, &str, &str)] = &[
     ("messages", "broadcast", "INTEGER NOT NULL DEFAULT 0"),
     ("ui_state", "seen_mention", "INTEGER NOT NULL DEFAULT 0"),
     ("ui_state", "member_names", "TEXT NOT NULL DEFAULT '{}'"),
+    ("ui_state", "seen_at", "INTEGER"),
     // Where a member sits in the agent organization (`docs/org-design.md`): the lead above it
     // (NULL for a report of the lead in the user's tree) and the role it was hired in.
     ("seats", "manager", "TEXT"),
