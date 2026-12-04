@@ -380,12 +380,12 @@ pub async fn ensure(data: &Path, config: &DecisionConfig, model: &Model) -> Resu
     {
         return Ok(endpoint(port));
     }
-    let lock = Lock::take(data)?;
+    let startup_timeout = Duration::from_millis(config.timeout_ms.max(30_000));
+    let lock = server_lock(data, startup_timeout).await?;
     // Another run may have started it while this one waited for the lock.
     if let Some(port) = running(data, model.name)
         && healthy(port).await
     {
-        drop(lock);
         return Ok(endpoint(port));
     }
     if let Some(old) = read_running(data) {
@@ -418,19 +418,23 @@ pub async fn ensure(data: &Path, config: &DecisionConfig, model: &Model) -> Resu
     command
         .spawn()
         .context("starting the decision model server")?;
-    let deadline = Instant::now() + Duration::from_millis(config.timeout_ms.max(30_000));
-    while Instant::now() < deadline {
-        if healthy(port).await {
-            drop(lock);
-            return Ok(endpoint(port));
+    let log = dir(data).join("server.log");
+    // Once the child is spawned, keep the startup lock even if the requesting turn stops.
+    tokio::spawn(async move {
+        let _lock = lock;
+        let deadline = Instant::now() + startup_timeout;
+        while Instant::now() < deadline {
+            if healthy(port).await {
+                return Ok(endpoint(port));
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
         }
-        tokio::time::sleep(Duration::from_millis(250)).await;
-    }
-    drop(lock);
-    bail!(
-        "the decision model server did not come up; see {}",
-        dir(data).join("server.log").display()
-    )
+        bail!(
+            "the decision model server did not come up; see {}",
+            log.display()
+        )
+    })
+    .await?
 }
 
 fn endpoint(port: u16) -> String {
@@ -463,21 +467,27 @@ pub fn stop(data: &Path) -> bool {
     was
 }
 
-struct Lock(#[allow(dead_code)] std::fs::File);
-impl Lock {
-    fn take(data: &Path) -> Result<Self> {
-        let file = std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(dir(data).join("server.lock"))?;
-        #[cfg(unix)]
-        {
-            use std::os::fd::AsRawFd;
-            unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) };
+async fn server_lock(data: &Path, timeout: Duration) -> Result<std::fs::File> {
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir(data).join("server.lock"))?;
+    // The lock holder awaits the server's health check on the same runtime as other callers.
+    // Yield between attempts so its I/O and timers can still run.
+    tokio::time::timeout(timeout, async move {
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok(file),
+                Err(std::fs::TryLockError::WouldBlock) => {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+                Err(std::fs::TryLockError::Error(error)) => return Err(error.into()),
+            }
         }
-        Ok(Self(file))
-    }
+    })
+    .await
+    .context("timed out waiting for the decision model server startup lock")?
 }
 
 /// `orochi --internal-decision-server <data> <idle secs> <model> <port> <server> <gguf>`:
@@ -593,5 +603,28 @@ pub fn free_disk_gb(data: &Path) -> Option<u64> {
     {
         let _ = data;
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn concurrent_server_starts_yield_while_the_lock_is_held() {
+        let data = tempfile::tempdir().unwrap();
+        let timeout = Duration::from_secs(1);
+        let first = server_lock(data.path(), timeout).await.unwrap();
+        let second = server_lock(data.path(), timeout);
+        tokio::pin!(second);
+        assert!(futures::poll!(&mut second).is_pending());
+
+        let error = server_lock(data.path(), Duration::from_millis(10))
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("startup lock"));
+
+        drop(first);
+        second.await.unwrap();
     }
 }

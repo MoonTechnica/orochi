@@ -1721,23 +1721,27 @@ impl<'a> Session<'a> {
 
     /// Which member, if any, a message the person addressed to nobody is for: asked of the
     /// decision model with the conversation so far, only where there are members to pick and
-    /// the message names neither one nor the lead. `None` is the lead's turn, as it always was.
-    async fn addressee(&mut self, text: &str) -> Option<String> {
+    /// the message names neither one nor the lead. `Ok(None)` leaves the turn with the lead.
+    async fn addressee(&mut self, text: &str) -> Result<Option<String>, ()> {
         if !crate::decision::chosen(&self.config.decision)
             || text.trim().is_empty()
             || command(text).is_some()
             || is_bare_continuation(text)
             || text.contains('@')
         {
-            return None;
+            return Ok(None);
         }
-        let recorded = self.recorded.as_ref()?;
-        let thread = recorded.thread.clone()?;
-        let lead = self.lead_name.clone().unwrap_or_default();
+        let Some(recorded) = &self.recorded else {
+            return Ok(None);
+        };
+        let Some(thread) = recorded.thread.as_deref() else {
+            return Ok(None);
+        };
+        let lead = self.lead_name.as_deref().unwrap_or_default();
         let members: Vec<(String, String)> = recorded
             .store()
-            .members(&thread)
-            .ok()?
+            .members(thread)
+            .unwrap_or_default()
             .into_iter()
             .filter(|m| m.name != lead)
             .map(|m| {
@@ -1758,19 +1762,17 @@ impl<'a> Session<'a> {
             })
             .collect();
         if members.is_empty() {
-            return None;
+            return Ok(None);
         }
-        let said = recorded
-            .store()
-            .recent_said(&thread, 16)
-            .unwrap_or_default();
-        let data = self.store.data_dir().to_path_buf();
-        match crate::decision::addressee(&self.config.decision, &data, text, &said, &members).await
-        {
-            Ok(picked) => picked,
+        let said = recorded.store().recent_said(thread, 16).unwrap_or_default();
+        let decision = &self.config.decision;
+        let data = self.store.data_dir();
+        let work = crate::decision::addressee(decision, data, text, &said, &members);
+        match self.until_interrupted(work).await.ok_or(())? {
+            Ok(picked) => Ok(picked),
             Err(error) => {
                 tracing::debug!(%error, "no addressee; the lead takes the message");
-                None
+                Ok(None)
             }
         }
     }
@@ -2887,12 +2889,15 @@ impl Session<'_> {
         self.review_repository_servers().await;
         // A message that names nobody is for whoever the conversation says it is for, as in a
         // group chat; the decision model reads it, and anything it is unsure of is the lead's.
-        if !message.from_helpers
-            && message.origin.is_none()
-            && let Some(member) = self.addressee(&message.text).await
-            && self.hand_to_member(&member, &message)
-        {
-            return Ok(());
+        if !message.from_helpers && message.origin.is_none() {
+            match self.addressee(&message.text).await {
+                Ok(Some(member)) if self.hand_to_member(&member, &message) => return Ok(()),
+                Err(()) => {
+                    self.interrupt_startup(&message);
+                    return Ok(());
+                }
+                _ => {}
+            }
         }
         // A bare "continue" is not a new small task. Restore the most recent substantive user
         // request before routing and prompting, including when the preceding turn was interrupted.
@@ -2943,8 +2948,7 @@ impl Session<'_> {
             }
             let asked = addressed.clone().unwrap_or_else(|| message.text.clone());
             let Some(task) = self.profile(&asked).await else {
-                self.view.result(WARN, "Interrupted");
-                self.refresh_status(None);
+                self.interrupt_startup(&message);
                 return Ok(());
             };
             task
@@ -3034,6 +3038,19 @@ impl Session<'_> {
         });
         self.refresh_status(None);
         result.map(|_| ())
+    }
+
+    /// The headless host already claimed this message, even though no agent has a seat yet.
+    fn interrupt_startup(&mut self, message: &Message) {
+        if let (Some(turn), Some(recorded)) = (&message.queued, &self.recorded)
+            && let Err(error) = recorded
+                .store()
+                .turn_state(turn, crate::activity::TurnState::Interrupted)
+        {
+            tracing::warn!(%error, "could not close an interrupted turn");
+        }
+        self.view.result(WARN, "Interrupted");
+        self.refresh_status(None);
     }
 
     /// Opens the conversation's thread if this is its first message, then the turn this
@@ -3644,7 +3661,7 @@ impl Session<'_> {
         };
         let (config, store, root) = (self.config, self.store, self.root);
         let mut notes = vec![];
-        let stopped = {
+        let completed = {
             let work = crate::router::classifier::refine(
                 config,
                 &policies,
@@ -3658,33 +3675,39 @@ impl Session<'_> {
                     }
                 },
             );
-            tokio::pin!(work);
-            let mut listening = true;
-            loop {
-                tokio::select! {
-                    _ = &mut work => break false,
-                    key = self.keyboard.next(), if listening => {
-                        let Some(key) = key else { listening = false; continue };
-                        match press(&mut self.view.term, key, root) {
-                            Action::Escape | Action::Interrupt => break true,
-                            Action::Send(message) => {
-                                let _ = self.dispatch(message, true);
-                            }
-                            Action::Cycle => {
-                                self.approval.cycle();
-                                self.refresh_status(None);
-                            }
-                            Action::Quit => listening = false,
-                            Action::Exit | Action::None => {}
-                        }
-                    }
-                }
-            }
+            self.until_interrupted(work).await.is_some()
         };
         for note in notes {
             self.view.note(&note);
         }
-        (!stopped).then_some(task)
+        completed.then_some(task)
+    }
+
+    /// Startup waits can be stopped before an agent has been called.
+    async fn until_interrupted<T>(&mut self, work: impl Future<Output = T>) -> Option<T> {
+        tokio::pin!(work);
+        let mut listening = true;
+        loop {
+            tokio::select! {
+                biased;
+                key = self.keyboard.next(), if listening => {
+                    let Some(key) = key else { listening = false; continue };
+                    match press(&mut self.view.term, key, self.root) {
+                        Action::Escape | Action::Interrupt => return None,
+                        Action::Send(message) => {
+                            let _ = self.dispatch(message, true);
+                        }
+                        Action::Cycle => {
+                            self.approval.cycle();
+                            self.refresh_status(None);
+                        }
+                        Action::Quit => listening = false,
+                        Action::Exit | Action::None => {}
+                    }
+                }
+                result = &mut work => return Some(result),
+            }
+        }
     }
 
     /// Work the design step divided into parts that can run side by side is past what a console
@@ -4431,7 +4454,20 @@ impl Session<'_> {
             // sandbox of a conversation that is running. Held by another process means that
             // process is hosting this very thread, and its hold does the same.
             let _ = hold_live(&self.env());
-            crate::sandbox::ops::session(&self.config.sandbox, self.data, &work)?;
+            let sandbox = self.config.sandbox.clone();
+            let data = self.data.to_path_buf();
+            let mut setup = tokio::task::spawn_blocking(move || {
+                crate::sandbox::ops::session(&sandbox, &data, &work)
+            });
+            let Some(result) = self.until_interrupted(&mut setup).await else {
+                self.close_turn(crate::activity::TurnState::Interrupted);
+                self.view.result(WARN, "Interrupted");
+                self.refresh_status(None);
+                // Let provisioning settle before another turn can use the same sandbox.
+                let _ = setup.await;
+                return Ok((130, String::new()));
+            };
+            result??;
             execution_config.sandbox.session_root = Some(directory);
         }
         let _lock = workspace_lock(

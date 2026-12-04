@@ -3346,6 +3346,83 @@ fn sending_to_a_thread_nobody_hosts_starts_a_host_that_runs_it() {
     });
 }
 
+#[test]
+fn interrupting_while_the_host_waits_for_the_decision_model_closes_the_turn() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let mut workspace = Workspace::new();
+    workspace.config.decision.backend = Some(orochi::config::DecisionBackend::Local);
+    workspace.config.decision.endpoint = Some(format!(
+        "http://{}/v1/systemone",
+        listener.local_addr().unwrap()
+    ));
+    workspace.config.decision.timeout_ms = 120_000;
+    workspace.config.activity.host_idle_secs = 60;
+
+    let new = workspace.run(&["threads", "new", "--json"]);
+    success(&new);
+    let new: serde_json::Value = serde_json::from_slice(&new.stdout).unwrap();
+    let thread = new["thread"].as_str().unwrap();
+    let sent = workspace.run(&["--json", "threads", "send", thread, "@lead Please respond"]);
+    success(&sent);
+    let sent: serde_json::Value = serde_json::from_slice(&sent.stdout).unwrap();
+    let turn = sent["turn"].as_str().unwrap();
+
+    let mut connection = None;
+    until("the host did not call the decision model", || {
+        connection = listener.accept().ok();
+        connection.is_some()
+    });
+
+    let data = workspace.dir.path().join("data");
+    let activity = orochi::activity::Activity::attach(&data, 30).unwrap();
+    let row = || {
+        activity
+            .connection()
+            .query_row(
+                "SELECT state, ended_at IS NOT NULL,
+                        EXISTS(SELECT 1 FROM seats WHERE turn_id=turns.id)
+                 FROM turns WHERE id=?1",
+                [turn],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, bool>(1)?,
+                        row.get::<_, bool>(2)?,
+                    ))
+                },
+            )
+            .unwrap()
+    };
+    assert_eq!(row(), ("running".into(), false, false));
+    success(&workspace.run(&["threads", "interrupt", thread]));
+    until("the stop request did not interrupt the turn", || {
+        row().0 == "interrupted"
+    });
+    assert_eq!(row(), ("interrupted".into(), true, false));
+    let view = activity.thread(thread).unwrap().unwrap();
+    assert_eq!(view.thread.status, "interrupted");
+    assert!(view.running_turn.is_none());
+
+    // A connection failure on the next turn falls back to the local profile.
+    drop(connection);
+    drop(listener);
+    let retry = workspace.run(&["--json", "threads", "send", thread, "Write a reply"]);
+    success(&retry);
+    let retry: serde_json::Value = serde_json::from_slice(&retry.stdout).unwrap();
+    assert_eq!(retry["host_started"], false);
+    let retry_turn = retry["turn"].as_str().unwrap();
+    until("the same host did not complete the next turn", || {
+        activity
+            .connection()
+            .query_row("SELECT state FROM turns WHERE id=?1", [retry_turn], |row| {
+                row.get::<_, String>(0)
+            })
+            .is_ok_and(|state| state == "completed")
+    });
+    success(&workspace.run(&["threads", "stop", thread]));
+}
+
 /// Routines are driven on a clock the test moves: a file holding unix seconds, read by the
 /// keeper and by every command (`OROCHI_KEEPER_CLOCK`), in UTC so the days are the test's own.
 struct Moved {
