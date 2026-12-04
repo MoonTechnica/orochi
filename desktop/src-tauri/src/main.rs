@@ -130,6 +130,77 @@ fn open_docs(open: State<'_, Open>, url: String) -> Result<(), String> {
     orochi_desktop::view::open_docs(&config, &url).map_err(fail)
 }
 
+/// The project's GitHub issues. `gh` asks GitHub, so none of these hold the connection, and a
+/// failure says which kind it is so the page can offer the way out.
+async fn off_connection<T: Send + 'static>(
+    work: impl FnOnce() -> anyhow::Result<T> + Send + 'static,
+) -> Result<T, orochi_desktop::view::IssueError> {
+    tauri::async_runtime::spawn_blocking(work)
+        .await
+        .map_err(|e| anyhow::anyhow!(e))
+        .and_then(|done| done)
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+async fn issues(
+    open: State<'_, Open>,
+    root: String,
+    state: String,
+) -> Result<orochi::github::Listing, orochi_desktop::view::IssueError> {
+    let (_, data) = open.0.lock().unwrap().paths();
+    off_connection(move || orochi_desktop::view::issues(&data, std::path::Path::new(&root), &state))
+        .await
+}
+
+#[tauri::command]
+async fn issue(
+    open: State<'_, Open>,
+    root: String,
+    number: u64,
+) -> Result<orochi::github::Issue, orochi_desktop::view::IssueError> {
+    let (_, data) = open.0.lock().unwrap().paths();
+    off_connection(move || orochi_desktop::view::issue(&data, std::path::Path::new(&root), number))
+        .await
+}
+
+#[tauri::command]
+async fn issue_draft(
+    open: State<'_, Open>,
+    root: String,
+    number: u64,
+) -> Result<orochi_desktop::view::IssueDraft, orochi_desktop::view::IssueError> {
+    let (_, data) = open.0.lock().unwrap().paths();
+    off_connection(move || {
+        orochi_desktop::view::issue_draft(&data, std::path::Path::new(&root), number)
+    })
+    .await
+}
+
+/// Opens Terminal on `gh auth login` for the project's GitHub host.
+#[tauri::command]
+fn github_login(open: State<'_, Open>, root: String) -> Result<(), String> {
+    let (_, data) = open.0.lock().unwrap().paths();
+    let command = orochi_desktop::view::github_login_command(&data, std::path::Path::new(&root))
+        .map_err(fail)?;
+    in_terminal(&command)
+}
+
+/// Puts the GitHub CLI in, as `orochi setup` does: the pinned release, checked, under the
+/// data directory.
+#[tauri::command]
+async fn github_install(open: State<'_, Open>) -> Result<(), String> {
+    let (_, data) = open.0.lock().unwrap().paths();
+    orochi::setup::install_gh(&data, orochi::setup::GH_RELEASES)
+        .await
+        .map_err(fail)
+}
+
+#[tauri::command]
+fn open_issue(root: String, number: Option<u64>) -> Result<(), String> {
+    orochi_desktop::view::open_issue(std::path::Path::new(&root), number).map_err(fail)
+}
+
 /// Stores an API key for agents in sandboxes; the value goes straight to the keychain.
 #[tauri::command]
 fn sandbox_secret(open: State<'_, Open>, name: String, value: String) -> Result<(), String> {
@@ -852,9 +923,7 @@ fn roster(open: State<'_, Open>) -> Result<orochi::roster::Listing, String> {
 
 /// The simulators on this Mac, for the Simulator tab.
 #[tauri::command]
-async fn simulator_devices(
-    open: State<'_, Open>,
-) -> Result<serde_json::Value, String> {
+async fn simulator_devices(open: State<'_, Open>) -> Result<serde_json::Value, String> {
     let (config, _) = open.0.lock().unwrap().paths();
     tauri::async_runtime::spawn_blocking(move || orochi_desktop::view::simulators(&config))
         .await
@@ -1507,6 +1576,12 @@ fn main() {
             placement,
             place,
             sandboxes,
+            issues,
+            issue,
+            issue_draft,
+            open_issue,
+            github_login,
+            github_install,
             sandbox_job,
             setup_status,
             decision_key,

@@ -398,6 +398,9 @@ pub struct ProjectRow {
     /// none still has its primary checkout, and the list draws it by this name.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
+    /// `owner/name` where the folder's remote is a GitHub repository: what has issues to list.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub github: Option<String>,
     pub threads: Vec<ThreadRow>,
 }
 
@@ -722,6 +725,15 @@ fn checkout_branch(root: &str) -> Option<String> {
         .flatten()
         .map(|b| b.trim().to_owned())
         .filter(|b| !b.is_empty() && b != "HEAD")
+}
+
+/// `owner/name` of the GitHub repository the folder's remote names, if it names one.
+fn checkout_github(root: &str) -> Option<String> {
+    Path::new(root)
+        .is_dir()
+        .then(|| crate::github::repository(Path::new(root)))
+        .flatten()
+        .map(|repo| repo.slug())
 }
 
 pub fn share(activity: Activity) -> Shared {
@@ -1244,6 +1256,7 @@ impl Activity {
                         name,
                         missing: !Path::new(&root).is_dir(),
                         branch: checkout_branch(&root),
+                        github: checkout_github(&root),
                         root,
                         pinned,
                         collapsed,
@@ -1269,6 +1282,7 @@ impl Activity {
                 name: r.get(1)?,
                 missing: !Path::new(&root).is_dir(),
                 branch,
+                github: checkout_github(&root),
                 root,
                 pinned: r.get::<_, i64>(3)? != 0,
                 collapsed: r.get::<_, i64>(4)? != 0,

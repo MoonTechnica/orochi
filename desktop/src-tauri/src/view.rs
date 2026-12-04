@@ -242,6 +242,111 @@ pub struct SandboxRow {
     pub busy: bool,
 }
 
+/// What a conversation started from an issue is named and opens with.
+#[derive(Debug, Clone, Serialize)]
+pub struct IssueDraft {
+    pub title: String,
+    pub text: String,
+}
+
+/// Why GitHub could not be read, with which of the two things the window can offer a way out
+/// of: `no_gh` (it can put the GitHub CLI in) and `signed_out` (it can open the sign-in).
+#[derive(Debug, Clone, Serialize)]
+pub struct IssueError {
+    pub kind: &'static str,
+    pub message: String,
+}
+
+impl From<anyhow::Error> for IssueError {
+    fn from(error: anyhow::Error) -> Self {
+        use orochi::github::Trouble;
+        Self {
+            kind: match orochi::github::trouble(&error) {
+                // Only where a build of it is published is there anything to offer.
+                Some(Trouble::NoGh) if orochi::setup::gh_platform().is_some() => "no_gh",
+                Some(Trouble::SignedOut { .. }) => "signed_out",
+                _ => "other",
+            },
+            message: format!("{error:#}"),
+        }
+    }
+}
+
+/// `gh auth login` for the project's GitHub host, as a line for a terminal: the sign-in takes
+/// a browser and a keyboard, as every agent's does.
+pub fn github_login_command(data: &Path, root: &Path) -> Result<String> {
+    let repo = issue_repository(root)?;
+    Ok(orochi::github::login_command(
+        &orochi::github::gh(data)?,
+        &repo,
+    ))
+}
+
+fn issue_repository(root: &Path) -> Result<orochi::github::Repo> {
+    ensure!(root.is_dir(), "{} is not a folder", root.display());
+    orochi::github::repository(root)
+        .context("this project's remote is not a GitHub repository, so it has no issues to read")
+}
+
+/// The Issues page: the issues of the repository the project's remote names, and nothing wider
+/// (no GitHub Project, no organization). Asked of GitHub through `gh` each time, so it runs off
+/// the window's connection and nothing it reads is kept.
+pub fn issues(data: &Path, root: &Path, state: &str) -> Result<orochi::github::Listing> {
+    use orochi::github;
+    let which = github::Which::parse(state)?;
+    let repo = issue_repository(root)?;
+    Ok(github::Listing {
+        repository: repo.slug(),
+        url: repo.url(),
+        issues: github::list(&github::gh(data)?, &repo, which, github::PAGE)?,
+    })
+}
+
+/// One issue and what was said under it.
+pub fn issue(data: &Path, root: &Path, number: u64) -> Result<orochi::github::Issue> {
+    use orochi::github;
+    github::show(&github::gh(data)?, &issue_repository(root)?, number)
+}
+
+/// The draft a conversation started from an issue opens with. It is put in the composer, never
+/// sent: an issue is someone else's text, and what to do about it is the person's to say.
+pub fn issue_draft(data: &Path, root: &Path, number: u64) -> Result<IssueDraft> {
+    use orochi::github;
+    let repo = issue_repository(root)?;
+    let issue = github::show(&github::gh(data)?, &repo, number)?;
+    Ok(IssueDraft {
+        title: github::title(&issue.row),
+        text: github::brief(&repo, &issue),
+    })
+}
+
+/// Opens the repository's issues, or one of them, on GitHub. The address is made here from the
+/// folder's remote and a number: the window never names a page to open.
+pub fn open_issue(root: &Path, number: Option<u64>) -> Result<()> {
+    let repo = issue_repository(root)?;
+    let url = match number {
+        Some(number) => format!("{}/issues/{number}", repo.url()),
+        None => format!("{}/issues", repo.url()),
+    };
+    let mut command = if cfg!(target_os = "macos") {
+        std::process::Command::new("/usr/bin/open")
+    } else if cfg!(windows) {
+        let mut command = std::process::Command::new("rundll32");
+        command.arg("url.dll,FileProtocolHandler");
+        command
+    } else {
+        std::process::Command::new("xdg-open")
+    };
+    command
+        .arg(url)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .context("could not open the browser")?;
+    Ok(())
+}
+
 /// Reads the Sandboxes screen. It asks Incus (through the VM), so it is slow enough to run off
 /// the window's connection.
 pub fn sandboxes(config: &Path, data: &Path) -> Result<Sandboxes> {
@@ -373,7 +478,9 @@ pub fn simulators(config: &Path) -> Result<serde_json::Value> {
     #[cfg(unix)]
     {
         let loaded = orochi::config::Config::load(config).unwrap_or_default();
-        Ok(serde_json::to_value(orochi::simulator::devices(&loaded.simulator)?)?)
+        Ok(serde_json::to_value(orochi::simulator::devices(
+            &loaded.simulator,
+        )?)?)
     }
     #[cfg(not(unix))]
     {
@@ -383,11 +490,19 @@ pub fn simulators(config: &Path) -> Result<serde_json::Value> {
 }
 
 /// Where to watch a booted simulator (its helper is started if none runs): looking only.
-pub fn simulator_watch(config: &Path, data: &Path, device: Option<&str>) -> Result<serde_json::Value> {
+pub fn simulator_watch(
+    config: &Path,
+    data: &Path,
+    device: Option<&str>,
+) -> Result<serde_json::Value> {
     #[cfg(unix)]
     {
         let loaded = orochi::config::Config::load(config).unwrap_or_default();
-        Ok(serde_json::to_value(orochi::simulator::watch(&loaded.simulator, data, device)?)?)
+        Ok(serde_json::to_value(orochi::simulator::watch(
+            &loaded.simulator,
+            data,
+            device,
+        )?)?)
     }
     #[cfg(not(unix))]
     {

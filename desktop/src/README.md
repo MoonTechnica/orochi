@@ -88,6 +88,22 @@ sidebar and `live_seats` already carry, redraws when that data changes, and only
 each second. The Office button in the sidebar returns to it; choosing a conversation leaves it,
 and the office does not mark the conversation behind it as read.
 
+## Issues
+
+A project whose remote is a GitHub repository has an **Issues** button on its row (and a line
+in its menu). The page takes the conversation's place, like Activity: the repository's issues on
+the left (open, closed or all; pull requests are not listed), the chosen one with its comments
+on the right. It is read from GitHub through `gh` each time it is looked at, and why it could
+not be read (nobody signed in to `gh`, no such repository) is said on the page. Two of those it
+can fix: without the GitHub CLI it offers **Install the GitHub CLI** (the release `orochi setup`
+puts in, under Orochi's own folder), and with nobody signed in **Sign in to GitHub…** opens
+Terminal on `gh auth login` and the page reads again when the window is come back to.
+
+**Start a thread** (or **Start in a worktree**) makes a thread in that project the way any
+thread is made, names it `#N title`, and puts the issue and its latest comments, quoted, in the
+message box with the first line left empty. Nothing is sent until the person writes what should
+be done and sends it. Nothing here writes to GitHub.
+
 ## Vendored libraries
 
 The window has no bundler and its CSP names no CDN, so a library it uses is a file here, pinned

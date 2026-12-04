@@ -61,6 +61,10 @@ const state = {
   members: [],
   // The project's own checkout, when one is open in place of a conversation.
   workspace: null,
+  // The Issues page: whose issues, which of them, and the one being read. Read from GitHub
+  // when looked at and never kept. `fromIssue` is the draft a thread being made will open with.
+  issues: null,
+  fromIssue: null,
   // Messages whose envelope has been sent (seq -> when, 0 for one that was already old), and
   // whose receive icon the person has opened.
   flown: new Map(),
@@ -141,6 +145,33 @@ const LABELS = {
 const WORDS = {
   ja: {
     "Agent roles": "エージェントの役割",
+    "Issues": "Issue",
+    "Open issues": "オープン",
+    "Closed issues": "クローズ",
+    "All issues": "すべて",
+    "Read GitHub again": "GitHub を読み直す",
+    "Reading GitHub…": "GitHub を読み込み中…",
+    "The issues could not be read.": "Issue を読み取れませんでした。",
+    "No open issues.": "オープンな Issue はありません。",
+    "No closed issues.": "クローズされた Issue はありません。",
+    "No issues.": "Issue はありません。",
+    "Choose an issue to read it.": "Issue を選ぶと内容を表示します。",
+    "No description.": "説明はありません。",
+    "Start a thread": "スレッドを開始",
+    "Sign in to GitHub…": "GitHub にサインイン…",
+    "It opens Terminal on `gh auth login`. The page reads GitHub again when you come back.": "ターミナルで `gh auth login` を開きます。戻ってくると GitHub を読み直します。",
+    "Install the GitHub CLI": "GitHub CLI をインストール",
+    "Installing the GitHub CLI…": "GitHub CLI をインストール中…",
+    "Orochi reads GitHub through the GitHub CLI (gh). It is put in Orochi's own folder; nothing else on this machine changes.": "Orochi は GitHub CLI (gh) を通して GitHub を読みます。Orochi 専用のフォルダーに入れるだけで、このマシンのほかの設定は変わりません。",
+    "Start in a worktree": "worktree で開始",
+    "Open on GitHub": "GitHub で開く",
+    "opened this": "が作成",
+    "commented": "がコメント",
+    "{n} more comments are on GitHub.": "ほかに {n} 件のコメントが GitHub にあります。",
+    "The newest {n} are shown; the rest are on GitHub.": "新しい順に {n} 件を表示しています。残りは GitHub にあります。",
+    "The issue is in the message box. Say what should be done with it, then send.": "Issue の内容をメッセージ欄に入れました。何をしてほしいかを書いて送信してください。",
+    "Open issue": "オープン",
+    "Closed issue": "クローズ",
     "The roles could not be read.": "役割を読み取れませんでした。",
     "Changes apply to new work in the next conversation turn. Running agents keep their current role.": "変更は次の会話ターンから新しい作業に反映されます。実行中のエージェントは現在の役割を使い続けます。",
     "Role saved.": "役割を保存しました。",
@@ -947,6 +978,20 @@ function drawSidebar() {
       event.stopPropagation?.();
       startIn(project.root, false, true);
     });
+    if (project.github && !project.missing) {
+      const issues = document.createElement("button");
+      issues.type = "button";
+      issues.className = "add issues";
+      issues.setAttribute("title", `${t("Issues")} · ${project.github}`);
+      issues.setAttribute("aria-label", `${t("Issues")} · ${project.github}`);
+      issues.append(drawn("circle-dot", "icon"));
+      issues.addEventListener("click", (event) => {
+        event.preventDefault();
+        event.stopPropagation?.();
+        openIssues(project);
+      });
+      summary.append(issues);
+    }
     summary.append(add);
     section.append(summary);
 
@@ -1442,6 +1487,9 @@ function projectMenu(project) {
   return [
     { key: "new", label: "New thread", icon: "plus", run: () => startIn(project.root, false, true) },
     { key: "new-worktree", label: "New thread in a worktree", icon: "git-branch", run: () => startIn(project.root, true, true) },
+    ...(project.github && !project.missing
+      ? [{ key: "issues", label: "Issues", icon: "circle-dot", run: () => openIssues(project) }]
+      : []),
     {
       key: "rename", label: "Rename", icon: "pencil",
       run: () => {
@@ -2028,6 +2076,7 @@ const ICONS = {
   "chevron-right": ["m9 18 6-6-6-6"],
   "chevron-down": ["m6 9 6 6 6-6"],
   x: ["M18 6 6 18", "m6 6 12 12"],
+  "circle-dot": ["circle:12,12,10", "circle:12,12,1"],
   alert: ["circle:12,12,10", "M12 8v4", "M12 16h.01"],
   check: ["M20 6 9 17l-5-5"],
   plus: ["M5 12h14", "M12 5v14"],
@@ -2268,6 +2317,7 @@ async function openThreadIn(root, worktree = false) {
   if (isMissing(root)) return void (await askSpawn(null, null, worktree));
   const id = await call("new_thread", worktree ? { root, worktree } : { root });
   if (!id) return;
+  await adoptIssue(id);
   state.thread = id;
   await refresh(true);
 }
@@ -2603,6 +2653,7 @@ function askSpawn(root, found, worktree, pinned = false) {
           await invoke("place", { root, mode: choice, docker: docker && (choice === "container" || choice === "runner") });
         }
         const id = await invoke("new_thread", args);
+        await adoptIssue(id);
         const stored = lastPlaces();
         stored[root] = choice;
         remember("spawn", stored);
@@ -5458,6 +5509,7 @@ function closePanel() {
 
 async function openActivity() {
   closeAssistant();
+  closeIssues();
   state.panel = "activity";
   state.settings = null;
   el("settings").hidden = true;
@@ -5531,6 +5583,7 @@ async function openAssistant() {
     return;
   }
   closeActivity();
+  closeIssues();
   closeSettings();
   leaveOffice();
   state.panel = "assistant";
@@ -5619,6 +5672,7 @@ async function openSettings(page) {
   state.settings = page;
   closeActivity();
   closeAssistant();
+  closeIssues();
   remember("settings-page", page);
   el("thread").hidden = true;
   el("side").hidden = true;
@@ -5674,7 +5728,8 @@ async function drawSettings() {
 
 async function drawScreen() {
   if (state.settings) return drawSettings();
-  if (state.panel === "assistant") return;
+  // The Issues page is GitHub's answer, read when it is asked for and not on every poll.
+  if (state.panel === "assistant" || state.panel === "issues") return;
   const host = el(state.panel === "activity" ? "activity-page-body" : "panel-body");
   // The palette is typed into; redrawing it on every refresh would take the typing away.
   if (state.panel === "search" && host.children?.length) return;
@@ -8924,8 +8979,9 @@ function leaveOffice() {
 function enterOffice() {
   state.office = true;
   state.settings = null;
-  state.panel = ["activity", "assistant"].includes(state.panel) ? null : state.panel;
+  state.panel = ["activity", "assistant", "issues"].includes(state.panel) ? null : state.panel;
   el("activity-page").hidden = true;
+  el("issues-page").hidden = true;
   el("assistant-page").hidden = true;
   el("settings").hidden = true;
   el("thread").hidden = true;
@@ -9543,6 +9599,7 @@ async function answerAt(id) {
 const workspaceId = (ws) => `ws:${ws.project}`;
 
 async function openWorkspace(project) {
+  closeIssues();
   leaveOffice();
   closeSettings();
   closeMember();
@@ -9594,6 +9651,326 @@ async function drawWorkspace() {
   drawChanges(view);
   if (el("pane-git") && !el("pane-git").hidden) drawGit();
   if (filesShown() && !state.tree.dirs.has("")) await drawFiles(true);
+}
+
+// Issues ---------------------------------------------------------------------
+// A project's GitHub issues in the conversation's place, like Activity: the list on the left,
+// the one chosen with what was said under it on the right, and a conversation started from it.
+// They are the issues of the repository the project's remote names and nothing wider. GitHub is
+// asked when the page is looked at (`orochi issues` is the same reading); nothing is kept.
+const ISSUE_STATES = [["open", "Open issues"], ["closed", "Closed issues"], ["all", "All issues"]];
+const ISSUES_EMPTY = { open: "No open issues.", closed: "No closed issues.", all: "No issues." };
+
+async function openIssues(project) {
+  closeActivity();
+  closeAssistant();
+  closeSettings();
+  state.panel = "issues";
+  if (state.issues?.project !== project.id) {
+    state.issues = { project: project.id, number: null, issue: null, issueError: null, which: "open" };
+  }
+  Object.assign(state.issues, { root: project.root, name: project.name, github: project.github });
+  el("thread").hidden = true;
+  el("side").hidden = true;
+  el("office").hidden = true;
+  el("issues-page").hidden = false;
+  markPages();
+  await loadIssues();
+}
+
+function closeIssues() {
+  if (state.panel !== "issues") return;
+  state.panel = null;
+  el("issues-page").hidden = true;
+  // Leaving returns to where it was opened from: the office, or the conversation.
+  el("office").hidden = !state.office;
+  el("thread").hidden = state.office;
+  el("side").hidden = state.office;
+  markPages();
+}
+
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && state.panel === "issues" && !el("panel").open && !el("confirm").open && !el("spawn").open) {
+    closeIssues();
+  }
+});
+
+// What GitHub said is drawn where it was asked, including why it could not be read (nobody
+// signed in to `gh`, no such repository): the notice at the foot is for the window's own errors.
+async function loadIssues() {
+  const view = state.issues;
+  view.loading = true;
+  view.error = null;
+  drawIssues();
+  try {
+    view.listing = await invoke("issues", { root: view.root, state: view.which });
+  } catch (error) {
+    view.listing = null;
+    view.error = issueTrouble(error);
+  }
+  view.loading = false;
+  if (state.issues === view) drawIssues();
+}
+
+/// A failure as the core tells it: `{ kind, message }`, where `no_gh` and `signed_out` are the
+/// two the page can offer a way out of.
+const issueTrouble = (error) =>
+  error && typeof error === "object" && error.message
+    ? { kind: error.kind || "other", message: String(error.message) }
+    : { kind: "other", message: String(error) };
+
+/// Why GitHub could not be read, and where there is one, the button that fixes it: the GitHub
+/// CLI put in, or its sign-in opened in a terminal (it takes a browser, like every agent's).
+function issueProblem(view) {
+  const host = text("div", "issues-problem");
+  const { kind, message } = view.error;
+  if (kind === "no_gh") {
+    host.append(text("p", "empty", t("Orochi reads GitHub through the GitHub CLI (gh). It is put in Orochi's own folder; nothing else on this machine changes.")));
+    const install = text("button", "primary", t(view.installing ? "Installing the GitHub CLI…" : "Install the GitHub CLI"));
+    install.type = "button";
+    install.dataset.action = "install-gh";
+    install.disabled = Boolean(view.installing);
+    install.addEventListener("click", async () => {
+      view.installing = true;
+      view.installError = null;
+      drawIssues();
+      try {
+        await invoke("github_install", {});
+      } catch (error) {
+        view.installError = String(error);
+      }
+      view.installing = false;
+      if (state.issues !== view) return;
+      // Put in: the same reading again, which now finds it (and may ask for the sign-in next).
+      if (view.installError) drawIssues();
+      else await loadIssues();
+    });
+    host.append(install);
+    if (view.installError) host.append(text("p", "empty issues-error", view.installError));
+    return host;
+  }
+  host.append(text("p", "empty issues-error", message));
+  if (kind === "signed_out") {
+    const login = text("button", "primary", t("Sign in to GitHub…"));
+    login.type = "button";
+    login.dataset.action = "login-gh";
+    login.addEventListener("click", () => {
+      view.signingIn = true;
+      call("github_login", { root: view.root });
+    });
+    host.append(login, text("p", "empty", t("It opens Terminal on `gh auth login`. The page reads GitHub again when you come back.")));
+  }
+  return host;
+}
+
+// The sign-in happens in another window. Coming back to this one is the moment to look again.
+if (typeof window !== "undefined" && window.addEventListener) {
+  window.addEventListener("focus", () => {
+    const view = state.issues;
+    if (state.panel !== "issues" || !view?.signingIn || view.loading) return;
+    view.signingIn = false;
+    loadIssues();
+  });
+}
+
+async function showIssue(number) {
+  const view = state.issues;
+  Object.assign(view, { number, issue: null, issueError: null });
+  drawIssues();
+  try {
+    const issue = await invoke("issue", { root: view.root, number });
+    if (state.issues !== view || view.number !== number) return;
+    view.issue = issue;
+  } catch (error) {
+    if (state.issues !== view || view.number !== number) return;
+    view.issueError = issueTrouble(error).message;
+  }
+  drawIssues();
+}
+
+/// When GitHub says something happened, the way a list says it.
+const issueAge = (stamp) => since(Date.parse(stamp) || 0);
+
+function issueLabels(labels) {
+  const host = text("span", "issue-labels");
+  for (const label of labels || []) {
+    const chip = text("span", "issue-label", label.name);
+    if (label.color) chip.style.setProperty("--label", `#${label.color}`);
+    host.append(chip);
+  }
+  return host;
+}
+
+function drawIssues() {
+  const view = state.issues;
+  const page = el("issues-page");
+  if (!view || !page) return;
+  const head = text("header", "issues-head");
+  head.append(drawn("circle-dot", "icon"), text("h2", null, t("Issues")));
+  const repo = text("button", "link issues-repo", view.listing?.repository || view.github || view.name);
+  repo.type = "button";
+  repo.setAttribute("title", t("Open on GitHub"));
+  repo.addEventListener("click", () => call("open_issue", { root: view.root, number: null }));
+  head.append(repo);
+  const states = text("div", "issues-states");
+  states.setAttribute("role", "tablist");
+  for (const [which, label] of ISSUE_STATES) {
+    const tab = text("button", "scope", t(label));
+    tab.type = "button";
+    tab.dataset.state = which;
+    tab.setAttribute("role", "tab");
+    tab.setAttribute("aria-selected", String(view.which === which));
+    tab.addEventListener("click", () => {
+      if (view.which === which) return;
+      Object.assign(view, { which, number: null, issue: null, issueError: null });
+      loadIssues();
+    });
+    states.append(tab);
+  }
+  head.append(states);
+  const again = text("button", "issues-refresh");
+  again.type = "button";
+  again.setAttribute("title", t("Read GitHub again"));
+  again.setAttribute("aria-label", t("Read GitHub again"));
+  again.append(drawn("refresh", "icon"));
+  again.addEventListener("click", () => {
+    loadIssues();
+    if (view.number !== null) showIssue(view.number);
+  });
+  const close = text("button", "issues-close", "×");
+  close.type = "button";
+  close.setAttribute("aria-label", t("Close"));
+  close.addEventListener("click", closeIssues);
+  head.append(again, close);
+
+  const list = text("div", "issues-list");
+  if (view.error) {
+    list.append(issueProblem(view));
+  } else if (!view.listing) {
+    list.append(text("p", "empty", t(view.loading ? "Reading GitHub…" : "The issues could not be read.")));
+  } else if (!view.listing.issues.length) {
+    list.append(text("p", "empty", t(ISSUES_EMPTY[view.which])));
+  } else {
+    for (const issue of view.listing.issues) {
+      const row = text("button", "issue-row");
+      row.type = "button";
+      row.dataset.number = String(issue.number);
+      row.dataset.state = issue.state;
+      row.setAttribute("aria-current", String(view.number === issue.number));
+      const title = text("span", "issue-title");
+      title.append(drawn(issue.state === "closed" ? "check" : "circle-dot", "icon"), text("span", "name", issue.title));
+      const meta = text("span", "issue-meta");
+      meta.append(text("span", null, `#${issue.number} · ${issue.author} · ${issueAge(issue.updated_at)}`));
+      if (issue.comments > 0) {
+        const count = text("span", "issue-comments");
+        count.append(drawn("message", "icon"), text("span", null, String(issue.comments)));
+        meta.append(count);
+      }
+      row.append(title, meta);
+      if (issue.labels?.length) row.append(issueLabels(issue.labels));
+      row.addEventListener("click", () => showIssue(issue.number));
+      list.append(row);
+    }
+    if (view.listing.issues.length >= 100) {
+      list.append(text("p", "empty", t("The newest {n} are shown; the rest are on GitHub.").replace("{n}", view.listing.issues.length)));
+    }
+  }
+
+  const detail = text("div", "issue-detail");
+  if (view.number === null) {
+    detail.append(text("p", "empty", t("Choose an issue to read it.")));
+  } else if (view.issueError) {
+    detail.append(text("p", "empty issues-error", view.issueError));
+  } else if (!view.issue) {
+    detail.append(text("p", "empty", t("Reading GitHub…")));
+  } else {
+    const issue = view.issue;
+    const top = text("div", "issue-top");
+    const name = text("h3", null, issue.title);
+    name.append(text("span", "issue-number", ` #${issue.number}`));
+    const facts = text("div", "issue-facts");
+    const badge = text("span", "issue-state", t(issue.state === "closed" ? "Closed issue" : "Open issue"));
+    badge.dataset.state = issue.state;
+    facts.append(badge, issueLabels(issue.labels));
+    if (issue.assignees?.length) facts.append(text("span", "issue-meta", issue.assignees.map((a) => `@${a}`).join(" ")));
+    const actions = text("div", "issue-actions");
+    const start = (label, worktree, className) => {
+      const button = text("button", className, t(label));
+      button.type = "button";
+      button.dataset.action = worktree ? "start-worktree" : "start";
+      button.disabled = Boolean(view.starting);
+      button.addEventListener("click", () => startFromIssue(worktree));
+      return button;
+    };
+    const web = text("button", null, t("Open on GitHub"));
+    web.type = "button";
+    web.dataset.action = "web";
+    web.addEventListener("click", () => call("open_issue", { root: view.root, number: issue.number }));
+    actions.append(start("Start a thread", false, "primary"), start("Start in a worktree", true, null), web);
+    top.append(name, facts, actions);
+    detail.append(top);
+    const said = (who, verb, stamp, body) => {
+      const node = text("article", "issue-said");
+      const by = text("div", "issue-by");
+      by.append(text("b", null, who), text("span", null, ` ${t(verb)} · ${issueAge(stamp)}`));
+      node.append(by, body.trim() ? markdown(body) : text("p", "empty", t("No description.")));
+      return node;
+    };
+    detail.append(said(issue.author, "opened this", issue.created_at, issue.body || ""));
+    for (const comment of issue.thread || []) {
+      detail.append(said(comment.author, "commented", comment.created_at, comment.body || ""));
+    }
+    const more = issue.comments - (issue.thread || []).length;
+    if (more > 0) detail.append(text("p", "empty", t("{n} more comments are on GitHub.").replace("{n}", more)));
+  }
+  const body = text("div", "issues-body");
+  body.append(list, detail);
+  page.replaceChildren(head, body);
+}
+
+/// Starts a conversation about the issue being read: a thread in the project, asked for the way
+/// any thread is (where it runs is still chosen), named after the issue, with the issue in the
+/// composer. Nothing is sent: the issue is someone else's text, and what to do about it is the
+/// person's to say on the first line.
+async function startFromIssue(worktree) {
+  const view = state.issues;
+  if (!view?.issue || view.starting) return;
+  view.starting = true;
+  drawIssues();
+  let draft = null;
+  try {
+    draft = await invoke("issue_draft", { root: view.root, number: view.number });
+  } catch (error) {
+    report(issueTrouble(error).message);
+  }
+  view.starting = false;
+  drawIssues();
+  if (!draft) return;
+  state.fromIssue = draft;
+  await startIn(view.root, worktree, true);
+  // Not taken: the dialog was dismissed, or the thread could not be made.
+  state.fromIssue = null;
+  if (!draft.taken) return;
+  const box = el("message");
+  box.focus?.();
+  box.setSelectionRange?.(0, 0);
+  box.scrollTop = 0;
+  report(t("The issue is in the message box. Say what should be done with it, then send."));
+}
+
+/// A thread just made for an issue takes the issue's name and its text, before it is drawn.
+async function adoptIssue(id) {
+  const draft = state.fromIssue;
+  state.fromIssue = null;
+  if (!draft || !id) return;
+  draft.taken = true;
+  await call("rename_thread", { thread: id, title: draft.title });
+  closeIssues();
+  leaveOffice();
+  const box = el("message");
+  box.value = draft.text;
+  box.style.height = "auto";
+  if (box.scrollHeight) box.style.height = `${box.scrollHeight}px`;
 }
 
 // Git ------------------------------------------------------------------------
@@ -9758,6 +10135,7 @@ async function select(id) {
   closeSettings();
   closeActivity();
   closeAssistant();
+  closeIssues();
   if (id !== state.thread) {
     closeMember();
     state.members = [];

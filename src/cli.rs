@@ -280,6 +280,19 @@ pub enum Command {
     /// The decision model that reads each request: shown, chosen, its key, its local server.
     #[command(subcommand)]
     Decision(DecisionCommand),
+    /// This repository's GitHub issues, or one of them with its comments (read through `gh`).
+    Issues {
+        /// The issue to show; without it they are listed.
+        number: Option<u64>,
+        /// Which to list: open, closed or all.
+        #[arg(long, default_value = "open")]
+        state: String,
+        #[arg(long, default_value_t = 30, value_parser = clap::value_parser!(u32).range(1..=100))]
+        limit: u32,
+        /// With a number: print what a conversation started from the issue opens with.
+        #[arg(long, requires = "number")]
+        brief: bool,
+    },
     /// Where helpers' worktrees, a local decision model and the sandbox VM are kept.
     Places {
         #[command(subcommand)]
@@ -819,6 +832,15 @@ pub async fn execute(mut cli: Cli) -> Result<u8> {
     }
     if let Some(Command::Places { command }) = cli.command {
         return places(&mut config, &paths.config, &paths.data, command, cli.json);
+    }
+    if let Some(Command::Issues {
+        number,
+        state,
+        limit,
+        brief,
+    }) = cli.command
+    {
+        return issues(&root, &paths.data, number, &state, limit, brief, cli.json);
     }
     #[cfg(unix)]
     if let Some(Command::Simulator { command }) = cli.command {
@@ -2348,7 +2370,8 @@ pub async fn execute(mut cli: Cli) -> Result<u8> {
             | Command::Init { .. }
             | Command::Setup { .. }
             | Command::Decision(_)
-            | Command::Places { .. },
+            | Command::Places { .. }
+            | Command::Issues { .. },
         ) => unreachable!(),
         #[cfg(unix)]
         Some(Command::Simulator { .. }) => unreachable!(),
@@ -3168,6 +3191,77 @@ fn simulator(
                 println!("Reconnected the touch input of {name}; its apps were restarted.");
             }
         }
+    }
+    Ok(0)
+}
+
+fn issues(
+    root: &std::path::Path,
+    data: &std::path::Path,
+    number: Option<u64>,
+    state: &str,
+    limit: u32,
+    brief: bool,
+    json: bool,
+) -> Result<u8> {
+    use crate::github;
+    let which = github::Which::parse(state)?;
+    let repo = github::repository(root)
+        .context("this folder's remote is not a GitHub repository, so it has no issues to read")?;
+    let gh = github::gh(data)?;
+    if let Some(number) = number {
+        let issue = github::show(&gh, &repo, number)?;
+        if json {
+            println!("{}", serde_json::to_string_pretty(&issue)?);
+        } else if brief {
+            println!("{}", github::brief(&repo, &issue).trim_start());
+        } else {
+            let row = &issue.row;
+            println!("#{} {} [{}]", row.number, row.title, row.state);
+            println!("{} · @{} · {}", row.url, row.author, row.created_at);
+            if !row.labels.is_empty() {
+                let names: Vec<&str> = row.labels.iter().map(|l| l.name.as_str()).collect();
+                println!("labels: {}", names.join(", "));
+            }
+            println!("\n{}", issue.body.trim());
+            for comment in &issue.thread {
+                println!(
+                    "\n— @{} · {}\n{}",
+                    comment.author,
+                    comment.created_at,
+                    comment.body.trim()
+                );
+            }
+        }
+        return Ok(0);
+    }
+    let listing = github::Listing {
+        repository: repo.slug(),
+        url: repo.url(),
+        issues: github::list(&gh, &repo, which, limit)?,
+    };
+    if json {
+        println!("{}", serde_json::to_string_pretty(&listing)?);
+        return Ok(0);
+    }
+    println!("{} · {} {state}", listing.repository, listing.issues.len());
+    for issue in &listing.issues {
+        let labels: Vec<&str> = issue.labels.iter().map(|l| l.name.as_str()).collect();
+        println!(
+            "#{:<5} {}{}{}",
+            issue.number,
+            issue.title,
+            if labels.is_empty() {
+                String::new()
+            } else {
+                format!("  [{}]", labels.join(", "))
+            },
+            if issue.comments > 0 {
+                format!("  ({} comments)", issue.comments)
+            } else {
+                String::new()
+            },
+        );
     }
     Ok(0)
 }

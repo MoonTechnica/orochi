@@ -52,7 +52,7 @@ async function open(answers = {}, { prompt, pick, language, stored = {}, setup }
     "roster", "room", "say-form", "say", "say-hint",
     "scopes", "files", "review-form", "review-list", "review-send",
     "notice", "account", "account-mark", "account-name", "account-chevron", "account-menu",
-    "panel", "panel-head", "panel-title", "panel-close", "panel-body", "activity-page", "activity-page-title", "activity-page-close", "activity-page-body",
+    "panel", "panel-head", "panel-title", "panel-close", "panel-body", "activity-page", "activity-page-title", "activity-page-close", "activity-page-body", "issues-page",
     "settings", "settings-nav", "settings-main", "settings-head", "settings-title", "settings-close", "settings-body",
     "setup", "setup-head", "setup-title", "setup-close", "setup-body", "setup-foot", "setup-details", "setup-cancel", "setup-later", "setup-go",
         "app", "side", "sidebar-resizer", "side-resizer", "member-resizer",
@@ -5410,4 +5410,189 @@ test("the Simulator tab lists the simulators, streams a booted one and sends it 
   // A second request for the tab shows the one there is.
   await newIn(el, 0, "simulator");
   assert.deepEqual(tabIds(el), ["chat", "s1"]);
+});
+
+// ---- GitHub issues ----------------------------------------------------------------------------
+
+const ISSUE_ROW = {
+  number: 9, title: "Crash on start", state: "open", author: "mona",
+  labels: [{ name: "bug", color: "d73a4a" }], assignees: ["hubot"], comments: 3,
+  created_at: "2026-11-01T10:00:00Z", updated_at: "2026-11-02T10:00:00Z",
+  url: "https://github.com/acme/widgets/issues/9",
+};
+const ISSUES = {
+  sidebar: recorded.sidebar.map((p, i) => (i === 0 ? { ...p, github: "acme/widgets" } : p)),
+  issues: ({ state }) => ({
+    repository: "acme/widgets",
+    url: "https://github.com/acme/widgets",
+    issues: state === "closed" ? [] : [ISSUE_ROW, { ...ISSUE_ROW, number: 7, title: "Typo", labels: [], comments: 0 }],
+  }),
+  issue: ({ number }) => ({
+    ...ISSUE_ROW,
+    number,
+    body: "It **crashes** on start.",
+    thread: [{ author: "hubot", body: "Which version?", created_at: "2026-11-01T11:00:00Z", url: "" }],
+  }),
+  issue_draft: ({ number }) => ({ title: `#${number} Crash on start`, text: "\n\nGitHub issue acme/widgets#9 (open): Crash on start\n> It crashes" }),
+  new_thread: "t-issue",
+};
+const issuesButton = (el) => el("projects").querySelectorAll("summary")[0]
+  .querySelectorAll("button").find((b) => b.className.includes("issues"));
+
+test("a project on GitHub offers its issues, and one that is not on GitHub does not", async () => {
+  const { el } = await open(ISSUES);
+  const summaries = el("projects").querySelectorAll("summary");
+  assert.ok(issuesButton(el), "the project whose remote is a GitHub repository has the button");
+  assert.match(issuesButton(el).getAttribute("title"), /acme\/widgets/);
+  rightClick(summaries[0]);
+  assert.ok(menuItem(el, "issues"), "and the line in its menu");
+
+  const plain = await open();
+  assert.equal(issuesButton(plain.el), undefined);
+  rightClick(plain.el("projects").querySelectorAll("summary")[0]);
+  assert.equal(menuItem(plain.el, "issues"), undefined);
+});
+
+test("the Issues page lists the repository's issues and shows one with what was said under it", async () => {
+  const { el, calls } = await open(ISSUES);
+  issuesButton(el).dispatch("click");
+  await settle();
+  const page = el("issues-page");
+  assert.equal(page.hidden, false);
+  assert.equal(el("thread").hidden, true, "it takes the conversation's place");
+  assert.deepEqual(
+    calls.find(([name]) => name === "issues")?.[1],
+    { root: recorded.sidebar[0].root, state: "open" },
+    "the project's own repository, open issues first",
+  );
+  const rows = page.querySelectorAll("button").filter((b) => b.className === "issue-row");
+  assert.deepEqual(rows.map((r) => r.dataset.number), ["9", "7"]);
+  assert.match(rows[0].render(), /Crash on start/);
+  assert.match(rows[0].render(), /#9 · mona/);
+  assert.match(rows[0].render(), /bug/);
+  assert.match(page.render(), /Choose an issue to read it\./);
+
+  rows[0].dispatch("click");
+  await settle();
+  assert.deepEqual(calls.find(([name]) => name === "issue")?.[1], { root: recorded.sidebar[0].root, number: 9 });
+  const drawn_ = page.render();
+  assert.match(drawn_, /opened this/);
+  assert.match(drawn_, /crashes/);
+  assert.match(drawn_, /hubot/);
+  assert.match(drawn_, /Which version\?/);
+  assert.match(drawn_, /2 more comments are on GitHub\./, "comments beyond the page read are counted, not dropped silently");
+
+  page.querySelectorAll("button").find((b) => b.dataset.state === "closed").dispatch("click");
+  await settle();
+  assert.equal(calls.filter(([name]) => name === "issues").at(-1)[1].state, "closed");
+  assert.match(page.render(), /No closed issues\./);
+
+  page.querySelectorAll("button").find((b) => b.className === "issues-close").dispatch("click");
+  assert.equal(page.hidden, true);
+});
+
+/// The core's failures arrive as objects (`{ kind, message }`), which the stub's `Error` cannot carry.
+const refuse = (kind, message) => () => Promise.reject({ kind, message });
+
+test("why GitHub could not be read is said on the page, where it was asked", async () => {
+  const { el } = await open({ ...ISSUES, issues: refuse("other", "acme/widgets: gh: Not Found (HTTP 404)") });
+  issuesButton(el).dispatch("click");
+  await settle();
+  const page = el("issues-page");
+  assert.match(page.render(), /Not Found/);
+  assert.equal(page.querySelectorAll("button").some((b) => ["install-gh", "login-gh"].includes(b.dataset.action)), false,
+    "a failure the window cannot fix offers nothing");
+});
+
+test("with nobody signed in to GitHub the page opens the sign-in and reads again when the person comes back", async () => {
+  let signedIn = false;
+  const { el, calls, window } = await open({
+    ...ISSUES,
+    issues: (args) => (signedIn ? ISSUES.issues(args) : Promise.reject({ kind: "signed_out", message: "nobody is signed in to github.com on this machine: run `gh auth login` in a terminal, then look again" })),
+    github_login: null,
+  });
+  issuesButton(el).dispatch("click");
+  await settle();
+  const page = el("issues-page");
+  assert.match(page.render(), /gh auth login/);
+  window.listeners.get("focus")();
+  await settle();
+  assert.equal(calls.filter(([name]) => name === "issues").length, 1, "coming back means nothing until the sign-in was opened");
+
+  page.querySelectorAll("button").find((b) => b.dataset.action === "login-gh").dispatch("click");
+  assert.deepEqual(calls.find(([name]) => name === "github_login")?.[1], { root: recorded.sidebar[0].root });
+  signedIn = true;
+  window.listeners.get("focus")();
+  await settle();
+  assert.match(page.render(), /Crash on start/, "the list is there without another click");
+});
+
+test("without the GitHub CLI the page offers to put it in, and reads GitHub once it is", async () => {
+  let installed = false;
+  const { el, calls } = await open({
+    ...ISSUES,
+    issues: (args) => (installed ? ISSUES.issues(args) : Promise.reject({ kind: "no_gh", message: "the GitHub CLI (`gh`) is not installed" })),
+    github_install: () => { installed = true; return null; },
+  });
+  issuesButton(el).dispatch("click");
+  await settle();
+  const page = el("issues-page");
+  const install = page.querySelectorAll("button").find((b) => b.dataset.action === "install-gh");
+  assert.ok(install, page.render());
+  install.dispatch("click");
+  await settle(40);
+  assert.equal(calls.filter(([name]) => name === "github_install").length, 1);
+  assert.match(page.render(), /Crash on start/);
+});
+
+test("a GitHub CLI that could not be put in says why and can be tried again", async () => {
+  const { el } = await open({
+    ...ISSUES,
+    issues: refuse("no_gh", "the GitHub CLI (`gh`) is not installed"),
+    github_install: new Error("the download's checksum did not match"),
+  });
+  issuesButton(el).dispatch("click");
+  await settle();
+  const page = el("issues-page");
+  page.querySelectorAll("button").find((b) => b.dataset.action === "install-gh").dispatch("click");
+  await settle(40);
+  assert.match(page.render(), /checksum did not match/);
+  assert.equal(page.querySelectorAll("button").find((b) => b.dataset.action === "install-gh").disabled, false);
+});
+
+test("a conversation started from an issue is a thread named after it with the issue in the composer, and nothing is sent", async () => {
+  const { el, calls } = await open(ISSUES);
+  issuesButton(el).dispatch("click");
+  await settle();
+  const page = el("issues-page");
+  page.querySelectorAll("button").find((b) => b.dataset.number === "9").dispatch("click");
+  await settle();
+  page.querySelectorAll("button").find((b) => b.dataset.action === "start").dispatch("click");
+  await settle(60);
+  assert.deepEqual(calls.find(([name]) => name === "issue_draft")?.[1], { root: recorded.sidebar[0].root, number: 9 });
+  assert.deepEqual(calls.find(([name]) => name === "new_thread")?.[1], { root: recorded.sidebar[0].root });
+  assert.deepEqual(
+    calls.find(([name]) => name === "rename_thread")?.[1],
+    { thread: "t-issue", title: "#9 Crash on start" },
+  );
+  assert.match(el("message").value, /GitHub issue acme\/widgets#9/);
+  assert.equal(el("message").value.startsWith("\n\n"), true, "the first line is the person's to write");
+  assert.equal(page.hidden, true, "the page gives way to the conversation");
+  assert.equal(el("thread").hidden, false);
+  assert.equal(calls.some(([name]) => name === "send"), false, "the issue is a draft until the person sends it");
+  assert.equal(calls.some(([name]) => name === "ensure_host"), false);
+});
+
+test("a thread made any other way does not inherit an issue that was looked at", async () => {
+  const { el, calls } = await open(ISSUES);
+  issuesButton(el).dispatch("click");
+  await settle();
+  el("issues-page").querySelectorAll("button").find((b) => b.dataset.number === "9").dispatch("click");
+  await settle();
+  rightClick(el("projects").querySelectorAll("summary")[0]);
+  menuItem(el, "new").dispatch("click");
+  await settle(60);
+  assert.ok(calls.some(([name]) => name === "new_thread"));
+  assert.equal(calls.some(([name]) => name === "rename_thread"), false);
+  assert.equal(el("message").value, "");
 });

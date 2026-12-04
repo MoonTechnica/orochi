@@ -13,6 +13,7 @@ pub mod discovery;
 pub mod effort;
 pub mod evaluator;
 pub mod gateway;
+pub mod github;
 pub mod interrupt;
 pub mod keeper;
 pub mod learning;

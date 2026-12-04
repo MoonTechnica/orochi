@@ -1941,3 +1941,52 @@ button.link { background: none; border: 0; color: var(--accent, #3b82f6); cursor
 #update-notes:hover { color: var(--text); }
 #update-go { width: 100%; padding: 9px; margin-top: 4px; }
 .doc-tab[data-fresh="true"] .doc-name::after { content: ""; display: inline-block; width: 6px; height: 6px; margin-left: 6px; border-radius: 50%; background: var(--brand); vertical-align: middle; }
+
+/* Issues: a project's GitHub issues in the conversation's place. */
+.project .add.issues { margin-left: auto; }
+.project .add.issues + .add { margin-left: 0; }
+.project .count + .add.issues { margin-left: 4px; }
+.project[open] .count + .add.issues { margin-left: auto; }
+#issues-page { grid-column: 2 / 4; display: flex; flex-direction: column; min-height: 0; min-width: 0; }
+.issues-head { display: flex; align-items: center; gap: 8px; padding: 10px var(--gutter); border-bottom: 1px solid var(--line); }
+.issues-head h2 { margin: 0; font-size: 14px; }
+.issues-head .issues-repo { border: 0; padding: 2px 4px; color: var(--muted); font-size: 12px; }
+.issues-head .issues-repo:hover { color: var(--text); text-decoration: underline; }
+.issues-states { display: flex; gap: 2px; margin-left: auto; }
+.issues-refresh { border: 0; padding: 4px 6px; color: var(--muted); }
+.issues-refresh:hover, .issues-close:hover { color: var(--text); }
+.issues-close { border: 0; color: var(--muted); font-size: 20px; line-height: 1; padding: 2px 8px; border-radius: 6px; }
+.issues-body { display: grid; grid-template-columns: minmax(240px, 360px) minmax(0, 1fr); min-height: 0; flex: 1; }
+.issues-list { overflow: auto; border-right: 1px solid var(--line); padding: 6px; min-height: 0; }
+.issues-list .empty, .issue-detail > .empty { padding: 12px 10px; }
+.issues-error { color: var(--danger); white-space: pre-wrap; overflow-wrap: anywhere; }
+.issue-row { display: flex; flex-direction: column; align-items: stretch; gap: 3px; width: 100%; text-align: left; border: 0; border-radius: 8px; padding: 8px 10px; }
+.issue-row:hover { background: color-mix(in srgb, var(--line) 50%, transparent); }
+.issue-row[aria-current="true"] { background: var(--raised); }
+.issue-title { display: flex; align-items: flex-start; gap: 6px; font-size: 13px; }
+.issue-title .icon { flex: none; margin-top: 2px; color: var(--muted); }
+.issue-title .name { overflow-wrap: anywhere; }
+.issue-row[data-state="closed"] .issue-title .name { color: var(--muted); }
+.issue-meta { color: var(--muted); font-size: 11px; display: flex; align-items: center; gap: 6px; }
+.issue-row .issue-meta, .issue-row .issue-labels { padding-left: 20px; }
+.issue-comments { display: inline-flex; align-items: center; gap: 3px; margin-left: auto; }
+.issue-comments .icon svg { width: 11px; height: 11px; }
+.issue-labels { display: flex; flex-wrap: wrap; gap: 4px; }
+.issue-labels:empty { display: none; }
+.issue-label { font-size: 10px; line-height: 1.5; padding: 0 7px; border-radius: 9px; border: 1px solid color-mix(in srgb, var(--label, var(--muted)) 65%, var(--line)); color: var(--text); background: color-mix(in srgb, var(--label, var(--muted)) 18%, transparent); }
+.issue-detail { overflow: auto; padding: var(--gutter); min-height: 0; min-width: 0; }
+.issue-detail > * { max-width: 860px; }
+.issue-top { padding-bottom: 12px; border-bottom: 1px solid var(--line); }
+.issue-top h3 { margin: 0 0 8px; font-size: 18px; line-height: 1.3; overflow-wrap: anywhere; }
+.issue-number { color: var(--muted); font-weight: 400; }
+.issue-facts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.issue-state { font-size: 11px; font-weight: 600; padding: 1px 9px; border-radius: 10px; border: 1px solid var(--brand); color: var(--on-brand); background: var(--brand); }
+.issue-state[data-state="closed"] { background: transparent; color: var(--muted); border-color: var(--line); }
+.issue-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.issue-said { margin-top: 14px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); min-width: 0; }
+.issue-by { padding: 7px 12px; border-bottom: 1px solid var(--line); color: var(--muted); font-size: 12px; }
+.issue-by b { color: var(--text); }
+.issue-said > .md, .issue-said > .empty { padding: 10px 12px; margin: 0; overflow-wrap: anywhere; }
+.issue-said img { max-width: 100%; }
+.issues-problem { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
+.issues-problem button { margin: 4px 10px; }

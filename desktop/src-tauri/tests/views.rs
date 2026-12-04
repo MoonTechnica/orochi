@@ -1954,3 +1954,130 @@ fn turning_on_an_assistant_queues_its_greeting() {
         .unwrap();
     assert_eq!(origin.as_deref(), Some("greeting"));
 }
+
+/// A `gh` where the window looks for one (`<data>/toolchain/bin`), answering from files.
+fn fake_gh(data: &std::path::Path, answers: &[(&str, serde_json::Value)]) {
+    let bin = data.join("toolchain/bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let home = data.join("github");
+    std::fs::create_dir_all(&home).unwrap();
+    for (path, value) in answers {
+        std::fs::write(
+            home.join(format!("{}.json", path.replace('/', "_"))),
+            value.to_string(),
+        )
+        .unwrap();
+    }
+    let gh = bin.join("gh");
+    std::fs::write(
+        &gh,
+        format!(
+            "#!/bin/sh\nexec python3 '{}' '{}' \"$@\"\n",
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../tests/fixtures/fake_gh.py"
+            ),
+            home.display()
+        ),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn the_issues_page_reads_the_projects_own_github_repository_and_drafts_a_conversation_from_an_issue()
+ {
+    let dir = tempfile::tempdir().unwrap();
+    fixture(dir.path());
+    let repo = dir.path().join("widgets");
+    std::fs::create_dir(&repo).unwrap();
+    for args in [
+        &["init", "-q"][..],
+        &["remote", "add", "origin", "git@github.com:acme/widgets.git"][..],
+    ] {
+        assert!(
+            std::process::Command::new("git")
+                .args(args)
+                .current_dir(&repo)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    let plain = dir.path().join("plain");
+    std::fs::create_dir(&plain).unwrap();
+    let issue = serde_json::json!({
+        "number": 9, "title": "Crash on start", "state": "open",
+        "user": {"login": "mona"}, "labels": [], "assignees": [], "comments": 1,
+        "created_at": "2026-11-01T10:00:00Z", "updated_at": "2026-11-02T10:00:00Z",
+        "html_url": "https://github.com/acme/widgets/issues/9",
+        "body": "It crashes on start.",
+    });
+    fake_gh(
+        dir.path(),
+        &[
+            ("repos/acme/widgets/issues", serde_json::json!([issue])),
+            ("repos/acme/widgets/issues/9", issue.clone()),
+            (
+                "repos/acme/widgets/issues/9/comments",
+                serde_json::json!([{"user": {"login": "hubot"}, "body": "Which version?", "created_at": "", "html_url": ""}]),
+            ),
+        ],
+    );
+
+    let client = Client::open(dir.path()).unwrap();
+    client.add_project(&repo).unwrap();
+    client.add_project(&plain).unwrap();
+    let projects = client.sidebar(20, false).unwrap();
+    let named = |name: &str| projects.iter().find(|p| p.name == name).unwrap();
+    assert_eq!(
+        named("widgets").github.as_deref(),
+        Some("acme/widgets"),
+        "the list says which projects have issues to show"
+    );
+    assert_eq!(named("plain").github, None);
+
+    let listing = view::issues(dir.path(), &repo, "open").unwrap();
+    assert_eq!(listing.repository, "acme/widgets");
+    assert_eq!(listing.issues[0].title, "Crash on start");
+    let shown = view::issue(dir.path(), &repo, 9).unwrap();
+    assert_eq!(shown.thread[0].body, "Which version?");
+    let draft = view::issue_draft(dir.path(), &repo, 9).unwrap();
+    assert_eq!(draft.title, "#9 Crash on start");
+    assert!(
+        draft.text.contains("> It crashes on start.") && draft.text.contains("> Which version?")
+    );
+
+    let error = view::issues(dir.path(), &plain, "open")
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("not a GitHub repository"), "{error}");
+    assert!(view::issues(dir.path(), &repo, "mine").is_err());
+    assert_eq!(
+        view::IssueError::from(view::issues(dir.path(), &plain, "open").unwrap_err()).kind,
+        "other",
+        "a failure the window has no way out of is only said"
+    );
+
+    let login = view::github_login_command(dir.path(), &repo).unwrap();
+    assert!(
+        login.ends_with("/toolchain/bin/gh' auth login --hostname github.com"),
+        "the sign-in is the found gh's own, for the project's host: {login}"
+    );
+    std::fs::write(dir.path().join("github/signed-out"), "").unwrap();
+    let refused = view::IssueError::from(view::issues(dir.path(), &repo, "open").unwrap_err());
+    assert_eq!(
+        refused.kind, "signed_out",
+        "which the page answers with the sign-in"
+    );
+    assert!(
+        refused.message.contains("gh auth login"),
+        "{}",
+        refused.message
+    );
+}
