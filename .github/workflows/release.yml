@@ -92,21 +92,21 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # Both macOS slices on one runner, one after the other: v0.1.6 lost the Apple Silicon
+          # engine to a job that waited fifteen minutes for a runner of its own.
           - os: macos-latest
-            target: aarch64-apple-darwin
-          - os: macos-latest
-            target: x86_64-apple-darwin
+            targets: aarch64-apple-darwin,x86_64-apple-darwin
           - os: ubuntu-22.04
-            target: x86_64-unknown-linux-gnu
+            targets: x86_64-unknown-linux-gnu
           - os: ubuntu-22.04-arm
-            target: aarch64-unknown-linux-gnu
+            targets: aarch64-unknown-linux-gnu
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: "1.96.0"
-          targets: ${{ matrix.target }}
+          targets: ${{ matrix.targets }}
       - if: runner.os == 'Linux'
         run: |
           sudo apt-get update
@@ -115,8 +115,14 @@ jobs:
             libegl1-mesa-dev libssl-dev
       - if: runner.os == 'macOS'
         run: brew install cmake pkg-config
-      - run: cargo build --release --locked --manifest-path browser-servo/Cargo.toml --target ${{ matrix.target }}
-      - run: ./scripts/package-servo.sh ${{ matrix.target }}
+      - env:
+          TARGETS: ${{ matrix.targets }}
+        run: |
+          set -eu
+          for target in $(echo "$TARGETS" | tr ',' ' '); do
+            cargo build --release --locked --manifest-path browser-servo/Cargo.toml --target "$target"
+            ./scripts/package-servo.sh "$target"
+          done
       - if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
