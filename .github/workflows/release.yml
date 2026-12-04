@@ -85,9 +85,55 @@ jobs:
   # which is in no app bundle: it is large, and a Servo build takes a long time. Unix targets
   # only. UNVERIFIED: this job has not run; the system packages are Servo's documented ones for
   # Linux and macOS and may need adjusting on the first hand-run.
-  servo:
+  # The engine is built only when it changed. `browser-servo/` has not moved since v0.1.0, and
+  # building it takes the scarcest runner there is: v0.1.7's macOS engines never started, the
+  # job cancelled after fifteen minutes waiting for a macOS runner. Unchanged since the last
+  # release, that release's engines are checked against their checksums and renamed for this
+  # one on a Linux runner, byte for byte the same binaries. Any engine missing there, a change
+  # under `browser-servo/` or its packaging, or a run by hand builds them all.
+  servo-reuse:
     needs: draft
-    if: ${{ !cancelled() && (needs.draft.result == 'success' || needs.draft.result == 'skipped') }}
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    outputs:
+      build: ${{ steps.reuse.outputs.build }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - id: reuse
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          build() { echo "$1"; echo "build=true" >>"$GITHUB_OUTPUT"; exit 0; }
+          previous=$(git describe --tags --abbrev=0 --match 'v*' "$GITHUB_REF_NAME^" 2>/dev/null) ||
+            build "no earlier release"
+          git diff --quiet "$previous" "$GITHUB_REF_NAME" -- browser-servo scripts/package-servo.sh ||
+            build "the engine changed since $previous"
+          old=${previous#v}
+          new=${GITHUB_REF_NAME#v}
+          mkdir -p reuse dist
+          for target in aarch64-apple-darwin x86_64-apple-darwin x86_64-unknown-linux-gnu \
+            aarch64-unknown-linux-gnu; do
+            name="orochi-servo-$old-$target"
+            gh release download "$previous" --dir reuse -p "$name.tar.gz" -p "$name.tar.gz.sha256" ||
+              build "$previous has no engine for $target"
+            (cd reuse && sha256sum -c "$name.tar.gz.sha256")
+            tar -C reuse -xzf "reuse/$name.tar.gz"
+            renamed="orochi-servo-$new-$target"
+            mv "reuse/$name" "dist/$renamed"
+            tar -C dist -czf "dist/$renamed.tar.gz" "$renamed"
+            rm -rf "dist/$renamed"
+            (cd dist && sha256sum "$renamed.tar.gz" >"$renamed.tar.gz.sha256")
+          done
+          gh release upload "$GITHUB_REF_NAME" dist/*.tar.gz dist/*.sha256 --clobber
+          echo "the engines of $previous, unchanged since, carried over"
+          echo "build=false" >>"$GITHUB_OUTPUT"
+
+  servo:
+    needs: [draft, servo-reuse]
+    if: ${{ !cancelled() && (needs.draft.result == 'success' || needs.draft.result == 'skipped') && needs.servo-reuse.outputs.build != 'false' }}
     strategy:
       fail-fast: false
       matrix:
