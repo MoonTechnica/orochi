@@ -312,3 +312,48 @@ fn a_conversation_started_from_an_issue_opens_with_it_quoted_bounded_and_marked_
     assert!(brief.contains("> comment 39"));
     assert_eq!(github::title(&shown.row), "#9 Crash on start");
 }
+
+#[test]
+fn a_comment_is_the_persons_words_sent_on_stdin_and_comes_back_as_github_made_it() {
+    let hub = Hub::new();
+    let made =
+        github::comment(&hub.gh(), &repo(), 9, "  Fixed in `main`.\n\n\"quoted\"  ").unwrap();
+    assert_eq!(made.author, "octocat");
+    assert_eq!(made.body, "Fixed in `main`.\n\n\"quoted\"");
+    assert!(made.url.ends_with("#issuecomment-99"));
+    let posted: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(hub.dir.path().join("posted.json")).unwrap())
+            .unwrap();
+    assert_eq!(posted, json!({"body": "Fixed in `main`.\n\n\"quoted\""}));
+    let calls = hub.calls();
+    assert!(
+        calls.contains("api --method POST --input - repos/acme/widgets/issues/9/comments"),
+        "{calls}"
+    );
+    assert!(
+        !calls.contains("Fixed"),
+        "the words are never on a command line, which every process can read: {calls}"
+    );
+}
+
+#[test]
+fn an_empty_or_oversized_comment_never_reaches_github_and_a_refused_one_says_why() {
+    let hub = Hub::new();
+    assert!(github::comment(&hub.gh(), &repo(), 9, " \n ").is_err());
+    assert!(
+        github::comment(
+            &hub.gh(),
+            &repo(),
+            9,
+            &"x".repeat(github::COMMENT_LIMIT + 1)
+        )
+        .is_err()
+    );
+    assert_eq!(hub.calls(), "", "neither was sent");
+    std::fs::write(hub.dir.path().join("read-only"), "").unwrap();
+    let error = github::comment(&hub.gh(), &repo(), 9, "hello")
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("HTTP 403"), "{error}");
+    assert!(!hub.dir.path().join("posted.json").exists());
+}

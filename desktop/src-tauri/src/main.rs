@@ -177,6 +177,20 @@ async fn issue_draft(
     .await
 }
 
+#[tauri::command]
+async fn issue_comment(
+    open: State<'_, Open>,
+    root: String,
+    number: u64,
+    body: String,
+) -> Result<orochi::github::Comment, orochi_desktop::view::IssueError> {
+    let (_, data) = open.0.lock().unwrap().paths();
+    off_connection(move || {
+        orochi_desktop::view::issue_comment(&data, std::path::Path::new(&root), number, &body)
+    })
+    .await
+}
+
 /// Opens Terminal on `gh auth login` for the project's GitHub host.
 #[tauri::command]
 fn github_login(open: State<'_, Open>, root: String) -> Result<(), String> {
@@ -1586,6 +1600,7 @@ fn main() {
             issues,
             issue,
             issue_draft,
+            issue_comment,
             open_issue,
             github_login,
             github_install,

@@ -2125,6 +2125,16 @@ fn the_issues_page_reads_the_projects_own_github_repository_and_drafts_a_convers
         "a failure the window has no way out of is only said"
     );
 
+    let said = view::issue_comment(dir.path(), &repo, 9, "Fixed in main.").unwrap();
+    assert_eq!(said.body, "Fixed in main.");
+    assert!(
+        std::fs::read_to_string(dir.path().join("github/posted.json"))
+            .unwrap()
+            .contains("Fixed in main."),
+        "the comment went to the project's own repository"
+    );
+    assert!(view::issue_comment(dir.path(), &plain, 9, "hello").is_err());
+
     let login = view::github_login_command(dir.path(), &repo).unwrap();
     assert!(
         login.ends_with("/toolchain/bin/gh' auth login --hostname github.com"),
