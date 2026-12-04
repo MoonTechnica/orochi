@@ -88,6 +88,16 @@ sidebar and `live_seats` already carry, redraws when that data changes, and only
 each second. The Office button in the sidebar returns to it; choosing a conversation leaves it,
 and the office does not mark the conversation behind it as read.
 
+## Right-click
+
+Everything in the window that is a thing answers a right-click with what can be done with it
+(`menuOn` in `app.js`): a project, a checkout's card, a conversation (in the sidebar, the office
+and Activity alike), the list itself, a message, a link, a tab, a file in Files or Changes, an
+issue, a commit. A project's row also has a `…` button that opens the same menu. A worktree of
+Orochi's own is deleted from its card, which deletes the conversations in it after a question.
+Where nothing has a menu, the webview's own is shown only in a field, on selected text and on a
+picture; elsewhere it would offer "Reload", so nothing is shown.
+
 ## Issues
 
 A project whose remote is a GitHub repository has an **Issues** button on its row (and a line

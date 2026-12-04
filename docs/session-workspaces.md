@@ -115,6 +115,13 @@ with `git worktree remove`; what it had not committed is kept as the ref
 (a branch with no commits of its own is). Asking for the same name again checks that branch
 out again.
 
+Neither is kept for ever. The ref and a branch left this way last as long as a conversation
+would (`activity.retention_days`, or thirty days where conversations are kept until deleted)
+and then go, so come back for them within that time. Deleting the **project** in the window
+takes everything at once: its conversations and their worktrees, its own sandbox, every ref and
+branch Orochi left in the repository, the `.orochi/` line in `info/exclude`, and what Orochi
+remembered of the place and decided about its MCP servers. The folder itself is never touched.
+
 ## What a deleted thread leaves
 
 `reclaim.rs` takes back what belongs to no thread that still exists and that no process

@@ -1118,13 +1118,33 @@ impl Activity {
         )? == 1)
     }
 
-    /// A project and every conversation under it (R4: delete means gone). The folder on disk
-    /// and any sandbox made for it are not this store's and are left alone.
+    /// A project and every conversation under it (R4: delete means gone). What is outside
+    /// this store goes through `reclaim::forget_project`; the folder on disk stays.
     pub fn delete_project(&self, id: &str) -> Result<bool> {
-        Ok(self
+        let deleted = self
             .connection
             .execute("DELETE FROM projects WHERE id=?1", [id])?
-            == 1)
+            == 1;
+        self.sweep_media();
+        Ok(deleted)
+    }
+
+    /// The telemetry runs of attempts deleted since they were last taken.
+    pub fn gone_runs(&self) -> Result<Vec<String>> {
+        let mut statement = self.connection.prepare("SELECT run_id FROM gone_runs")?;
+        let runs = statement
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(runs)
+    }
+
+    /// Those runs are gone from telemetry too, so they need not be remembered.
+    pub fn runs_taken(&self, runs: &[String]) -> Result<()> {
+        for run in runs {
+            self.connection
+                .execute("DELETE FROM gone_runs WHERE run_id=?1", [run])?;
+        }
+        Ok(())
     }
 
     pub fn connection(&self) -> &Connection {
@@ -3860,6 +3880,13 @@ CREATE TABLE IF NOT EXISTS holds (
   wake INTEGER NOT NULL,
   request TEXT NOT NULL,
   created_at INTEGER NOT NULL);
+-- The telemetry runs of attempts that were deleted, however they were (by hand, with their
+-- project, by retention): telemetry names no thread, so this is the only way it can be told
+-- which of its records belonged to a conversation that is gone. `reclaim` drains it.
+CREATE TABLE IF NOT EXISTS gone_runs (run_id TEXT PRIMARY KEY);
+CREATE TRIGGER IF NOT EXISTS gone_runs_attempt AFTER DELETE ON attempts
+  WHEN old.run_id IS NOT NULL BEGIN
+  INSERT OR IGNORE INTO gone_runs (run_id) VALUES (old.run_id); END;
 "#;
 
 const TRIGGERS: &str = r#"

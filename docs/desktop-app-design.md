@@ -260,7 +260,7 @@ CREATE TABLE attempts (
 );
 ```
 
-The link between the two files points one way: `attempts.run_id` names a telemetry run; telemetry never names a thread. Deleting a thread therefore leaves learning untouched, and sharing `telemetry.sqlite3` still shares no content (R3). `outcome`, `checks` and `usage` are copied onto the attempt so that the thread UI never needs the second file; they are labels and numbers, not content.
+The link between the two files points one way: `attempts.run_id` names a telemetry run; telemetry never names a thread. Deleting a thread takes its runs out of telemetry too (the user's decision, 2026-12-05: what belongs to a deleted conversation or project is not kept) — the store notes each deleted attempt's `run_id` in `gone_runs` and `reclaim` deletes those records, so the link still points one way — and sharing `telemetry.sqlite3` still shares no content (R3). `outcome`, `checks` and `usage` are copied onto the attempt so that the thread UI never needs the second file; they are labels and numbers, not content.
 
 `considered` is the "why this route?" popover: what the scorer ranked next and the reasons it already produces (`ExecutionCandidate::reasons`).
 

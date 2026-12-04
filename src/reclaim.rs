@@ -23,6 +23,8 @@ pub struct Reclaimed {
     /// `start_vm` takes them.
     pub sandboxes_waiting: usize,
     pub worktrees: Vec<worktrees::Removed>,
+    /// Refs and branches removed worktrees had left, and what else went with a project.
+    pub left: Vec<String>,
     pub errors: Vec<String>,
 }
 impl Reclaimed {
@@ -31,6 +33,7 @@ impl Reclaimed {
             && self.sandboxes.is_empty()
             && self.sandboxes_waiting == 0
             && self.worktrees.is_empty()
+            && self.left.is_empty()
             && self.errors.is_empty()
     }
     pub fn lines(&self) -> Vec<String> {
@@ -51,6 +54,7 @@ impl Reclaimed {
         for worktree in &self.worktrees {
             lines.push(worktree.describe());
         }
+        lines.extend(self.left.iter().cloned());
         for error in &self.errors {
             lines.push(format!("could not reclaim: {error}"));
         }
@@ -66,7 +70,31 @@ pub fn reclaim(
     activity: &Activity,
     start_vm: bool,
 ) -> Result<Reclaimed> {
-    let crate::activity::Places { threads, roots } = activity.places()?;
+    reclaim_in(config, data, activity, start_vm, &[])
+}
+
+/// `reclaim`, looking also in `gone`: the folders of a project that was just deleted. The
+/// store no longer names them, so nothing else would ever look there again.
+pub fn reclaim_in(
+    config: &Config,
+    data: &Path,
+    activity: &Activity,
+    start_vm: bool,
+    gone: &[String],
+) -> Result<Reclaimed> {
+    let crate::activity::Places { threads, mut roots } = activity.places()?;
+    roots.extend(gone.iter().cloned());
+    // Every repository Orochi has worked in is remembered as a place, whether or not a
+    // project still names it: that is how what an already deleted project left is found.
+    if let Some(memory) = crate::memory::Memory::open(data, &config.memory) {
+        roots.extend(
+            memory
+                .places()
+                .into_values()
+                .map(|place| place.root)
+                .filter(|root| Path::new(root).is_dir()),
+        );
+    }
     let keys: HashSet<String> = threads
         .iter()
         .map(|(id, _)| crate::context::hash(&[id.as_bytes()]))
@@ -172,6 +200,218 @@ pub fn reclaim(
                 .errors
                 .push(format!("{}: {error:#}", worktree.display())),
         }
+    }
+
+    // What removed worktrees left in each repository lasts as long as a conversation does.
+    let cutoff = crate::types::now() - kept_secs(config) as i64;
+    for main in &mains {
+        reclaimed.left.extend(worktrees::expire(main, cutoff));
+    }
+
+    // The folders all of that was in, where nothing is left in them: `remove_dir` takes only
+    // an empty one, so a folder anything else put something in stays.
+    for checkout in &checkouts {
+        for dir in workspaces::sessions_dirs(&config.workspaces, checkout) {
+            let _ = std::fs::remove_dir(dir);
+        }
+        let _ = std::fs::remove_dir(worktrees::base(checkout));
+        let _ = std::fs::remove_dir(checkout.join(".orochi"));
+    }
+
+    // What a deleted thread's host wrote on its way: a log nobody can be shown any more.
+    let ids: HashSet<&str> = threads.iter().map(|(id, _)| id.as_str()).collect();
+    if let Ok(entries) = std::fs::read_dir(data.join("hosts")) {
+        for entry in entries.filter_map(|e| e.ok()) {
+            let path = entry.path();
+            let orphan = path.extension().is_some_and(|e| e == "log")
+                && path
+                    .file_stem()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|id| !ids.contains(id));
+            if orphan {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
+
+    // A team's copied trees, asked for by a conversation that is gone.
+    let teams = data.join("collaborations");
+    // Copies with no conversation named beside them (made before the name was written, or
+    // with the store off) last as long as a conversation would have.
+    let kept = std::time::Duration::from_secs(kept_secs(config));
+    if let Ok(entries) = std::fs::read_dir(&teams) {
+        for entry in entries.filter_map(|e| e.ok()) {
+            let path = entry.path();
+            let (copies, owner) = if path.extension().is_some_and(|e| e == "owner") {
+                (path.with_extension(""), path)
+            } else {
+                let owner = path.with_extension("owner");
+                (path, owner)
+            };
+            let orphan = match std::fs::read_to_string(&owner) {
+                Ok(thread) => !ids.contains(thread.trim()),
+                Err(_) => {
+                    copies.is_dir()
+                        && std::fs::metadata(copies.join("report.json"))
+                            .or_else(|_| std::fs::metadata(&copies))
+                            .and_then(|m| m.modified())
+                            .is_ok_and(|at| at.elapsed().is_ok_and(|age| age > kept))
+                }
+            };
+            // A run still going holds its lock, whoever started it.
+            if !orphan || (copies.is_dir() && !crate::collaboration::idle(&copies)) {
+                continue;
+            }
+            match std::fs::remove_dir_all(&copies) {
+                Ok(()) => reclaimed.sessions.push(copies),
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                    reclaimed
+                        .errors
+                        .push(format!("{}: {error}", copies.display()));
+                    continue;
+                }
+                Err(_) => {}
+            }
+            let _ = std::fs::remove_file(owner);
+        }
+    }
+    // What telemetry recorded of conversations that are gone. It names no thread, so the
+    // store says which runs those were; a run nobody ever recorded a conversation for stays.
+    let runs = activity.gone_runs()?;
+    if !runs.is_empty() {
+        let taken = if data.join("telemetry.sqlite3").exists() {
+            crate::storage::Store::open(data).and_then(|store| store.forget_runs(&runs))
+        } else {
+            Ok(0)
+        };
+        match taken {
+            Ok(gone) => {
+                activity.runs_taken(&runs)?;
+                if gone > 0 {
+                    reclaimed.left.push(format!(
+                        "forgot {gone} recorded runs of deleted conversations"
+                    ));
+                }
+            }
+            Err(error) => reclaimed.errors.push(format!("telemetry: {error:#}")),
+        }
+    }
+    Ok(reclaimed)
+}
+
+/// How long something nobody owns any more is kept: the conversations' own retention, or
+/// thirty days where conversations are kept until deleted.
+fn kept_secs(config: &Config) -> u64 {
+    let days = match config.activity.retention_days {
+        0 => 30,
+        days => days as u64,
+    };
+    days * 24 * 60 * 60
+}
+
+/// A deleted project, with everything Orochi made or kept for it: what `reclaim_in` takes in
+/// `places` (its root and where its conversations worked), then its own sandbox, and — where
+/// no other project or conversation is in the same repository — the refs and branches Orochi
+/// left there, what it remembered of the place and what was decided about its MCP servers.
+/// The folder is the person's and stays. Call it after the project's rows are gone.
+pub fn forget_project(
+    config: &Config,
+    data: &Path,
+    activity: &Activity,
+    root: &str,
+    places: &[String],
+    start_vm: bool,
+) -> Result<Reclaimed> {
+    let mut reclaimed = reclaim_in(config, data, activity, start_vm, places)?;
+    let remaining = activity.places()?;
+    let still: Vec<PathBuf> = remaining
+        .roots
+        .iter()
+        .chain(remaining.threads.iter().map(|(_, cwd)| cwd))
+        .map(|p| canonical(Path::new(p)))
+        .collect();
+    let folder = canonical(Path::new(root));
+    if still.contains(&folder) {
+        return Ok(reclaimed);
+    }
+
+    // What is kept under the id of each folder nobody works in any more: the runs and agent
+    // sessions telemetry recorded there, the choices about its MCP servers, its lock file.
+    let emptied: Vec<PathBuf> = places
+        .iter()
+        .map(|p| canonical(Path::new(p)))
+        .chain([folder.clone(), PathBuf::from(root)])
+        .filter(|p| !still.contains(p))
+        .collect();
+    if data.join("telemetry.sqlite3").exists()
+        && let Ok(store) = crate::storage::Store::open(data)
+    {
+        let mut runs = 0;
+        for place in &emptied {
+            let Ok(id) = store.repository_id(place) else {
+                continue;
+            };
+            runs += store.forget_repository(&id).unwrap_or(0);
+            let _ = crate::mcp::reset(data, &id);
+            let lock = data.join("locks").join(format!("{id}.lock"));
+            if std::fs::File::open(&lock).is_ok_and(|file| file.try_lock().is_ok()) {
+                let _ = std::fs::remove_file(lock);
+            }
+        }
+        if runs > 0 {
+            reclaimed
+                .left
+                .push(format!("forgot {runs} recorded runs of the project"));
+        }
+    }
+
+    let own = sandbox::State::load(data).ok().and_then(|state| {
+        state
+            .exact(&folder)
+            .or_else(|| state.exact(Path::new(root)))
+            .filter(|project| !sandbox::ops::is_session(project))
+            .cloned()
+    });
+    if let Some(project) = own {
+        let running = config.sandbox.client != crate::config::SandboxClient::Lima
+            || sandbox::ops::vm_status(&config.sandbox)
+                .ok()
+                .flatten()
+                .as_deref()
+                == Some("Running");
+        if !running && !start_vm {
+            reclaimed.sandboxes_waiting += 1;
+        } else {
+            match sandbox::ops::remove(&config.sandbox, data, &project.root) {
+                Ok(project) => reclaimed.sandboxes.push(project.name),
+                Err(error) => reclaimed.errors.push(format!("{error:#}")),
+            }
+        }
+    }
+
+    let main = worktrees::main_checkout(&folder).unwrap_or_else(|_| folder.clone());
+    let shared = still
+        .iter()
+        .any(|p| worktrees::main_checkout(p).unwrap_or_else(|_| p.clone()) == main);
+    if shared {
+        return Ok(reclaimed);
+    }
+    if main.join(".git").exists() {
+        reclaimed
+            .left
+            .extend(worktrees::purge(&main, &config.workspaces.branch_prefix));
+    }
+    if !crate::memory::Memory::forget_place(data, &main).is_empty() {
+        reclaimed
+            .left
+            .push(format!("forgot what was remembered of {}", main.display()));
+    }
+    if data.join("telemetry.sqlite3").exists()
+        && let Ok(store) = crate::storage::Store::open(data)
+        && let Ok(id) = store.repository_id(&main)
+    {
+        let _ = store.forget_repository(&id);
+        let _ = crate::mcp::reset(data, &id);
     }
     Ok(reclaimed)
 }

@@ -419,7 +419,7 @@ mod thread_worktrees {
     use orochi::{
         activity::{Activity, Origin},
         config::Config,
-        reclaim::reclaim,
+        reclaim::{reclaim, reclaim_in},
         types::Overrides,
         workspaces::{Workspaces, directory, hold},
         worktrees,
@@ -442,6 +442,332 @@ mod thread_worktrees {
     }
     fn listed(root: &Path) -> String {
         git(root, &["worktree", "list", "--porcelain"])
+    }
+
+    #[test]
+    fn a_deleted_project_leaves_no_thread_worktree_behind() {
+        let repo = repository();
+        let root = repo.path().canonicalize().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let config = Config::default();
+        let activity = Activity::open(data.path(), 0).unwrap();
+        let tree = worktrees::create(&root, "feature", "orochi/").unwrap();
+        let project = activity.project_for(&root, "salt").unwrap();
+        activity
+            .create_thread(
+                &project,
+                &tree,
+                None,
+                "repo",
+                Origin::Desktop,
+                &Overrides::default(),
+                "ask",
+            )
+            .unwrap();
+        std::fs::write(tree.join("tracked"), "unfinished").unwrap();
+        // What its host wrote, and another conversation's, which is not this one's to take.
+        let other = thread(&activity, data.path());
+        let logs = data.path().join("hosts");
+        std::fs::create_dir_all(&logs).unwrap();
+        std::fs::write(logs.join("gone-thread.log"), "said").unwrap();
+        std::fs::write(logs.join(format!("{other}.log")), "said").unwrap();
+        // A team's copies the deleted conversation asked for, and one the other still owns.
+        let teams = data.path().join("collaborations");
+        for (name, owner) in [("a", "gone-thread"), ("b", other.as_str())] {
+            std::fs::create_dir_all(teams.join(name).join("baseline")).unwrap();
+            std::fs::write(teams.join(format!("{name}.owner")), owner).unwrap();
+        }
+        assert!(activity.delete_project(&project).unwrap());
+        // The store names the repository nowhere now, so a plain reclaim cannot find it.
+        let taken = reclaim(&config, data.path(), &activity, true).unwrap();
+        assert!(taken.worktrees.is_empty(), "{:?}", taken.lines());
+        assert!(tree.exists());
+        let gone = [root.to_string_lossy().into_owned()];
+        let taken = reclaim_in(&config, data.path(), &activity, true, &gone).unwrap();
+        assert_eq!(taken.worktrees.len(), 1, "{:?}", taken.lines());
+        assert!(!tree.exists());
+        assert!(
+            taken.worktrees[0].kept.is_some(),
+            "uncommitted work is a ref"
+        );
+        assert!(
+            !root.join(".orochi").exists(),
+            "the folders it was in are not left empty behind it"
+        );
+        assert!(!logs.join("gone-thread.log").exists());
+        assert!(logs.join(format!("{other}.log")).exists());
+        assert!(!teams.join("a").exists() && !teams.join("a.owner").exists());
+        assert!(teams.join("b/baseline").exists() && teams.join("b.owner").exists());
+    }
+
+    #[test]
+    fn what_a_project_deleted_long_ago_left_is_found_through_the_place_orochi_remembers() {
+        let repo = repository();
+        let root = repo.path().canonicalize().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let config = Config::default();
+        let activity = Activity::open(data.path(), 0).unwrap();
+        let tree = worktrees::create(&root, "feature", "orochi/").unwrap();
+        // No project and no thread names the repository; only the memory's list of places does.
+        let memory = data.path().join("memory");
+        std::fs::create_dir_all(&memory).unwrap();
+        std::fs::write(
+            memory.join("places.json"),
+            serde_json::json!({ "id": {
+                "name": "repo", "root": root, "remote": null, "owner": null,
+                "inferred": null, "joined": null, "sealed": false,
+            }})
+            .to_string(),
+        )
+        .unwrap();
+        // Copies no conversation is named beside: one from long ago, one still being
+        // continued by some process, one from today.
+        let teams = data.path().join("collaborations");
+        let long_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(90 * 86400);
+        for name in ["old", "held", "fresh"] {
+            std::fs::create_dir_all(teams.join(name).join("baseline")).unwrap();
+            let report = std::fs::File::create(teams.join(name).join("report.json")).unwrap();
+            if name != "fresh" {
+                report.set_modified(long_ago).unwrap();
+            }
+        }
+        let held = std::fs::File::create(teams.join("held/.run.lock")).unwrap();
+        held.try_lock().unwrap();
+
+        let taken = reclaim(&config, data.path(), &activity, true).unwrap();
+        assert_eq!(taken.worktrees.len(), 1, "{:?}", taken.lines());
+        assert!(!tree.exists());
+        assert!(!teams.join("old").exists());
+        assert!(
+            teams.join("held/baseline").exists(),
+            "a run under way is nobody's garbage"
+        );
+        assert!(teams.join("fresh/baseline").exists());
+    }
+
+    #[test]
+    fn what_a_removed_worktree_left_expires_and_a_deleted_project_takes_it_all_at_once() {
+        let repo = repository();
+        let root = repo.path().canonicalize().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let config = Config::default();
+        let activity = Activity::open(data.path(), 0).unwrap();
+        let project = activity.project_for(&root, "salt").unwrap();
+        // A worktree with a commit of its own and something uncommitted, and its conversation.
+        let tree = worktrees::create(&root, "feature", "orochi/").unwrap();
+        let only = thread(&activity, &tree);
+        std::fs::write(tree.join("tracked"), "committed there").unwrap();
+        git(
+            &tree,
+            &[
+                "-c",
+                "user.email=t@e",
+                "-c",
+                "user.name=t",
+                "commit",
+                "-qam",
+                "there",
+            ],
+        );
+        std::fs::write(tree.join("tracked"), "unfinished").unwrap();
+        assert!(activity.delete_thread(&only).unwrap());
+        let taken = reclaim(&config, data.path(), &activity, true).unwrap();
+        assert_eq!(taken.worktrees.len(), 1, "{:?}", taken.lines());
+        let refs = || git(&root, &["for-each-ref", "--format=%(refname)"]);
+        assert!(refs().contains("refs/orochi/kept/feature"));
+        assert!(
+            refs().contains("refs/heads/orochi/feature"),
+            "unmerged, so left"
+        );
+        // Within the time a conversation would last, both are still there to come back for.
+        assert!(worktrees::expire(&root, orochi::types::now() - 60).is_empty());
+        assert!(refs().contains("refs/orochi/kept/feature"));
+        // Past it they go, and what dated the branch goes with it.
+        let gone = worktrees::expire(&root, orochi::types::now() + 60);
+        assert_eq!(gone.len(), 2, "{gone:?}");
+        assert!(!refs().contains("orochi"), "{}", refs());
+        assert!(
+            !std::fs::read_to_string(root.join(".git/config"))
+                .unwrap()
+                .contains("orochi-left")
+        );
+
+        // The project itself deleted: a branch Orochi made, a kept ref, the notes about the
+        // place and the line in info/exclude all go, with no waiting.
+        let tree = worktrees::create(&root, "second", "orochi/").unwrap();
+        thread(&activity, &tree);
+        std::fs::write(tree.join("tracked"), "committed there").unwrap();
+        git(
+            &tree,
+            &[
+                "-c",
+                "user.email=t@e",
+                "-c",
+                "user.name=t",
+                "commit",
+                "-qam",
+                "there",
+            ],
+        );
+        std::fs::write(tree.join("tracked"), "unfinished").unwrap();
+        let memory = data.path().join("memory");
+        std::fs::create_dir_all(memory.join("repos/id")).unwrap();
+        std::fs::create_dir_all(memory.join("repos/other")).unwrap();
+        std::fs::create_dir_all(memory.join("members/reviewer/repos/id")).unwrap();
+        std::fs::create_dir_all(memory.join("history/abc")).unwrap();
+        std::fs::write(memory.join("history/abc/path"), "repos/id/MEMORY.md").unwrap();
+        std::fs::write(memory.join("repos/id/MEMORY.md"), "- a note").unwrap();
+        let place = |root: &std::path::Path| {
+            serde_json::json!({
+                "name": "repo", "root": root, "remote": null, "owner": null,
+                "inferred": null, "joined": null, "sealed": false,
+            })
+        };
+        std::fs::write(
+            memory.join("places.json"),
+            serde_json::json!({ "id": place(&root), "other": place(std::path::Path::new("/elsewhere")) })
+                .to_string(),
+        )
+        .unwrap();
+        let places = [
+            root.to_string_lossy().into_owned(),
+            tree.to_string_lossy().into_owned(),
+        ];
+        assert!(activity.delete_project(&project).unwrap());
+        let taken = orochi::reclaim::forget_project(
+            &config,
+            data.path(),
+            &activity,
+            &places[0],
+            &places,
+            true,
+        )
+        .unwrap();
+        assert!(taken.errors.is_empty(), "{:?}", taken.lines());
+        assert!(!tree.exists());
+        assert!(!refs().contains("orochi"), "{}", refs());
+        assert!(!root.join(".orochi").exists());
+        assert!(
+            !std::fs::read_to_string(root.join(".git/info/exclude"))
+                .unwrap()
+                .contains(".orochi"),
+            "the repository is as it was before Orochi worked in it"
+        );
+        assert!(!memory.join("repos/id").exists());
+        assert!(!memory.join("members/reviewer/repos/id").exists());
+        assert!(!memory.join("history/abc").exists());
+        assert!(
+            memory.join("repos/other").exists(),
+            "another place's notes are not this one's"
+        );
+        let left = std::fs::read_to_string(memory.join("places.json")).unwrap();
+        assert!(left.contains("other") && !left.contains("\"id\""), "{left}");
+        assert!(
+            root.join("tracked").exists(),
+            "the folder is the person's and stays"
+        );
+    }
+
+    #[test]
+    fn what_telemetry_recorded_of_a_deleted_conversation_or_project_goes_and_nothing_else() {
+        let repo = repository();
+        let root = repo.path().canonicalize().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let config = Config::default();
+        let store = orochi::storage::Store::open(data.path()).unwrap();
+        let activity = Activity::open(data.path(), 0).unwrap();
+        let here = store.repository_id(&root).unwrap();
+        let run = |id: &str, repository: &str| {
+            store
+                .connection()
+                .execute(
+                    "INSERT INTO runs (id, task_id, repository_id, task_type, agent, model, started_at, record)
+                     VALUES (?1, ?1, ?2, 'implementation', 'a', 'm', 1, '{}')",
+                    [id, repository],
+                )
+                .unwrap();
+        };
+        let attempt = |thread: &str, run: &str| {
+            activity
+                .connection()
+                .execute_batch(&format!(
+                    "INSERT INTO turns (id, thread_id, ordinal, state, source, created_at)
+                       VALUES ('t-{run}', '{thread}', 1, 'completed', 'desktop', 1);
+                     INSERT INTO seats (id, turn_id, ordinal, role, state, started_at)
+                       VALUES ('s-{run}', 't-{run}', 1, 'lead', 'done', 1);
+                     INSERT INTO attempts (id, seat_id, n, agent, provider, model, run_id, started_at)
+                       VALUES ('a-{run}', 's-{run}', 1, 'a', 'p', 'm', '{run}', 1);"
+                ))
+                .unwrap();
+        };
+        let (gone, kept) = (thread(&activity, &root), thread(&activity, &root));
+        run("of-gone", &here);
+        run("of-kept", &here);
+        run("elsewhere", "another-repository");
+        attempt(&gone, "of-gone");
+        attempt(&kept, "of-kept");
+        let recorded = || -> Vec<String> {
+            let mut statement = store
+                .connection()
+                .prepare("SELECT id FROM runs ORDER BY id")
+                .unwrap();
+            statement
+                .query_map([], |r| r.get(0))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect()
+        };
+
+        assert!(activity.delete_thread(&gone).unwrap());
+        reclaim(&config, data.path(), &activity, true).unwrap();
+        assert_eq!(recorded(), ["elsewhere", "of-kept"]);
+        assert!(activity.gone_runs().unwrap().is_empty(), "taken once");
+
+        // The project deleted: what was recorded in its folder goes, a conversation or not.
+        run("one-shot-here", &here);
+        let project = activity.project_for(&root, "salt").unwrap();
+        let places = [root.to_string_lossy().into_owned()];
+        assert!(activity.delete_project(&project).unwrap());
+        orochi::reclaim::forget_project(&config, data.path(), &activity, &places[0], &places, true)
+            .unwrap();
+        assert_eq!(
+            recorded(),
+            ["elsewhere"],
+            "another repository's record is not this one's"
+        );
+    }
+
+    #[test]
+    fn a_deleted_resident_leaves_no_folder_no_project_and_no_record_of_its_runs() {
+        let data = tempfile::tempdir().unwrap();
+        let config = Config::default();
+        let store = orochi::storage::Store::open(data.path()).unwrap();
+        let activity = Activity::open(data.path(), 0).unwrap();
+        let (thread, home) = orochi::resident::create(
+            &config,
+            &store,
+            &activity,
+            data.path(),
+            "scout",
+            "watch",
+            "home",
+        )
+        .unwrap();
+        assert!(home.join("NOTES.md").exists() || std::fs::read_dir(&home).unwrap().count() > 0);
+        let home_text = home.display().to_string();
+        assert!(orochi::resident::forget(&activity, &thread, &home_text).unwrap());
+        let taken =
+            orochi::resident::clear(&config, data.path(), &activity, &home_text, true).unwrap();
+        assert!(taken.errors.is_empty(), "{:?}", taken.lines());
+        assert!(
+            !home.exists(),
+            "Orochi made the folder for the resident, and it goes with it"
+        );
+        let places = activity.places().unwrap();
+        assert!(
+            places.roots.is_empty() && places.threads.is_empty(),
+            "no project row is left for it"
+        );
     }
 
     #[test]

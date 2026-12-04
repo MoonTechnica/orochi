@@ -13,6 +13,17 @@ const call = async (name, args) => {
     return null;
   }
 };
+/// Whether a command that answers nothing was carried out: its answer is null either way, so
+/// `call` cannot tell a refusal from a success.
+const did = async (name, args) => {
+  try {
+    await invoke(name, args);
+    return true;
+  } catch (error) {
+    report(String(error));
+    return false;
+  }
+};
 
 const state = {
   // The settings page that is open, or null while the conversation is in its place.
@@ -676,6 +687,25 @@ const WORDS = {
     "Open in Terminal": "ターミナルで開く",
     "Reveal in Finder": "Finder で表示",
     "Copy ID": "ID をコピー",
+    More: "その他",
+    "Mark as read": "既読にする",
+    "Show conversations": "会話を表示",
+    "Hide conversations": "会話をたたむ",
+    "Copy branch name": "ブランチ名をコピー",
+    "Delete worktree": "worktree を削除",
+    "Delete this worktree?": "この worktree を削除しますか？",
+    "Every conversation in it, archived ones included, is deleted for good, and the worktree goes with them. Uncommitted changes are kept as a ref and a branch with commits stays, both until conversations that old would be gone.": "アーカイブ済みも含め、この中の会話はすべて完全に削除され、worktree も一緒に消えます。コミットしていない変更は ref として、コミットのあるブランチもそのまま残りますが、どちらも会話の保持期間が過ぎると消えます。",
+    "Copy message": "メッセージをコピー",
+    "Put in the message box": "入力欄に入れる",
+    "Open folder": "フォルダを開く",
+    "Open in a tab": "タブで開く",
+    "Mention in the message": "メッセージで言及",
+    "Close other tabs": "他のタブを閉じる",
+    "Keep open": "開いたままにする",
+    "Copy issue number": "Issue 番号をコピー",
+    "Show commit": "コミットを表示",
+    "Copy commit hash": "コミットハッシュをコピー",
+    "Copy subject": "件名をコピー",
     Archive: "アーカイブ",
     Unarchive: "アーカイブを解除",
     "Delete conversation": "会話を削除",
@@ -686,15 +716,15 @@ const WORDS = {
     "stop it first": "先に停止してください",
     "open in a terminal": "ターミナルで開いています",
     "Delete this conversation?": "この会話を削除しますか？",
-    "Everything said in it is deleted for good, with its sandbox and a worktree no other conversation works in. Orochi keeps what it learned from the runs.":
-      "会話の内容はすべて完全に削除されます。サンドボックスと、ほかの会話が使っていない worktree も一緒に削除します。実行から学習した内容は残ります。",
+    "Everything said in it is deleted for good, with its sandbox and a worktree no other conversation works in. What Orochi recorded of its runs goes too.":
+      "会話の内容はすべて完全に削除されます。サンドボックスと、ほかの会話が使っていない worktree も一緒に削除します。この会話の実行記録（学習データ）も消えます。",
     "Delete this project?": "このプロジェクトを削除しますか？",
-    "{n} conversations are deleted for good. The folder and its sandbox are kept.":
-      "{n} 件の会話が完全に削除されます。フォルダとサンドボックスは残ります。",
-    "Its one conversation is deleted for good. The folder and its sandbox are kept.":
-      "1 件の会話が完全に削除されます。フォルダとサンドボックスは残ります。",
-    "Nothing is in it yet. The folder and its sandbox are kept.":
-      "まだ会話はありません。フォルダとサンドボックスは残ります。",
+    "{n} conversations are deleted for good. The folder is kept; its sandbox, worktrees and what Orochi remembered and recorded of it go.":
+      "{n} 件の会話が完全に削除されます。フォルダは残ります。サンドボックス、worktree、Orochi が覚えていた内容と実行記録（学習データ）は消えます。",
+    "Its one conversation is deleted for good. The folder is kept; its sandbox, worktrees and what Orochi remembered and recorded of it go.":
+      "1 件の会話が完全に削除されます。フォルダは残ります。サンドボックス、worktree、Orochi が覚えていた内容と実行記録（学習データ）は消えます。",
+    "Nothing is in it yet. The folder is kept; its sandbox, worktrees and what Orochi remembered and recorded of it go.":
+      "まだ会話はありません。フォルダは残ります。サンドボックス、worktree、Orochi が覚えていた内容と実行記録（学習データ）は消えます。",
     archived: "アーカイブ済み",
     asking: "確認待ち",
     "New project": "新しいプロジェクト",
@@ -758,7 +788,7 @@ const WORDS = {
     "A notification on this Mac": "この Mac の通知",
     "Conversations": "会話",
     "Decline an unanswered question after (minutes)": "未回答の質問を断るまでの時間（分）",
-    "Delete this resident, its conversation and its routines? Its folder is kept.": "この常駐エージェントと、その会話・ルーティンを削除しますか？フォルダは残ります。",
+    "Delete this resident with its conversation, its routines and its folder?": "この常駐エージェントを、会話・ルーティン・フォルダごと削除しますか？",
     "Delete this routine?": "このルーティンを削除しますか？",
     "Held in": "保留する時間帯",
     "It has not been due yet.": "まだ実行時刻になっていません。",
@@ -958,11 +988,7 @@ function drawSidebar() {
       const parent = (project.root || "").split("/").filter(Boolean).slice(-2, -1)[0];
       if (parent) summary.append(text("span", "hint", parent));
     }
-    summary.addEventListener("contextmenu", (event) => {
-      event.preventDefault();
-      event.stopPropagation?.();
-      openMenu(event, projectMenu(project));
-    });
+    menuOn(summary, () => projectMenu(project));
     const waiting = project.threads.filter((t) => t.asking > 0).length;
     const busy = project.threads.filter((t) => t.status === "working").length;
     if (waiting || busy) {
@@ -995,6 +1021,21 @@ function drawSidebar() {
       });
       summary.append(issues);
     }
+    // The same menu a right-click opens, for whoever has no right button or did not think of it.
+    const more = document.createElement("button");
+    more.type = "button";
+    more.className = "more";
+    more.setAttribute("title", `${t("More")} · ${project.name}`);
+    more.setAttribute("aria-label", `${t("More")} · ${project.name}`);
+    more.setAttribute("aria-haspopup", "menu");
+    more.append(drawn("ellipsis", "icon"));
+    more.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation?.();
+      const box = more.getBoundingClientRect?.() || {};
+      openMenu({ clientX: box.left ?? event.clientX, clientY: box.bottom ?? event.clientY }, projectMenu(project));
+    });
+    summary.append(more);
     summary.append(add);
     section.append(summary);
 
@@ -1177,6 +1218,8 @@ function place(project, { cwd, threads, branch }, showFolder) {
   } else {
     head.addEventListener("click", toggle);
   }
+  const checkout = { cwd, threads, branch };
+  menuOn(head, () => placeMenu(project, checkout, { primary, folded, toggle }));
   card.append(head);
   if (folded) {
     // Folded, one line: who has worked here, and only what needs looking at.
@@ -1199,6 +1242,7 @@ function place(project, { cwd, threads, branch }, showFolder) {
       }
     }
     marks.addEventListener("click", () => threads[0] && select(threads[0].id));
+    menuOn(marks, () => placeMenu(project, checkout, { primary, folded, toggle }));
     card.append(marks);
     return card;
   }
@@ -1242,11 +1286,7 @@ function place(project, { cwd, threads, branch }, showFolder) {
       put.setAttribute("title", t("archived"));
       row.append(put);
     }
-    row.addEventListener("contextmenu", (event) => {
-      event.preventDefault();
-      event.stopPropagation?.();
-      openMenu(event, threadMenu(project, thread));
-    });
+    menuOn(row, () => threadMenu(project, thread));
     if (thread.status === "working" && thread.seats > 1) {
       row.append(text("span", "seats", `${thread.seats}`));
     }
@@ -1286,7 +1326,48 @@ function place(project, { cwd, threads, branch }, showFolder) {
 // Context menu --------------------------------------------------------------
 // Right-click on a conversation or a project, as Claude Code's and Codex's sidebars have.
 // Every verb here is a row changed — a name, a pin, an archive date — and the list redraws
-// from the view; the two that cannot be undone ask first, and nothing else does.
+// from the view; the ones that cannot be undone ask first, and nothing else does.
+//
+// Everything in the window that is a thing (a checkout, a tab, a file, a message, an issue, a
+// commit) answers a right-click with what can be done with it, through `menuOn`. Where nothing
+// does, the webview's own menu is shown only where it is of use — a field being typed in, text
+// that is selected, a picture — and nowhere else, since there it offers "Reload".
+
+/// A right-click on `node` opens what `items(event)` lists. Selected text keeps the system's
+/// menu when `selectable` says the node is something read: Copy and Look Up are what is wanted.
+function menuOn(node, items, { selectable = false } = {}) {
+  node.addEventListener("contextmenu", (event) => {
+    if (selectable && selecting()) return;
+    const list = (items(event) || []).filter(Boolean);
+    if (!list.length) return;
+    event.preventDefault();
+    event.stopPropagation?.();
+    openMenu(event, list);
+  });
+}
+
+const selecting = () => Boolean(String(window.getSelection?.() ?? "").trim());
+
+/// Whether the webview's own menu is the right one for where the pointer is.
+function systemMenu(target) {
+  if (selecting()) return true;
+  const hit = target?.closest?.("input, textarea, [contenteditable], img, video, audio, .xterm");
+  return Boolean(hit);
+}
+
+/// The thread a row somewhere else in the window stands for, with its project, as the sidebar
+/// has them: the office, Activity and search all draw the same conversations.
+function sidebarThread(id) {
+  for (const project of state.projects) {
+    const thread = project.threads.find((th) => th.id === id);
+    if (thread) return { project, thread };
+  }
+  return null;
+}
+const threadMenuFor = (id) => {
+  const found = sidebarThread(id);
+  return found ? threadMenu(found.project, found.thread) : [];
+};
 
 const renaming = (kind, id) => state.renaming?.kind === kind && state.renaming?.id === id;
 
@@ -1406,6 +1487,63 @@ function ask({ title, body, verb }) {
 
 const copyText = (value) => window.navigator?.clipboard?.writeText?.(value);
 
+/// What the window itself held for conversations that are gone for good: a shell or a page
+/// left open in one of their tabs, which nothing would ever close, and everything it remembered
+/// under their names. `project` is given when the project went with them, `cwd` when a
+/// checkout's card did.
+function forget(threads, { project = null, cwd = null } = {}) {
+  const drop = (key) => {
+    try {
+      localStorage.removeItem(key);
+    } catch {
+      // Nothing was stored where nothing can be.
+    }
+  };
+  const ids = project ? [...threads, `ws:${project.id}`] : threads;
+  for (const id of ids) {
+    for (const [key, entry] of [...shells]) {
+      if (!key.startsWith(`${id}:`)) continue;
+      shells.delete(key);
+      if (entry.sid) quietly("term_close", { id: entry.sid });
+      entry.term?.dispose?.();
+      entry.host?.remove?.();
+    }
+    for (const [key, entry] of [...browsers]) {
+      if (!key.startsWith(`${id}:`)) continue;
+      entry.alive = false;
+      entry.stop?.();
+      browsers.delete(key);
+      viewCall(entry.thread, key.slice(id.length + 1), "view_close");
+    }
+    if (tabs.thread === id) {
+      // Its tabs are on screen: taken down here, so nothing writes them back under its name.
+      for (const panel of tabs.panels.values()) panel.remove();
+      tabs.panels.clear();
+      tabs.thread = null;
+    }
+    drop(`tabs:${id}`);
+    drop(`tree:${id}`);
+    state.expanded.delete(id);
+    state.cleared.delete(id);
+  }
+  remember("cleared", [...state.cleared]);
+  const folds = [...state.open].filter((key) =>
+    project
+      ? key === `closed:${project.id}` || key.startsWith(`fold:${project.id}:`)
+      : cwd && key.endsWith(`:${cwd}`) && key.startsWith("fold:"),
+  );
+  for (const key of folds) state.open.delete(key);
+  if (folds.length) remember("open", [...state.open]);
+  if (project) {
+    const places = lastPlaces();
+    if (project.root in places) {
+      delete places[project.root];
+      remember("spawn", places);
+    }
+    if (remembered("lastProject") === project.root) drop("lastProject");
+  }
+}
+
 /// Something the list showed is gone or put away: the conversation in view moves on to the
 /// next one rather than staying on a thread the list no longer has.
 async function moveOn(ids) {
@@ -1433,6 +1571,15 @@ function threadMenu(project, thread) {
         await refresh(false);
       },
     },
+    ...(thread.unread > 0
+      ? [{
+          key: "read", label: "Mark as read", icon: "check",
+          run: async () => {
+            await call("seen", { thread: thread.id });
+            await refresh(false);
+          },
+        }]
+      : []),
     "sep",
     {
       key: "terminal", label: "Open in Terminal", icon: "terminal",
@@ -1471,14 +1618,175 @@ function threadMenu(project, thread) {
       run: async () => {
         const sure = await ask({
           title: t("Delete this conversation?"),
-          body: t("Everything said in it is deleted for good, with its sandbox and a worktree no other conversation works in. Orochi keeps what it learned from the runs."),
+          body: t("Everything said in it is deleted for good, with its sandbox and a worktree no other conversation works in. What Orochi recorded of its runs goes too."),
           verb: t("Delete"),
         });
         if (!sure) return;
-        if ((await call("delete_thread", { thread: thread.id })) === null) return;
+        if (!(await did("delete_thread", { thread: thread.id }))) return;
+        forget([thread.id]);
         await moveOn([thread.id]);
       },
     },
+  ];
+}
+
+/// One checkout's card. A worktree of Orochi's own lasts as long as the conversations in it, so
+/// removing it is deleting them, and the question says what goes and what is kept.
+function placeMenu(project, { cwd, threads, branch }, { primary, folded, toggle }) {
+  const own = threads.length > 0 && threads.every((th) => th.worktree);
+  const held = threads.some((th) =>
+    ["working", "needs_you", "queued", "background"].includes(th.status) || th.terminal,
+  );
+  return [
+    ...(primary
+      ? [
+          { key: "open", label: "Open", icon: "folder-open", run: () => openWorkspace(project) },
+          { key: "new", label: "New thread", icon: "plus", run: () => startIn(project.root, false, true) },
+        ]
+      : []),
+    ...(threads.length
+      ? [{
+          key: "fold", label: folded ? "Show conversations" : "Hide conversations",
+          icon: folded ? "chevron-down" : "chevron-right", run: toggle,
+        }]
+      : []),
+    "sep",
+    { key: "reveal", label: "Reveal in Finder", icon: "folder-open", run: () => call("open_folder", { root: cwd }) },
+    { key: "copy", label: "Copy path", icon: "copy", run: () => copyText(cwd) },
+    ...(branch ? [{ key: "copy-branch", label: "Copy branch name", icon: "git-branch", run: () => copyText(branch) }] : []),
+    ...(own
+      ? [
+          "sep",
+          {
+            key: "delete", label: "Delete worktree", icon: "trash", danger: true,
+            disabled: held,
+            hint: held ? "stop it first" : null,
+            run: async () => {
+              const sure = await ask({
+                title: t("Delete this worktree?"),
+                body: `${branch || cwd} — ${t("Every conversation in it, archived ones included, is deleted for good, and the worktree goes with them. Uncommitted changes are kept as a ref and a branch with commits stays, both until conversations that old would be gone.")}`,
+                verb: t("Delete"),
+              });
+              if (!sure) return;
+              // The window lists some of them; the store knows them all.
+              const deleted = await call("delete_worktree", { cwd });
+              if (!Array.isArray(deleted)) return;
+              forget(deleted, { cwd });
+              await moveOn(deleted);
+            },
+          },
+        ]
+      : []),
+  ];
+}
+
+/// The list itself, where no row is: what is added to it and what it shows.
+function sidebarMenu() {
+  return [
+    { key: "add", label: "Add a project", icon: "plus", run: () => addProject() },
+    { key: "new", label: "New thread", icon: "pencil", run: () => el("new-thread").click?.() },
+    "sep",
+    {
+      key: "archived", label: "Show archived conversations", icon: "archive", on: state.archived,
+      run: async () => {
+        state.archived = !state.archived;
+        remember("archived", state.archived);
+        await refresh(false);
+      },
+    },
+  ];
+}
+
+/// Something said in a conversation: its text as it was written, Markdown and all.
+function messageMenu(voice) {
+  return [
+    { key: "copy", label: "Copy message", icon: "copy", run: () => copyText(voice.text) },
+    ...(voice.mine
+      ? [{
+          key: "again", label: "Put in the message box", icon: "pencil",
+          run: () => {
+            const box = el("message");
+            box.value = voice.text;
+            box.focus?.();
+          },
+        }]
+      : []),
+  ];
+}
+
+/// A link in a message: a file of the conversation's folder, or an address.
+function linkMenu(target, file, thread) {
+  if (file && thread) {
+    return fileMenu(thread, file.path, {
+      open: () => state.thread === thread && showFiles(file.path, file.line),
+    });
+  }
+  return [{ key: "copy-link", label: "Copy link", icon: "link", run: () => copyText(target) }];
+}
+
+/// A file or a folder of the conversation's tree, wherever it is named: the Files pane, the
+/// Changes list, a link in a message, a tab.
+function fileMenu(thread, path, { dir = false, missing = false, open = null } = {}) {
+  const there = Boolean(thread) && !missing;
+  return [
+    ...(open ? [{ key: "open", label: dir ? "Open folder" : "Open", icon: dir ? "folder-open" : "file", run: open }] : []),
+    ...(!dir && there && tabs.thread === thread
+      ? [{ key: "tab", label: "Open in a tab", icon: "columns", run: () => openFileTab(path) }]
+      : []),
+    ...(!dir && there
+      ? [{ key: "editor", label: "Open in editor", icon: "pencil", run: () => call("open_path", { thread, path, reveal: false }) }]
+      : []),
+    ...(there
+      ? [{ key: "reveal", label: "Reveal in Finder", icon: "folder-open", run: () => call("open_path", { thread, path, reveal: true }) }]
+      : []),
+    "sep",
+    { key: "mention", label: "Mention in the message", icon: "message", run: () => mention(path) },
+    { key: "copy", label: "Copy path", icon: "copy", run: () => copyText(path) },
+  ];
+}
+
+/// A tab of the conversation: what it shows decides what else can be done with it.
+function tabMenu(id, g) {
+  const tab = tabs.tabs[id];
+  const group = tabs.groups[g];
+  const others = (group?.ids || []).filter((other) => other !== id && other !== "chat");
+  const split = tabs.groups.length === 2;
+  const movable = !(tabs.groups.length === 1 && (group?.ids.length || 0) < 2);
+  return [
+    ...(id !== "chat" ? [{ key: "close", label: "Close tab", icon: "x", run: () => closeTab(id) }] : []),
+    {
+      key: "close-others", label: "Close other tabs", icon: "x", disabled: !others.length,
+      run: () => {
+        for (const other of others) closeTab(other);
+        showTab(id);
+      },
+    },
+    "sep",
+    ...(tab?.preview
+      ? [{
+          key: "keep", label: "Keep open", icon: "pin",
+          run: () => {
+            tab.preview = false;
+            persistTabs();
+            drawTabs();
+          },
+        }]
+      : []),
+    ...(movable
+      ? [{ key: "move", label: "Move to the other side", icon: "columns", run: () => moveTab(id, g === 0 ? 1 : 0) }]
+      : []),
+    ...(split ? [{ key: "join", label: "Join the two sides", icon: "columns", run: () => toggleSplit() }] : []),
+    ...(tab?.kind === "file" && tab.path
+      ? [
+          "sep",
+          { key: "editor", label: "Open in editor", icon: "pencil", run: () => call("open_path", { thread: tabs.thread, path: tab.path, reveal: false }) },
+          { key: "reveal", label: "Reveal in Finder", icon: "folder-open", run: () => call("open_path", { thread: tabs.thread, path: tab.path, reveal: true }) },
+          { key: "copy", label: "Copy path", icon: "copy", run: () => copyText(tab.path) },
+        ]
+      : []),
+    ...(tab?.kind === "browser" && tab.url
+      ? ["sep", { key: "copy-link", label: "Copy link", icon: "link", run: () => copyText(tab.url) }]
+      : []),
   ];
 }
 
@@ -1537,25 +1845,41 @@ function projectMenu(project) {
           title: t("Delete this project?"),
           body: `${project.name} — ${
             n === 0
-              ? t("Nothing is in it yet. The folder and its sandbox are kept.")
+              ? t("Nothing is in it yet. The folder is kept; its sandbox, worktrees and what Orochi remembered and recorded of it go.")
               : n === 1
-                ? t("Its one conversation is deleted for good. The folder and its sandbox are kept.")
-                : t("{n} conversations are deleted for good. The folder and its sandbox are kept.").replace("{n}", n)
+                ? t("Its one conversation is deleted for good. The folder is kept; its sandbox, worktrees and what Orochi remembered and recorded of it go.")
+                : t("{n} conversations are deleted for good. The folder is kept; its sandbox, worktrees and what Orochi remembered and recorded of it go.").replace("{n}", n)
           }`,
           verb: t("Delete"),
         });
         if (!sure) return;
-        if ((await call("delete_project", { project: project.id })) === null) return;
+        if (!(await did("delete_project", { project: project.id }))) return;
+        forget(inside, { project });
         await moveOn(inside);
       },
     },
   ];
 }
 
+// On a Mac a Control-click is the secondary click, and WebKit may follow its `contextmenu` with
+// a `click`: that click must neither close the menu it has just opened nor press what is under it.
+const MAC = /Mac/i.test((typeof window !== "undefined" && window.navigator?.platform) || "");
 document.addEventListener("click", (event) => {
+  if (MAC && event.ctrlKey && !event.metaKey) {
+    event.preventDefault?.();
+    event.stopPropagation?.();
+  }
+}, true);
+document.addEventListener("click", (event) => {
+  if (MAC && event.ctrlKey && !event.metaKey) return;
   if (!el("context-menu").contains?.(event.target)) closeMenu();
 });
-document.addEventListener("contextmenu", closeMenu);
+document.addEventListener("contextmenu", (event) => {
+  closeMenu();
+  if (!systemMenu(event.target)) event.preventDefault?.();
+});
+menuOn(el("projects"), sidebarMenu);
+menuOn(el("projects-head"), sidebarMenu);
 // A right-click on the menu itself is not a request for the browser's own menu.
 el("context-menu").addEventListener("contextmenu", (event) => {
   event.preventDefault();
@@ -2198,6 +2522,7 @@ const ICONS = {
   "chevron-right": ["m9 18 6-6-6-6"],
   "chevron-down": ["m6 9 6 6 6-6"],
   x: ["M18 6 6 18", "m6 6 12 12"],
+  ellipsis: ["circle:12,12,1", "circle:19,12,1", "circle:5,12,1"],
   "circle-dot": ["circle:12,12,10", "circle:12,12,1"],
   alert: ["circle:12,12,10", "M12 8v4", "M12 16h.01"],
   check: ["M20 6 9 17l-5-5"],
@@ -2325,6 +2650,7 @@ function post(voice, run) {
   chipped = new Set();
   node.append(body);
   if ((voice.mentions || []).includes("you")) node.dataset.mentionsYou = "true";
+  if (voice.text) menuOn(node, () => messageMenu(voice), { selectable: true });
   return node;
 }
 
@@ -4060,6 +4386,7 @@ function link(label, target, imageSyntax = false) {
   const thread = state.thread;
   const host = text("span", kind ? "attachment" : "link");
   host.setAttribute("title", target);
+  menuOn(host, (event) => (event.target?.closest?.("img, video, audio") ? [] : linkMenu(target, file, thread)), { selectable: true });
   if (file && thread) {
     const button = text("button", "attachment-file", label || file.path);
     button.type = "button";
@@ -4291,6 +4618,7 @@ function drawActivity(host) {
         closePanel();
         select(th.id);
       });
+      menuOn(row, () => threadMenuFor(th.id));
       bucket.append(row);
       for (const live of state.live.filter((s) => s.thread_id === th.id)) {
         if (!live.lead) {
@@ -4464,6 +4792,7 @@ async function drawChanges(thread) {
     stat.append(text("span", "del", `−${file.removed}`));
     row.append(stat);
     row.append(action(t("Open file"), () => showFiles(file.path), "open"));
+    menuOn(row, () => fileMenu(thread.thread.id, file.path, { open: () => showFiles(file.path) }));
     host.append(row);
 
     const diff = text("pre", "diff");
@@ -6807,6 +7136,7 @@ function entryRow(entry, depth) {
   row.append(text("span", "name", entry.name));
   row.append(badge(status));
   row.addEventListener("click", () => choose(entry));
+  menuOn(row, () => fileMenu(state.tree.thread, entry.path, { dir: entry.kind === "dir", missing: entry.missing, open: () => choose(entry) }));
   return row;
 }
 
@@ -8500,6 +8830,7 @@ function drawStrip(g) {
     button.append(drawn(icon));
     button.append(text("span", "doc-name", tabTitle(id)));
     button.addEventListener("click", () => showTab(id));
+    menuOn(button, () => tabMenu(id, g));
     // A tab opened to have a look is replaced by the next look; touching it keeps it.
     button.addEventListener("dblclick", () => {
       if (tab?.preview) {
@@ -9298,6 +9629,7 @@ function desk(thread, m) {
   node.append(bubble);
   // Any seat is a way into its conversation; the one asking is the way to the question itself.
   node.addEventListener("click", () => (asking ? answerAt(thread.id) : select(thread.id)));
+  menuOn(node, () => threadMenuFor(thread.id));
   if (asking) {
     bubble.setAttribute("role", "button");
     bubble.setAttribute("tabindex", "0");
@@ -9407,6 +9739,7 @@ function room(thread, wrap = null) {
   if (wrap === "done") head.append(text("span", "finished", t("done")));
   head.append(text("span", "since", since(thread.running_since || thread.updated_at)));
   head.addEventListener("click", () => select(thread.id));
+  menuOn(head, () => threadMenuFor(thread.id));
   node.append(head);
   const floor = text("div", "floor");
   const tree = text("div", "tree");
@@ -9991,6 +10324,13 @@ function drawIssues() {
       row.append(title, meta);
       if (issue.labels?.length) row.append(issueLabels(issue.labels));
       row.addEventListener("click", () => showIssue(issue.number));
+      menuOn(row, () => [
+        { key: "read", label: "Open", icon: "circle-dot", run: () => showIssue(issue.number) },
+        { key: "web", label: "Open on GitHub", icon: "globe", run: () => call("open_issue", { root: view.root, number: issue.number }) },
+        "sep",
+        ...(issue.url ? [{ key: "copy-link", label: "Copy link", icon: "link", run: () => copyText(issue.url) }] : []),
+        { key: "copy-number", label: "Copy issue number", icon: "copy", run: () => copyText(`#${issue.number}`) },
+      ]);
       list.append(row);
     }
     if (view.listing.issues.length >= 100) {
@@ -10180,6 +10520,12 @@ function gitRow(commit, place, width, onOpen) {
   if (commit.at) words.append(text("span", "git-when", since(commit.at * 1000)));
   row.append(words);
   row.addEventListener("click", onOpen);
+  menuOn(row, () => [
+    { key: "open", label: "Show commit", icon: "eye", run: onOpen },
+    "sep",
+    { key: "copy-hash", label: "Copy commit hash", icon: "copy", run: () => copyText(commit.hash) },
+    { key: "copy-subject", label: "Copy subject", icon: "copy", run: () => copyText(commit.subject) },
+  ], { selectable: true });
   return row;
 }
 

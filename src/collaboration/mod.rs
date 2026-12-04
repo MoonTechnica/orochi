@@ -443,6 +443,11 @@ fn lock(output: &Path) -> Result<std::fs::File> {
     Ok(file)
 }
 
+/// Whether no process is running or continuing the collaboration kept in `output`.
+pub fn idle(output: &Path) -> bool {
+    lock(output).is_ok()
+}
+
 /// Where the units of one wave work, each in `<id>/`, and where a wider wave is merged.
 fn wave_dir(output: &Path, wave: usize) -> PathBuf {
     output.join("parts").join(wave.to_string())

@@ -39,10 +39,11 @@ pub enum ResidentCommand {
     Resume {
         name: String,
     },
-    /// Delete the resident, its thread and its routines. Its folder is kept unless --folder.
+    /// Delete the resident with its thread, its routines and its folder.
     Rm {
         name: String,
-        #[arg(long)]
+        /// The folder always goes now; accepted so an older script still runs.
+        #[arg(long, hide = true)]
         folder: bool,
     },
 }
@@ -181,12 +182,15 @@ pub fn run_resident(
         ResidentCommand::Resume { name } => {
             activity.set_resident_paused(&named(&name)?.thread_id, false)?;
         }
-        ResidentCommand::Rm { name, folder } => {
+        ResidentCommand::Rm { name, folder: _ } => {
             let r = named(&name)?;
-            activity.delete_thread(&r.thread_id)?;
-            if folder {
-                std::fs::remove_dir_all(&r.home)
-                    .with_context(|| format!("could not remove {}", r.home))?;
+            let reclaimed = if crate::resident::forget(&activity, &r.thread_id, &r.home)? {
+                crate::resident::clear(config, &paths.data, &activity, &r.home, true)?
+            } else {
+                crate::reclaim::reclaim(config, &paths.data, &activity, true)?
+            };
+            for line in reclaimed.lines() {
+                eprintln!("{line}");
             }
         }
     }

@@ -957,13 +957,69 @@ impl Client {
     /// Deletes every conversation. R4: delete means gone, and `secure_delete` means the text
     /// is overwritten rather than left in free pages.
     pub fn forget_all(&self) -> Result<usize> {
+        let places = self.places("SELECT cwd FROM threads", None)?;
         let mut removed = 0;
         for thread in self.activity.all_threads()? {
             if self.activity.delete_thread(&thread)? {
                 removed += 1;
             }
         }
+        self.reclaim_after(places);
         Ok(removed)
+    }
+
+    /// The folders some conversations work in, read before their rows go.
+    fn places(&self, query: &str, id: Option<&str>) -> Result<Vec<String>> {
+        let mut statement = self.activity.connection().prepare(query)?;
+        let rows: rusqlite::Result<Vec<String>> = match id {
+            Some(id) => statement
+                .query_map([id], |r| r.get::<_, String>(0))?
+                .collect(),
+            None => statement
+                .query_map([], |r| r.get::<_, String>(0))?
+                .collect(),
+        };
+        Ok(rows?)
+    }
+
+    /// Takes back what deleted conversations left on disk: their sandboxes, session
+    /// directories and worktrees no other thread uses, looking also in `places`, which the
+    /// store may no longer name. Deleting a sandbox can take a while, and the window is not
+    /// held for it.
+    pub(crate) fn reclaim_after(&self, places: Vec<String>) {
+        self.reclaim_with(places, true);
+    }
+
+    /// The same when the window opens, for what conversations past their retention left: they
+    /// are deleted wherever the store is opened, by nobody who then looks at the disk. It
+    /// never starts the sandbox VM, since nobody asked for anything yet.
+    pub fn reclaim_at_start(&self) {
+        self.reclaim_with(vec![], false);
+    }
+
+    /// A deleted resident's folder and what was kept for it, off the window's thread.
+    pub(crate) fn clear_resident(&self, home: String) {
+        let (config, data) = self.paths();
+        std::thread::spawn(move || {
+            let config = orochi::config::Config::load(&config).unwrap_or_default();
+            if let Ok(activity) =
+                orochi::activity::Activity::open(&data, config.activity.retention_days)
+            {
+                let _ = orochi::resident::clear(&config, &data, &activity, &home, true);
+            }
+        });
+    }
+
+    fn reclaim_with(&self, places: Vec<String>, start_vm: bool) {
+        let (config, data) = self.paths();
+        std::thread::spawn(move || {
+            let config = orochi::config::Config::load(&config).unwrap_or_default();
+            if let Ok(activity) =
+                orochi::activity::Activity::open(&data, config.activity.retention_days)
+            {
+                let _ = orochi::reclaim::reclaim_in(&config, &data, &activity, start_vm, &places);
+            }
+        });
     }
 
     // The sidebar's context menus. Each is one row changed, and the list redraws from the
@@ -1002,19 +1058,41 @@ impl Client {
             |r| r.get(0),
         )?;
         ensure!(!running, "stop the agent before deleting this conversation");
+        let places = self.places("SELECT cwd FROM threads WHERE id=?1", Some(thread))?;
         ensure!(self.activity.delete_thread(thread)?, "no thread {thread}");
-        // Its sandbox, session directory and a worktree no other thread uses go too. Deleting
-        // a sandbox can take a while, and the window is not held for it.
-        let (config, data) = self.paths();
-        std::thread::spawn(move || {
-            let config = orochi::config::Config::load(&config).unwrap_or_default();
-            if let Ok(activity) =
-                orochi::activity::Activity::open(&data, config.activity.retention_days)
-            {
-                let _ = orochi::reclaim::reclaim(&config, &data, &activity, true);
-            }
-        });
+        self.reclaim_after(places);
         Ok(())
+    }
+
+    /// A thread worktree of Orochi's own, with every conversation working in it: the archived
+    /// ones too, since one left behind would keep the worktree. Says which went.
+    pub fn delete_worktree(&self, cwd: &str) -> Result<Vec<String>> {
+        let folder = Path::new(cwd);
+        let own = orochi::worktrees::main_checkout(folder)
+            .is_ok_and(|main| folder.starts_with(orochi::worktrees::base(&main)));
+        ensure!(own, "{cwd} is not a worktree Orochi made");
+        self.activity.reap_hosts()?;
+        let inside: Vec<String> = self
+            .activity
+            .places()?
+            .threads
+            .into_iter()
+            .filter(|(_, at)| Path::new(at).starts_with(folder))
+            .map(|(id, _)| id)
+            .collect();
+        for thread in &inside {
+            let running: bool = self.activity.connection().query_row(
+                "SELECT EXISTS(SELECT 1 FROM turns WHERE thread_id=?1 AND state='running')",
+                [thread],
+                |r| r.get(0),
+            )?;
+            ensure!(!running, "stop the agent before deleting this worktree");
+        }
+        for thread in &inside {
+            self.activity.delete_thread(thread)?;
+        }
+        self.reclaim_after(vec![cwd.to_owned()]);
+        Ok(inside)
     }
 
     pub fn rename_project(&self, project: &str, name: &str) -> Result<()> {
@@ -1041,8 +1119,11 @@ impl Client {
         Ok(())
     }
 
-    /// A project and every conversation in it. Its folder and its sandbox are not the store's
-    /// and stay; a conversation still running is refused, as `delete_thread` refuses it.
+    /// A project, for good, with everything Orochi made or kept for it: its conversations,
+    /// their sandboxes, session directories and worktrees, its own sandbox, and what Orochi
+    /// left in the repository or remembered of it (`reclaim::forget_project`). The folder is
+    /// the person's and stays. A conversation still running is refused, as `delete_thread`
+    /// refuses it.
     pub fn delete_project(&self, project: &str) -> Result<usize> {
         self.activity.reap_hosts()?;
         let (threads, running): (usize, bool) = self.activity.connection().query_row(
@@ -1053,10 +1134,33 @@ impl Client {
             |r| Ok((r.get::<_, i64>(0)? as usize, r.get(1)?)),
         )?;
         ensure!(!running, "stop the agents before deleting this project");
+        // Read before the rows go: afterwards the store names none of these folders.
+        let places = self.places(
+            "SELECT root FROM projects WHERE id=?1
+             UNION SELECT cwd FROM threads WHERE project_id=?1",
+            Some(project),
+        )?;
+        let root: rusqlite::Result<String> = self.activity.connection().query_row(
+            "SELECT root FROM projects WHERE id=?1",
+            [project],
+            |r| r.get(0),
+        );
+        let root = root.map_err(|_| anyhow::anyhow!("no project {project}"))?;
         ensure!(
             self.activity.delete_project(project)?,
             "no project {project}"
         );
+        let (config, data) = self.paths();
+        std::thread::spawn(move || {
+            let config = orochi::config::Config::load(&config).unwrap_or_default();
+            if let Ok(activity) =
+                orochi::activity::Activity::open(&data, config.activity.retention_days)
+            {
+                let _ = orochi::reclaim::forget_project(
+                    &config, &data, &activity, &root, &places, true,
+                );
+            }
+        });
         Ok(threads)
     }
 

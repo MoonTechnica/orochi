@@ -219,6 +219,7 @@ async fn broker_main(data: &Path) -> Result<()> {
     };
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     let config = load(data)?;
+    super::engine::sweep_agents(data);
     let engines = super::engine::Engines::new(&config, data);
     // Chrome is started only where the settings ask for it (`chromium`, or `auto`): by default
     // Servo draws everything and no Chrome is run, or needed.

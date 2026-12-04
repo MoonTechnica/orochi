@@ -538,6 +538,33 @@ impl Mailbox {
         for id in dead {
             self.leave(&id)?;
         }
+        // A peer that left keeps its row for as long as something still says who it was: a
+        // message it sent or was sent, or an attempt of a conversation that still exists.
+        // Once the conversation is deleted and the window has passed, nothing does.
+        let attempts: bool = self.connection.query_row(
+            "SELECT count(*) > 0 FROM sqlite_master WHERE type='table' AND name='attempts'",
+            [],
+            |r| r.get(0),
+        )?;
+        self.connection.execute(
+            &format!(
+                "DELETE FROM peers WHERE left_at IS NOT NULL AND left_at < ?1
+                   AND attempt_id IS NULL
+                   AND id NOT IN (SELECT sender FROM messages)
+                   AND id NOT IN (SELECT recipient FROM messages){}",
+                if attempts {
+                    " AND id NOT IN (SELECT peer_id FROM attempts WHERE peer_id IS NOT NULL)"
+                } else {
+                    ""
+                }
+            ),
+            [now() - self.config.retention_secs],
+        )?;
+        // The room's own file has no foreign keys to take a peer's events with it.
+        self.connection.execute(
+            "DELETE FROM peer_events WHERE peer_id NOT IN (SELECT id FROM peers)",
+            [],
+        )?;
         Ok(())
     }
 

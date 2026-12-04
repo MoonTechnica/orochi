@@ -226,10 +226,141 @@ pub fn remove(worktree: &Path) -> Result<Option<Removed>> {
     let _ = git_ok(&main, &["worktree", "prune"]);
     if let Some(branch) = &removed.branch {
         removed.branch_deleted = git_ok(&main, &["branch", "-d", branch])?;
+        if !removed.branch_deleted {
+            // When it was left, so `expire` can tell how long nobody has come back for it.
+            let _ = git_ok(
+                &main,
+                &[
+                    "config",
+                    "--local",
+                    &format!("{LEFT}.{branch}.at"),
+                    &crate::types::now().to_string(),
+                ],
+            );
+        }
     }
     drop(file);
     let _ = std::fs::remove_file(base(&main).join(format!(".{name}.live")));
     Ok(Some(removed))
+}
+
+/// The section of the repository's own git config where a branch left by `remove` is dated.
+const LEFT: &str = "orochi-left";
+const KEPT: &str = "refs/orochi/kept";
+
+/// The branches `remove` left, each with when.
+fn left(main: &Path) -> Vec<(String, i64)> {
+    git(
+        main,
+        &[
+            "config",
+            "--local",
+            "--get-regexp",
+            &format!("^{LEFT}\\..*\\.at$"),
+        ],
+    )
+    .unwrap_or_default()
+    .lines()
+    .filter_map(|line| {
+        let (key, at) = line.rsplit_once(' ')?;
+        let branch = key
+            .strip_prefix(LEFT)?
+            .strip_prefix('.')?
+            .strip_suffix(".at")?;
+        Some((branch.to_owned(), at.trim().parse().ok()?))
+    })
+    .collect()
+}
+
+/// Deletes a branch `remove` left, unless something has it checked out again, and forgets
+/// when it was left either way.
+fn drop_left(main: &Path, branch: &str) -> bool {
+    let deleted = git_ok(main, &["branch", "-D", branch]).unwrap_or(false);
+    let _ = git_ok(
+        main,
+        &[
+            "config",
+            "--local",
+            "--remove-section",
+            &format!("{LEFT}.{branch}"),
+        ],
+    );
+    deleted
+}
+
+/// What removed worktrees left in the repository and nobody came back for since `cutoff`: the
+/// refs holding their uncommitted changes and the branches that had commits. They cost little,
+/// but nothing ever took them away, and a list that only grows is not one anybody reads.
+pub fn expire(main: &Path, cutoff: i64) -> Vec<String> {
+    let mut gone = vec![];
+    let refs = git(
+        main,
+        &[
+            "for-each-ref",
+            "--format=%(refname) %(committerdate:unix)",
+            KEPT,
+        ],
+    )
+    .unwrap_or_default();
+    for line in refs.lines() {
+        let Some((name, at)) = line.rsplit_once(' ') else {
+            continue;
+        };
+        if at.parse::<i64>().is_ok_and(|at| at < cutoff)
+            && git_ok(main, &["update-ref", "-d", name]).unwrap_or(false)
+        {
+            gone.push(format!("dropped {name}"));
+        }
+    }
+    for (branch, at) in left(main) {
+        if at < cutoff && drop_left(main, &branch) {
+            gone.push(format!("deleted branch {branch}"));
+        }
+    }
+    gone
+}
+
+/// Everything Orochi left in a repository whose project was deleted: every kept ref, every
+/// branch it made (under `prefix`, or left by `remove`) that nothing has checked out, and its
+/// line in `info/exclude` once `.orochi` itself is gone.
+pub fn purge(main: &Path, prefix: &str) -> Vec<String> {
+    let mut gone = expire(main, i64::MAX);
+    // A prefix that is not a namespace of Orochi's own would match the person's branches.
+    if prefix.len() > 1 && prefix.ends_with('/') {
+        let heads = git(
+            main,
+            &[
+                "for-each-ref",
+                "--format=%(refname:short)",
+                &format!("refs/heads/{prefix}"),
+            ],
+        )
+        .unwrap_or_default();
+        for branch in heads.lines().filter(|b| !b.is_empty()) {
+            if git_ok(main, &["branch", "-D", branch]).unwrap_or(false) {
+                gone.push(format!("deleted branch {branch}"));
+            }
+        }
+    }
+    if !main.join(".orochi").exists()
+        && let Ok(common) = git(
+            main,
+            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+        )
+    {
+        let path = PathBuf::from(common).join("info/exclude");
+        if let Ok(current) = std::fs::read_to_string(&path)
+            && current.lines().any(|l| l.trim() == ".orochi/")
+        {
+            let next: String = current
+                .lines()
+                .filter(|l| l.trim() != ".orochi/")
+                .map(|l| format!("{l}\n"))
+                .collect();
+            let _ = std::fs::write(&path, next);
+        }
+    }
+    gone
 }
 
 /// `.orochi/` stays out of `git status` in every checkout of the repository, its worktrees

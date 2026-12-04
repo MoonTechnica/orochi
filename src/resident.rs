@@ -40,6 +40,53 @@ pub fn home_of(config: &Config, data: &Path, name: &str) -> PathBuf {
     PathBuf::from(root).join(name)
 }
 
+/// A resident's rows, for good: its thread (routines and notices go with it) and the project
+/// its folder was. Says whether the folder is now nobody's, which `clear` then takes.
+pub fn forget(activity: &Activity, thread: &str, home: &str) -> Result<bool> {
+    activity.delete_thread(thread)?;
+    let folder = Path::new(home);
+    let used = activity
+        .places()?
+        .threads
+        .iter()
+        .any(|(_, cwd)| Path::new(cwd).starts_with(folder));
+    if used {
+        return Ok(false);
+    }
+    let projects: Vec<String> = {
+        let mut statement = activity
+            .connection()
+            .prepare("SELECT id FROM projects WHERE root=?1")?;
+        statement
+            .query_map([home], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?
+    };
+    for project in projects {
+        activity.delete_project(&project)?;
+    }
+    Ok(true)
+}
+
+/// What a forgotten resident had outside the store: everything a deleted project has, and
+/// the folder too, since Orochi made it for the resident and nothing else lives there.
+pub fn clear(
+    config: &Config,
+    data: &Path,
+    activity: &Activity,
+    home: &str,
+    start_vm: bool,
+) -> Result<crate::reclaim::Reclaimed> {
+    let places = [home.to_owned()];
+    let mut reclaimed =
+        crate::reclaim::forget_project(config, data, activity, home, &places, start_vm)?;
+    match std::fs::remove_dir_all(home) {
+        Ok(()) => reclaimed.left.push(format!("removed {home}")),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => reclaimed.errors.push(format!("{home}: {error}")),
+    }
+    Ok(reclaimed)
+}
+
 /// Makes the folder, the thread and the row. The thread is pinned, so retention never takes a
 /// resident away.
 pub fn create(

@@ -1475,6 +1475,67 @@ fn a_project_can_be_renamed_pinned_hidden_and_deleted_from_the_window() {
     assert!(client.delete_project("proj").is_err());
 }
 
+/// Deleting a worktree from its card takes every conversation working in it, the archived
+/// one the list does not show included, since one left would keep the worktree on disk.
+#[test]
+fn a_worktree_is_deleted_with_every_conversation_in_it_and_only_one_orochi_made() {
+    let dir = tempfile::tempdir().unwrap();
+    fixture(dir.path());
+    let repo = dir.path().join("checkout");
+    std::fs::create_dir(&repo).unwrap();
+    for args in [
+        vec!["init", "-q"],
+        vec![
+            "-c",
+            "user.email=t@e",
+            "-c",
+            "user.name=t",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "first",
+        ],
+    ] {
+        assert!(
+            std::process::Command::new("git")
+                .args(&args)
+                .current_dir(&repo)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    let repo = repo.canonicalize().unwrap();
+    let tree = orochi::worktrees::create(&repo, "feature", "orochi/").unwrap();
+    let client = Client::open(dir.path()).unwrap();
+    let kept = client.new_thread(&repo, false, None).unwrap();
+    let shown = client.new_thread(&tree, false, None).unwrap();
+    let archived = client.new_thread(&tree, false, None).unwrap();
+    client.archive_thread(&archived, true).unwrap();
+
+    assert!(
+        client.delete_worktree(&repo.to_string_lossy()).is_err(),
+        "the person's own checkout is not a worktree to delete"
+    );
+    let mut went = client.delete_worktree(&tree.to_string_lossy()).unwrap();
+    went.sort();
+    let mut expected = vec![shown.clone(), archived.clone()];
+    expected.sort();
+    assert_eq!(went, expected);
+    assert!(client.thread(&shown).unwrap().is_none());
+    assert!(client.thread(&archived).unwrap().is_none());
+    assert!(client.thread(&kept).unwrap().is_some());
+    // The disk is taken back off the window's thread.
+    for _ in 0..100 {
+        if !tree.exists() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert!(!tree.exists(), "the worktree went with them");
+}
+
 /// A missing host cannot keep the last project from being deleted.
 #[test]
 fn the_last_project_can_be_deleted_after_its_host_left_an_unfinished_turn() {

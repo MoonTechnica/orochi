@@ -2010,7 +2010,7 @@ test("a right-click on a conversation offers what can be done with it, and nothi
   rightClick(rows[0]);
   assert.equal(el("context-menu").hidden, false);
   assert.deepEqual(menuLabels(el), [
-    "Rename", "Pin", "Open in Terminal", "Reveal in Finder", "Copy ID", "Archive", "Delete conversation",
+    "Rename", "Pin", "Mark as read", "Open in Terminal", "Reveal in Finder", "Copy ID", "Archive", "Delete conversation",
   ]);
   assert.equal(el("context-menu").style.left, "40px", "drawn where the pointer is");
   assert.equal(menuItem(el, "delete").className, "danger", "and the one that cannot be undone says so");
@@ -2051,6 +2051,124 @@ test("deleting a conversation asks first, and only the red button does it", asyn
   el("confirm-go").dispatch("click");
   await new Promise((resolve) => setTimeout(resolve, 20));
   assert.deepEqual(calls.find(([name]) => name === "delete_thread")[1], { thread: id });
+});
+
+// Everything that is a thing answers a right-click, not only the two kinds of sidebar row.
+/// The recorded sidebar with a second conversation of the first project in a worktree of
+/// Orochi's own: a second card under the project.
+function withWorktree(status = "idle") {
+  const projects = structuredClone(recorded.sidebar);
+  const base = projects[0].threads[0];
+  projects[0].branch = "main";
+  projects[0].threads.push({
+    ...base, id: "wt1", title: "Try the other layout", status, unread: 0, terminal: false,
+    worktree: true, cwd: `${projects[0].root}/.orochi/worktrees/t-42cad5`, branch: "orochi/t-42cad5",
+  });
+  return projects;
+}
+
+test("a checkout's card answers a right-click, and a worktree is deleted with its conversations after a question", async () => {
+  const { el, calls } = await open({ sidebar: withWorktree(), delete_worktree: ["wt1", "archived-one"] });
+  const heads = el("projects").querySelectorAll(".place-head");
+  assert.equal(heads.length, 2, "the primary checkout and the worktree");
+  rightClick(heads[0]);
+  assert.deepEqual(menuLabels(el), [
+    "Open", "New thread", "Hide conversations", "Reveal in Finder", "Copy path", "Copy branch name",
+  ], "the primary checkout is opened and started in, never deleted");
+
+  rightClick(heads[1]);
+  assert.deepEqual(menuLabels(el), [
+    "Hide conversations", "Reveal in Finder", "Copy path", "Copy branch name", "Delete worktree",
+  ]);
+  menuItem(el, "reveal").dispatch("click");
+  await settle();
+  assert.match(calls.find(([name]) => name === "open_folder")[1].root, /worktrees\/t-42cad5$/, "its own folder, not the project's");
+
+  rightClick(el("projects").querySelectorAll(".place-head")[1]);
+  menuItem(el, "delete").dispatch("click");
+  await settle();
+  assert.equal(el("confirm").open, true, "a question, not a deletion");
+  assert.equal(el("confirm-title").textContent, "Delete this worktree?");
+  assert.match(el("confirm-body").textContent, /Uncommitted changes are kept/);
+  el("confirm-cancel").dispatch("click");
+  await settle();
+  assert.equal(calls.find(([name]) => name === "delete_worktree"), undefined, "Cancel deletes nothing");
+
+  rightClick(el("projects").querySelectorAll(".place-head")[1]);
+  menuItem(el, "delete").dispatch("click");
+  await settle();
+  el("confirm-go").dispatch("click");
+  await settle();
+  const asked = calls.filter(([name]) => name === "delete_worktree").map(([, args]) => args);
+  assert.equal(asked.length, 1, "one request for the worktree, so a conversation the list does not show goes too");
+  assert.match(asked[0].cwd, /worktrees\/t-42cad5$/);
+  assert.equal(calls.find(([name]) => name === "delete_thread"), undefined);
+});
+
+test("a worktree an agent is working in cannot be deleted from its card", async () => {
+  const { el } = await open({ sidebar: withWorktree("working") });
+  rightClick(el("projects").querySelectorAll(".place-head")[1]);
+  assert.equal(menuItem(el, "delete").disabled, true);
+  assert.match(menuItem(el, "delete").render(), /stop it first/);
+});
+
+test("a project's menu is also behind a button on its row, and the list itself has one", async () => {
+  const { el } = await open();
+  const more = el("projects").querySelectorAll("summary")[0].querySelectorAll(".more")[0];
+  more.dispatch("click", { clientX: 30, clientY: 30 });
+  assert.equal(el("context-menu").hidden, false, "no right button is needed");
+  assert.ok(menuItem(el, "delete"), "the project's own menu");
+  el("timeline").dispatch("click");
+
+  rightClick(el("projects"));
+  assert.deepEqual(menuLabels(el), ["Add a project", "New thread", "Show archived conversations"]);
+});
+
+test("where nothing has a menu the webview's own is shown only where it is of use", async () => {
+  const { el } = await open();
+  const prevented = (target) => {
+    let stopped = false;
+    el("thread-head").dispatch("contextmenu", { target, preventDefault() { stopped = true; } });
+    return stopped;
+  };
+  const inside = (selector) => ({ closest: (asked) => (asked.includes(selector) ? {} : null) });
+  assert.equal(prevented(inside("nothing")), true, "no Reload on a heading");
+  assert.equal(prevented(inside("textarea")), false, "paste and spelling where something is typed");
+  assert.equal(prevented(inside("img")), false, "and a picture can be copied");
+});
+
+test("a message, a tab and a file each answer a right-click", async () => {
+  const { el, calls } = await open(tree());
+  const post = el("timeline").querySelectorAll(".post")[0];
+  rightClick(post);
+  assert.equal(menuLabels(el)[0], "Copy message");
+  el("timeline").dispatch("click");
+
+  await openInTab(el);
+  const file = tabIds(el).find((id) => id !== "chat");
+  rightClick(tabButton(el, file));
+  assert.deepEqual(menuLabels(el), [
+    "Close tab", "Close other tabs", "Move to the other side", "Open in editor", "Reveal in Finder", "Copy path",
+  ]);
+  rightClick(tabButton(el, "chat"));
+  assert.equal(menuItem(el, "close"), undefined, "the chat is not a tab that closes");
+  el("timeline").dispatch("click");
+
+  rightClick(row(el, "src/chat/term.rs"));
+  assert.deepEqual(menuLabels(el), [
+    "Open", "Open in a tab", "Open in editor", "Reveal in Finder", "Mention in the message", "Copy path",
+  ]);
+  menuItem(el, "reveal").dispatch("click");
+  await settle();
+  assert.deepEqual(calls.findLast(([name]) => name === "open_path")[1], { thread: thread_id, path: "src/chat/term.rs", reveal: true });
+  rightClick(row(el, "src/chat/term.rs"));
+  menuItem(el, "mention").dispatch("click");
+  assert.match(el("message").value, /@src\/chat\/term\.rs $/);
+
+  rightClick(tabButton(el, file));
+  menuItem(el, "close").dispatch("click");
+  await settle();
+  assert.deepEqual(tabIds(el), ["chat"]);
 });
 
 /// The recorded sidebar plus a second project with a thread an agent is working in and one
@@ -2180,7 +2298,7 @@ test("the menu speaks the window's language too", async () => {
   const { el } = await open({}, { language: "ja-JP" });
   rightClick(el("projects").querySelectorAll(".thread")[0]);
   assert.deepEqual(menuLabels(el), [
-    "名前を変更", "ピン留め", "ターミナルで開く", "Finder で表示", "ID をコピー", "アーカイブ", "会話を削除",
+    "名前を変更", "ピン留め", "既読にする", "ターミナルで開く", "Finder で表示", "ID をコピー", "アーカイブ", "会話を削除",
   ]);
 });
 

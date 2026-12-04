@@ -266,6 +266,21 @@ async fn feed(
                 if last.elapsed() >= idle {
                     return;
                 }
+                // The conversation was deleted under an idle host: nothing can reach it again,
+                // so it does not wait out its idle time holding what the deletion takes back.
+                let exists = activity
+                    .lock()
+                    .expect("activity store")
+                    .connection()
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM threads WHERE id=?1)",
+                        [&thread],
+                        |r| r.get::<_, bool>(0),
+                    )
+                    .unwrap_or(true);
+                if !exists {
+                    return;
+                }
                 let _ = activity.lock().expect("activity store").heartbeat(&host);
                 tokio::time::sleep(POLL).await;
             }

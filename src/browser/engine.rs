@@ -28,6 +28,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
 pub const BINARY: &str = "orochi-servo";
 /// Engines running at once, across every conversation.
+const LOG_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_TABS: usize = 12;
 /// One frame may not be larger than this; a bigger length is a broken engine, not a picture.
 const MAX_FRAME: usize = 16 * 1024 * 1024;
@@ -177,7 +178,26 @@ impl Engines {
                 .unwrap()
                 .insert(scope.to_owned(), tab.state.lock().unwrap().seq);
             tab.end().await;
+            if !scope.starts_with("user:") {
+                let _ = std::fs::remove_dir_all(self.agent_home(scope));
+            }
         }
+    }
+
+    /// The folder an agent's engine runs in. It has no profile, so the folder is only where
+    /// the engine leaves what it writes beside itself, and it goes when the session does.
+    fn agent_home(&self, scope: &str) -> PathBuf {
+        let name: String = scope
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        agents_home(&self.data).join(name)
     }
 
     /// Ends every engine the way a tab's close does: asked to, and waited for, because the
@@ -230,10 +250,16 @@ impl Engines {
             }
         }
         let binary = self.binary.as_ref().with_context(|| self.why_missing())?;
+        // Every engine appends to the one log. Past the bound the older half of it is the
+        // file before, so it never grows without end.
+        let path = self.data.join("browser").join("servo.log");
+        if std::fs::metadata(&path).is_ok_and(|m| m.len() > LOG_BYTES) {
+            let _ = std::fs::rename(&path, path.with_extension("log.1"));
+        }
         let log = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
-            .open(self.data.join("browser").join("servo.log"))?;
+            .open(path)?;
         let mut command = tokio::process::Command::new(binary);
         if scope.starts_with("user:") {
             let profile = self.data.join("browser").join("servo").join("profile");
@@ -243,22 +269,7 @@ impl Engines {
             // An agent's engine has no profile, so what it stores ends with it, and no frames
             // are drawn for a window that is not looking.
             command.args(["--frames", "0"]);
-            let name: String = scope
-                .chars()
-                .map(|c| {
-                    if c.is_ascii_alphanumeric() || c == '-' {
-                        c
-                    } else {
-                        '_'
-                    }
-                })
-                .collect();
-            let home = self
-                .data
-                .join("browser")
-                .join("servo")
-                .join("agents")
-                .join(name);
+            let home = self.agent_home(scope);
             std::fs::create_dir_all(&home)?;
             command.current_dir(home);
         }
@@ -809,4 +820,14 @@ async fn read_events(stdout: tokio::process::ChildStdout, state: Arc<Mutex<State
         }
     }
     state.lock().unwrap().ended = true;
+}
+
+/// Where every agent's engine folder is. One broker owns them all, so at its start none is in
+/// use: a session that ended without saying so (a killed broker, a tab that ended by itself)
+/// left one, and `sweep_agents` takes them.
+pub fn agents_home(data: &Path) -> PathBuf {
+    data.join("browser").join("servo").join("agents")
+}
+pub fn sweep_agents(data: &Path) {
+    let _ = std::fs::remove_dir_all(agents_home(data));
 }

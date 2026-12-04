@@ -1455,6 +1455,16 @@ fn deleting_a_thread_deletes_the_sandbox_its_conversation_was_given_and_no_other
             .unwrap()
             .is_empty()
     );
+
+    // The project itself deleted: its own sandbox and its last conversation's go with it.
+    let places = [source.to_string_lossy().into_owned()];
+    assert!(activity.delete_project(&project).unwrap());
+    let taken =
+        orochi::reclaim::forget_project(&w.config, &w.data(), &activity, &places[0], &places, true)
+            .unwrap();
+    assert!(taken.errors.is_empty(), "{:?}", taken.lines());
+    assert_eq!(taken.sandboxes.len(), 2, "{:?}", taken.lines());
+    assert!(State::load(&w.data()).unwrap().projects.is_empty());
 }
 
 #[test]

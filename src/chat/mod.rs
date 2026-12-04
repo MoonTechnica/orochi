@@ -3897,6 +3897,12 @@ impl Session<'_> {
             .data
             .join("collaborations")
             .join(uuid::Uuid::new_v4().to_string());
+        // The copies are whole trees, and the report says nothing of the conversation that
+        // asked for them: the name beside them is how `reclaim` knows whose they were.
+        if let Some(thread) = self.recorded.as_ref().and_then(|r| r.thread.clone()) {
+            let _ = std::fs::create_dir_all(self.data.join("collaborations"));
+            let _ = std::fs::write(output.with_extension("owner"), &thread);
+        }
         self.view.note(&format!("report: {}", output.display()));
         let policies = Registry::load(self.data)?;
         let (events, mut received) = mpsc::unbounded_channel();

@@ -960,6 +960,69 @@ impl Memory {
         Ok(id)
     }
 
+    /// Everything remembered about the place whose main checkout is `main`: its notes and
+    /// skills, every role's notes about it, the versions kept of them, and its entry. For a
+    /// deleted project, whether or not memory is turned on now.
+    pub fn forget_place(data: &Path, main: &Path) -> Vec<String> {
+        let root = data.join("memory");
+        let same = |a: &Path| a.canonicalize().unwrap_or_else(|_| a.to_owned());
+        let Ok(bytes) = std::fs::read(root.join("places.json")) else {
+            return vec![];
+        };
+        let mut places: BTreeMap<String, Place> =
+            serde_json::from_slice(&bytes).unwrap_or_default();
+        let ids: Vec<String> = places
+            .iter()
+            .filter(|(_, place)| same(Path::new(&place.root)) == same(main))
+            .map(|(id, _)| id.clone())
+            .collect();
+        if ids.is_empty() {
+            return ids;
+        }
+        let mut homes = vec![root.clone()];
+        if let Ok(entries) = std::fs::read_dir(root.join("members")) {
+            homes.extend(entries.filter_map(|e| e.ok()).map(|e| e.path()));
+        }
+        for id in &ids {
+            for home in &homes {
+                let _ = std::fs::remove_dir_all(home.join("repos").join(id));
+            }
+            places.remove(id);
+        }
+        if let Ok(entries) = std::fs::read_dir(root.join("history")) {
+            for entry in entries.filter_map(|e| e.ok()) {
+                let of = std::fs::read_to_string(entry.path().join("path")).unwrap_or_default();
+                let about = Path::new(of.trim())
+                    .components()
+                    .any(|c| ids.iter().any(|id| c.as_os_str() == id.as_str()));
+                if about {
+                    let _ = std::fs::remove_dir_all(entry.path());
+                }
+            }
+        }
+        // What the growth log says was learned here.
+        let log = root.join("growth.jsonl");
+        if let Ok(text) = std::fs::read_to_string(&log) {
+            let kept: String = text
+                .lines()
+                .filter(|line| {
+                    serde_json::from_str::<serde_json::Value>(line)
+                        .ok()
+                        .and_then(|entry| entry["place"].as_str().map(str::to_owned))
+                        .is_none_or(|place| !ids.contains(&place))
+                })
+                .map(|line| format!("{line}\n"))
+                .collect();
+            if kept.len() != text.len() {
+                let _ = std::fs::write(&log, kept);
+            }
+        }
+        if let Ok(text) = serde_json::to_string_pretty(&places) {
+            let _ = std::fs::write(root.join("places.json"), text);
+        }
+        ids
+    }
+
     pub fn places(&self) -> BTreeMap<String, Place> {
         std::fs::read(self.root.join("places.json"))
             .ok()

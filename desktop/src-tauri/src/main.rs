@@ -271,6 +271,12 @@ fn delete_thread(open: State<'_, Open>, thread: String) -> Result<(), String> {
     open.0.lock().unwrap().delete_thread(&thread).map_err(fail)
 }
 
+/// Deletes a thread worktree with the conversations in it, and says which those were.
+#[tauri::command]
+fn delete_worktree(open: State<'_, Open>, cwd: String) -> Result<Vec<String>, String> {
+    open.0.lock().unwrap().delete_worktree(&cwd).map_err(fail)
+}
+
 #[tauri::command]
 fn rename_project(open: State<'_, Open>, project: String, name: String) -> Result<(), String> {
     open.0
@@ -1548,6 +1554,7 @@ fn main() {
         .setup(|app| {
             let data = data_dir()?;
             let client = Arc::new(Mutex::new(Client::open(&data)?));
+            client.lock().unwrap().reclaim_at_start();
             app.manage(Open(client.clone()));
             app.manage(orochi_desktop::remote::Remote::new(&data, client, orochi()));
             let handle = app.handle().clone();
@@ -1596,6 +1603,7 @@ fn main() {
             pin_thread,
             archive_thread,
             delete_thread,
+            delete_worktree,
             rename_project,
             pin_project,
             hide_project,

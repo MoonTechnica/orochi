@@ -241,7 +241,11 @@ impl Client {
                     .set_resident_paused(&resident.thread_id, false)?;
             }
             "delete" => {
-                self.activity.delete_thread(&resident.thread_id)?;
+                if orochi::resident::forget(&self.activity, &resident.thread_id, &resident.home)? {
+                    self.clear_resident(resident.home.clone());
+                } else {
+                    self.reclaim_after(vec![]);
+                }
             }
             other => anyhow::bail!("no resident action called {other}"),
         }

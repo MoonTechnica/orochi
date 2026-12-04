@@ -690,6 +690,26 @@ impl Store {
         tx.commit()?;
         Ok(())
     }
+    /// What was recorded of these runs, which belonged to conversations that are deleted.
+    pub fn forget_runs(&self, runs: &[String]) -> Result<usize> {
+        let mut gone = 0;
+        for run in runs {
+            gone += self
+                .connection
+                .execute("DELETE FROM runs WHERE id=?1", [run])?;
+        }
+        Ok(gone)
+    }
+
+    /// Everything recorded under one repository id: its runs and its agents' sessions.
+    pub fn forget_repository(&self, repository: &str) -> Result<usize> {
+        self.connection
+            .execute("DELETE FROM sessions WHERE repository_id=?1", [repository])?;
+        Ok(self
+            .connection
+            .execute("DELETE FROM runs WHERE repository_id=?1", [repository])?)
+    }
+
     pub fn session(&self, session: &SessionRecord) -> Result<()> {
         self.connection.execute("INSERT INTO sessions VALUES (?1,?2,?3,?4,?5) ON CONFLICT(agent,session_id) DO UPDATE SET updated_at=excluded.updated_at, record=excluded.record", params![session.session_id, session.agent, session.repository_id, session.updated_at, serde_json::to_string(session)?])?;
         Ok(())

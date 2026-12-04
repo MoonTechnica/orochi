@@ -1951,6 +1951,17 @@ button.link { background: none; border: 0; color: var(--accent, #3b82f6); cursor
 /* Issues: a project's GitHub issues in the conversation's place. */
 .project .add.issues { margin-left: auto; }
 .project .add.issues + .add { margin-left: 0; }
+/* The way into the row's menu without a right button, beside its plus and shown with it. */
+.project > summary .more {
+  margin-left: auto; border: 0; background: none; padding: 2px; border-radius: 4px;
+  color: var(--muted); display: inline-flex; cursor: pointer; opacity: 0;
+}
+.project > summary:hover .more, .project > summary .more:focus-visible { opacity: 1; }
+.project > summary .more:hover { color: var(--text); background: color-mix(in srgb, var(--line) 60%, transparent); }
+.project > summary .more .icon { transform: none; }
+.project .count + .more { margin-left: 4px; }
+.project[open] .count + .more { margin-left: auto; }
+.project .add.issues + .more, .project .more + .add { margin-left: 0; }
 .project .count + .add.issues { margin-left: 4px; }
 .project[open] .count + .add.issues { margin-left: auto; }
 #issues-page { grid-column: 2 / 4; display: flex; flex-direction: column; min-height: 0; min-width: 0; }
