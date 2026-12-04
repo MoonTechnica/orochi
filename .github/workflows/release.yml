@@ -1,10 +1,6 @@
-name: Release
+name: Release macOS recovery
 
-# A tag builds and publishes. Running it by hand builds everything and publishes nothing, which
-# is the only honest way to find out whether a release would succeed before cutting one.
 on:
-  push:
-    tags: ["v*"]
   workflow_dispatch:
 
 permissions:
@@ -12,196 +8,36 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  # Pinned: a floating ^2 brought 2.13.0, whose Linux bundle fails on a hash mismatch fetching
-  # its GStreamer plugin, and put linuxdeploy's own AppImages beside ours. Move it on purpose.
+  RELEASE_TAG: "v0.1.8"
   TAURI_CLI: "@tauri-apps/cli@2.12.6"
 
 jobs:
-  draft:
-    if: startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-latest
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15-intel
+            target: universal-apple-darwin
+            rust: aarch64-apple-darwin,x86_64-apple-darwin
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
-      # The tag and the manifests are set apart, so they drift. A release that says one version
-      # and installs another is worse than one that never happened.
-      - name: The tag and the manifests must agree
+        with:
+          ref: bd0ad5fe9b1cb86065016ad0af88c161c051f7e1
+      - name: Verify the release source
+        shell: bash
         run: |
           set -eu
           . scripts/read-versions.sh
-          for other in "$desktop" "$bundle"; do
-            [ "$other" = "$cli" ] || {
-              echo "versions differ: cli $cli, desktop $desktop, bundle $bundle" >&2
-              exit 1
-            }
-          done
-          [ "${GITHUB_REF_NAME#v}" = "$cli" ] || {
-            echo "tag $GITHUB_REF_NAME does not name version $cli" >&2
-            exit 1
-          }
-      - name: Open a draft
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -eu
-          gh release create "$GITHUB_REF_NAME" --draft --verify-tag \
-            --title "$GITHUB_REF_NAME" --generate-notes
-          notes=$(gh release view "$GITHUB_REF_NAME" --json body -q .body)
-          printf '%s\n\n%s\n' "$(cat .github/release-preamble.md)" "$notes" |
-            gh release edit "$GITHUB_REF_NAME" --notes-file -
-
-  # The CLI, for people who want the terminal. Windows is absent on purpose: `chat/term.rs` reads
-  # no keys there, so a Windows `orochi` in a terminal would accept no input. It is still built
-  # below, as the binary the window carries. macOS is packaged by the window's job from the two
-  # slices it builds anyway: hosted macOS runners are scarce (v0.1.1 and v0.1.2 each lost CLI
-  # jobs that waited fifteen minutes for one and were cancelled), so one macOS job, not three.
-  cli:
-    needs: draft
-    if: ${{ !cancelled() && (needs.draft.result == 'success' || needs.draft.result == 'skipped') }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          # 22.04 rather than the newest: a binary linked against a newer glibc will not start on
-          # the distributions people are actually running.
-          - os: ubuntu-22.04
-            target: x86_64-unknown-linux-gnu
-          - os: ubuntu-22.04-arm
-            target: aarch64-unknown-linux-gnu
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: "1.96.0"
-          targets: ${{ matrix.target }}
-      - run: cargo build --release --locked --target ${{ matrix.target }}
-      - run: ./scripts/package.sh ${{ matrix.target }}
-      - if: startsWith(github.ref, 'refs/tags/v')
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$GITHUB_REF_NAME" dist/*.tar.gz dist/*.sha256 --clobber
-
-  # The browser engine, which `orochi setup` downloads on first run (`setup::install_servo`) and
-  # which is in no app bundle: it is large, and a Servo build takes a long time. Unix targets
-  # only. UNVERIFIED: this job has not run; the system packages are Servo's documented ones for
-  # Linux and macOS and may need adjusting on the first hand-run.
-  # The engine is built only when it changed. `browser-servo/` has not moved since v0.1.0, and
-  # building it takes the scarcest runner there is: v0.1.7's macOS engines never started, the
-  # job cancelled after fifteen minutes waiting for a macOS runner. Unchanged since the last
-  # release, that release's engines are checked against their checksums and renamed for this
-  # one on a Linux runner, byte for byte the same binaries. Any engine missing there, a change
-  # under `browser-servo/` or its packaging, or a run by hand builds them all.
-  servo-reuse:
-    needs: draft
-    if: startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-latest
-    outputs:
-      build: ${{ steps.reuse.outputs.build }}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-      - id: reuse
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -eu
-          build() { echo "$1"; echo "build=true" >>"$GITHUB_OUTPUT"; exit 0; }
-          previous=$(git describe --tags --abbrev=0 --match 'v*' "$GITHUB_REF_NAME^" 2>/dev/null) ||
-            build "no earlier release"
-          git diff --quiet "$previous" "$GITHUB_REF_NAME" -- browser-servo scripts/package-servo.sh ||
-            build "the engine changed since $previous"
-          old=${previous#v}
-          new=${GITHUB_REF_NAME#v}
-          mkdir -p reuse dist
-          for target in aarch64-apple-darwin x86_64-apple-darwin x86_64-unknown-linux-gnu \
-            aarch64-unknown-linux-gnu; do
-            name="orochi-servo-$old-$target"
-            gh release download "$previous" --dir reuse -p "$name.tar.gz" -p "$name.tar.gz.sha256" ||
-              build "$previous has no engine for $target"
-            (cd reuse && sha256sum -c "$name.tar.gz.sha256")
-            tar -C reuse -xzf "reuse/$name.tar.gz"
-            renamed="orochi-servo-$new-$target"
-            mv "reuse/$name" "dist/$renamed"
-            tar -C dist -czf "dist/$renamed.tar.gz" "$renamed"
-            rm -rf "dist/$renamed"
-            (cd dist && sha256sum "$renamed.tar.gz" >"$renamed.tar.gz.sha256")
-          done
-          gh release upload "$GITHUB_REF_NAME" dist/*.tar.gz dist/*.sha256 --clobber
-          echo "the engines of $previous, unchanged since, carried over"
-          echo "build=false" >>"$GITHUB_OUTPUT"
-
-  servo:
-    needs: [draft, servo-reuse]
-    if: ${{ !cancelled() && (needs.draft.result == 'success' || needs.draft.result == 'skipped') && needs.servo-reuse.outputs.build != 'false' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          # Both macOS slices on one runner, one after the other: v0.1.6 lost the Apple Silicon
-          # engine to a job that waited fifteen minutes for a runner of its own.
-          - os: macos-latest
-            targets: aarch64-apple-darwin,x86_64-apple-darwin
-          - os: ubuntu-22.04
-            targets: x86_64-unknown-linux-gnu
-          - os: ubuntu-22.04-arm
-            targets: aarch64-unknown-linux-gnu
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: "1.96.0"
-          targets: ${{ matrix.targets }}
-      - if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential cmake clang python3 pkg-config \
-            libfontconfig1-dev libfreetype6-dev libx11-dev libxcb1-dev libgl1-mesa-dev \
-            libegl1-mesa-dev libssl-dev
-      - if: runner.os == 'macOS'
-        run: brew install cmake pkg-config
-      - env:
-          TARGETS: ${{ matrix.targets }}
-        run: |
-          set -eu
-          for target in $(echo "$TARGETS" | tr ',' ' '); do
-            cargo build --release --locked --manifest-path browser-servo/Cargo.toml --target "$target"
-            ./scripts/package-servo.sh "$target"
-          done
-      - if: startsWith(github.ref, 'refs/tags/v')
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$GITHUB_REF_NAME" dist/*.tar.gz dist/*.sha256 --clobber
-
-  desktop:
-    needs: draft
-    if: ${{ !cancelled() && (needs.draft.result == 'success' || needs.draft.result == 'skipped') }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: macos-latest
-            target: universal-apple-darwin
-            rust: aarch64-apple-darwin,x86_64-apple-darwin
-          - os: ubuntu-22.04
-            target: x86_64-unknown-linux-gnu
-            rust: x86_64-unknown-linux-gnu
-          - os: windows-latest
-            target: x86_64-pc-windows-msvc
-            rust: x86_64-pc-windows-msvc
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v7
+          test "$(git rev-parse HEAD)" = "bd0ad5fe9b1cb86065016ad0af88c161c051f7e1"
+          test "v$cli" = "$RELEASE_TAG"
+          test "$cli" = "$desktop"
+          test "$cli" = "$bundle"
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: "1.96.0"
           targets: ${{ matrix.rust }}
-      - if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev patchelf \
-            libayatana-appindicator3-dev
       # The window cannot be built without it: `externalBin` is checked at build-script time.
       - name: Put the CLI beside the window
         shell: bash
@@ -346,15 +182,17 @@ jobs:
             ./scripts/package.sh "$slice" "desktop/src-tauri/binaries/orochi-$slice"
           done
           ls -l dist
-      - if: startsWith(github.ref, 'refs/tags/v')
+      - name: Upload the macOS installers and CLI archives to the release draft
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$GITHUB_REF_NAME" dist/* --clobber
+        run: |
+          set -eu
+          test "$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft)" = true
+          gh release upload "$RELEASE_TAG" dist/*
 
   publish:
-    needs: [cli, desktop]
-    if: startsWith(github.ref, 'refs/tags/v')
+    needs: desktop
     runs-on: ubuntu-latest
     steps:
       # What a running window asks for at releases/latest/download/latest.json: the version and,
@@ -365,11 +203,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -eu
+          test "$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" = true
           mkdir sigs
-          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --pattern '*.sig' --dir sigs
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --pattern '*.sig' --dir sigs
           python3 - <<'PY'
           import datetime, json, os
-          tag = os.environ["GITHUB_REF_NAME"]
+          tag = os.environ["RELEASE_TAG"]
           base = f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/releases/download/{tag}/"
           def entry(name):
               with open(f"sigs/{name}.sig") as sig:
@@ -394,9 +233,9 @@ jobs:
               }, out, indent=2)
           PY
           cat latest.json
-          gh release upload "$GITHUB_REF_NAME" latest.json --repo "$GITHUB_REPOSITORY" --clobber
+          gh release upload "$RELEASE_TAG" latest.json --repo "$GITHUB_REPOSITORY" --clobber
       - env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release edit "$GITHUB_REF_NAME" --draft=false \
+          gh release edit "$RELEASE_TAG" --draft=false \
             --repo "$GITHUB_REPOSITORY" --latest
