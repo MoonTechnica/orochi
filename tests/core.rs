@@ -4874,3 +4874,24 @@ fn a_project_with_tests_for_nodes_own_runner_and_no_package_json_gets_them_run()
             .all(|c| c.command != "node")
     );
 }
+
+#[test]
+fn a_message_opening_with_the_leads_name_is_sent_without_it() {
+    use orochi::chat::without_lead_mention;
+    let lead = ["lead", "codex-lead"];
+    assert_eq!(
+        without_lead_mention("@lead 返事して", &lead).as_deref(),
+        Some("返事して")
+    );
+    assert_eq!(
+        without_lead_mention("　@Lead, @codex-lead: fix the build\n", &lead).as_deref(),
+        Some("fix the build")
+    );
+    // Only the lead's own name, and only where the message opens with it.
+    assert_eq!(without_lead_mention("@partner 返事して", &lead), None);
+    assert_eq!(without_lead_mention("ask @lead later", &lead), None);
+    assert_eq!(without_lead_mention("@leader hi", &lead), None);
+    assert_eq!(without_lead_mention("@channel hi", &lead), None);
+    // A bare mention is a message of its own; nothing is left to send without it.
+    assert_eq!(without_lead_mention("@lead", &lead), None);
+}

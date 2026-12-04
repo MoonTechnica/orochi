@@ -44,6 +44,9 @@ impl Workspace {
         // The browser is on wherever a Chrome is, so which servers an agent is given would
         // depend on the machine; the tests of it are `tests/browser*.rs`.
         config.browser.enabled = false;
+        // Likewise the simulator wherever Xcode answers `simctl`; its tests are
+        // `tests/simulator.rs`.
+        config.simulator.enabled = false;
         // Quota is read before each run by default; a test never starts a real CLI to read it.
         config.quota.refresh_before_run = false;
         config.decision.keychain = false;

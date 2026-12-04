@@ -427,6 +427,25 @@ pub fn cloud_of(config: &DecisionConfig) -> Result<(Option<&'static Provider>, S
     }
 }
 
+/// Starts the local model's server ahead of the request that needs it, so no turn waits for
+/// the model to load. Nothing for a cloud model, an endpoint of the user's own, or a model not
+/// yet downloaded: warming never downloads.
+pub async fn warm(config: &DecisionConfig, data: &Path) {
+    if config.backend != Some(DecisionBackend::Local) || config.endpoint.is_some() {
+        return;
+    }
+    let Some(known) = model(&config.model).filter(|m| m.gguf.is_some()) else {
+        return;
+    };
+    let home = local::home(data, config);
+    if !local::installed(&home, known) {
+        return;
+    }
+    if let Err(error) = local::ensure(&home, config, known).await {
+        tracing::debug!(%error, "the decision model was not started ahead of the turn");
+    }
+}
+
 pub async fn target(config: &DecisionConfig, data: &Path) -> Result<Target> {
     let known = model(&config.model);
     let cuts = known.map(|m| m.cuts).unwrap_or([0.5, 1.5, 2.5]);

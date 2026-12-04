@@ -652,6 +652,7 @@ pub async fn run_with(
     if let Some(thread) = options_thread.as_deref() {
         session.restore(thread);
     }
+    session.warm();
     if tty {
         session.view.welcome(config, data, root, &session.feed);
     }
@@ -679,6 +680,30 @@ pub async fn run_with(
 }
 
 impl<'a> Session<'a> {
+    /// Starts what the next turn would otherwise wait for — the local decision model's server
+    /// and a stopped sandbox VM — in the background, so loading them overlaps the typing and
+    /// the classification instead of following them (measured 2026-12-05: 10.4 s to load the
+    /// model, then 18 s to boot the VM, in that order, before a two-word message was routed).
+    /// Each start is serialized by its own lock, so the turn that needs one waits for this
+    /// start rather than making a second.
+    fn warm(&self) {
+        let data = self.data.to_path_buf();
+        if crate::decision::chosen(&self.config.decision) {
+            let (decision, data) = (self.config.decision.clone(), data.clone());
+            tokio::spawn(async move { crate::decision::warm(&decision, &data).await });
+        }
+        if let Ok(Some(_)) =
+            crate::sandbox::placement(self.data, self.root, self.config.sandbox.force)
+        {
+            let sandbox = self.config.sandbox.clone();
+            tokio::task::spawn_blocking(move || {
+                if let Err(error) = crate::sandbox::ops::ensure_vm(&sandbox, false) {
+                    tracing::debug!(%error, "the sandbox VM was not started ahead of the turn");
+                }
+            });
+        }
+    }
+
     /// The idle loop: keys, queued messages and mailbox traffic until the user quits.
     async fn serve(&mut self) -> Result<u8> {
         let mut resized = Resized::listen()?;
@@ -2672,6 +2697,29 @@ const CHOICES: [&str; 3] = [
 ];
 const NO: usize = 2;
 
+/// The message without the `@lead` it opens with, when it is the lead it is for. The mention
+/// only addressed the message; left in, a resumed lead read `@lead 返事して` as a mailbox note to
+/// answer and went to read its mail (measured 2026-12-05). `None` when nothing opens with one,
+/// or when nothing would be left.
+pub fn without_lead_mention(text: &str, lead: &[&str]) -> Option<String> {
+    let mut rest = text.trim_start();
+    let mut stripped = false;
+    while let Some(after) = rest.strip_prefix('@') {
+        let end = after
+            .find(|c: char| !(c.is_alphanumeric() || matches!(c, '-' | '_' | '.')))
+            .unwrap_or(after.len());
+        let name = after[..end].trim_end_matches('.');
+        if name.is_empty() || !lead.iter().any(|l| l.eq_ignore_ascii_case(name)) {
+            break;
+        }
+        rest = after[name.len()..]
+            .trim_start_matches([',', ':', '.', '、', '：'])
+            .trim_start();
+        stripped = true;
+    }
+    (stripped && !rest.trim().is_empty()).then(|| rest.trim_end().to_owned())
+}
+
 fn is_bare_continuation(text: &str) -> bool {
     matches!(
         text.trim()
@@ -2830,6 +2878,10 @@ impl Session<'_> {
         if message.origin != Some("resume") {
             self.release_hold();
         }
+        // The decision model may have stopped since the session began, and the VM with it.
+        if !message.from_helpers {
+            self.warm();
+        }
         // A server added to `.mcp.json` since the last turn is asked about before this one uses
         // it, so nothing reaches a console turn undecided.
         self.review_repository_servers().await;
@@ -2859,6 +2911,13 @@ impl Session<'_> {
                 bounded(&request, USER_CHARS)
             );
         }
+        // `@lead` only says who the message is for; the lead is asked what follows it.
+        let addressed = if message.from_helpers || message.origin == Some("routine") {
+            None
+        } else {
+            let lead = self.lead_name.clone().unwrap_or_default();
+            without_lead_mention(&message.text, &["lead", lead.as_str()])
+        };
         // Carrying on after reading the answer is a (small) vote for how it was routed. Carrying
         // on after stopping it is not: that is usually the user adding what they forgot to say.
         // What the helpers hand back is Orochi's doing, not the user's: it says nothing about
@@ -2882,7 +2941,8 @@ impl Session<'_> {
             while self.said.len() > SAID_MESSAGES {
                 self.said.pop_front();
             }
-            let Some(task) = self.profile(&message.text).await else {
+            let asked = addressed.clone().unwrap_or_else(|| message.text.clone());
+            let Some(task) = self.profile(&asked).await else {
                 self.view.result(WARN, "Interrupted");
                 self.refresh_status(None);
                 return Ok(());
@@ -2899,6 +2959,10 @@ impl Session<'_> {
         // One user message is one turn, whatever it takes to answer: the phases and seats
         // below are places at that turn's table, not turns of their own.
         self.open_turn(&message, &task, &steps);
+        // Recorded as written; sent without the mention.
+        if let Some(text) = addressed {
+            message.text = text;
+        }
         let result = if steps.is_empty() {
             let pinned = self.conversation.current.is_some();
             let mut result = self

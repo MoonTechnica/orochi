@@ -10818,9 +10818,17 @@ el("composer").addEventListener("submit", async (event) => {
   await refresh(true);
 });
 
+// Typing is the moment to start what the message will wait for: the thread's host starts the
+// decision model and a stopped sandbox VM while the person is still writing. At most once a
+// minute per thread; a thread that already has a host is left as it is.
+const warmed = new Map();
 el("message").addEventListener("input", (event) => {
   event.target.style.height = "auto";
   event.target.style.height = `${event.target.scrollHeight}px`;
+  const thread = state.thread;
+  if (!thread || !event.target.value.trim() || Date.now() - (warmed.get(thread) ?? 0) < 60_000) return;
+  warmed.set(thread, Date.now());
+  invoke("ensure_host", { thread }).catch(() => {});
 });
 
 // Cmd-Enter sends; Enter is a new line. A message here is often several lines of thinking,
