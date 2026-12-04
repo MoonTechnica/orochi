@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // A stand-in for the desktop's remote server (docs/mobile-remote-design.md), built from the
 // recorded fixtures in desktop/tests so the app can be exercised without the desktop.
-//   node tools/mock-server.mjs [--port 7421] [--host 127.0.0.1] [--code MOCK-1234] [--once]
+//   node tools/mock-server.mjs [--port 7421] [--host 127.0.0.1] [--code MOCK-1234] [--once] [--seen-at <ms>]
 import http from 'node:http';
 import zlib from 'node:zlib';
 import crypto from 'node:crypto';
@@ -24,6 +24,8 @@ const PORT = Number(arg('port', '7421'));
 const CODE = arg('code', 'MOCK-1234');
 // --name tries a long machine name, which every place that shows it has to survive.
 const MACHINE = arg('name', 'Mock Mac');
+// --seen-at <ms> says when the channel was last open, so it opens at a "New" line.
+const SEEN_AT = arg('seen-at', null);
 
 // ---- data --------------------------------------------------------------------------------
 const sidebar = load('sidebar');
@@ -46,6 +48,7 @@ const channelRow = {
   asking: 1,
   unread: 3,
   updated_at: now,
+  seen_at: SEEN_AT === null ? null : Number(SEEN_AT),
 };
 projects[0].threads = projects[0].threads.filter((th) => th.id !== CH);
 projects[0].threads.unshift(channelRow);
@@ -730,7 +733,10 @@ const rpc = {
   },
   seen: ({ thread }) => {
     const row = rowOf(thread);
-    if (row) row.unread = 0;
+    if (row) {
+      row.unread = 0;
+      row.seen_at = Date.now();
+    }
     changed(thread);
     return null;
   },

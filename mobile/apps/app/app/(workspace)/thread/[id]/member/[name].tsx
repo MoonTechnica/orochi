@@ -19,8 +19,8 @@ import {
   newReplyCount,
   needsLabel,
   plural,
-  firstUnreadIndex,
   threadView,
+  withNewThreadLine,
   type ThreadLine,
   type Voice,
 } from '@orochi/core';
@@ -30,7 +30,7 @@ import { useSession } from '../../../../../src/state/session';
 import { useThreadData, type ThreadData } from '../../../../../src/state/thread';
 import { useThreadSeen } from '../../../../../src/state/threadSeen';
 import { Composer } from '../../../../../src/ui/Composer';
-import { DayRow, DividerView, PostView, WorkView } from '../../../../../src/ui/Entries';
+import { DayRow, DividerView, NewLine, PostView, WorkView } from '../../../../../src/ui/Entries';
 import { LiveFace } from '../../../../../src/ui/people/LiveFace';
 import { PeopleProvider, usePeople } from '../../../../../src/ui/people/People';
 import { Empty, Header, HeaderButton } from '../../../../../src/ui/Screen';
@@ -89,7 +89,9 @@ function MemberBody({ data }: { data: ThreadData }) {
   const [anchor, setAnchor] = useState<number | null>(null);
   const [away, setAway] = useState(false);
   const latest = built ? latestReplyAt(built.lines) : null;
-  const replies = view?.replies ?? [];
+  // Slack's "New" line above the first reply since the thread was last read, fixed as it opens.
+  const [lastRead, setLastRead] = useState<number | null | undefined>(undefined);
+  const replies = useMemo(() => withNewThreadLine(view?.replies ?? [], lastRead), [view, lastRead]);
 
   // The web build never reports a content size; a short wait stands in for it.
   useEffect(() => {
@@ -102,11 +104,13 @@ function MemberBody({ data }: { data: ThreadData }) {
   useEffect(() => {
     if (!ready || !view || initialSeen.current !== undefined) return;
     initialSeen.current = seen[name.toLowerCase()] ?? null;
+    setLastRead(initialSeen.current);
   }, [ready, view, seen, name]);
   useEffect(() => {
-    if (done.current || !laidOut || !ready || !view || initialSeen.current === undefined) return;
+    if (done.current || !laidOut || !ready || !view || lastRead === undefined) return;
     done.current = true;
-    const at = firstUnreadIndex(replies, initialSeen.current);
+    const line = replies.findIndex((l) => l.type === 'new');
+    const at = line < 0 ? null : line;
     if (at !== null && at > 1) {
       list.current?.scrollToIndex({ index: at, viewPosition: 0.1, animated: false });
       stick.current = false;
@@ -119,7 +123,7 @@ function MemberBody({ data }: { data: ThreadData }) {
     setAnchor(latest);
     mark(name, latest);
     setAway(geo.current.content > 0 ? !atEnd() : !stick.current);
-  }, [laidOut, ready, view, replies, latest, mark, name]);
+  }, [laidOut, ready, view, replies, latest, mark, name, lastRead]);
 
   // New replies: follow them at the bottom, otherwise offer to jump.
   useEffect(() => {
@@ -176,6 +180,8 @@ function MemberBody({ data }: { data: ThreadData }) {
         return <DividerView at={item.at} where={item.where} />;
       case 'day':
         return <DayRow at={item.at} />;
+      case 'new':
+        return <NewLine />;
       case 'parent':
         return null;
     }
@@ -317,6 +323,7 @@ function MemberBody({ data }: { data: ThreadData }) {
             await api!.send(id, `${name}: ${text}`);
           }
           setAlso(false);
+          setLastRead(null);
           stick.current = true;
           await Promise.all([
             api!.ensureHost(id).catch(() => {}),

@@ -1,5 +1,14 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { FlatList, KeyboardAvoidingView, Platform, View } from 'react-native';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  FlatList,
+  KeyboardAvoidingView,
+  Platform,
+  Pressable,
+  Text,
+  View,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
+} from 'react-native';
 import { useRouter } from 'expo-router';
 import {
   STATE_LABELS,
@@ -7,8 +16,10 @@ import {
   galleryOf,
   mentionCandidates,
   summarizeThreads,
+  toMs,
   unreadThreads,
   withDays,
+  withNewLine,
   type Entry,
   type Voice,
 } from '@orochi/core';
@@ -27,6 +38,7 @@ import {
   EntryMedia,
   FootView,
   LiveView,
+  NewLine,
   PostView,
   ReportsLine,
   RouteChip,
@@ -107,21 +119,71 @@ function ConversationBody({
     return () => clearInterval(timer);
   }, [loadResident]);
 
+  // Where the person last left it, read once as it opens: the "New" line stays put while it is
+  // open, as Slack's does, though opening it moves the mark on.
+  const [since, setSince] = useState<number | null | undefined>(undefined);
+  useEffect(() => {
+    if (since === undefined && thread) setSince(thread.thread.seen_at ?? null);
+  }, [thread, since]);
+  // Posts are not items, so the unread count does not see them; the mark is moved for them too.
+  const lastSaid = said.reduce((m, l) => Math.max(m, toMs(l.at) ?? 0), 0);
   useEffect(() => {
     // Opening a conversation reads it: the unread count and mentions clear.
-    if (api && thread && (thread.thread.unread > 0 || thread.thread.mentions)) {
+    if (
+      api &&
+      thread &&
+      (thread.thread.unread > 0 ||
+        thread.thread.mentions ||
+        lastSaid > (thread.thread.seen_at ?? Infinity))
+    ) {
       api
         .seen(id)
         .then(() => api.seeMentions(id))
         .then(refresh)
         .catch(() => {});
     }
-  }, [api, id, thread?.thread.unread, thread?.thread.mentions]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [api, id, thread?.thread.unread, thread?.thread.mentions, lastSaid]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const entries = useMemo(
-    () => (thread ? withDays(buildTimeline({ thread, said, members, prompts })) : []),
-    [thread, said, members, prompts],
+    () =>
+      thread ? withNewLine(withDays(buildTimeline({ thread, said, members, prompts })), since) : [],
+    [thread, said, members, prompts, since],
   );
+  // The list is drawn upside down, so the newest end, offset 0, is the bottom of the screen.
+  const rows = useMemo(() => [...entries].reverse(), [entries]);
+
+  // As Slack opens a channel: at the "New" line when something came since, else at the bottom
+  // (where an inverted list starts by itself). Once per opening.
+  const list = useRef<FlatList<Entry>>(null);
+  const opened = useRef(false);
+  const tries = useRef(0);
+  useEffect(() => {
+    if (opened.current || since === undefined || !thread) return;
+    opened.current = true;
+    const index = rows.findIndex((e) => e.type === 'new');
+    if (index <= 0) return;
+    // Not cancelled when the thread reloads: opening it marks it read, which reloads it at once.
+    setTimeout(() => list.current?.scrollToIndex({ index, viewPosition: 1, animated: false }), 60);
+  }, [since, thread, rows]);
+
+  // Away from the bottom, a way back to it, which says so when something came meanwhile.
+  const [away, setAway] = useState(false);
+  const [grew, setGrew] = useState(false);
+  const count = useRef(rows.length);
+  useEffect(() => {
+    if (rows.length > count.current && away) setGrew(true);
+    count.current = rows.length;
+  }, [rows.length, away]);
+  const onScroll = useCallback((e: NativeSyntheticEvent<NativeScrollEvent>) => {
+    const far = e.nativeEvent.contentOffset.y > 80;
+    setAway(far);
+    if (!far) setGrew(false);
+  }, []);
+  const toLatest = () => {
+    setAway(false);
+    setGrew(false);
+    list.current?.scrollToOffset({ offset: 0, animated: true });
+  };
   const summaries = useMemo(
     () => (thread ? summarizeThreads({ thread, said, members }, lang) : []),
     [thread, said, members, lang],
@@ -214,6 +276,8 @@ function ConversationBody({
         return <LiveView entry={item} />;
       case 'ask':
         return <AskCard prompt={item.prompt} onAnswer={answer} />;
+      case 'new':
+        return <NewLine />;
     }
   };
 
@@ -254,36 +318,83 @@ function ConversationBody({
         }
       />
       {!thread && !data.loading ? <Empty text={data.error ?? t('Nothing here.')} /> : null}
-      <FlatList
-        style={{ flex: 1 }}
-        inverted
-        data={[...entries].reverse()}
-        keyExtractor={(e) => e.key}
-        renderItem={render}
-        keyboardShouldPersistTaps="handled"
-        // A long conversation keeps about seven screens of rows (and faces) mounted, not twenty-one.
-        initialNumToRender={14}
-        windowSize={7}
-        maxToRenderPerBatch={8}
-        contentContainerStyle={{ paddingVertical: 8 }}
-        ListHeaderComponent={
-          routines.length ? (
-            <View>
-              {routines.map((r) => (
-                <ProposalCard
-                  key={r.id}
-                  routine={r}
-                  onAnswer={async (allow) => {
-                    await api?.routineAction(r.id, allow ? 'approve' : 'decline');
-                    await loadResident();
-                    await data.reload();
-                  }}
-                />
-              ))}
-            </View>
-          ) : undefined
-        }
-      />
+      <View style={{ flex: 1 }}>
+        <FlatList
+          ref={list}
+          style={{ flex: 1 }}
+          inverted
+          data={rows}
+          // Reading further up is not moved by what arrives at the bottom; at the bottom it is
+          // followed, as a chat does.
+          maintainVisibleContentPosition={{ minIndexForVisible: 0, autoscrollToTopThreshold: 40 }}
+          onScroll={onScroll}
+          scrollEventThrottle={64}
+          onScrollToIndexFailed={(info) => {
+            // The rows above the line are not drawn yet: go near it, then once they are, to it.
+            if (tries.current++ > 5) return;
+            list.current?.scrollToOffset({
+              offset: info.averageItemLength * info.index,
+              animated: false,
+            });
+            setTimeout(
+              () =>
+                list.current?.scrollToIndex({
+                  index: info.index,
+                  viewPosition: 1,
+                  animated: false,
+                }),
+              120,
+            );
+          }}
+          keyExtractor={(e) => e.key}
+          renderItem={render}
+          keyboardShouldPersistTaps="handled"
+          // A long conversation keeps about seven screens of rows (and faces) mounted, not twenty-one.
+          initialNumToRender={14}
+          windowSize={7}
+          maxToRenderPerBatch={8}
+          contentContainerStyle={{ paddingVertical: 8 }}
+          ListHeaderComponent={
+            routines.length ? (
+              <View>
+                {routines.map((r) => (
+                  <ProposalCard
+                    key={r.id}
+                    routine={r}
+                    onAnswer={async (allow) => {
+                      await api?.routineAction(r.id, allow ? 'approve' : 'decline');
+                      await loadResident();
+                      await data.reload();
+                    }}
+                  />
+                ))}
+              </View>
+            ) : undefined
+          }
+        />
+        {away ? (
+          <Pressable
+            onPress={toLatest}
+            accessibilityRole="button"
+            accessibilityLabel={t(grew ? 'New messages' : 'Jump to recent')}
+            testID="to-latest"
+            style={{
+              position: 'absolute',
+              alignSelf: 'center',
+              bottom: 10,
+              minHeight: 36,
+              paddingHorizontal: 16,
+              borderRadius: 18,
+              justifyContent: 'center',
+              backgroundColor: colors.primary,
+            }}
+          >
+            <Text style={{ color: colors.onPrimary, fontWeight: '700', fontSize: 13 }}>
+              ↓ {t(grew ? 'New messages' : 'Jump to recent')}
+            </Text>
+          </Pressable>
+        ) : null}
+      </View>
       <Composer
         safeArea={!switchable}
         placeholder={t('Message…')}
@@ -293,6 +404,9 @@ function ConversationBody({
         candidates={(q) => mentionCandidates(q, members, thread)}
         onInterrupt={() => api?.interrupt(id)}
         onSend={async (text) => {
+          // Writing reads everything above it: the line goes, and the view goes to the bottom.
+          setSince(null);
+          toLatest();
           await api!.send(id, text);
           await Promise.all([api!.ensureHost(id).catch(() => {}), data.reload()]);
         }}

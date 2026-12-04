@@ -1947,10 +1947,11 @@ impl Client {
     /// Marks a thread read up to its last item, for the sidebar's unread mark.
     pub fn seen(&self, thread: &str) -> Result<()> {
         self.activity.connection().execute(
-            "INSERT INTO ui_state (thread_id, last_seen_item)
-             VALUES (?1, COALESCE((SELECT max(id) FROM items WHERE thread_id=?1), 0))
-             ON CONFLICT(thread_id) DO UPDATE SET last_seen_item=excluded.last_seen_item",
-            [thread],
+            "INSERT INTO ui_state (thread_id, last_seen_item, seen_at)
+             VALUES (?1, COALESCE((SELECT max(id) FROM items WHERE thread_id=?1), 0), ?2)
+             ON CONFLICT(thread_id) DO UPDATE SET last_seen_item=excluded.last_seen_item,
+                 seen_at=excluded.seen_at",
+            rusqlite::params![thread, orochi::activity::millis()],
         )?;
         Ok(())
     }

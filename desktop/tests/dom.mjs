@@ -49,6 +49,14 @@ class Node {
     this.append(...nodes);
     this.children.push(...kept);
   }
+  before(...nodes) { this.parent?.place(this, nodes, 0); }
+  after(...nodes) { this.parent?.place(this, nodes, 1); }
+  place(anchor, nodes, offset) {
+    for (const node of nodes) node.remove?.();
+    const at = this.children.indexOf(anchor) + offset;
+    for (const node of nodes) node.parent = this;
+    this.children.splice(at, 0, ...nodes);
+  }
   replaceChildren(...nodes) { this.children = []; this._text = ""; this.append(...nodes); }
   remove() {
     if (this.parent) this.parent.children = this.parent.children.filter((child) => child !== this);

@@ -240,3 +240,32 @@ export function footerLabel(
   if (f.unread) parts.push(tr('unread'));
   return parts.join(lang === 'ja' ? '、' : ', ');
 }
+
+const NEW_LINE = { type: 'new', key: 'new-line' } as const;
+const newAfter = (voice: Voice, seenAt: number) => !voice.mine && (toMs(voice.at) ?? 0) > seenAt;
+
+/**
+ * Slack's "New" line: before the first message someone else wrote after the person last had the
+ * conversation open, and before the route, work and notes that came with that message. None
+ * when nothing came, or when no read position is known (a chat with no read mark opens at the
+ * bottom).
+ */
+export function withNewLine(entries: Entry[], seenAt: number | null | undefined): Entry[] {
+  if (seenAt == null) return entries;
+  let at = entries.findIndex((e) => e.type === 'post' && newAfter(e.voice, seenAt));
+  if (at < 0) return entries;
+  while (at > 0 && ['route', 'work', 'aside'].includes(entries[at - 1].type)) at -= 1;
+  return [...entries.slice(0, at), NEW_LINE, ...entries.slice(at)];
+}
+
+/** The same line in a member's thread, before its first reply after `seenAt`. */
+export function withNewThreadLine(
+  lines: ThreadLine[],
+  seenAt: number | null | undefined,
+): ThreadLine[] {
+  if (seenAt == null) return lines;
+  let at = lines.findIndex((l) => l.type === 'post' && newAfter(l.voice, seenAt));
+  if (at < 0) return lines;
+  while (at > 0 && lines[at - 1].type === 'work') at -= 1;
+  return [...lines.slice(0, at), NEW_LINE, ...lines.slice(at)];
+}

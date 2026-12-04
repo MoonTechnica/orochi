@@ -484,6 +484,9 @@ const WORDS = {
     Done: "完了",
     "Nothing here.": "ありません。",
     "Unread only": "未読のみ",
+    New: "新着",
+    "New messages": "新着メッセージ",
+    "Jump to recent": "最新へ",
     "Mark all read": "すべて既読にする",
     "Clear done": "完了をクリア",
     Undo: "元に戻す",
@@ -1671,6 +1674,106 @@ const toBottom = (host) => {
   });
 };
 
+/// And it stays there, as a chat does: scrolling to the bottom once was not enough, because what
+/// is drawn keeps growing after it — a bar added after the turns, a picture or a font loading, a
+/// reply streaming, the pane drawn while hidden and shown later. While the reader is at the
+/// bottom every change of size keeps them there; scrolling up, or opening a folded section to
+/// read it, lets go, and coming back down takes hold again. Away from the bottom a button takes
+/// the reader back, and says so when something new arrived meanwhile (Slack's "Jump to recent").
+/// `anchor` opens a conversation at a node instead of the bottom: the first unread message.
+const following = new WeakMap();
+const nearBottom = (host) => host.scrollTop + host.clientHeight >= host.scrollHeight - 40;
+function follow(host, stick, anchor = null, opened = true) {
+  let held = following.get(host);
+  if (!held) {
+    held = { pinned: stick, sizes: null, height: 0, grew: false, jump: null, anchor: null, landed: null, unshown: false };
+    following.set(host, held);
+    const keep = () => {
+      if (host.clientHeight) held.unshown = false;
+      if (held.anchor && host.clientHeight) return land(host, held);
+      if (held.pinned && host.clientHeight) host.scrollTop = host.scrollHeight;
+      else if (host.scrollHeight > held.height + 1) held.grew = true;
+      held.height = host.scrollHeight;
+      showJump(host, held);
+    };
+    host.addEventListener("scroll", () => {
+      // A hidden pane has no geometry, and what it reports then says nothing about the reader.
+      if (!host.clientHeight) return;
+      held.pinned = nearBottom(host);
+      showJump(host, held);
+    });
+    host.addEventListener("click", (event) => {
+      if (event.target?.closest?.("summary")) held.pinned = false;
+    });
+    if (typeof ResizeObserver === "function") held.sizes = new ResizeObserver(keep);
+    if (typeof MutationObserver === "function") {
+      new MutationObserver(() => {
+        watchSizes(host, held);
+        keep();
+      }).observe(host, { childList: true });
+    }
+    // A dock of no height between the list and what is under it, so the button floats just
+    // above the composer whatever its height.
+    const dock = text("div", "to-latest-dock");
+    held.jump = text("button", "to-latest", "");
+    held.jump.type = "button";
+    held.jump.hidden = true;
+    held.jump.addEventListener("click", () => {
+      held.pinned = true;
+      toBottom(host);
+      showJump(host, held);
+    });
+    dock.append(held.jump);
+    host.after?.(dock);
+  }
+  watchSizes(host, held);
+  // A pane opened from another screen is drawn while hidden, where it cannot scroll, and drawn
+  // again when shown: until it has been seen with a size it still opens where it would have.
+  if (held.unshown && !opened) {
+    opened = true;
+    stick = true;
+  }
+  if (opened) held.unshown = !host.clientHeight;
+  held.anchor = opened ? anchor : null;
+  if (held.anchor) {
+    land(host, held);
+    // Fonts, markdown and folded sections settle after the first layout, as for the bottom.
+    (window.requestAnimationFrame || ((f) => setTimeout(f, 0)))(() => {
+      if (held.anchor === anchor || held.landed === anchor) land(host, held, anchor);
+    });
+    return;
+  }
+  held.pinned = stick;
+  held.height = host.scrollHeight;
+  if (stick) toBottom(host);
+  showJump(host, held);
+}
+
+/// Scrolls to the opening anchor, or leaves it to `keep` while the pane has no size.
+function land(host, held, anchor = held.anchor) {
+  if (!host.clientHeight) return;
+  held.anchor = null;
+  held.landed = anchor;
+  host.scrollTop = Math.max(0, (anchor.offsetTop || 0) - 24);
+  held.pinned = nearBottom(host);
+  held.height = host.scrollHeight;
+  showJump(host, held);
+}
+
+function showJump(host, held) {
+  if (held.pinned) held.grew = false;
+  const away = !held.pinned && host.scrollHeight > host.clientHeight + 40;
+  held.jump.hidden = !away;
+  held.jump.textContent = `↓ ${t(held.grew ? "New messages" : "Jump to recent")}`;
+}
+
+function watchSizes(host, held) {
+  if (!held.sizes) return;
+  held.sizes.disconnect();
+  held.sizes.observe(host);
+  for (const child of host.children) held.sizes.observe(child);
+}
+
 /// What only an assistant's conversation has: the pause switch, and what its agents proposed
 /// for the person to allow. Everything else is the conversation as it is for any thread.
 async function drawResident(thread) {
@@ -1713,11 +1816,26 @@ function drawTimeline(thread, said = []) {
   const host = el("timeline");
   const opened = state.timelineThread !== thread.thread.id;
   state.timelineThread = thread.thread.id;
-  const stick = opened || host.scrollTop + host.clientHeight >= host.scrollHeight - 40;
+  const stick = opened || state.sent || host.scrollTop + host.clientHeight >= host.scrollHeight - 40;
+  state.sent = false;
+  // As Slack opens a channel: at the first message that came after the person last had it open,
+  // under a "New" line that stays while it is open; at the bottom when nothing came.
+  if (opened) state.since = { thread: thread.thread.id, at: thread.thread.seen_at ?? null };
+  const lastOpen = state.since?.thread === thread.thread.id ? state.since.at : null;
   host.replaceChildren();
   let turn = null;
   let pending = [];
   let notes = [];
+  let newLine = null;
+  const fresh = (item) => {
+    if (newLine || lastOpen == null || !turn || !((item.at ?? 0) > lastOpen)) return;
+    newLine = text("div", "new-line");
+    newLine.append(text("span", null, t("New")));
+    // The tools and thinking folded just above a reply came with it.
+    const last = turn.children[turn.children.length - 1];
+    if (trace && last === trace) trace.before(newLine);
+    else turn.append(newLine);
+  };
   // How a reply came about — the route, how it was chosen, the tools and the thinking — is one
   // line above it, as a chat shows a message and not the machinery behind it; it opens on a click.
   let trace = null;
@@ -1836,6 +1954,7 @@ function drawTimeline(thread, said = []) {
         host.append(turn);
         voice = null;
       }
+      if (item.via !== "user") fresh(item);
       // The person's own post is theirs, drawn as what they typed is.
       const who = item.via === "user" ? "you" : speaker(item.who);
       // Who it was for, in words: a post to the channel that names no one is for everyone.
@@ -1926,6 +2045,7 @@ function drawTimeline(thread, said = []) {
       const d = item.data || {};
       traced(chip(item), { route: [d.agent, d.model, d.reasoning].filter(Boolean).join(" · ") });
     } else if (item.kind === "agent_message") {
+      fresh(item);
       end();
       const who = directReply ? item.member : "lead";
       turn.append(
@@ -1937,9 +2057,11 @@ function drawTimeline(thread, said = []) {
       voice = who;
     }
     else if (item.kind === "checks") {
+      fresh(item);
       end();
       turn.append(checks(item));
     } else if (item.kind === "media") {
+      fresh(item);
       end();
       turn.append(mediaFigure(item, thread.thread.id));
     }
@@ -2053,7 +2175,7 @@ function drawTimeline(thread, said = []) {
   for (const prompt of state.prompts.filter((p) => p.thread_id === thread.thread.id)) {
     host.append(askCard(prompt));
   }
-  if (stick) toBottom(host);
+  follow(host, stick, newLine, opened);
 }
 
 /// Lucide, inlined: a window that runs offline fetches nothing, and a face would be a lie —
@@ -4706,7 +4828,7 @@ async function drawMember(thread) {
     drawEvents(graph, thread, events.filter((e) => e.kind !== "turn"), null, worktrees);
     host.append(graph);
   }
-  if (stick) toBottom(host);
+  follow(host, stick);
 }
 
 el("member-form").addEventListener("submit", async (event) => {
@@ -10275,6 +10397,10 @@ el("composer").addEventListener("submit", async (event) => {
   box.value = "";
   box.style.height = "auto";
   closeMentions();
+  // Writing is reading everything above it: the "New" line goes, and the view goes down to
+  // what was just sent, as a chat does.
+  state.since = null;
+  state.sent = true;
   // A post naming a member reaches that member directly; it is a turn for the lead only when
   // it names no one, the lead, or everyone.
   const named_ = mentionedIn(value);

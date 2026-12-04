@@ -179,7 +179,13 @@ body.resizing { cursor: col-resize; user-select: none; -webkit-user-select: none
 #thread-title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #thread-status { margin-left: auto; color: var(--muted); font-size: 12px; }
 
-#timeline { flex: 1; overflow: auto; padding: var(--gutter); }
+#timeline { flex: 1; overflow: auto; padding: var(--gutter); position: relative; }
+/* Slack's "New" rule above the first message that came since the conversation was last open,
+   in the colour of what waits for you: red here means an error. */
+.new-line { display: flex; align-items: center; gap: 8px; margin: 10px 0; color: var(--brand); font-size: 11px; font-weight: 700; }
+.new-line::before { content: ""; flex: 1; border-top: 1px solid var(--brand); }
+.to-latest-dock { position: relative; height: 0; z-index: 5; }
+.to-latest { position: absolute; bottom: 10px; left: 50%; transform: translateX(-50%); padding: 5px 14px; border-radius: 999px; border: 0; background: var(--brand); color: var(--on-brand); font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; box-shadow: 0 2px 8px rgba(0,0,0,.25); white-space: nowrap; }
 /* A conversation is read, so it keeps a comfortable measure however wide the window is. */
 #timeline .turn, #timeline .ask { max-width: 900px; }
 /* The rule marks where the person spoke again, so it belongs above their message and nowhere
@@ -1476,7 +1482,7 @@ details[open] > summary .icon { transform: rotate(90deg); }
 #member-title { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; font-size: 12px; }
 #member-title .name { font-weight: 700; font-size: 13px; }
 #member-title .route-name { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#member-body { flex: 1; overflow: auto; padding: var(--gutter); }
+#member-body { flex: 1; overflow: auto; padding: var(--gutter); position: relative; }
 .thread-parent { padding-bottom: 10px; border-bottom: 1px solid var(--line); }
 .thread-parent .post { margin-top: 0; }
 .thread-lines .work, .thread-lines .checks { margin-left: 32px; }
