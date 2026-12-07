@@ -181,7 +181,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-latest
+          - os: macos-15-intel
             target: universal-apple-darwin
             rust: aarch64-apple-darwin,x86_64-apple-darwin
           - os: ubuntu-22.04
@@ -209,9 +209,6 @@ jobs:
       - name: Bundle
         shell: bash
         env:
-          # `bundle_dmg.sh` asks Finder over Apple Events to lay the window out, which fails where
-          # nothing granted that permission; `CI` is what makes the bundler skip it. Actions sets
-          # it already — it is written here so a hand-run build does not fail on cosmetics.
           CI: "true"
           # Signing: the Developer ID certificate as a base64 .p12. Notarization: an App Store
           # Connect API key (APPLE_API_KEY is its ID, APPLE_API_KEY_P8 the key itself, written to
@@ -294,7 +291,24 @@ jobs:
               --sign "$identity" target/universal-apple-darwin/release/orochi-remote
             codesign --verify --verbose target/universal-apple-darwin/release/orochi-remote
           fi
-          npx --yes "$TAURI_CLI" bundle --target universal-apple-darwin
+          npx --yes "$TAURI_CLI" bundle --target universal-apple-darwin --bundles app
+          # A read-only DMG avoids the mount and eject that failed on the hosted runner.
+          bundle=target/universal-apple-darwin/release/bundle
+          app="$bundle/macos/Orochi.app"
+          dmg="$bundle/dmg/Orochi-macos-universal.dmg"
+          stage=$(mktemp -d "$RUNNER_TEMP/orochi-dmg.XXXXXX")
+          if [ -n "${APPLE_CERTIFICATE:-}" ]; then
+            codesign --verify --deep --strict "$app"
+          fi
+          ditto "$app" "$stage/Orochi.app"
+          ln -s /Applications "$stage/Applications"
+          mkdir -p "$bundle/dmg"
+          hdiutil create -volname Orochi -srcfolder "$stage" -format UDZO "$dmg"
+          if [ -n "${APPLE_CERTIFICATE:-}" ]; then
+            codesign --force --timestamp --keychain "$keychain" --sign "$identity" "$dmg"
+            codesign --verify "$dmg"
+          fi
+          hdiutil verify "$dmg"
         working-directory: desktop/src-tauri
       - name: Gather what was bundled
         shell: bash
