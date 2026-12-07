@@ -24,13 +24,13 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: bd0ad5fe9b1cb86065016ad0af88c161c051f7e1
+          ref: refs/tags/${{ env.RELEASE_TAG }}
       - name: Verify the release source
         shell: bash
         run: |
           set -eu
           . scripts/read-versions.sh
-          test "$(git rev-parse HEAD)" = "bd0ad5fe9b1cb86065016ad0af88c161c051f7e1"
+          test "$(git rev-parse HEAD)" = "304109cff03a98edce5854f79ea280059038e3a3"
           test "v$cli" = "$RELEASE_TAG"
           test "$cli" = "$desktop"
           test "$cli" = "$bundle"
