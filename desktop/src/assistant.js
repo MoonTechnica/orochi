@@ -82,8 +82,10 @@
     const make = button(t("Turn on my assistant"), async () => {
       make.disabled = true;
       const made = await call("resident_add", { name: "assistant", instruction: "", language: ctx.lang });
-      make.disabled = false;
-      if (!made) return ctx.report?.(t("The resident was not made."));
+      if (!made) {
+        make.disabled = false;
+        return ctx.report?.(t("The resident was not made."));
+      }
       await call("ensure_host", { thread: made.thread });
       await ctx.openThread(made.thread);
     }, "primary");

@@ -62,6 +62,7 @@ button.primary { background: var(--brand); border-color: var(--brand); color: va
 }
 #app[data-resident="true"] { grid-template-columns: var(--left, 260px) minmax(0, 1fr); }
 #app[data-resident="true"] #side { display: none; }
+#app[data-resident="true"] #folder-picker { display: none; }
 @media (max-width: 900px) {
   #app { grid-template-columns: var(--left, 200px) minmax(0, 1fr); }
   #side { display: none; }
@@ -346,7 +347,6 @@ body.resizing { cursor: col-resize; user-select: none; -webkit-user-select: none
   text-align: left;
 }
 #account:hover { background: var(--line); }
-#account-mark { color: var(--brand); }
 #account-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #account-chevron { margin-left: auto; color: var(--muted); font-size: 11px; }
 #account-menu {
@@ -564,7 +564,7 @@ body.resizing { cursor: col-resize; user-select: none; -webkit-user-select: none
   text-align: left;
 }
 #account:hover { background: var(--line); }
-#account-mark { color: var(--brand); }
+#account-mark { flex: none; }
 #account-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #account-chevron { margin-left: auto; color: var(--muted); font-size: 11px; }
 #account-menu {
@@ -784,7 +784,21 @@ details[open] > summary .icon { transform: rotate(90deg); }
   color: var(--muted); font-size: 12px;
   min-width: 0;
 }
-#accounts, #counts { display: flex; gap: 14px; align-items: center; min-width: 0; overflow: hidden; }
+#account-usage, #accounts, #counts { display: flex; gap: 14px; align-items: center; min-width: 0; overflow: hidden; }
+#account-refresh { flex: none; display: grid; place-items: center; width: 30px; height: 28px; padding: 0; }
+#account-refresh[aria-busy="true"] { color: var(--brand); cursor: default; border-color: var(--line); }
+#account-refresh[aria-busy="true"] .icon { display: none; }
+#account-refresh[aria-busy="true"]::after {
+  content: "";
+  box-sizing: border-box;
+  width: 14px;
+  height: 14px;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: spin .8s linear infinite;
+}
+@media (prefers-reduced-motion: reduce) { #account-refresh[aria-busy="true"]::after { animation: none; } }
 .account { display: flex; gap: 6px; align-items: center; white-space: nowrap; }
 .account .meter { width: 48px; height: 5px; border-radius: 3px; background: var(--line); overflow: hidden; }
 .account .meter span { display: block; height: 100%; background: var(--ok); }
@@ -1314,9 +1328,9 @@ details[open] > summary .icon { transform: rotate(90deg); }
 .setup-step.running .mark::before {
   content: ""; width: 10px; height: 10px; border-radius: 50%;
   border: 2px solid var(--brand); border-right-color: transparent;
-  animation: setup-spin .8s linear infinite;
+  animation: spin .8s linear infinite;
 }
-@keyframes setup-spin { to { transform: rotate(360deg); } }
+@keyframes spin { to { transform: rotate(360deg); } }
 .setup-step .took { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
 .setup-step .detail { grid-column: 2 / 4; color: var(--muted); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .setup-step.failed .detail { white-space: normal; overflow-wrap: anywhere; }

@@ -7,7 +7,8 @@ from PIL import Image
 
 
 def main():
-    directory = Path(__file__).resolve().parents[1] / "desktop/src-tauri/icons/orochi"
+    desktop = Path(__file__).resolve().parents[1] / "desktop"
+    directory = desktop / "src-tauri/icons/orochi"
     with Image.open(directory / "source.png") as source:
         if source.width != source.height:
             raise ValueError("The icon source must be square")
@@ -19,6 +20,7 @@ def main():
             ("128x128@2x.png", 256),
         ):
             image.resize((size, size), Image.Resampling.LANCZOS).save(directory / filename)
+        image.resize((64, 64), Image.Resampling.LANCZOS).save(desktop / "src/orochi-icon.png")
         image.resize((256, 256), Image.Resampling.LANCZOS).save(
             directory / "icon.ico",
             sizes=[(size, size) for size in (16, 24, 32, 48, 64, 128, 256)],

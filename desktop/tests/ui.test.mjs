@@ -42,7 +42,7 @@ async function open(answers = {}, { prompt, pick, language, stored = {}, setup }
   const calls = [];
   page([
     "sidebar", "projects", "projects-head", "projects-label", "add-project", "sidebar-foot", "new-thread", "office-btn", "office", "office-head", "office-title", "office-stats", "office-body", "activity", "activity-count",
-    "status-bar", "accounts", "counts", "route-picker", "route", "route-name", "route-menu",
+    "status-bar", "account-refresh", "accounts", "counts", "route-picker", "route", "route-name", "route-menu",
     "effort", "effort-name",
     "thread", "thread-head", "thread-where", "thread-title", "thread-status",
     "timeline", "composer", "message", "composer-row", "composer-hint", "interrupt", "send",
@@ -1688,6 +1688,34 @@ test("the status bar says what each account has left and how many conversations 
   assert.match(counts, /1 in the background/);
   assert.match(counts, /1 needs you/);
   assert.equal(el("activity-count").textContent, "1", "and the Activity entry carries what needs you");
+});
+
+test("account usage stays busy through a redraw and accepts another refresh after completion", async () => {
+  const initialRefresh = Promise.withResolvers();
+  const manualRefresh = Promise.withResolvers();
+  const answers = { refresh_quota: initialRefresh.promise, changed: [recorded.sidebar[0].threads[0].id] };
+  const { el, calls, tick } = await open(answers);
+  const button = el("account-refresh");
+  assert.equal(button.getAttribute("aria-busy"), "true");
+  assert.equal(button.getAttribute("aria-disabled"), "true");
+
+  await tick();
+  assert.equal(el("account-refresh"), button);
+  assert.equal(button.getAttribute("aria-busy"), "true");
+  button.dispatch("click");
+  assert.equal(calls.filter(([name]) => name === "refresh_quota").length, 1);
+  initialRefresh.resolve();
+  await tick();
+  assert.equal(button.getAttribute("aria-busy"), "false");
+
+  answers.refresh_quota = manualRefresh.promise;
+  button.dispatch("click");
+  assert.equal(button.getAttribute("aria-busy"), "true");
+  assert.equal(calls.filter(([name]) => name === "refresh_quota").length, 2);
+  manualRefresh.reject(new Error("probe unavailable"));
+  await tick();
+  assert.equal(button.getAttribute("aria-busy"), "false");
+  assert.equal(button.getAttribute("aria-disabled"), "false");
 });
 
 test("a thread's row says what its lead is doing and lists the helpers still working under it", async () => {
@@ -5618,6 +5646,48 @@ test("an assistant is turned on with one button, asks for no name or purpose, an
   assert.deepEqual(calls.map(([name]) => name), ["resident_add", "ensure_host"], "made, then its greeting is run");
   assert.equal(calls[0][1].language, "ja-JP");
   assert.equal(opened, "t-1");
+});
+
+test("enabling an assistant opens its tab and keeps its private folder out of project navigation", async () => {
+  globalThis.document = document;
+  const home = "/data/residents/assistant";
+  const ordinary = { ...recorded.sidebar[0], name: "assistant" };
+  const conversation = structuredClone(recorded.thread);
+  conversation.thread = { ...conversation.thread, id: "resident-thread", project: "assistant",
+    project_id: "resident-project", project_root: home, cwd: home, title: "Internal greeting prompt" };
+  const residentProject = { id: "resident-project", name: "assistant", root: home, threads: [conversation.thread] };
+  const answers = {
+    sidebar: [ordinary],
+    folders: [{ name: ordinary.name, root: ordinary.root }],
+    residents: [],
+    thread: ({ id }) => id === conversation.thread.id ? conversation : recorded.thread,
+    resident_add: () => {
+      answers.sidebar = [residentProject, ordinary];
+      answers.folders = [{ name: "assistant", root: home }, ...answers.folders];
+      answers.residents = [{ thread_id: conversation.thread.id, name: "assistant", home }];
+      return { thread: conversation.thread.id, home };
+    },
+  };
+  const { el, tick, window } = await open(answers);
+  window.OrochiAssistant = assistant;
+  el("assistant-btn").dispatch("click");
+  await tick();
+  el("assistant-page").querySelectorAll("button").find((b) => b.textContent === "Turn on my assistant").dispatch("click");
+  await tick();
+
+  assert.equal(el("assistant-btn").getAttribute("aria-current"), "page");
+  assert.equal(el("thread-title").textContent, "Assistant");
+  assert.equal(el("thread").hidden, false);
+  assert.equal(el("projects").querySelectorAll(".project").length, 1, "keeps the ordinary project of the same name");
+  assert.doesNotMatch(el("projects").render(), /Internal greeting prompt/);
+  assert.equal(el("app").dataset.resident, "true");
+
+  el("office-btn").dispatch("click");
+  assert.equal(el("assistant-btn").getAttribute("aria-current"), "false");
+  el("assistant-btn").dispatch("click");
+  await tick();
+  assert.equal(el("assistant-btn").getAttribute("aria-current"), "page");
+  assert.equal(el("thread-title").textContent, "Assistant");
 });
 
 test("a simulator that boots opens beside the tab being looked at, which stays where it is", async () => {

@@ -41,6 +41,8 @@ const state = {
   officeUntil: 0,
   thread: null,
   projects: [],
+  navigationProjects: [],
+  residents: [],
   prompts: [],
   folders: [],
   open: new Set(JSON.parse(localStorage.getItem("open") || "[]")),
@@ -55,6 +57,7 @@ const state = {
   live: [],
   agents: [],
   agentsAt: 0,
+  agentsBusy: false,
   // Done threads the Activity screen was told to put away, until they change again. A viewer's
   // convenience, so it lives in this window's storage and nowhere else.
   cleared: new Map(remembered("cleared")),
@@ -631,6 +634,8 @@ const WORDS = {
     "The browser engine (orochi-servo) is not installed. Run setup (`orochi setup`) to download it, or build it with `mise run servo`.": "ブラウザエンジン（orochi-servo）が入っていません。`orochi setup` で入れるか、`mise run servo` で作ってください。",
     Forward: "進む",
     Reload: "再読み込み",
+    "Refresh account usage": "アカウントの使用量を更新",
+    "Refreshing account usage…": "アカウントの使用量を更新中…",
     "Type a web address": "ウェブのアドレスを入力",
     "That is not a web address.": "ウェブのアドレスではありません。",
     "too large to preview": "プレビューするには大きすぎます",
@@ -961,8 +966,8 @@ function drawSidebar() {
   host.replaceChildren();
   // Two projects with one name are two folders; the one above each says which.
   const names = new Map();
-  for (const project of state.projects) names.set(project.name, (names.get(project.name) || 0) + 1);
-  for (const project of state.projects) {
+  for (const project of state.navigationProjects) names.set(project.name, (names.get(project.name) || 0) + 1);
+  for (const project of state.navigationProjects) {
     const section = document.createElement("details");
     section.className = "project";
     section.open = !state.open.has(`closed:${project.id}`);
@@ -2111,10 +2116,6 @@ async function drawResident(thread) {
   if (state.timelineThread !== id) return;
   for (const child of [...host.children]) if (/\bresident-(bar|proposals)\b/.test(child.className || "")) child.remove();
   const me = (residents || []).find((r) => r.thread_id === id);
-  // Work, changes, plan and files are for work on code: an assistant's conversation has none
-  // of them, and its team is in the conversation itself, as threads.
-  const app = el("app");
-  if (app) app.dataset.resident = String(Boolean(me));
   if (!me) return;
   const api = assistantApi();
   const again = () => drawResident(state.view || thread);
@@ -4453,26 +4454,45 @@ function accountProvider(agent) {
   return "other";
 }
 
+const accountRefresh = el("account-refresh");
+const accountRefreshIcon = drawn("refresh");
+accountRefreshIcon.setAttribute("aria-hidden", "true");
+accountRefresh.append(accountRefreshIcon);
+
+function showAccountRefresh(busy) {
+  const label = t(busy ? "Refreshing account usage…" : "Refresh account usage");
+  accountRefresh.title = label;
+  accountRefresh.setAttribute("aria-label", label);
+  accountRefresh.setAttribute("aria-busy", String(busy));
+  accountRefresh.setAttribute("aria-disabled", String(busy));
+}
+
+async function refreshAccountUsage(updateRoutes = false) {
+  if (state.agentsBusy) return;
+  state.agentsBusy = true;
+  state.agentsAt = Date.now();
+  showAccountRefresh(true);
+  try {
+    await call("refresh_quota", {});
+    state.agents = (await call("agents", {})) ?? state.agents;
+    if (updateRoutes) {
+      // The routes that have run here: what the route menu offers besides Auto.
+      state.routes = (await call("insights", {})) || [];
+    }
+  } finally {
+    state.agentsBusy = false;
+    showAccountRefresh(false);
+    drawStatus();
+    if (updateRoutes) drawRoute();
+  }
+}
+
+showAccountRefresh(false);
+accountRefresh.addEventListener("click", () => refreshAccountUsage());
+
 function drawStatus() {
   const host = el("accounts");
   host.replaceChildren();
-  // Reads what each account has left now, not when it was last read: the same probes a run makes.
-  const again = text("button", "account refresh", "⟳");
-  again.type = "button";
-  again.title = t("Read what each account has left again");
-  again.addEventListener("click", async () => {
-    again.disabled = true;
-    try {
-      await call("refresh_quota", {});
-      state.agents = (await call("agents", {})) || [];
-      state.agentsAt = Date.now();
-    } catch (_) {
-      // A probe that fails leaves the last readings in place; the bar says nothing new.
-    }
-    again.disabled = false;
-    drawStatus();
-  });
-  host.append(again);
   const byAgent = new Map();
   for (const row of state.agents) {
     const known = byAgent.get(row.agent) || { agent: row.agent, cooling: 0, window: null, own: [], tiers: [] };
@@ -6133,6 +6153,7 @@ async function openSettings(page) {
   el("side").hidden = true;
   el("office").hidden = true;
   el("settings").hidden = false;
+  markPages();
   await drawSettings();
 }
 
@@ -6145,6 +6166,7 @@ function closeSettings() {
   el("office").hidden = !state.office;
   el("thread").hidden = state.office;
   el("side").hidden = state.office;
+  markPages();
 }
 
 el("settings-close").addEventListener("click", closeSettings);
@@ -9412,12 +9434,14 @@ for (const g of [0, 1]) {
 // it costs no query of its own.
 const ROOM_ORDER = { needs_you: 0, working: 1, queued: 2, background: 3, held: 4 };
 
-/// Which of the sidebar's pages is open, said on its row so the row reads as the place the
-/// window is: the activity page and the assistant's first page over the office.
+/// Which of the sidebar's pages is open, including the assistant's own conversation.
 function markPages() {
-  const open = state.panel === "activity" ? "activity"
+  const assistant = state.residents.some((resident) => resident.thread_id === state.thread);
+  const open = state.settings || state.panel === "issues" ? null
+    : state.panel === "activity" ? "activity"
     : state.panel === "assistant" ? "assistant-btn"
-    : state.office ? "office-btn" : null;
+    : state.office ? "office-btn"
+    : assistant ? "assistant-btn" : null;
   for (const id of ["assistant-btn", "office-btn", "activity"]) {
     const row = el(id);
     row.setAttribute("aria-current", id === open ? "page" : "false");
@@ -10676,14 +10700,28 @@ async function select(id) {
 }
 
 async function refresh(full) {
-  const [projects, prompts, folders] = await Promise.all([
+  const [projects, prompts, folders, residents] = await Promise.all([
     call("sidebar", { limit: 30, archived: state.archived }),
     call("open_prompts", {}),
     call("folders", {}),
+    call("residents", {}),
   ]);
   state.projects = projects || [];
   state.prompts = prompts || [];
-  state.folders = folders || [];
+  state.residents = residents ?? state.residents;
+  // Residents use ordinary thread records for their history and activity. Their conversations
+  // open via Assistant, while any ordinary threads in the same folder retain project navigation.
+  const residentThreads = new Set(state.residents.map((resident) => resident.thread_id));
+  const residentHomes = new Set(state.residents.map((resident) => resident.home));
+  const privateRoots = new Set(residentHomes);
+  state.navigationProjects = state.projects.flatMap((project) => {
+    const threads = project.threads.filter((thread) => !residentThreads.has(thread.id));
+    const hasResident = threads.length !== project.threads.length;
+    if (!threads.length && residentHomes.has(project.root)) return [];
+    privateRoots.delete(project.root);
+    return [hasResident ? { ...project, threads } : project];
+  });
+  state.folders = (folders || []).filter((folder) => !privateRoots.has(folder.root));
   // The list is what the person opened the window for: it is drawn as soon as it is read, and
   // again once the seats and tasks that mark it are known. Nothing slower stands before it.
   if (!state.firstPaint) {
@@ -10698,23 +10736,7 @@ async function refresh(full) {
   // The accounts change when a probe runs, not when a key is pressed: read at most twice a
   // minute, and never waited for. A probe starts the vendor's own CLI and takes seconds; the
   // conversation and the list do not stand behind it, and the status bar fills in when it is in.
-  if (Date.now() - state.agentsAt > 30000 && !state.agentsBusy) {
-    state.agentsBusy = true;
-    state.agentsAt = Date.now();
-    (async () => {
-      try {
-        // The probes run only where the last reading is stale, so this is cheap when it is fresh.
-        await call("refresh_quota", {}).catch(() => {});
-        state.agents = (await call("agents", {})) || [];
-        // The routes that have run here: what the route menu offers besides Auto.
-        state.routes = (await call("insights", {})) || [];
-      } finally {
-        state.agentsBusy = false;
-        drawStatus();
-        drawRoute();
-      }
-    })();
-  }
+  if (Date.now() - state.agentsAt > 30000) void refreshAccountUsage(true);
   drawStatus();
   drawRoute();
   // Not awaited: the check runs `node --version` and asks the login shell, and the
@@ -10723,12 +10745,13 @@ async function refresh(full) {
   // A conversation chosen by any route leaves the checkout; none is chosen for one that is open.
   if (state.workspace && state.thread) state.workspace = null;
   if (!state.thread && !state.workspace) {
-    state.thread = state.projects.flatMap((p) => p.threads)[0]?.id || null;
+    state.thread = state.navigationProjects.flatMap((p) => p.threads)[0]?.id || null;
     // A thread chosen here was not on screen a moment ago, whatever the feed said moved:
     // drawing the list without drawing the conversation leaves a window that lists one
     // thing and shows another.
     full = full || state.thread !== null;
   }
+  markPages();
   drawSidebar();
   folderLabel();
   // An open panel follows what it is showing; it never takes the conversation's place.
@@ -10739,11 +10762,13 @@ async function refresh(full) {
   }
 
   if (state.workspace) {
+    el("app").dataset.resident = "false";
     if (full) await drawWorkspace();
     return;
   }
   paneMode(false);
   if (!state.thread) {
+    el("app").dataset.resident = "false";
     el("thread-title").textContent = "Nothing selected";
     el("timeline").replaceChildren(
       text("p", "empty", "Choose a folder below to start working in it."),
@@ -10753,13 +10778,17 @@ async function refresh(full) {
   if (!full) return;
   const thread = await call("thread", { id: state.thread });
   if (!thread) return;
-  el("thread-where").textContent = `${thread.thread.project} · ${thread.thread.branch || "—"}`;
+  state.resident = state.residents.find((resident) => resident.thread_id === thread.thread.id) || null;
+  el("app").dataset.resident = String(Boolean(state.resident));
+  state.where = state.resident ? "" : `${thread.thread.project} · ${thread.thread.branch || "—"}`;
+  el("thread-where").textContent = state.where;
   await drawPlace(thread.thread.cwd);
   // The first message names it; until then it is a conversation you have not started.
-  el("thread-title").textContent = thread.thread.title || t("New conversation");
+  el("thread-title").textContent = state.resident
+    ? (state.resident.name === "assistant" ? t("Assistant") : state.resident.name)
+    : thread.thread.title || t("New conversation");
   el("thread-status").textContent = thread.thread.status;
   state.cwd = thread.thread.cwd;
-  state.where = `${thread.thread.project} · ${thread.thread.branch || "—"}`;
   el("interrupt").hidden = thread.thread.status !== "working";
   // A host can stop while this window stays open — its machine sleeps, it is killed, it
   // crashes — and nothing else here would notice: the turn would claim to be running for ever
@@ -10774,7 +10803,6 @@ async function refresh(full) {
   const said = (await call("room", { thread: thread.thread.id })) || [];
   state.said = said;
   state.members = (await call("members", { thread: thread.thread.id })) || [];
-  state.resident = ((await call("residents", {})) || []).find((r) => r.thread_id === thread.thread.id) || null;
   state.view = thread;
   drawTimeline(thread, said);
   drawResident(thread);
@@ -10911,7 +10939,7 @@ setInterval(async () => {
 el("new-thread").addEventListener("click", async (event) => {
   event.stopPropagation();
   closeFolders();
-  const open = state.projects.flatMap((p) => p.threads.map((t) => [p, t]))
+  const open = state.navigationProjects.flatMap((p) => p.threads.map((t) => [p, t]))
     .find(([, t]) => t.id === state.thread);
   const root = open?.[0].root ?? state.workspace?.root ?? state.folders[0]?.root;
   await (root ? startIn(root) : askSpawn(null, null, false));

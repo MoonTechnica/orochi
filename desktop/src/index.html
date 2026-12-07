@@ -24,7 +24,7 @@
       <div id="notice"></div>
       <div id="account-menu" role="menu" hidden></div>
       <button type="button" id="account" aria-haspopup="menu" aria-expanded="false">
-        <span id="account-mark"></span>
+        <img id="account-mark" src="orochi-icon.png" width="20" height="20" alt="">
         <span id="account-name">Orochi</span>
         <span id="account-chevron"></span>
       </button>
@@ -179,7 +179,10 @@
   </section>
 
   <footer id="status-bar">
-    <div id="accounts"></div>
+    <div id="account-usage">
+      <button type="button" id="account-refresh" aria-label="Refresh account usage"></button>
+      <div id="accounts"></div>
+    </div>
     <div id="counts"></div>
   </footer>
 
