@@ -303,7 +303,13 @@ jobs:
           ditto "$app" "$stage/Orochi.app"
           ln -s /Applications "$stage/Applications"
           mkdir -p "$bundle/dmg"
-          hdiutil create -volname Orochi -srcfolder "$stage" -format UDZO "$dmg"
+          for attempt in 1 2 3; do
+            if hdiutil create -ov -fs HFS+ -volname Orochi -srcfolder "$stage" -format UDZO "$dmg"; then
+              break
+            fi
+            [ "$attempt" -lt 3 ] || exit 1
+            sleep 15
+          done
           if [ -n "${APPLE_CERTIFICATE:-}" ]; then
             codesign --force --timestamp --keychain "$keychain" --sign "$identity" "$dmg"
             codesign --verify "$dmg"
