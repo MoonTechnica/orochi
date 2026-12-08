@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { Pressable, ScrollView, Text, View } from 'react-native';
 import { useLocalSearchParams } from 'expo-router';
 import type { ResidentRow } from '@orochi/protocol';
+import { useData } from '../../../src/state/data';
 import { usePrefs } from '../../../src/state/prefs';
 import { useSession } from '../../../src/state/session';
 import { ConversationView } from '../../../src/ui/Conversation';
@@ -20,6 +21,7 @@ const chosen = new Map<string, string>();
 export default function Assistant() {
   const { thread: asked } = useLocalSearchParams<{ thread?: string }>();
   const { api, active } = useSession();
+  const { refresh } = useData();
   const { t, colors } = usePrefs();
   const [residents, setResidents] = useState<ResidentRow[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -64,7 +66,7 @@ export default function Assistant() {
         error={error}
         onMade={async (thread) => {
           chosen.set(machine, thread);
-          await load();
+          await Promise.all([load(), refresh()]);
         }}
       />
     );

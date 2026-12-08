@@ -9,6 +9,7 @@ import {
   type Mention,
   type ProjectRow,
   type Prompt,
+  type ResidentRow,
 } from '@orochi/protocol';
 import { buildHome, titleIn, type Home, type Machine, type MachineSnapshot } from '@orochi/core';
 import { useData } from './data';
@@ -30,6 +31,7 @@ interface Seen {
   state: MachineState;
   error: string | null;
   projects: ProjectRow[];
+  residents: ResidentRow[];
   prompts: Prompt[];
   mentions: Mention[];
   seats: LiveSeat[];
@@ -40,6 +42,7 @@ const blank = (state: MachineState, error: string | null = null): Seen => ({
   state,
   error,
   projects: [],
+  residents: [],
   prompts: [],
   mentions: [],
   seats: [],
@@ -68,8 +71,18 @@ const EVERY = 20000;
  */
 export function AttentionProvider({ children }: { children: React.ReactNode }) {
   const { machines, active, revoked } = useSession();
-  const { connection, error, loaded, prompts, mentions, projects, seats, tasks, refresh } =
-    useData();
+  const {
+    connection,
+    error,
+    loaded,
+    prompts,
+    mentions,
+    projects,
+    residents,
+    seats,
+    tasks,
+    refresh,
+  } = useData();
   const [others, setOthers] = useState<Record<string, Seen>>({});
   const watch = useMemo(
     () => machines.filter((m) => m.key !== active?.key),
@@ -92,12 +105,13 @@ export function AttentionProvider({ children }: { children: React.ReactNode }) {
         new RemoteClient({ base: baseUrl(m.host, m.port), token: m.token, timeoutMs: 6000 }),
       );
       try {
-        const [sidebar, p, me, seatList, taskList] = await Promise.all([
+        const [sidebar, p, me, seatList, taskList, residentList] = await Promise.all([
           a.sidebar(),
           a.openPrompts(),
           a.mentions(),
           a.liveSeats(),
           a.liveTasks(),
+          a.residents().catch(() => null),
         ]);
         if (live.current)
           setOthers((o) => ({
@@ -106,6 +120,7 @@ export function AttentionProvider({ children }: { children: React.ReactNode }) {
               state: 'online',
               error: null,
               projects: sidebar,
+              residents: Array.isArray(residentList) ? residentList : (o[m.key]?.residents ?? []),
               prompts: p,
               mentions: me,
               seats: seatList,
@@ -193,6 +208,7 @@ export function AttentionProvider({ children }: { children: React.ReactNode }) {
           state: states[m.key],
           error: m.needsRepair ? null : error,
           projects: m.needsRepair ? [] : projects,
+          residents: m.needsRepair ? [] : residents,
           prompts: m.needsRepair ? [] : prompts,
           mentions: m.needsRepair ? [] : mentions,
           seats: m.needsRepair ? [] : seats,
@@ -215,6 +231,7 @@ export function AttentionProvider({ children }: { children: React.ReactNode }) {
     prompts,
     mentions,
     projects,
+    residents,
     seats,
     tasks,
     refresh,

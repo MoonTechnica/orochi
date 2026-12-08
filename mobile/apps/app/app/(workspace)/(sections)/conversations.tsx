@@ -8,6 +8,7 @@ import {
   leadRoleOf,
   listSections,
   needsYou,
+  projectConversations,
   since,
   whoOf,
 } from '@orochi/core';
@@ -25,7 +26,7 @@ import { FAB, NewThreadButton } from '../../../src/ui/NewThread';
 type Filter = 'all' | 'needs' | 'unread' | 'archived';
 
 export default function Conversations() {
-  const { projects, refresh, loaded, error } = useData();
+  const { projects, residents, refresh, loaded, error } = useData();
   const { api } = useSession();
   const { colors, t } = usePrefs();
   const router = useRouter();
@@ -39,23 +40,37 @@ export default function Conversations() {
   );
   const searchInput = useRef<React.ElementRef<typeof TextInput>>(null);
   const term = query.trim();
-  const hits = filter === 'all' && searchResult?.query === term ? searchResult.hits : [];
+  const residentThreads = useMemo(() => new Set(residents.map((r) => r.thread_id)), [residents]);
+  const hits =
+    filter === 'all' && searchResult?.query === term
+      ? searchResult.hits.filter((hit) => !residentThreads.has(hit.thread_id))
+      : [];
   const [menu, setMenu] = useState<string | null>(null);
   const [archivedRows, setArchivedRows] = useState<ProjectRow[]>([]);
 
+  const visibleProjects = useMemo(
+    () => projectConversations(projects, residents),
+    [projects, residents],
+  );
+  const visibleArchived = useMemo(
+    () => projectConversations(archivedRows, residents),
+    [archivedRows, residents],
+  );
   const filtered = useMemo(() => {
     const keep = (th: ThreadRow) =>
       filter === 'needs' ? needsYou(th) : filter === 'unread' ? th.unread > 0 : true;
     return listSections(
-      filter === 'archived' ? archivedRows : projects,
+      filter === 'archived' ? visibleArchived : visibleProjects,
       term,
       filter === 'archived',
     )
       .map((s) => ({ ...s, threads: s.threads.filter(keep) }))
       .filter((s) => s.threads.length > 0 || (filter === 'all' && !term && s.kind === 'project'));
-  }, [projects, archivedRows, term, filter]);
+  }, [visibleProjects, visibleArchived, term, filter]);
   const menuThread =
-    [...projects, ...archivedRows].flatMap((p) => p.threads).find((th) => th.id === menu) ?? null;
+    [...visibleProjects, ...visibleArchived]
+      .flatMap((p) => p.threads)
+      .find((th) => th.id === menu) ?? null;
   const loadArchived = useCallback(async () => {
     try {
       if (api) setArchivedRows(await api.sidebar(true));
@@ -95,7 +110,7 @@ export default function Conversations() {
   }, [api, filter, term]);
 
   const open = (id: string) => router.push({ pathname: '/thread/[id]', params: { id } });
-  const needsCount = projects.flatMap((p) => p.threads).filter(needsYou).length;
+  const needsCount = visibleProjects.flatMap((p) => p.threads).filter(needsYou).length;
   const filterLabels: Record<Filter, string> = {
     all: t('All'),
     needs: t('Needs you'),

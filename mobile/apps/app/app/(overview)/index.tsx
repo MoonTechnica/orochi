@@ -3,7 +3,7 @@ import { Pressable, RefreshControl, ScrollView, Text, View } from 'react-native'
 import { useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { RemoteClient, api, baseUrl } from '@orochi/protocol';
-import { dismissMention, type NeedItem } from '@orochi/core';
+import { dismissMention, STATE_LABELS, type NeedItem } from '@orochi/core';
 import { useAttention } from '../../src/state/attention';
 import { useOpenThread } from '../../src/state/open';
 import { usePrefs } from '../../src/state/prefs';
@@ -249,6 +249,65 @@ export default function Home() {
                 </Disclosure>
               ) : null}
             </View>
+          </View>
+        ) : null}
+
+        {home.desktops.some((desktop) => desktop.state === 'online') ? (
+          <View>
+            <Label>{t('Active conversations')}</Label>
+            {home.activeConversations.length ? (
+              <View style={{ marginHorizontal: 18, gap: 8 }}>
+                {home.activeConversations.map(({ key, name, threads }) => (
+                  <View key={key}>
+                    {many ? (
+                      <Text
+                        accessibilityRole="header"
+                        style={{
+                          color: colors.sub,
+                          fontSize: 13,
+                          fontWeight: '600',
+                          marginBottom: 4,
+                        }}
+                      >
+                        {name}
+                      </Text>
+                    ) : null}
+                    <View
+                      style={{
+                        backgroundColor: colors.card,
+                        borderColor: colors.line,
+                        borderWidth: 1,
+                        borderRadius: radius.card,
+                        overflow: 'hidden',
+                      }}
+                    >
+                      {threads.map((thread, index) => (
+                        <View
+                          key={thread.id}
+                          style={{
+                            borderTopWidth: index === 0 ? 0 : 1,
+                            borderTopColor: colors.line,
+                          }}
+                        >
+                          <DisclosureRow
+                            title={thread.title || t('New conversation')}
+                            summary={[thread.project, t(STATE_LABELS[thread.status])]
+                              .filter(Boolean)
+                              .join(' · ')}
+                            icon="chatbubble-outline"
+                            onPress={() => void open(key, thread.id)}
+                          />
+                        </View>
+                      ))}
+                    </View>
+                  </View>
+                ))}
+              </View>
+            ) : (
+              <Text style={{ color: colors.sub, fontSize: 14, paddingHorizontal: 18 }}>
+                {t('No active conversations')}
+              </Text>
+            )}
           </View>
         ) : null}
 

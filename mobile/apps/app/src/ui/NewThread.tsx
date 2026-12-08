@@ -12,6 +12,7 @@ import {
 } from 'react-native';
 import { RemoteClient, api, baseUrl } from '@orochi/protocol';
 import type { Browse, Placement } from '@orochi/protocol';
+import { projectConversations } from '@orochi/core';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { usePrefs } from '../state/prefs';
 import { useAttention } from '../state/attention';
@@ -93,8 +94,11 @@ export function NewThreadSheet({ visible, onClose }: { visible: boolean; onClose
 
   const machine = snapshots.find((s) => s.key === active?.key && s.state === 'online') ?? null;
   const projects = useMemo(
-    () => (machine?.projects ?? []).filter((p) => !p.missing),
-    [machine?.projects],
+    () =>
+      projectConversations(machine?.projects ?? [], machine?.residents ?? []).filter(
+        (p) => !p.missing,
+      ),
+    [machine?.projects, machine?.residents],
   );
   // The project last worked in comes first, as it is the one most often meant.
   const recent = useMemo(() => {

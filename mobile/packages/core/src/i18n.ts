@@ -270,6 +270,8 @@ const ja: Record<string, string> = {
   overlap: '重複',
   conflicts: '競合',
   Home: 'ホーム',
+  'Active conversations': '進行中の会話',
+  'No active conversations': '進行中の会話はありません',
   Chats: '会話',
   Workspaces: 'ワークスペース',
   'Credit balance': 'クレジット残高',

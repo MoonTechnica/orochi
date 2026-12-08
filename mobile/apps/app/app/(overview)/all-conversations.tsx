@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ago, needsYou, STATE_LABELS, toMs } from '@orochi/core';
+import { ago, needsYou, projectConversations, STATE_LABELS, toMs } from '@orochi/core';
 import type { ThreadRow } from '@orochi/protocol';
 import { useAttention } from '../../src/state/attention';
 import { useOpenThread } from '../../src/state/open';
@@ -34,8 +34,9 @@ export default function AllConversations() {
       sections={snapshots.map((workspace) => {
         const rows =
           workspace.state === 'online'
-            ? workspace.projects.flatMap((project) =>
-                project.missing ? [] : project.threads.filter((thread) => !thread.archived),
+            ? projectConversations(workspace.projects, workspace.residents ?? []).flatMap(
+                (project) =>
+                  project.missing ? [] : project.threads.filter((thread) => !thread.archived),
               )
             : [];
         const stat = (key: string, count: number) => t(key).replace('{n}', String(count));

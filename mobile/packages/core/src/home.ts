@@ -1,5 +1,6 @@
 import { toMs } from './time';
 import { agentNamed } from './people';
+import { projectConversations } from './list';
 import type {
   AgentUse,
   LiveSeat,
@@ -7,7 +8,9 @@ import type {
   Mention,
   ProjectRow,
   Prompt,
+  ResidentRow,
   ThreadRow,
+  ThreadStatus,
 } from '@orochi/protocol';
 
 export type LinkState = 'online' | 'connecting' | 'offline' | 'repair';
@@ -19,6 +22,7 @@ export interface MachineSnapshot {
   state: LinkState;
   error?: string | null;
   projects: ProjectRow[];
+  residents?: ResidentRow[];
   prompts: Prompt[];
   mentions: Mention[];
   seats: LiveSeat[];
@@ -86,11 +90,19 @@ export interface Home {
   needs: NeedItem[];
   desktops: DesktopCard[];
   recent: RecentRow[];
+  activeConversations: { key: string; name: string; threads: ThreadRow[] }[];
   /** Rows in the Agent section: what is running plus what waits for you. */
   active: number;
 }
 
 const ORDER: Record<AgentKind, number> = { approval: 0, mention: 1, working: 2, background: 3 };
+const ACTIVE_ORDER: Partial<Record<ThreadStatus, number>> = {
+  working: 0,
+  needs_you: 1,
+  queued: 2,
+  held: 3,
+  background: 4,
+};
 
 /**
  * The home screen, across desktops. Approvals and mentions come first; a conversation that is
@@ -102,6 +114,7 @@ export function buildHome(snapshots: MachineSnapshot[], recentLimit = 10, now = 
   const needs: NeedItem[] = [];
   const recent: RecentRow[] = [];
   const desktops: DesktopCard[] = [];
+  const activeConversations: Home['activeConversations'] = [];
   for (const m of snapshots) {
     const shows = m.state === 'online';
     const rows = new Map<string, AgentRow>();
@@ -124,6 +137,16 @@ export function buildHome(snapshots: MachineSnapshot[], recentLimit = 10, now = 
       });
     };
     if (shows) {
+      const activeThreads = projectConversations(m.projects, m.residents ?? [])
+        .flatMap((p) => (p.missing ? [] : p.threads))
+        .filter((th) => !th.archived && th.status in ACTIVE_ORDER)
+        .sort(
+          (a, b) =>
+            (ACTIVE_ORDER[a.status] ?? 0) - (ACTIVE_ORDER[b.status] ?? 0) ||
+            b.updated_at - a.updated_at,
+        );
+      if (activeThreads.length)
+        activeConversations.push({ key: m.key, name: m.name, threads: activeThreads });
       for (const p of m.prompts) {
         needs.push({
           id: `${m.key}:p${p.id}`,
@@ -188,7 +211,14 @@ export function buildHome(snapshots: MachineSnapshot[], recentLimit = 10, now = 
       Number(b.thread.pinned) - Number(a.thread.pinned) ||
       b.thread.updated_at - a.thread.updated_at,
   );
-  return { agents, needs, desktops, recent: recent.slice(0, recentLimit), active: agents.length };
+  return {
+    agents,
+    needs,
+    desktops,
+    recent: recent.slice(0, recentLimit),
+    activeConversations,
+    active: agents.length,
+  };
 }
 
 /**

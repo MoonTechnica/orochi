@@ -15,12 +15,14 @@ import type {
   Mention,
   ProjectRow,
   Prompt,
+  ResidentRow,
   ServerEvent,
 } from '@orochi/protocol';
 import { useSession } from './session';
 
 interface DataValue {
   projects: ProjectRow[];
+  residents: ResidentRow[];
   prompts: Prompt[];
   mentions: Mention[];
   seats: LiveSeat[];
@@ -40,6 +42,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
   const key = active?.key;
   const repair = !!active?.needsRepair;
   const [projects, setProjects] = useState<ProjectRow[]>([]);
+  const [residents, setResidents] = useState<ResidentRow[]>([]);
   const [prompts, setPrompts] = useState<Prompt[]>([]);
   const [mentions, setMentions] = useState<Mention[]>([]);
   const [seats, setSeats] = useState<LiveSeat[]>([]);
@@ -52,14 +55,16 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
   const refresh = useCallback(async () => {
     if (!api || repair) return;
     try {
-      const [p, pr, m, s, k] = await Promise.all([
+      const [p, pr, m, s, k, r] = await Promise.all([
         api.sidebar(),
         api.openPrompts(),
         api.mentions(),
         api.liveSeats(),
         api.liveTasks(),
+        api.residents().catch(() => null),
       ]);
       setProjects(p);
+      if (Array.isArray(r)) setResidents(r);
       setPrompts(pr);
       setMentions(m);
       setSeats(s);
@@ -118,6 +123,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
   const value = useMemo(
     () => ({
       projects,
+      residents,
       prompts,
       mentions,
       seats,
@@ -128,7 +134,19 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
       refresh,
       onChanged,
     }),
-    [projects, prompts, mentions, seats, tasks, connection, loaded, error, refresh, onChanged],
+    [
+      projects,
+      residents,
+      prompts,
+      mentions,
+      seats,
+      tasks,
+      connection,
+      loaded,
+      error,
+      refresh,
+      onChanged,
+    ],
   );
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

@@ -1,4 +1,4 @@
-import type { ProjectRow, ThreadRow } from '@orochi/protocol';
+import type { ProjectRow, ResidentRow, ThreadRow } from '@orochi/protocol';
 
 export interface ListSection {
   id: string;
@@ -9,6 +9,20 @@ export interface ListSection {
 }
 
 const byRecent = (a: ThreadRow, b: ThreadRow) => b.updated_at - a.updated_at;
+
+/** The project list leaves resident conversations to the Assistant tab. */
+export function projectConversations(
+  projects: ProjectRow[],
+  residents: ReadonlyArray<Pick<ResidentRow, 'thread_id' | 'home'>>,
+): ProjectRow[] {
+  const ids = new Set(residents.map((resident) => resident.thread_id));
+  const homes = new Set(residents.map((resident) => resident.home));
+  return projects.flatMap((project) => {
+    const threads = project.threads.filter((thread) => !ids.has(thread.id));
+    if (!threads.length && homes.has(project.root)) return [];
+    return [threads.length === project.threads.length ? project : { ...project, threads }];
+  });
+}
 
 /** Pinned conversations first, then each project (pinned projects first) newest-first. */
 export function listSections(projects: ProjectRow[], query = '', archived = false): ListSection[] {

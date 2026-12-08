@@ -86,6 +86,41 @@ describe('home dashboard', () => {
     });
     expect(buildHome([m]).recent.map((r) => r.thread.id)).toEqual(['pin', 'new', 'old']);
   });
+  it('groups active project conversations by their online desktop, regardless of the recent limit', () => {
+    const [project] = snap('home').projects;
+    const home = snap('home', {
+      projects: [
+        {
+          ...project,
+          threads: [
+            th('idle', 'idle'),
+            th('finished-unread', 'unread'),
+            th('waiting', 'held'),
+            th('question', 'needs_you'),
+            th('queued', 'queued'),
+            th('running', 'working'),
+            th('newer', 'working', { updated_at: 2 }),
+            th('background', 'background'),
+            th('archived', 'working', { archived: true }),
+            th('assistant', 'working'),
+          ],
+        },
+        { ...project, id: 'missing', missing: true, threads: [th('unavailable', 'working')] },
+      ],
+      residents: [{ thread_id: 'assistant' } as any],
+    });
+    const work = snap('work', { projects: [{ ...project, threads: [th('running', 'working')] }] });
+    const offline = { ...work, key: 'offline', state: 'offline' as const };
+    expect(
+      buildHome([home, offline, work], 0).activeConversations.map(({ key, threads }) => [
+        key,
+        threads.map((thread) => thread.id),
+      ]),
+    ).toEqual([
+      ['home', ['newer', 'running', 'question', 'queued', 'waiting', 'background']],
+      ['work', ['running']],
+    ]);
+  });
   it('keeps every question and mention as its own item, questions first', () => {
     const m = snap('a', {
       projects: [{ id: 'p', name: 'x', threads: [th('1', 'working')] } as any],
