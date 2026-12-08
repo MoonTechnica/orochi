@@ -1560,6 +1560,7 @@ impl<'a> Session<'a> {
             lead: self.lead_name.clone().unwrap_or_default(),
             by_person: false,
             unattended: false,
+            lead_reads_project_mail: false,
         };
         let started = grant(
             feed,
@@ -1853,6 +1854,7 @@ impl<'a> Session<'a> {
             lead: self.lead_name.clone().unwrap_or_default(),
             by_person: false,
             unattended: false,
+            lead_reads_project_mail: false,
         };
         grant(
             feed,
@@ -4806,6 +4808,11 @@ impl Session<'_> {
                 .is_some();
         let may_schedule =
             self.config.routines.enabled && own_session && (routine_turn || resident);
+        let lead_reads_project_mail = own_session
+            && !routine_turn
+            && !self.config.org.links.is_empty()
+            && seats[0].writes
+            && !guest;
         let _delegation = ((seats[0].writes && !guest) || (routine_turn && may_schedule))
             .then(|| {
                 crate::mailbox::delegate_tier(
@@ -4813,7 +4820,7 @@ impl Session<'_> {
                     crate::mailbox::Tier {
                         manager: self.config.manager.enabled && own_session && !routine_turn,
                         team: false,
-                        link: own_session && !routine_turn && !self.config.org.links.is_empty(),
+                        link: lead_reads_project_mail,
                         schedule: may_schedule,
                     },
                 )
@@ -5049,7 +5056,7 @@ impl Session<'_> {
                             Some(&descriptor),
                             beside.len(),
                             lead_read_only,
-                            Decide { manager, asks, tty, headless: is_headless, lead: lead_name.clone(), by_person, unattended: routine_turn },
+                            Decide { manager, asks, tty, headless: is_headless, lead: lead_name.clone(), by_person, unattended: routine_turn, lead_reads_project_mail },
                         );
                         if !started.is_empty() {
                             helpers.launched(started);
@@ -5788,6 +5795,8 @@ struct Decide<'d, 'a> {
     /// The running turn is a routine's: nobody is at the keyboard, so a helper it starts only
     /// reads, and the turn's report waits for what the helper says.
     unattended: bool,
+    /// While the lead can check project mail during this turn, keep it in its inbox.
+    lead_reads_project_mail: bool,
 }
 
 /// A seat row for a helper under the turn that is running, if one is recorded.
@@ -5854,11 +5863,12 @@ fn grant<'a>(
         lead,
         by_person,
         unattended,
+        lead_reads_project_mail,
     } = decide;
     let lead = lead.as_str();
     deliver_reports(feed, background, &env, recorded, lead);
     // What other projects' leads said to this one is heard like a helper's message.
-    if let Ok(mail) = feed.mailbox.take_project_mail(&feed.channel) {
+    if !lead_reads_project_mail && let Ok(mail) = feed.mailbox.take_project_mail(&feed.channel) {
         for (from, body) in mail {
             manager.project_mail(
                 &from,
@@ -6661,7 +6671,7 @@ fn decide_request<'a>(
                 .send_project(channel, &mine.name, &text("body"))
             {
                 Ok(()) => answer(json!({"sent": true, "to": name,
-                    "note": "its lead reads it between its turns; any answer reaches you as a message of its own"})),
+                    "note": "its lead can read it during work or between turns; check read_messages for a reply"})),
                 Err(error) => refuse(&format!("{error:#}")),
             }
         }

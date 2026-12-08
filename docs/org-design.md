@@ -153,20 +153,20 @@ you have integrated what you accept. If it ends early, §D9.
 
 ### 4.6 Projects
 
-```
-projects: billing, web
-[[org.links]] from = "web", to = "billing"
+```toml
+[[org.links]]
+from = "web"
+to = "billing"
 
-web lead:     message_project(project="billing", body="Need the invoice API shape by tomorrow")
-billing lead: (its next turn, or a wake while idle) sees "From project web: …" as an
-              untrusted note, replies with message_project(project="web", …)
+[[org.links]]
+from = "billing"
+to = "web"
 ```
 
-`list_projects` shows linked projects with their name and whether a host is running, never
-their files or threads. A message is a row in `mailbox.sqlite3` addressed to a project's root
-lead; the recipient reads it through the same wake the manager design gives a helper's
-message to an idle lead, with the same budget so two projects cannot loop at each other: at
-most `org.link_wakes` (3) wakes per link per conversation.
+The web lead can ask billing for the invoice API with `message_project`. While working, billing's
+lead reads the request in `read_messages` under `project_messages` and can reply through the reverse
+link. Each message gives the sending project and its text. If no lead is working, the mail can
+wake an already open conversation, subject to `org.link_wakes`, or wait for its next turn.
 
 ## 5. Store
 

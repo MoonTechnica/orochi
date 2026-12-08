@@ -400,6 +400,22 @@ def org_team(request):
         proc.terminate()
         return
     (Path(os.environ["MOCK_OUT"]) / "offered-lead.txt").write_text(",".join(offered))
+    if "Stand by for a project handoff" in text and "message_project" in offered:
+        out = Path(os.environ["MOCK_OUT"])
+        (out / "handoff-ready.txt").touch()
+        received = tool("read_messages", wait_seconds=20)
+        reply = tool("message_project", project="repo", body="Use invoice v2 after my change lands")
+        (out / "handoff-billing.json").write_text(json.dumps({"received": received, "reply": reply}))
+        proc.terminate()
+        return
+    if "Coordinate a live invoice handoff" in text and "message_project" in offered:
+        sent = tool("message_project", project="billing", body="Can I build against invoice v2?")
+        received = tool("read_messages", wait_seconds=20)
+        (Path(os.environ["MOCK_OUT"]) / "handoff-repo.json").write_text(
+            json.dumps({"sent": sent, "received": received})
+        )
+        proc.terminate()
+        return
     if os.environ.get("MOCK_LINK") and "list_projects" in offered:
         # A lead of a project writes to another, linked project; an unlinked one is refused.
         link = {"projects": tool("list_projects"),

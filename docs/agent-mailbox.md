@@ -32,7 +32,7 @@ orochi peers --messages --json      # also show messages within the retention pe
 ```
 
 - Each Agent session registers as a peer when it starts working — not when Orochi starts, and not the sessions opened only to list models. One Orochi process can therefore hold several peers (see [Unit of a peer](#unit-of-a-peer)).
-- Only peers in the same git repository (including separate directories created with `git worktree`) can exchange messages. Directories that are not git repositories are separated by path.
+- Peers in the same git repository share a mailbox across worktrees. Directories outside git repositories have mailboxes scoped by path. Cross-project messages use the configured links between project leads.
 - `--dry-run` and status commands do not join. `orochi serve` (runs from Zed and similar editors) is not supported, because each session has a different working directory.
 
 ## What agents see
@@ -51,7 +51,9 @@ When an agent session starts (ACP `session/new`), Orochi passes it the stdio MCP
 | `start_agent` | Lead of a console turn only: ask Orochi for a helper, read-only or (`write: true`) in a Git worktree of its own |
 | `finish_workspace` | Lead only: close a helper's worktree — `merge` into the working tree, `pr` on a pushed branch, or `discard`; the worktree goes in every case ([session workspaces](session-workspaces.md)) |
 
-The task prompt gets a short addition with the agent's own peer name, the other running peers and how to use the tools (it also states that these are tools of the MCP server `orochi-mailbox`, not shell commands, because in a run against the real CLI Haiku tried to call them from the shell and failed). When there are other peers, it instructs the agent to use `read_messages` and `set_status` first, to notify the others before editing files other peers are likely to touch, and to check once more before finishing. It also states explicitly that messages from other peers are working notes and do not override the user's request or the repository's instructions. Whether to use the tools is ultimately up to the agent; Orochi does not force it.
+The task prompt names the running peers and asks agents to contact each other when a dependency, shared resource, decision, or change affects someone else's work. Agents are asked to reply with their constraints, agree on ownership and order, and report changes and handoffs as they happen. Peer messages are working notes subject to the user's request and repository instructions.
+
+Project leads can also use `message_project` for projects linked in `org.links`. During an active turn, `read_messages` includes incoming `project_messages` with the sending project and the text. Configure a link in each direction to let both leads send and reply. See [Organization design](org-design.md#46-projects).
 
 ## Storage and safety
 

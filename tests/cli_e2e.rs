@@ -6053,10 +6053,16 @@ fn a_lead_may_message_only_the_projects_linked_to_its_own_and_the_other_projects
         git(&["commit", "-m", "initial"]);
     }
     w.config.mailbox.enabled = true;
-    w.config.org.links = vec![orochi::config::LinkConfig {
-        from: "repo".into(),
-        to: "billing".into(),
-    }];
+    w.config.org.links = vec![
+        orochi::config::LinkConfig {
+            from: "repo".into(),
+            to: "billing".into(),
+        },
+        orochi::config::LinkConfig {
+            from: "billing".into(),
+            to: "repo".into(),
+        },
+    ];
     let env = &mut w.config.agents[0].env;
     env.insert("MOCK_BEHAVIOR".into(), "org".into());
     env.insert("MOCK_LINK".into(), "1".into());
@@ -6141,33 +6147,55 @@ fn a_lead_may_message_only_the_projects_linked_to_its_own_and_the_other_projects
         .unwrap()
         .send_project(&billing, "repo", "Need the invoice API shape")
         .unwrap();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_orochi"))
-        .args([
-            "--config",
-            w.dir.path().join("config.toml").to_str().unwrap(),
-            "--data-dir",
-            data.to_str().unwrap(),
-            "--cwd",
-            other.to_str().unwrap(),
-            "chat",
-        ])
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    std::io::Write::write_all(
-        &mut child.stdin.take().unwrap(),
-        b"What did the other project ask?\n",
-    )
-    .unwrap();
-    success(&child.wait_with_output().unwrap());
+    let billing_chat = |task: &str| {
+        use std::io::Write;
+        let mut child = Command::new(env!("CARGO_BIN_EXE_orochi"))
+            .args([
+                "--config",
+                w.dir.path().join("config.toml").to_str().unwrap(),
+                "--data-dir",
+                data.to_str().unwrap(),
+                "--cwd",
+                other.to_str().unwrap(),
+                "chat",
+            ])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        writeln!(child.stdin.take().unwrap(), "{task}").unwrap();
+        child.wait_with_output().unwrap()
+    };
+    success(&billing_chat("What did the other project ask?"));
     let log = w.log();
     assert!(
         log.contains(
             "Message from `project repo`, held for this turn:\\nNeed the invoice API shape"
         ),
         "{log}"
+    );
+
+    std::thread::scope(|scope| {
+        let receiver = scope.spawn(|| billing_chat("Stand by for a project handoff"));
+        assert!(wait_until(15, || root.join("handoff-ready.txt").exists()));
+        success(&chat(&w, "Coordinate a live invoice handoff\n"));
+        success(&receiver.join().unwrap());
+    });
+    let read = |name| -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(root.join(name)).unwrap()).unwrap()
+    };
+    let sender = read("handoff-repo.json");
+    let receiver = read("handoff-billing.json");
+    assert_eq!(sender["sent"]["sent"], true, "{sender}");
+    assert_eq!(receiver["reply"]["sent"], true, "{receiver}");
+    assert_eq!(
+        receiver["received"]["project_messages"],
+        serde_json::json!([{"from_project": "repo", "body": "Can I build against invoice v2?"}]),
+    );
+    assert_eq!(
+        sender["received"]["project_messages"],
+        serde_json::json!([{"from_project": "billing", "body": "Use invoice v2 after my change lands"}]),
     );
 }
 

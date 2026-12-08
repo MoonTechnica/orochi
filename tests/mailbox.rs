@@ -285,6 +285,45 @@ fn mcp_server_exposes_the_mailbox_tools_to_one_peer() {
     assert_eq!(unknown["error"]["code"], -32601);
 }
 
+#[test]
+fn project_mail_is_read_once_by_the_project_lead() {
+    let dir = tempfile::tempdir().unwrap();
+    let mailbox = Mailbox::open(dir.path(), &MailboxConfig::default()).unwrap();
+    let lead = mailbox
+        .register("billing", "lead", dir.path(), None, me())
+        .unwrap();
+    let helper = mailbox
+        .register("billing", "helper", dir.path(), None, me())
+        .unwrap();
+    mailbox
+        .send_project("billing", "web", "First question")
+        .unwrap();
+    mailbox
+        .send_project("billing", "web", "Second question")
+        .unwrap();
+    mailbox
+        .send_project("other", "web", "Different inbox")
+        .unwrap();
+
+    let mut member = Server::start_with(dir.path(), &helper.id, &["link", "team"]);
+    let (error, reply) = member.tool("read_messages", json!({}));
+    assert!(!error);
+    assert!(reply.get("project_messages").is_none());
+
+    let mut server = Server::start_with(dir.path(), &lead.id, &["link"]);
+    let (error, reply) = server.tool("read_messages", json!({}));
+    assert!(!error);
+    assert_eq!(
+        reply["project_messages"],
+        json!([
+            {"from_project": "web", "body": "First question"},
+            {"from_project": "web", "body": "Second question"}
+        ])
+    );
+    assert!(mailbox.take_project_mail("billing").unwrap().is_empty());
+    assert_eq!(mailbox.take_project_mail("other").unwrap().len(), 1);
+}
+
 /// Only the session leading a console turn is offered `start_agent`, and one that was not
 /// cannot call it anyway. The lead's request waits for its console, and the first answer is the
 /// only one: a request that timed out stays timed out.
