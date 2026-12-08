@@ -80,6 +80,15 @@ pub fn devices(config: &SimulatorConfig) -> anyhow::Result<Vec<ctl::Device>> {
     ctl::Ctl::new(config.xcrun.as_deref()).devices()
 }
 
+/// A temporary frame for the desktop when the simulator stream helper is unavailable.
+pub fn screenshot(config: &SimulatorConfig, device: &str) -> anyhow::Result<Vec<u8>> {
+    let udid = uuid::Uuid::parse_str(device)?.hyphenated().to_string();
+    let scratch = tempfile::tempdir()?;
+    let path = scratch.path().join("frame.jpg");
+    ctl::Ctl::new(config.xcrun.as_deref()).screenshot(&udid, &path, true)?;
+    Ok(std::fs::read(path)?)
+}
+
 /// A booted simulator's screen, to look at: starts its serve-sim helper if none is running
 /// and says where the stream is. Looking only; nothing is touched.
 #[derive(Debug, Clone, serde::Serialize)]

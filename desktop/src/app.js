@@ -600,8 +600,13 @@ const WORDS = {
     "Refresh": "更新",
     "Looking for simulators…": "シミュレータを探しています…",
     "Starting the stream…": "映像を開始しています…",
-    "This simulator is not booted, or serve-sim is not installed (`orochi setup`).": "このシミュレータは起動していないか、serve-sim が入っていません（`orochi setup`）。",
+    "Could not list simulators.": "シミュレータの一覧を取得できませんでした。",
+    "Could not start the simulator stream.": "シミュレータの映像を開始できませんでした。",
+    "Could not capture the simulator screen.": "シミュレータの画面を取得できませんでした。",
+    "Screenshots · serve-sim is missing": "静止画を更新中 · serve-sim 未導入",
+    "Enable live video and input": "ライブ映像と操作を有効にする",
     "The stream ended. Choose Refresh to start it again.": "映像が止まりました。「更新」でもう一度始めます。",
+    "No simulator is booted.": "起動中のシミュレータなし",
     "No simulator is booted. An agent boots one when it needs it.": "起動中のシミュレータはありません。エージェントが必要なときに起動します。",
     "not booted": "未起動",
     Watching: "表示中",
@@ -8551,17 +8556,23 @@ function addTabQuietly(prefix, tab) {
 /// A simulator that boots gets its tab, once per device: a tab the person closed stays closed
 /// until another one boots.
 const seenSimulators = new Set();
+const simulatorPanels = new WeakMap();
 let askingSimulators = false;
 setInterval(async () => {
   if (askingSimulators || !tabs.thread || document.hidden) return;
   askingSimulators = true;
   try {
-    const booted = ((await call("simulator_devices")) || []).filter((d) => d.state === "Booted");
+    const devices = await call("simulator_devices");
+    const booted = (devices || []).filter((d) => d.state === "Booted");
     const live = new Set(booted.map((d) => d.udid));
     for (const udid of [...seenSimulators]) if (!live.has(udid)) seenSimulators.delete(udid);
     const fresh = booted.filter((d) => !seenSimulators.has(d.udid));
     for (const d of fresh) seenSimulators.add(d.udid);
-    if (fresh.length && !tabs.order.some((id) => tabs.tabs[id]?.kind === "simulator")) {
+    const id = tabs.order.find((id) => tabs.tabs[id]?.kind === "simulator");
+    const panel = tabs.panels.get(id);
+    if (panel && !panel.hidden) {
+      await simulatorPanels.get(panel)?.(devices);
+    } else if (fresh.length && !id) {
       addTabQuietly("s", { kind: "simulator", title: t("Simulator") });
     }
   } catch {
@@ -9172,7 +9183,11 @@ async function startSimulator(id, panel) {
   choose.setAttribute("aria-label", t("Simulator"));
   const refresh = text("button", "link", t("Refresh"));
   refresh.type = "button";
-  bar.append(choose, refresh);
+  const mode = text("span", "watch-label", t("Screenshots · serve-sim is missing"));
+  const install = text("button", "link", t("Enable live video and input"));
+  install.type = "button";
+  mode.hidden = install.hidden = true;
+  bar.append(choose, refresh, mode, install);
   const view = text("div", "simulator-view");
   const note = text("p", "empty", t("Looking for simulators…"));
   const frame = document.createElement("img");
@@ -9182,48 +9197,108 @@ async function startSimulator(id, panel) {
   view.append(note, frame);
   panel.append(bar, view);
   const alive = () => tabs.panels.get(id) === panel;
-  const show = async (device) => {
-    frame.hidden = true;
+  let watching = "";
+  let revision = 0;
+  let list = "";
+  let screenshots = false;
+  let capturing = false;
+  const say = (message) => {
+    note.textContent = t(message);
     note.hidden = false;
-    note.textContent = t("Starting the stream…");
+    frame.hidden = true;
+  };
+  const capture = async () => {
+    if (capturing || !screenshots || panel.hidden) return;
+    capturing = true;
+    const current = revision;
+    try {
+      const source = await invoke("simulator_screenshot", { device: watching });
+      if (!alive() || current !== revision) return;
+      frame.src = source;
+      frame.hidden = false;
+      note.hidden = true;
+    } catch {
+      if (alive() && current === revision) say("Could not capture the simulator screen.");
+    } finally {
+      capturing = false;
+    }
+  };
+  const show = async (device) => {
+    const current = ++revision;
+    watching = device;
+    screenshots = false;
+    mode.hidden = install.hidden = true;
+    frame.onerror = null;
+    frame.removeAttribute("src");
+    if (!device) {
+      say("No simulator is booted. An agent boots one when it needs it.");
+      return;
+    }
+    say("Starting the stream…");
     const watch = await call("simulator_watch", { device });
-    if (!alive()) return;
+    if (!alive() || current !== revision) return;
     if (!watch) {
-      note.textContent = t("This simulator is not booted, or serve-sim is not installed (`orochi setup`).");
+      say("Could not start the simulator stream.");
+      return;
+    }
+    if (watch.screenshots) {
+      screenshots = true;
+      mode.hidden = false;
+      install.hidden = !watch.can_install;
+      await capture();
       return;
     }
     frame.onerror = () => {
-      frame.hidden = true;
-      note.hidden = false;
-      note.textContent = t("The stream ended. Choose Refresh to start it again.");
+      say("The stream ended. Choose Refresh to start it again.");
     };
     frame.src = `${watch.stream}${watch.stream.includes("?") ? "&" : "?"}t=${Date.now()}`;
     frame.hidden = false;
     note.hidden = true;
   };
-  const load = async () => {
-    const devices = await call("simulator_devices");
+  const update = async (devices, force = false) => {
     if (!alive()) return;
-    choose.replaceChildren();
-    for (const device of devices || []) {
-      const option = document.createElement("option");
-      option.value = device.udid;
-      option.textContent = `${device.name} (${device.runtime})${device.state === "Booted" ? "" : ` – ${t("not booted")}`}`;
-      option.disabled = device.state !== "Booted";
-      choose.append(option);
-    }
-    const booted = (devices || []).find((device) => device.state === "Booted");
-    if (!booted) {
-      note.hidden = false;
-      frame.hidden = true;
-      note.textContent = t("No simulator is booted. An agent boots one when it needs it.");
+    if (!devices) {
+      if (!watching) say("Could not list simulators.");
       return;
     }
-    choose.value = booted.udid;
-    await show(booted.udid);
+    const booted = devices.filter((device) => device.state === "Booted");
+    const next = (booted.find((device) => device.udid === watching) || booted[0])?.udid || "";
+    const key = JSON.stringify(devices);
+    if (list !== key) {
+      list = key;
+      choose.replaceChildren();
+      if (!next) {
+        const placeholder = document.createElement("option");
+        placeholder.value = "";
+        placeholder.textContent = t("No simulator is booted.");
+        choose.append(placeholder);
+      }
+      for (const device of devices) {
+        const option = document.createElement("option");
+        option.value = device.udid;
+        option.textContent = `${device.name} (${device.runtime})${device.state === "Booted" ? "" : ` – ${t("not booted")}`}`;
+        option.disabled = device.state !== "Booted";
+        choose.append(option);
+      }
+      choose.value = next;
+    }
+    if (force || next !== watching) await show(next);
+    else await capture();
   };
-  choose.addEventListener("change", () => show(choose.value));
+  const load = async () => update(await call("simulator_devices"), true);
+  simulatorPanels.set(panel, update);
+  choose.addEventListener("change", () => { if (choose.value) show(choose.value); });
   refresh.addEventListener("click", load);
+  install.addEventListener("click", async () => {
+    install.disabled = true;
+    install.textContent = t("Installing…");
+    try {
+      if (await did("simulator_install_helper") && alive()) await load();
+    } finally {
+      install.disabled = false;
+      install.textContent = t("Enable live video and input");
+    }
+  });
   load();
 }
 

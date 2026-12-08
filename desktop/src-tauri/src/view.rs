@@ -510,6 +510,12 @@ pub fn simulator_watch(
     #[cfg(unix)]
     {
         let loaded = orochi::config::Config::load(config).unwrap_or_default();
+        if orochi::simulator::find_serve_sim(&loaded.simulator, data).is_none() {
+            return Ok(serde_json::json!({
+                "screenshots": true,
+                "can_install": cfg!(all(target_os = "macos", target_arch = "aarch64")),
+            }));
+        }
         Ok(serde_json::to_value(orochi::simulator::watch(
             &loaded.simulator,
             data,
@@ -519,6 +525,20 @@ pub fn simulator_watch(
     #[cfg(not(unix))]
     {
         let _ = (config, data, device);
+        bail!("the iOS Simulator is only on a Mac")
+    }
+}
+
+pub fn simulator_screenshot(config: &Path, device: &str) -> Result<String> {
+    #[cfg(unix)]
+    {
+        let loaded = orochi::config::Config::load(config).unwrap_or_default();
+        let bytes = orochi::simulator::screenshot(&loaded.simulator, device)?;
+        Ok(format!("data:image/jpeg;base64,{}", base64(&bytes)))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (config, device);
         bail!("the iOS Simulator is only on a Mac")
     }
 }

@@ -966,6 +966,34 @@ async fn simulator_watch(
     .map_err(fail)
 }
 
+#[tauri::command]
+async fn simulator_screenshot(open: State<'_, Open>, device: String) -> Result<String, String> {
+    let (config, _) = open.0.lock().unwrap().paths();
+    tauri::async_runtime::spawn_blocking(move || {
+        orochi_desktop::view::simulator_screenshot(&config, &device)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(fail)
+}
+
+#[tauri::command]
+async fn simulator_install_helper(open: State<'_, Open>) -> Result<(), String> {
+    if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        return Err("serve-sim installation requires an Apple Silicon Mac".into());
+    }
+    static INSTALL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _install = INSTALL.lock().await;
+    let (config, data) = open.0.lock().unwrap().paths();
+    let loaded = orochi::config::Config::load(&config).map_err(fail)?;
+    #[cfg(unix)]
+    if orochi::simulator::find_serve_sim(&loaded.simulator, &data).is_some() {
+        return Ok(());
+    }
+    let _ = loaded;
+    orochi::setup::install_serve_sim(&data).await.map_err(fail)
+}
+
 /// Where worktrees, a local decision model and the sandbox VM are kept. Reading the VM's
 /// state runs `limactl`, so it is off the window's connection.
 #[tauri::command]
@@ -1736,6 +1764,8 @@ fn main() {
             browser_call,
             simulator_devices,
             simulator_watch,
+            simulator_screenshot,
+            simulator_install_helper,
             remote_status,
             remote_enable,
             remote_disable,

@@ -5756,6 +5756,58 @@ test("the Simulator tab lists the simulators, streams a booted one and sends it 
   assert.deepEqual(tabIds(el), ["chat", "s1"]);
 });
 
+test("an open simulator tab follows boot and shutdown, even without serve-sim", async () => {
+  let booted = false;
+  let installed = false;
+  let snapshots = 0;
+  const { el, intervals, calls } = await open({
+    simulator_devices: () => [
+      { udid: "VISION", name: "Apple Vision Pro", state: "Shutdown", runtime: "xrOS 27.2" },
+      { udid: "PHONE", name: "iPhone 17", state: booted ? "Booted" : "Shutdown", runtime: "iOS 27.2" },
+    ],
+    simulator_watch: () => installed
+      ? { stream: "http://127.0.0.1:3100/stream.mjpeg" }
+      : { screenshots: true, can_install: true },
+    simulator_screenshot: () => {
+      snapshots += 1;
+      return "data:image/jpeg;base64,QQ==";
+    },
+    simulator_install_helper: () => { installed = true; },
+  });
+  await newIn(el, 0, "simulator");
+  await settle(30);
+  const panel = el("doc-body");
+  const select = panel.querySelectorAll("select")[0];
+  const frame = panel.querySelectorAll(".simulator-frame")[0];
+  const install = panel.querySelectorAll("button").find((b) => b.textContent === "Enable live video and input");
+  const poll = () => intervals.find((i) => i.ms === 4000).fn();
+  assert.equal(select.value, "", "a shutdown Vision Pro is not selected");
+  assert.equal(frame.hidden, true);
+
+  booted = true;
+  await poll();
+  assert.equal(select.value, "PHONE");
+  assert.deepEqual(calls.filter(([name]) => name === "simulator_watch").map(([, a]) => a.device), ["PHONE"]);
+  assert.equal(frame.src, "data:image/jpeg;base64,QQ==");
+  assert.equal(frame.hidden, false);
+  assert.equal(install.hidden, false);
+  await poll();
+  assert.equal(snapshots, 2, "the screen updates without restarting the watch");
+  assert.equal(calls.filter(([name]) => name === "simulator_watch").length, 1);
+
+  install.dispatch("click");
+  await settle(30);
+  assert.match(frame.src, /^http:\/\/127\.0\.0\.1:3100\/stream\.mjpeg\?t=/);
+  assert.equal(install.hidden, true);
+  await poll();
+  assert.equal(snapshots, 2, "the stream replaces periodic screenshots");
+
+  booted = false;
+  await poll();
+  assert.equal(select.value, "");
+  assert.equal(frame.hidden, true);
+});
+
 // ---- GitHub issues ----------------------------------------------------------------------------
 
 const ISSUE_ROW = {

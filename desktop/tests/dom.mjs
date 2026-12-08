@@ -63,6 +63,7 @@ class Node {
     this.parent = null;
   }
   setAttribute(name, value) { this.attributes.set(name, String(value)); }
+  removeAttribute(name) { this.attributes.delete(name); }
   getAttribute(name) { return this.attributes.get(name) ?? null; }
   addEventListener(name, handler) {
     if (!this.listeners.has(name)) this.listeners.set(name, []);
