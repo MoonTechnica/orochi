@@ -10,10 +10,11 @@ use std::{
 };
 
 const USAGE: &str =
-    "orochi-remote [--data DIR] [--bind ADDR[:PORT]] [--pair] [--keep-pairing] [--json]
+    "orochi-remote [--data DIR] [--config FILE] [--bind ADDR[:PORT]] [--pair] [--keep-pairing] [--json]
               [--demo-data DIR] [--seed-only] [--no-qr]
 
   --data DIR        the Orochi data directory (default: the same one the CLI and window use)
+  --config FILE     the Orochi configuration file (default: the same one the window uses)
   --bind ADDR       listen here instead of the Tailscale address (OROCHI_REMOTE_BIND), e.g.
                     127.0.0.1:47821, for the iOS simulator or a test; port 0 picks a free one
   --pair            print a pairing link and QR (implied by --demo-data and --keep-pairing)
@@ -29,6 +30,7 @@ const USAGE: &str =
 #[derive(Default)]
 struct Args {
     data: Option<PathBuf>,
+    config: Option<PathBuf>,
     bind: Option<String>,
     pair: bool,
     keep: bool,
@@ -36,6 +38,8 @@ struct Args {
     demo: Option<PathBuf>,
     seed_only: bool,
     no_qr: bool,
+    #[cfg(target_os = "macos")]
+    login_agent: bool,
 }
 
 fn parse() -> Result<Args> {
@@ -54,6 +58,7 @@ fn parse() -> Result<Args> {
         };
         match name.as_str() {
             "--data" => args.data = Some(value()?.into()),
+            "--config" => args.config = Some(value()?.into()),
             "--bind" => args.bind = Some(value()?),
             "--demo-data" => args.demo = Some(value()?.into()),
             "--pair" => args.pair = true,
@@ -61,6 +66,8 @@ fn parse() -> Result<Args> {
             "--json" => args.json = true,
             "--seed-only" => args.seed_only = true,
             "--no-qr" => args.no_qr = true,
+            #[cfg(target_os = "macos")]
+            "--login-agent" => args.login_agent = true,
             "-h" | "--help" => {
                 println!("{USAGE}");
                 std::process::exit(0);
@@ -155,7 +162,15 @@ async fn run(args: Args) -> Result<()> {
         }
     };
     let client = Client::open(&data)?;
+    let client = match &args.config {
+        Some(config) => client.with_config(config),
+        None => client,
+    };
     let remote = Remote::new(&data, Arc::new(Mutex::new(client)), orochi());
+    #[cfg(target_os = "macos")]
+    if args.login_agent {
+        return orochi_desktop::remote_login::serve(&remote).await;
+    }
     let status = remote.enable().await?;
     eprintln!(
         "listening on {} as {}",

@@ -7,5 +7,6 @@ pub mod demo;
 pub mod files;
 pub mod media;
 pub mod remote;
+pub mod remote_login;
 pub mod term;
 pub mod view;

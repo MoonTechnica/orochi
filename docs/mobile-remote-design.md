@@ -61,10 +61,16 @@ Whitelisted RPC commands (read): `sidebar`, `thread`, `patch`, `room`, `chatter`
 ## Desktop side
 
 Tauri commands for Settings → Orochi mobile app (not remotely callable): `remote_status`, `remote_enable`,
-`remote_disable`, `remote_pair` (returns `{ svg, code, expires_at, url }`, QR drawn in Rust),
+`remote_disable`, `remote_set_login`, `remote_pair` (returns `{ svg, code, expires_at, url }`, QR drawn in Rust),
 `remote_devices`, `remote_revoke`. Section added to the window's Settings (hand-written JS in
 `desktop/src/app.js`, English + Japanese strings, same conventions), covered by
 `desktop/tests/ui.test.mjs`.
+
+On macOS, **Start mobile server at login** registers a LaunchAgent for the current user. After
+login the bundled `orochi-remote` runs without a window. It waits for Tailscale and uses the
+same pairing records and port as the desktop. The window manages the running server through
+a local socket that checks the user's identity. The separate mobile-access switch controls
+whether the background process listens for phones.
 
 ## Mobile side (`mobile/`, npm workspaces, TypeScript)
 

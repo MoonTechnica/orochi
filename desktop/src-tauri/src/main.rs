@@ -1285,63 +1285,88 @@ fn live_tasks(open: State<'_, Open>) -> Result<Vec<orochi::activity::LiveTask>, 
 // Settings → Mobile (`docs/mobile-remote-design.md`). These are the window's own commands: the
 // phone's `/rpc` whitelist does not include any of them.
 
-#[tauri::command]
-fn remote_status(
-    remote: State<'_, orochi_desktop::remote::Remote>,
-) -> orochi_desktop::remote::Status {
-    remote.status()
+use orochi_desktop::remote_login::{self, Command as MobileCommand};
+
+struct Mobile {
+    remote: orochi_desktop::remote::Remote,
+    lifecycle: tokio::sync::Mutex<()>,
+}
+
+impl Mobile {
+    async fn command(&self, command: MobileCommand) -> Result<serde_json::Value, String> {
+        let _lifecycle = self.lifecycle.lock().await;
+        remote_login::command(&self.remote, command)
+            .await
+            .map_err(fail)
+    }
 }
 
 #[tauri::command]
-async fn remote_enable(
-    remote: State<'_, orochi_desktop::remote::Remote>,
-) -> Result<orochi_desktop::remote::Status, String> {
-    remote.enable().await.map_err(fail)
+async fn remote_status(mobile: State<'_, Mobile>) -> Result<serde_json::Value, String> {
+    mobile.command(MobileCommand::Status).await
 }
 
 #[tauri::command]
-async fn remote_disable(
-    remote: State<'_, orochi_desktop::remote::Remote>,
-) -> Result<orochi_desktop::remote::Status, String> {
-    remote.disable().await.map_err(fail)
+async fn remote_enable(mobile: State<'_, Mobile>) -> Result<serde_json::Value, String> {
+    mobile.command(MobileCommand::Enable).await
 }
 
 #[tauri::command]
-fn remote_pair(
-    remote: State<'_, orochi_desktop::remote::Remote>,
-) -> Result<orochi_desktop::remote::Pairing, String> {
-    remote.pair().map_err(fail)
+async fn remote_disable(mobile: State<'_, Mobile>) -> Result<serde_json::Value, String> {
+    mobile.command(MobileCommand::Disable).await
 }
 
 #[tauri::command]
-fn remote_set_name(
-    remote: State<'_, orochi_desktop::remote::Remote>,
+async fn remote_set_login(
+    mobile: State<'_, Mobile>,
+    enabled: bool,
+) -> Result<serde_json::Value, String> {
+    #[cfg(target_os = "macos")]
+    {
+        let _lifecycle = mobile.lifecycle.lock().await;
+        let binary = std::env::current_exe()
+            .map_err(|error| error.to_string())?
+            .with_file_name("orochi-remote");
+        remote_login::configure(&mobile.remote, &binary, enabled)
+            .await
+            .map_err(fail)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (mobile, enabled);
+        Err("Starting the mobile server at login is only supported on macOS".into())
+    }
+}
+
+#[tauri::command]
+async fn remote_pair(mobile: State<'_, Mobile>) -> Result<serde_json::Value, String> {
+    mobile.command(MobileCommand::Pair).await
+}
+
+#[tauri::command]
+async fn remote_set_name(
+    mobile: State<'_, Mobile>,
     name: String,
-) -> Result<orochi_desktop::remote::Status, String> {
-    remote.set_name(&name).map_err(fail)
+) -> Result<serde_json::Value, String> {
+    mobile.command(MobileCommand::Name(name)).await
 }
 
 #[tauri::command]
-fn remote_set_clone_dir(
-    remote: State<'_, orochi_desktop::remote::Remote>,
+async fn remote_set_clone_dir(
+    mobile: State<'_, Mobile>,
     path: String,
-) -> Result<orochi_desktop::remote::Status, String> {
-    remote.set_clone_dir(&path).map_err(fail)
+) -> Result<serde_json::Value, String> {
+    mobile.command(MobileCommand::CloneDir(path)).await
 }
 
 #[tauri::command]
-fn remote_devices(
-    remote: State<'_, orochi_desktop::remote::Remote>,
-) -> Vec<orochi_desktop::remote::DeviceView> {
-    remote.devices()
+async fn remote_devices(mobile: State<'_, Mobile>) -> Result<serde_json::Value, String> {
+    mobile.command(MobileCommand::Devices).await
 }
 
 #[tauri::command]
-fn remote_revoke(
-    remote: State<'_, orochi_desktop::remote::Remote>,
-    id: String,
-) -> Result<bool, String> {
-    remote.revoke(&id).map_err(fail)
+async fn remote_revoke(mobile: State<'_, Mobile>, id: String) -> Result<serde_json::Value, String> {
+    mobile.command(MobileCommand::Revoke(id)).await
 }
 
 /// Where the core keeps its data, by the same rule the CLI uses, so the window and the
@@ -1570,13 +1595,17 @@ fn main() {
             let client = Arc::new(Mutex::new(Client::open(&data)?));
             client.lock().unwrap().reclaim_at_start();
             app.manage(Open(client.clone()));
-            app.manage(orochi_desktop::remote::Remote::new(&data, client, orochi()));
+            app.manage(Mobile {
+                remote: orochi_desktop::remote::Remote::new(&data, client, orochi()),
+                lifecycle: tokio::sync::Mutex::new(()),
+            });
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
-                handle
-                    .state::<orochi_desktop::remote::Remote>()
-                    .resume()
-                    .await;
+                let mobile = handle.state::<Mobile>();
+                let _lifecycle = mobile.lifecycle.lock().await;
+                if !remote_login::installed(&data) {
+                    mobile.remote.resume().await;
+                }
             });
             app.manage(Shells(orochi_desktop::term::Terminals::default()));
             app.manage(Views::default());
@@ -1710,6 +1739,7 @@ fn main() {
             remote_status,
             remote_enable,
             remote_disable,
+            remote_set_login,
             remote_pair,
             remote_set_name,
             remote_set_clone_dir,

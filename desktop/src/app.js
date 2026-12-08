@@ -274,6 +274,8 @@ const WORDS = {
     "Clear": "解除",
     "Not chosen: a phone cannot clone a repository.": "未選択です。スマートフォンからはリポジトリをクローンできません。",
     "Allow a phone to connect over Tailscale": "Tailscale 経由でスマートフォンからの接続を許可する",
+    "Start mobile server at login": "ログイン時にモバイルサーバーを起動",
+    "After you log in to this Mac, paired phones can connect over Tailscale while the Orochi window is closed.": "この Mac にログインすると、Orochi のウィンドウを閉じていても、ペアリング済みのスマートフォンから Tailscale 経由で接続できます。",
     "Listening on": "待ち受け中",
     "Not running.": "起動していません。",
     "Off. Nothing is listening.": "オフです。何も待ち受けていません。",
@@ -6335,14 +6337,29 @@ async function drawMobile(host) {
   on.addEventListener("change", async () => {
     on.disabled = true;
     state.remotePairing = null;
-    const done = await call(on.checked ? "remote_enable" : "remote_disable", {});
-    if (done === undefined) on.checked = !on.checked;
+    await call(on.checked ? "remote_enable" : "remote_disable", {});
     await drawScreen();
   });
   const label = document.createElement("label");
   label.className = "row";
   label.append(on, text("span", null, t("Allow a phone to connect over Tailscale")));
   card.append(label);
+  if (status.login_supported) {
+    const login = document.createElement("input");
+    login.type = "checkbox";
+    login.checked = status.login_enabled;
+    login.addEventListener("change", async () => {
+      login.disabled = true;
+      state.remotePairing = null;
+      await call("remote_set_login", { enabled: login.checked });
+      await drawScreen();
+    });
+    const loginLabel = document.createElement("label");
+    loginLabel.className = "row";
+    loginLabel.append(login, text("span", null, t("Start mobile server at login")));
+    card.append(loginLabel);
+    card.append(text("p", "note", t("After you log in to this Mac, paired phones can connect over Tailscale while the Orochi window is closed.")));
+  }
   card.append(
     text(
       "div",
@@ -6413,6 +6430,17 @@ async function drawMobile(host) {
     ),
   );
   host.append(card);
+
+  if (status.login_enabled && status.enabled && !status.running) {
+    const check = async () => {
+      if (state.settings !== "mobile" || !card.isConnected) return;
+      const current = await call("remote_status", {});
+      if (!card.isConnected) return;
+      if (current?.running) await drawScreen();
+      else setTimeout(check, 3000);
+    };
+    setTimeout(check, 3000);
+  }
 
   if (status.running) {
     const pair = text("div", "card mobile-pair");

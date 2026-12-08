@@ -466,6 +466,8 @@ pub struct Status {
     pub devices: usize,
     /// Where a phone's "clone a repository" puts it; none until chosen, and then it cannot.
     pub clone_dir: Option<String>,
+    pub login_supported: bool,
+    pub login_enabled: bool,
 }
 
 // ---- the server --------------------------------------------------------------------------
@@ -507,6 +509,15 @@ fn enabled_file(data: &Path) -> PathBuf {
 }
 
 impl Remote {
+    pub(crate) fn data(&self) -> &Path {
+        &self.shared.data
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn config(&self) -> PathBuf {
+        locked(&self.shared.client).paths().0
+    }
+
     /// `client` is the connection the window answers through; the server shares it and never
     /// holds it across an await.
     pub fn new(data: &Path, client: Arc<Mutex<Client>>, binary: PathBuf) -> Self {
@@ -564,7 +575,7 @@ impl Remote {
         enabled_file(&self.shared.data).is_file()
     }
 
-    fn set_enabled(&self, on: bool) -> Result<()> {
+    pub(crate) fn set_enabled(&self, on: bool) -> Result<()> {
         let path = enabled_file(&self.shared.data);
         if on {
             write_private(&path, b"1\n")
@@ -578,15 +589,19 @@ impl Remote {
 
     /// Starts the server when the user left it on. A failure is kept for `status` to show.
     pub async fn resume(&self) {
+        self.resume_with_port(true).await;
+    }
+
+    pub(crate) async fn resume_with_port(&self, allow_fallback: bool) {
         if self.enabled()
-            && let Err(error) = self.start().await
+            && let Err(error) = self.start(allow_fallback).await
         {
             *locked(&self.error) = Some(format!("{error:#}"));
         }
     }
 
     pub async fn enable(&self) -> Result<Status> {
-        self.start().await?;
+        self.start(true).await?;
         self.set_enabled(true)?;
         Ok(self.status())
     }
@@ -594,11 +609,12 @@ impl Remote {
     pub async fn disable(&self) -> Result<Status> {
         self.set_enabled(false)?;
         self.stop().await;
+        *locked(&self.error) = None;
         *locked(&self.shared.pairing) = None;
         Ok(self.status())
     }
 
-    async fn start(&self) -> Result<()> {
+    async fn start(&self, allow_fallback: bool) -> Result<()> {
         if locked(&self.running).is_some() {
             return Ok(());
         }
@@ -606,7 +622,7 @@ impl Remote {
         let wanted = blocking(bind_address).await??;
         let listener = match tokio::net::TcpListener::bind(wanted).await {
             Ok(listener) => listener,
-            Err(_) if std::env::var_os("OROCHI_REMOTE_BIND").is_none() => {
+            Err(_) if allow_fallback && std::env::var_os("OROCHI_REMOTE_BIND").is_none() => {
                 tokio::net::TcpListener::bind(SocketAddr::new(wanted.ip(), 0)).await?
             }
             Err(error) => bail!("cannot listen on {wanted}: {error}"),
@@ -646,7 +662,7 @@ impl Remote {
         Ok(())
     }
 
-    async fn stop(&self) {
+    pub(crate) async fn stop(&self) {
         let running = locked(&self.running).take();
         if let Some(running) = running {
             running.poller.store(true, Ordering::SeqCst);
@@ -681,6 +697,8 @@ impl Remote {
                 devices.list.len()
             },
             clone_dir: clone_dir(&self.shared.data).map(|p| p.display().to_string()),
+            login_supported: cfg!(target_os = "macos"),
+            login_enabled: crate::remote_login::installed(self.data()),
         }
     }
 

@@ -5228,6 +5228,25 @@ test("the mobile page is off until it is switched on, and says nothing is listen
   assert.match(el("settings-body").render(), /100\.64\.0\.7:47821/);
 });
 
+test("the Mac can keep the mobile server available at login", async () => {
+  let status = { ...REMOTE_ON, login_supported: true, login_enabled: false };
+  const { el, calls } = await open({
+    remote_status: () => status,
+    remote_devices: [],
+    remote_set_login: ({ enabled }) => (status = { ...status, login_enabled: enabled }),
+  });
+  await openSettingsPage(el, "mobile");
+  const body = el("settings-body");
+  const login = () => body.querySelectorAll("input").filter((input) => input.type === "checkbox")[1];
+  assert.match(body.render(), /Start mobile server at login/);
+  assert.equal(login().checked, false);
+  login().checked = true;
+  login().dispatch("change");
+  await settle();
+  assert.ok(calls.some(([name, args]) => name === "remote_set_login" && args.enabled));
+  assert.equal(login().checked, true);
+});
+
 test("a QR carries the code and is drawn from the SVG the core made; a phone is revoked by pressing twice", async () => {
   let devices = [PHONE];
   const { el, calls } = await open({
