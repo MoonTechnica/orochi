@@ -4860,7 +4860,7 @@ fn a_push_goes_to_the_paired_phones_with_only_what_the_chosen_level_allows() {
 /// allows it, one under the floor is refused with the reason, and only what the agent proposed
 /// is the agent's to cancel unless the person asked for it.
 #[test]
-fn a_resident_proposes_routines_that_run_only_once_the_person_allows_them() {
+fn a_resident_proposes_shell_watches_that_run_only_once_the_person_allows_them() {
     let mut workspace = Workspace::new();
     workspace.config.agents[0]
         .env
@@ -4925,7 +4925,7 @@ fn a_resident_proposes_routines_that_run_only_once_the_person_allows_them() {
             .as_str()
             .unwrap()
             .contains("shortest allowed is 15"),
-        "the person's floor holds for a proposal too: {said}"
+        "the person's interval floor still holds: {said}"
     );
     let listed = said["list"]["routines"].as_array().unwrap();
     assert!(listed.iter().any(|r| r["made_by"] == "agent"

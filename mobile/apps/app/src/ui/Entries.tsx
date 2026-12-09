@@ -16,6 +16,7 @@ import {
 import type { ItemRow, Member, Prompt } from '@orochi/protocol';
 import { usePrefs } from '../state/prefs';
 import { useSession } from '../state/session';
+import { BRAIN, brainSpeakerPortrait } from './BrainPortrait';
 import { LiveFace } from './people/LiveFace';
 import { usePeople } from './people/People';
 import { FACE, INDENT, WhoFace } from './people/WhoFace';
@@ -35,11 +36,13 @@ export function PostView({
   inThread,
   onLongPress,
   onOpenThread,
+  brain = false,
 }: {
   voice: Voice;
   run: boolean;
   ctx: MdContext;
   report?: boolean;
+  brain?: boolean;
   /** Drawn inside a member's thread: a broadcast reply says it was also sent to the channel. */
   inThread?: boolean;
   onLongPress?: (voice: Voice) => void;
@@ -49,7 +52,9 @@ export function PostView({
   const { colors, t } = usePrefs();
   const people = usePeople();
   const who = people.voice(voice);
-  const name = ctx.rename?.[voice.who] ?? people.label(voice.who);
+  const brainVoice =
+    voice.who === BRAIN || (brain && !voice.mine && !voice.thread && Boolean(voice.agent));
+  const name = brainVoice ? BRAIN : (ctx.rename?.[voice.who] ?? people.label(voice.who));
   // A tap shows the time on every message (a run of one speaker has it only here).
   const [timed, setTimed] = useState(false);
   const replied = !inThread ? repliedToThread(voice) : null;
@@ -68,7 +73,11 @@ export function PostView({
         paddingBottom: 2,
         borderLeftWidth: voice.mentionsYou ? 3 : 0,
         borderLeftColor: colors.attention,
-        backgroundColor: voice.mentionsYou ? colors.code : voice.mine ? colors.mine : undefined,
+        backgroundColor: voice.mentionsYou
+          ? colors.code
+          : voice.mine && !brain
+            ? colors.mine
+            : undefined,
       }}
     >
       <View style={{ width: FACE }}>
@@ -78,8 +87,8 @@ export function PostView({
               {hhmm(voice.at)}
             </Text>
           ) : null
-        ) : (
-          <WhoFace who={who} />
+        ) : brainVoice && !voice.agent ? null : (
+          <WhoFace who={who} portrait={brainVoice ? brainSpeakerPortrait : undefined} />
         )}
       </View>
       <View style={{ flex: 1, minWidth: 0 }}>
@@ -121,7 +130,24 @@ export function PostView({
             ) : null}
           </View>
         )}
-        <Markdown text={voice.text} ctx={ctx} />
+        <View
+          style={
+            brain
+              ? {
+                  alignSelf: voice.mine ? 'flex-end' : 'stretch',
+                  backgroundColor: voice.mine ? colors.mine : colors.card,
+                  borderColor: colors.line,
+                  borderWidth: 1,
+                  paddingHorizontal: 12,
+                  paddingVertical: 6,
+                  borderRadius: 14,
+                  maxWidth: '100%',
+                }
+              : undefined
+          }
+        >
+          <Markdown text={voice.text} ctx={ctx} />
+        </View>
         {alsoSent ? (
           <Text style={{ color: colors.sub, fontSize: 12, marginTop: 2 }}>
             {t('Also sent to the channel')}
@@ -474,7 +500,7 @@ export function AskCard({
               opacity: busy ? 0.5 : 1,
             }}
           >
-            <Text style={{ color: colors.onPrimary, fontWeight: '700' }}>{name}</Text>
+            <Text style={{ color: colors.onPrimary, fontWeight: '700' }}>{t(name)}</Text>
           </Pressable>
         ))}
         <Pressable

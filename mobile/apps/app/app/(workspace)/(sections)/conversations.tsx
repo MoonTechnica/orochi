@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, RefreshControl, SectionList, Text, TextInput, View } from 'react-native';
-import { useRouter } from 'expo-router';
+import { useLocalSearchParams, useRouter } from 'expo-router';
 import type { ProjectRow, SearchHit, ThreadRow } from '@orochi/protocol';
 import {
   STATE_LABELS,
@@ -34,6 +34,14 @@ export default function Conversations() {
   const [filter, setFilter] = useState<Filter>('all');
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [expandedProject, setExpandedProject] = useState<string | null>();
+  const { project: focusedProject } = useLocalSearchParams<{ project?: string }>();
+  useEffect(() => {
+    if (focusedProject) {
+      setQuery('');
+      setFilter('all');
+      setExpandedProject(focusedProject);
+    }
+  }, [focusedProject]);
   const [refreshing, setRefreshing] = useState(false);
   const [searchResult, setSearchResult] = useState<{ query: string; hits: SearchHit[] } | null>(
     null,

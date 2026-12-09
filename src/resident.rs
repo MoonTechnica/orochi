@@ -153,7 +153,7 @@ pub fn greeting(language: Option<&str>) -> String {
         .map(|l| format!(" Write it in the language tagged `{l}`."))
         .unwrap_or_default();
     format!(
-        "You have just been turned on as the person's assistant, and this is the first thing they see. Greet them in two or three short sentences: you lead a team, bringing in the members each job needs and letting them go when it is done; they can ask you for anything, and ask you to check something on a schedule. End by asking what they would like help with. Start nobody and use no tool for this.{language}"
+        "You are Orochi Brain. Greet the person in two or three short sentences. Say you can direct their teams, check progress across projects, start work in a new or existing project, and keep track of routines. Ask what they want you to handle first. Start nobody and use no tool for this.{language}"
     )
 }
 

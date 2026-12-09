@@ -17,15 +17,21 @@ pub struct Made {
     pub words: String,
 }
 
-/// The floor on how often a routine may wake, and the room a thread has for one more. An
-/// agent only proposes, and the person allows, so one floor holds for both; what an agent is
-/// limited in is how many proposals it may leave waiting.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Registration {
+    User,
+    Brain,
+    Proposal,
+}
+
+/// Enforces the same interval and thread limits for registered and proposed routines.
+/// A separate limit applies to proposals waiting for the person's answer.
 pub fn admit(
     config: &Config,
     activity: &Activity,
     thread: &str,
     schedule: Option<&Schedule>,
-    by_agent: bool,
+    proposed: bool,
     now: i64,
     zone: Zone,
 ) -> Result<()> {
@@ -43,7 +49,7 @@ pub fn admit(
         "this thread already has {} routines (routines.max_per_thread)",
         config.routines.max_per_thread
     );
-    if by_agent {
+    if proposed {
         ensure!(
             activity.proposals_on(thread)? < config.routines.max_proposals,
             "{} proposals are already waiting for the person's answer (routines.max_proposals)",
@@ -54,8 +60,8 @@ pub fn admit(
 }
 
 /// How long a proposal waits for an answer before it is dropped.
-fn proposal_expiry(config: &Config, by_agent: bool, now: i64) -> Option<i64> {
-    by_agent.then(|| now + config.routines.proposal_days * 86_400)
+fn proposal_expiry(config: &Config, proposed: bool, now: i64) -> Option<i64> {
+    proposed.then(|| now + config.routines.proposal_days * 86_400)
 }
 
 /// Names who runs a routine: a member of the conversation's team, by the name `start_agent`
@@ -89,7 +95,7 @@ pub fn add(
     instruction: &str,
     notify: &str,
     catch_up: &str,
-    by_agent: bool,
+    registration: Registration,
     now: i64,
     zone: Zone,
 ) -> Result<Made> {
@@ -110,12 +116,13 @@ pub fn add(
         "the routine needs an instruction"
     );
     let schedule = Schedule::parse(when, now, zone)?;
+    let proposed = registration == Registration::Proposal;
     admit(
         config,
         activity,
         thread,
         Some(&schedule),
-        by_agent,
+        proposed,
         now,
         zone,
     )?;
@@ -134,7 +141,7 @@ pub fn add(
         .thread_settings(thread)?
         .map(|(cwd, ..)| crate::router::profiler::profile(instruction, Path::new(&cwd)))
         .and_then(|d| serde_json::to_string(&d).ok());
-    let expires_at = proposal_expiry(config, by_agent, now);
+    let expires_at = proposal_expiry(config, proposed, now);
     let id = activity.add_routine(&NewRoutine {
         thread,
         name: &name,
@@ -145,11 +152,15 @@ pub fn add(
         notify,
         catch_up,
         descriptor,
-        made_by: if by_agent { "agent" } else { "user" },
+        made_by: if registration == Registration::User {
+            "user"
+        } else {
+            "agent"
+        },
         expires_at,
         next_at: next,
         now,
-        proposed: by_agent,
+        proposed,
     })?;
     Ok(Made {
         id,

@@ -68,6 +68,8 @@ const READS: &[&str] = &[
     "watch",
     "agent_icons",
     "browse",
+    "github_templates",
+    "github_account_templates",
     "placement",
     "residents",
     "routines",
@@ -93,6 +95,7 @@ const WRITES: &[&str] = &[
     "comment",
     "add_project",
     "clone_project",
+    "clone_project_template",
     "routine_action",
     "read_notices",
     "resident_add",
@@ -1259,19 +1262,8 @@ async fn rpc(
             _ => return failure(StatusCode::BAD_REQUEST, "the body must be a JSON object"),
         }
     };
-    let shared = app.shared.clone();
-    let name = command.clone();
-    let result = tokio::task::spawn_blocking(move || {
-        // A clone takes minutes and must not hold the window's connection while it runs.
-        if name == "clone_project" {
-            return clone_project(&shared, &args);
-        }
-        let mut client = locked(&shared.client);
-        call(&mut client, &shared, &name, &args)
-    })
-    .await;
-    match result {
-        Ok(Ok(result)) => {
+    match call_rpc(app.shared.clone(), &command, args).await {
+        Ok(result) => {
             if command == "answer" {
                 let _ = app
                     .shared
@@ -1280,11 +1272,63 @@ async fn rpc(
             }
             axum::Json(result).into_response()
         }
-        Ok(Err(Failure(status, message))) => failure(status, &message),
-        Err(_) => failure(StatusCode::INTERNAL_SERVER_ERROR, "the command failed"),
+        Err(Failure(status, message)) => failure(status, &message),
     }
 }
 
+async fn call_rpc(shared: Arc<Shared>, name: &str, args: Value) -> Result<Value, Failure> {
+    use orochi::github::templates;
+    // Network operations stay off the window's connection while they run.
+    match name {
+        "github_templates" => value(templates::search(&shared.data, &text(&args, "query")?).await),
+        "github_account_templates" => value(templates::for_account(&shared.data).await),
+        "clone_project_template" => {
+            let allowed = clone_dir(&shared.data).ok_or_else(|| {
+                Failure::bad(
+                    "choose the clone folder in Settings → Orochi mobile app on the desktop first",
+                )
+            })?;
+            let parent = PathBuf::from(text(&args, "parent")?)
+                .canonicalize()
+                .map_err(|_| Failure::bad("that folder does not exist"))?;
+            if !parent.is_dir() || !parent.starts_with(allowed) {
+                return Err(Failure::bad(
+                    "choose a destination inside the desktop's clone folder",
+                ));
+            }
+            let template = text(&args, "template")?;
+            let name = text(&args, "name")?;
+            let root = templates::clone_local(
+                &shared.data,
+                &template,
+                flag(&args, "private"),
+                &parent,
+                &name,
+            )
+            .await
+            .map_err(|error| Failure::bad(format!("{error:#}")))?;
+            let id = locked(&shared.client).add_project(&root)?;
+            Ok(json!({ "id": id, "root": root, "name": name }))
+        }
+        name => {
+            let name = name.to_owned();
+            tokio::task::spawn_blocking(move || {
+                if name == "clone_project" {
+                    return clone_project(&shared, &args);
+                }
+                let mut client = locked(&shared.client);
+                call(&mut client, &shared, &name, &args)
+            })
+            .await
+            .map_err(|_| {
+                Failure(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "the command failed".into(),
+                )
+            })?
+        }
+    }
+}
 // ---- projects started from the phone -------------------------------------------------------
 // A phone may add a folder it can see from the places below, or clone into the folder chosen in
 // Settings; it can never name another place for a project to live.
@@ -1295,11 +1339,7 @@ fn projects_file(data: &Path) -> PathBuf {
 
 /// The folder chosen in Settings for clones; none when unset or no longer a folder.
 fn clone_dir(data: &Path) -> Option<PathBuf> {
-    let saved: Value = serde_json::from_slice(&std::fs::read(projects_file(data)).ok()?).ok()?;
-    PathBuf::from(saved["clone_dir"].as_str()?)
-        .canonicalize()
-        .ok()
-        .filter(|p| p.is_dir())
+    orochi::projects::clone_parent(data)
 }
 
 fn home_dir() -> Option<PathBuf> {

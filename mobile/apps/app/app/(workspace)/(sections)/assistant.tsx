@@ -5,6 +5,7 @@ import type { ResidentRow } from '@orochi/protocol';
 import { useData } from '../../../src/state/data';
 import { usePrefs } from '../../../src/state/prefs';
 import { useSession } from '../../../src/state/session';
+import { BRAIN, BrainPortrait, isBrain } from '../../../src/ui/BrainPortrait';
 import { ConversationView } from '../../../src/ui/Conversation';
 import { Empty, Header } from '../../../src/ui/Screen';
 import { radius } from '../../../src/ui/theme';
@@ -49,14 +50,15 @@ export default function Assistant() {
   const id =
     asked ||
     (residents?.some((r) => r.thread_id === chosen.get(machine)) ? chosen.get(machine) : null) ||
+    residents?.find((r) => isBrain(r.name))?.thread_id ||
     residents?.[0]?.thread_id ||
     null;
 
   if (!api || residents === null) {
     return (
       <View style={{ flex: 1, backgroundColor: colors.bg }}>
-        <Header title={t('Assistant')} back={false} safeArea={false} />
-        {!api ? <Empty text={t('Pair a desktop to talk to its assistant.')} /> : null}
+        <Header title={BRAIN} back={false} safeArea={false} />
+        {!api ? <Empty text={t('Pair a desktop to talk to Orochi Brain.')} /> : null}
       </View>
     );
   }
@@ -103,15 +105,16 @@ function Start({
   const [message, setMessage] = useState<string | null>(error);
   return (
     <View style={{ flex: 1, backgroundColor: colors.bg }}>
-      <Header title={t('Your assistant')} back={false} safeArea={false} />
+      <Header title={BRAIN} back={false} safeArea={false} />
       <ScrollView
         contentContainerStyle={{ padding: 20, gap: 12 }}
         keyboardShouldPersistTaps="handled"
       >
+        <View style={{ alignSelf: 'center', marginVertical: 12 }}>
+          <BrainPortrait size={128} />
+        </View>
         <Text style={{ color: colors.sub, fontSize: 15, lineHeight: 22 }}>
-          {t(
-            'Your assistant leads a team of agents: it brings in the members each job needs and lets them go when the job is done. Talk to it here; ask it to check something every morning and it proposes a routine for you to allow.',
-          )}
+          {t('Ask Orochi Brain to check progress, direct a team, or start work in any project.')}
         </Text>
         {message ? (
           <Text accessibilityRole="alert" style={{ color: colors.dangerInk }}>
@@ -144,7 +147,7 @@ function Start({
           }}
         >
           <Text style={{ color: colors.onPrimary, fontWeight: '700', fontSize: 16 }}>
-            {t('Turn on my assistant')}
+            {t('Activate Orochi Brain')}
           </Text>
         </Pressable>
       </ScrollView>

@@ -44,6 +44,48 @@ fn add_project(open: State<'_, Open>, root: String) -> Result<String, String> {
 }
 
 #[tauri::command]
+async fn github_templates(
+    open: State<'_, Open>,
+    query: String,
+) -> Result<Vec<orochi::github::templates::Template>, String> {
+    let (_, data) = open.0.lock().unwrap().paths();
+    orochi::github::templates::search(&data, &query)
+        .await
+        .map_err(fail)
+}
+
+#[tauri::command]
+async fn github_account_templates(
+    open: State<'_, Open>,
+) -> Result<orochi::github::templates::AccountTemplates, String> {
+    let (_, data) = open.0.lock().unwrap().paths();
+    orochi::github::templates::for_account(&data)
+        .await
+        .map_err(fail)
+}
+
+#[tauri::command]
+async fn clone_project_template(
+    open: State<'_, Open>,
+    template: String,
+    private: bool,
+    parent: String,
+    name: String,
+) -> Result<String, String> {
+    let (_, data) = open.0.lock().unwrap().paths();
+    let root = orochi::github::templates::clone_local(
+        &data,
+        &template,
+        private,
+        std::path::Path::new(&parent),
+        &name,
+    )
+    .await
+    .map_err(fail)?;
+    Ok(root.to_string_lossy().into_owned())
+}
+
+#[tauri::command]
 fn new_thread(
     open: State<'_, Open>,
     root: String,
@@ -191,12 +233,20 @@ async fn issue_comment(
     .await
 }
 
-/// Opens Terminal on `gh auth login` for the project's GitHub host.
+/// Opens Terminal on `gh auth login`, for a project's host or for GitHub.com.
 #[tauri::command]
-fn github_login(open: State<'_, Open>, root: String) -> Result<(), String> {
+fn github_login(open: State<'_, Open>, root: Option<String>) -> Result<(), String> {
     let (_, data) = open.0.lock().unwrap().paths();
-    let command = orochi_desktop::view::github_login_command(&data, std::path::Path::new(&root))
-        .map_err(fail)?;
+    let command = match root {
+        Some(root) => {
+            orochi_desktop::view::github_login_command(&data, std::path::Path::new(&root))
+                .map_err(fail)?
+        }
+        None => {
+            let gh = orochi::github::gh(&data).map_err(fail)?;
+            orochi::github::public_login_command(&gh)
+        }
+    };
     in_terminal(&command)
 }
 
@@ -1651,6 +1701,9 @@ fn main() {
             see_mentions,
             folders,
             new_thread,
+            github_templates,
+            github_account_templates,
+            clone_project_template,
             placement,
             place,
             sandboxes,

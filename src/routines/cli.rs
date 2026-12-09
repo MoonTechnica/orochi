@@ -173,7 +173,7 @@ pub fn run_routines(
                     &instruction.join(" "),
                     &notify,
                     &catch_up,
-                    false,
+                    api::Registration::User,
                     at,
                     zone,
                 )?,

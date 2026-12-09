@@ -140,7 +140,7 @@ const AT = {
 /// The words the markup ships with, said again in the window's language once it is open.
 const LABELS = {
   "office-btn": "Office",
-  "assistant-btn": "Assistant",
+  "assistant-btn": "Orochi Brain",
   activity: "Activity",
   "new-thread": "New thread",
   "projects-label": "Projects",
@@ -743,6 +743,44 @@ const WORDS = {
       "まだ会話はありません。フォルダは残ります。サンドボックス、worktree、Orochi が覚えていた内容と実行記録（学習データ）は消えます。",
     archived: "アーカイブ済み",
     asking: "確認待ち",
+    "Add an existing folder…": "既存のフォルダを追加…",
+    "Back to templates": "テンプレートに戻る",
+    "My templates": "自分のテンプレート",
+    "Explore public templates": "公開テンプレートを探す",
+    "Search public templates": "公開テンプレートを検索",
+    "GitHub template": "GitHubテンプレート",
+    "Owned by you": "自分が所有",
+    "Shared with you": "組織・共同作業",
+    "Popular public templates": "人気の公開テンプレート",
+    "Filter your templates": "自分や組織のテンプレートを絞り込む",
+    "Loading your GitHub templates…": "GitHubアカウントのテンプレートを取得中…",
+    "Sign in to see your GitHub templates.": "自分のテンプレートを表示するには、GitHubにサインインしてください。",
+    "Install GitHub CLI to see your templates.": "自分のテンプレートを表示するには、GitHub CLI（gh）が必要です。",
+    "There are no templates in your GitHub account yet.": "このGitHubアカウントで使えるテンプレートはまだありません。",
+    "You don't own any templates yet.": "自分が所有するテンプレートはまだありません。",
+    "Could not load templates from your GitHub account.": "アカウントのテンプレートを読み込めませんでした。",
+    "Refresh templates": "テンプレートを再取得",
+    "Selected template": "選択中のテンプレート",
+    "Private": "非公開",
+    "Search by name or paste a GitHub URL": "名前で検索、またはGitHubのURLを貼り付け",
+    "Searching GitHub…": "GitHubを検索中…",
+    "No templates found. Try another search.": "テンプレートが見つかりません。検索条件を変えてください。",
+    "Save in": "保存先",
+    "Folder name": "フォルダ名",
+    "What do you want to build?": "何を作りたいですか？",
+    "Build an app to keep track of books I’ve read.": "読んだ本を記録するアプリを作りたい。",
+    "The conversation runs on this computer.": "会話はこのコンピュータで実行されます。",
+    "Create and start": "作成して開始",
+    "Cloning template…": "テンプレートをクローン中…",
+    "Starting conversation…": "会話を開始中…",
+    "Use letters, digits, dots, underscores or hyphens for the project folder name.": "フォルダ名には英数字、ピリオド、アンダースコア、ハイフンを使ってください。先頭と末尾にピリオドは使えません。",
+    "Waiting for approval": "承認待ち",
+    "Project creation queued": "プロジェクトの作成待ち",
+    "Preparing the project": "プロジェクトを準備中",
+    "Development session started": "開発セッションを開始しました",
+    "Project creation declined": "プロジェクトの作成を見送りました",
+    "Could not start the project": "プロジェクトを開始できませんでした",
+    "Open development conversation": "開発の会話を開く",
     "New project": "新しいプロジェクト",
     "Folder not found": "フォルダが見つかりません",
     "The folder was not found. A new thread cannot be made in this project.": "フォルダが見つかりません。このプロジェクトでは新しいスレッドを作れません。",
@@ -776,6 +814,24 @@ const WORDS = {
     "Reply in thread…": "スレッドに返信…",
     "Don't allow": "許可しない",
     "Assistant": "アシスタント",
+    "Talk to Orochi Brain": "Orochi Brainと話す",
+    "Message Orochi Brain…": "Orochi Brainにメッセージ…",
+    "Activate Orochi Brain": "Orochi Brainを有効にする",
+    "Ask Orochi Brain to check progress, direct a team, or start work in any project.": "進捗の確認、チームへの指示、プロジェクトの立ち上げをOrochi Brainに頼めます。",
+    "Could not complete the action": "操作を完了できませんでした",
+    "Open project": "プロジェクトを開く",
+    "In progress": "実行中",
+    "Completed": "完了",
+    "Declined": "見送り",
+    "Schedule routine": "ルーティンを設定",
+    "Cancel routine": "ルーティンを削除",
+    "Rename agent": "エージェント名を変更",
+    "Change agent route": "担当モデルを変更",
+    "Start a project team": "プロジェクトチームを起動",
+    "Start a project conversation": "プロジェクトの会話を開始",
+    "Continue project work": "プロジェクトの作業を続行",
+    "Register project folder": "プロジェクトフォルダを登録",
+    "Interrupt conversation": "会話を中断",
     "Talk to your assistant": "アシスタントと話す",
     "Your assistant": "あなたのアシスタント",
     "Your assistant leads a team of agents: it brings in the members each job needs and lets them go when the job is done. Talk to it here; ask it to check something every morning and it proposes a routine for you to allow.": "アシスタントは AI エージェントのチームを率います。仕事ごとに必要なメンバーを集め、終われば解散します。ここで話しかけてください。「毎朝〜を確認して」と頼むと予定を提案するので、許可すると始まります。",
@@ -2127,7 +2183,7 @@ async function drawResident(thread) {
   const api = assistantApi();
   const again = () => drawResident(state.view || thread);
   const bar = text("div", "resident-bar");
-  bar.append(text("strong", null, me.name));
+  if (!isBrain(me.name)) bar.append(text("strong", null, me.name));
   if (me.paused) bar.append(text("span", "state", t("paused")));
   const pause = text("button", "pause", t(me.paused ? "Resume" : "Pause"));
   pause.type = "button";
@@ -2146,6 +2202,71 @@ async function drawResident(thread) {
     for (const routine of asked) box.append(api.proposalCard(routine, ctx));
     host.append(box);
   }
+}
+
+const isBrain = (name) => name === "assistant" || name === "orochi-brain";
+const residentLabel = (name) => isBrain(name) ? "Orochi Brain" : name;
+
+function brainPortrait(className, source = "orochi-brain-team.png") {
+  const portrait = text("img", className);
+  portrait.src = source;
+  portrait.alt = "";
+  return portrait;
+}
+
+function brainActionCard(item) {
+  const { title, detail, project } = item.data;
+  const thread = item.status === "running" ? null : item.data.thread;
+  const label = {
+    awaiting_approval: "Waiting for approval",
+    queued: "Queued",
+    running: "In progress",
+    completed: "Completed",
+    declined: "Declined",
+    failed: "Could not complete the action",
+  }[item.status];
+  const card = text("div", "project-launch brain-action");
+  card.append(
+    text("strong", null, t(title)),
+    text("div", "project-launch-status", label ? t(label) : ""),
+    text("div", "project-launch-path", detail?.split("\n", 1)[0]),
+  );
+  if (item.text) card.append(text("div", "project-launch-error", item.text));
+  const target = project && state.navigationProjects.find((row) => row.id === project);
+  if (thread || target) {
+    const button = text("button", "project-launch-open", t(thread ? "Open conversation" : "Open project"));
+    button.type = "button";
+    button.addEventListener("click", () => thread ? select(thread) : openWorkspace(target));
+    card.append(button);
+  }
+  return card;
+}
+
+function projectLaunchCard(item) {
+  const { launch, root, repository, thread } = item.data;
+  const status = {
+    awaiting_approval: "Waiting for approval",
+    queued: "Project creation queued",
+    preparing: "Preparing the project",
+    started: "Development session started",
+    declined: "Project creation declined",
+    failed: "Could not start the project",
+  }[item.status];
+  const card = text("div", "project-launch");
+  card.append(
+    text("strong", null, launch.name),
+    text("div", "project-launch-status", status ? t(status) : ""),
+    text("div", "project-launch-path", root),
+  );
+  if (repository) card.append(text("div", "project-launch-path", repository));
+  if (item.text) card.append(text("div", "project-launch-error", item.text));
+  if (thread) {
+    const button = text("button", "project-launch-open", t("Open development conversation"));
+    button.type = "button";
+    button.addEventListener("click", () => select(thread));
+    card.append(button);
+  }
+  return card;
 }
 
 function drawTimeline(thread, said = []) {
@@ -2340,11 +2461,13 @@ function drawTimeline(thread, said = []) {
         voice = null;
         continue;
       }
+      const brainHandoff = ["project_launch", "brain_dispatch", "brain_team"].includes(origin);
+      const who = brainHandoff ? "Orochi Brain" : "you";
       turn.append(
-        post({ who: "you", at: item.at, text: item.text, mine: true }, false),
+        post({ who, at: item.at, text: item.text, mine: who === "you" }, false),
       );
       host.append(turn);
-      voice = "you";
+      voice = who;
       continue;
     }
     if (!turn) {
@@ -2360,6 +2483,16 @@ function drawTimeline(thread, said = []) {
       // member's, continued later, recorded before notes named their seat: not this block's.
       if (item.lane == null && turn?.dataset?.turn !== item.turn) continue;
       notes.push(item);
+      continue;
+    }
+    if ((item.kind === "project_launch" && item.data?.launch) || (item.kind === "brain_action" && item.data?.title)) {
+      flush();
+      fresh(item);
+      end();
+      (turns.get(item.turn) || turn).append(
+        item.kind === "brain_action" ? brainActionCard(item) : projectLaunchCard(item),
+      );
+      voice = null;
       continue;
     }
     // An attempt that failed and was followed by another: what it said is almost always the
@@ -2643,14 +2776,20 @@ function post(voice, run) {
   const node = text("div", "post");
   node.dataset.who = voice.who;
   node.dataset.tone = tone(voice.who);
+  const brain = voice.who === "Orochi Brain" || (voice.who === "lead" && isBrain(state.resident?.name));
+  if (brain) node.dataset.brainVoice = "true";
   if (voice.mine) node.dataset.mine = "true";
   if (run) {
     node.dataset.run = "true";
   } else {
-    const who = text("div", "who");
-    // An agent is drawn as the agent it is, as in the list; a person keeps their own mark.
-    who.append(voice.agent ? person({ role: voice.who, agent: voice.agent, provider: voice.provider, model: voice.model, lead: voice.who === "lead" }) : mark(voice.who));
-    who.append(text("span", "name", voice.who === "lead" && state.resident ? state.resident.name : memberLabel(voice.who)));
+    const who = text("div", brain && !voice.agent ? "who without-avatar" : "who");
+    if (voice.agent) {
+      const portrait = brain ? brainPortrait("brain-speaker", "orochi-brain-speaker.png") : null;
+      who.append(person({ role: voice.who, agent: voice.agent, provider: voice.provider, model: voice.model, lead: voice.who === "lead" }, portrait));
+    } else if (!brain) {
+      who.append(mark(voice.who));
+    }
+    who.append(text("span", "name", brain ? "Orochi Brain" : voice.who === "lead" && state.resident ? state.resident.name : memberLabel(voice.who)));
     if (voice.to) who.append(text("span", "to", voice.to));
     if (voice.model) who.append(text("span", "model", voice.model));
     if (voice.at) who.append(text("span", "at", clock(voice.at)));
@@ -2688,7 +2827,7 @@ function askCard(prompt) {
   for (const [id, name] of prompt.options) {
     const button = document.createElement("button");
     button.className = "primary";
-    button.textContent = name;
+    button.textContent = t(name);
     button.addEventListener("click", () => answer(prompt.id, id));
     row.append(button);
   }
@@ -2701,7 +2840,11 @@ function askCard(prompt) {
 }
 
 async function answer(prompt, option) {
-  await call("answer", { prompt, option });
+  const saved = await call("answer", { prompt, option });
+  if (saved && (option === "create" || option === "brain_apply")) {
+    const thread = state.prompts.find((row) => row.id === prompt)?.thread_id;
+    if (thread) await call("ensure_host", { thread });
+  }
   if (state.thread) await call("see_mentions", { thread: state.thread });
   await refresh(true);
 }
@@ -2801,72 +2944,325 @@ async function addProjectAt(root) {
   return true;
 }
 
-/// The "+" by Projects: a dialog that asks for the folder and nothing else. Where a
-/// conversation runs is chosen when a thread is created.
+/// The "+" by Projects can register a folder or start a conversation from a GitHub template.
 function addProject() {
   closeFolders();
   const dialog = el("newproject");
-  let root = null;
   const field = el("newproject-root");
+  const parentField = el("newproject-parent");
   const go = el("newproject-go");
-  el("newproject-title").textContent = t("New project");
-  el("newproject-label").textContent = t("Project");
-  el("newproject-close").replaceChildren(drawn("x"));
-  el("newproject-cancel").textContent = t("Cancel");
-  go.textContent = t("Create");
-  el("newproject-error").hidden = true;
-  const draw = () => {
+  const existingMode = el("newproject-existing");
+  const templateMode = el("newproject-template");
+  const publicToggle = el("newproject-public");
+  const publicFields = el("newproject-public-fields");
+  const publicQuery = el("newproject-public-query");
+  const publicStatus = el("newproject-public-status");
+  const query = el("newproject-query");
+  const find = el("newproject-find");
+  const results = el("newproject-results");
+  const accountResults = el("newproject-account-results");
+  const sharedResults = el("newproject-shared-results");
+  const searchResults = el("newproject-search-results");
+  const status = el("newproject-status");
+  const statusAction = el("newproject-status-action");
+  const name = el("newproject-name");
+  const prompt = el("newproject-prompt");
+  const path = el("newproject-path");
+  const error = el("newproject-error");
+  const close = el("newproject-close");
+  const cancel = el("newproject-cancel");
+  let fromTemplate = true;
+  let publicOpen = false;
+  let existingRoot = null;
+  let parent = null;
+  let template = null;
+  let clonedRoot = null;
+  let thread = null;
+  let progress = "";
+  let searching = false;
+  let settled = false;
+  let publicTerm = "";
+  let publicTemplates = null;
+  let publicError = "";
+  let account = { status: "loading" };
+  let signingIn = false;
+
+  for (const [id, label] of Object.entries({
+    title: "New project", label: "Project", existing: "Add an existing folder…", template: "Back to templates",
+    "public-label": "Explore public templates", "query-label": "My templates", find: "Search", "parent-label": "Save in",
+    "name-label": "Folder name", "prompt-label": "What do you want to build?",
+    place: "The conversation runs on this computer.", cancel: "Cancel",
+  })) el(`newproject-${id}`).textContent = t(label);
+  close.replaceChildren(drawn("x"));
+  close.setAttribute("aria-label", t("Close"));
+  prompt.placeholder = t("Build an app to keep track of books I’ve read.");
+  publicToggle.replaceChildren(el("newproject-public-label"), drawn("chevron-down", "icon"));
+  publicQuery.setAttribute("aria-label", t("Search public templates"));
+  publicQuery.placeholder = t("Search by name or paste a GitHub URL");
+  query.placeholder = t("Filter your templates");
+  query.value = publicQuery.value = name.value = prompt.value = "";
+  status.hidden = statusAction.hidden = results.hidden = error.hidden = true;
+  accountResults.replaceChildren();
+  sharedResults.replaceChildren();
+  searchResults.replaceChildren();
+
+  const folderChoice = (node, root) => {
     const shown = text("span", "choice");
     shown.append(drawn("folder", "icon"), text("span", "name", root || t("Choose a folder…")));
-    field.replaceChildren(shown);
-    field.className = root ? "select" : "select empty";
-    go.disabled = !root;
+    node.replaceChildren(shown);
+    node.className = root ? "select" : "select empty";
+    node.title = root || "";
   };
+  const draw = () => {
+    const busy = Boolean(progress);
+    const fixed = busy || Boolean(clonedRoot);
+    publicToggle.setAttribute("aria-expanded", String(publicOpen));
+    publicFields.hidden = !publicOpen;
+    el("newproject-existing-fields").hidden = fromTemplate;
+    el("newproject-template-fields").hidden = !fromTemplate;
+    el("newproject-template-details").hidden = !template;
+    el("newproject-selected").textContent = template ? `${t("Selected template")} · ${template.full_name}` : "";
+    existingMode.hidden = !fromTemplate;
+    results.dataset.selected = String(Boolean(template));
+    folderChoice(field, existingRoot);
+    folderChoice(parentField, parent);
+    const separator = parent?.includes("\\") ? "\\" : "/";
+    path.hidden = !parent || !name.value.trim();
+    path.textContent = clonedRoot || (path.hidden ? "" :
+      `${parent}${parent.endsWith(separator) ? "" : separator}${name.value.trim()}`);
+    for (const node of [close, cancel, field, prompt]) node.disabled = busy;
+    for (const node of [existingMode, templateMode, publicToggle, query, publicQuery, parentField, name, statusAction]) node.disabled = fixed;
+    find.disabled = fixed || searching;
+    for (const row of [...results.querySelectorAll("button"), ...searchResults.querySelectorAll("button")]) {
+      row.disabled = fixed;
+      row.setAttribute("aria-pressed", String(row.dataset.template === template?.full_name));
+    }
+    go.disabled = busy || (fromTemplate
+      ? !(template && parent && name.value.trim() && prompt.value.trim())
+      : !existingRoot);
+    go.textContent = t(progress || (fromTemplate ? "Create and start" : "Create"));
+  };
+  const renderList = (group, items, title) => {
+    group.replaceChildren();
+    group.hidden = !items.length;
+    if (title && items.length) group.append(text("h3", "newproject-results-title", t(title)));
+    for (const item of items) {
+      const row = text("button", "newproject-result");
+      row.type = "button";
+      row.dataset.template = item.full_name;
+      row.append(text("span", "newproject-result-name", item.full_name));
+      if (item.private) row.append(text("span", "newproject-result-private", t("Private")));
+      if (item.description) row.append(text("span", "newproject-result-description", item.description));
+      row.addEventListener("click", () => {
+        const suggested = template?.full_name.split("/").pop();
+        if (!name.value.trim() || name.value === suggested) name.value = item.full_name.split("/").pop();
+        template = item;
+        error.hidden = true;
+        draw();
+        row.scrollIntoView?.({ block: "nearest" });
+      });
+      group.append(row);
+    }
+  };
+  const renderAccount = () => {
+    const term = query.value.trim().toLowerCase()
+      .replace(/^https?:\/\/github\.com\//, "").replace(/\.git\/?$|\/$/, "");
+    const matches = (item) => `${item.full_name} ${item.description || ""}`.toLowerCase().includes(term);
+    const own = (account.owned || []).filter(matches);
+    const shared = (account.shared || []).filter(matches);
+    renderList(accountResults, own, "Owned by you");
+    renderList(sharedResults, shared, "Shared with you");
+    results.hidden = accountResults.hidden && sharedResults.hidden;
+    let message = "";
+    let action = "";
+    if (account.status === "loading") message = t("Loading your GitHub templates…");
+    if (account.status === "no_cli") {
+      message = t("Install GitHub CLI to see your templates.");
+      action = "Refresh templates";
+    }
+    if (account.status === "signed_out") {
+      message = t("Sign in to see your GitHub templates.");
+      action = signingIn ? "Refresh templates" : "Sign in to GitHub…";
+    }
+    if (account.status === "error") {
+      message = t("Could not load templates from your GitHub account.");
+      action = "Refresh templates";
+    }
+    if (account.status === "ready" && !own.length && !shared.length) {
+      message = t(term ? "No templates found. Try another search." : "There are no templates in your GitHub account yet.");
+    }
+    if (account.status === "ready" && !term && !own.length && shared.length) {
+      message = t("You don't own any templates yet.");
+    }
+    status.textContent = message;
+    status.hidden = !message;
+    status.title = account.error || "";
+    statusAction.textContent = t(action);
+    statusAction.hidden = !action;
+    draw();
+  };
+  const renderPublic = () => {
+    renderList(searchResults, publicTemplates || [], publicTerm ? "" : "Popular public templates");
+    publicStatus.textContent = searching ? t("Searching GitHub…") : publicError
+      || (publicTemplates?.length ? "" : t("No templates found. Try another search."));
+    publicStatus.hidden = !publicStatus.textContent;
+    draw();
+  };
+  const search = async () => {
+    if (!publicOpen || !fromTemplate || searching || progress || clonedRoot) return;
+    searching = true;
+    publicTerm = publicQuery.value.trim();
+    publicTemplates = [];
+    publicError = "";
+    renderPublic();
+    try {
+      publicTemplates = await invoke("github_templates", { query: publicTerm }) || [];
+    } catch (reason) {
+      publicError = String(reason);
+    } finally {
+      searching = false;
+      if (!settled) renderPublic();
+    }
+  };
+  const togglePublic = () => {
+    publicOpen = !publicOpen;
+    draw();
+    if (!publicOpen) return;
+    publicQuery.focus?.();
+    if (publicTemplates === null) void search();
+  };
+  const loadAccount = async () => {
+    signingIn = false;
+    account = { status: "loading" };
+    renderAccount();
+    try {
+      account = await invoke("github_account_templates", {}) || { status: "signed_out" };
+    } catch (reason) {
+      account = { status: "error", error: String(reason) };
+    }
+    if (!settled) renderAccount();
+  };
+  const accountAction = async () => {
+    if (account.status !== "signed_out" || signingIn) return loadAccount();
+    signingIn = true;
+    renderAccount();
+    try {
+      await invoke("github_login", {});
+    } catch (reason) {
+      signingIn = false;
+      if (!settled) {
+        error.textContent = String(reason);
+        error.hidden = false;
+        renderAccount();
+      }
+    }
+  };
+  const chooseMode = (useTemplate) => {
+    fromTemplate = useTemplate;
+    error.hidden = true;
+    draw();
+    (fromTemplate ? query : field).focus?.();
+  };
+
   draw();
   return new Promise((resolve) => {
-    let settled = false;
     const finish = (value) => {
       if (settled) return;
       settled = true;
-      for (const [node, handler] of clicks) node.removeEventListener("click", handler);
-      dialog.removeEventListener("close", closed);
-      dialog.removeEventListener("keydown", keys);
+      for (const [node, event, handler] of listeners) node.removeEventListener?.(event, handler);
       if (dialog.open) dialog.close();
       resolve(value);
     };
-    const closed = () => finish(false);
+    const showError = (reason) => {
+      error.textContent = String(reason);
+      error.hidden = false;
+      error.scrollIntoView?.({ block: "nearest" });
+    };
     const create = async () => {
-      if (!root || go.disabled) return;
-      go.disabled = true;
-      if (await addProjectAt(root)) return finish(true);
-      el("newproject-error").textContent = el("notice").textContent;
-      el("newproject-error").hidden = false;
-      go.disabled = false;
+      if (go.disabled) return;
+      error.hidden = true;
+      if (!fromTemplate) {
+        progress = "Create";
+        draw();
+        if (await addProjectAt(existingRoot)) return finish(true);
+        showError(el("notice").textContent);
+        progress = "";
+        draw();
+        return;
+      }
+      const folderName = name.value.trim();
+      if (!/^[a-z0-9_-][a-z0-9._-]{0,99}$/i.test(folderName) || folderName.endsWith(".")) {
+        showError(t("Use letters, digits, dots, underscores or hyphens for the project folder name."));
+        name.focus?.();
+        return;
+      }
+      progress = clonedRoot ? "Starting conversation…" : "Cloning template…";
+      draw();
+      try {
+        clonedRoot ||= await invoke("clone_project_template", {
+          template: template.full_name, private: template.private, parent, name: folderName,
+        });
+        progress = "Starting conversation…";
+        draw();
+        thread ||= await invoke("new_thread", { root: clonedRoot, sandbox: "host" });
+        await invoke("send", { thread, text: prompt.value.trim() });
+      } catch (reason) {
+        showError(reason);
+        progress = "";
+        draw();
+        return;
+      }
+      remember("lastProject", clonedRoot);
+      finish(true);
+      await call("ensure_host", { thread });
+      await select(thread);
     };
     const keys = (event) => {
-      if (event.key === "Enter" && (event.metaKey || event.ctrlKey || event.target !== field)) {
+      if (event.key !== "Enter" || event.isComposing) return;
+      if (event.metaKey || event.ctrlKey) {
         event.preventDefault?.();
-        create();
+        void create();
+      } else if (publicOpen && event.target === publicQuery) {
+        event.preventDefault?.();
+        void search();
       }
     };
-    const clicks = [
-      [field, async () => {
+    const chooseFolderFor = async (destination) => {
+      try {
         const picked = await pickFolder();
         if (!picked || settled) return;
-        root = picked;
-        el("newproject-error").hidden = true;
+        if (destination) parent = picked;
+        else existingRoot = picked;
+        error.hidden = true;
         draw();
-        go.focus?.();
-      }],
-      [el("newproject-close"), () => finish(false)],
-      [el("newproject-cancel"), () => finish(false)],
-      [go, create],
+        (destination ? name : go).focus?.();
+      } catch (reason) {
+        if (!settled) showError(reason);
+      }
+    };
+    const listeners = [
+      [field, "click", () => chooseFolderFor(false)],
+      [parentField, "click", () => chooseFolderFor(true)],
+      [existingMode, "click", () => chooseMode(false)],
+      [templateMode, "click", () => chooseMode(true)],
+      [publicToggle, "click", togglePublic],
+      [query, "input", renderAccount],
+      [statusAction, "click", accountAction],
+      [window, "focus", () => { if (signingIn) void loadAccount(); }],
+      [find, "click", search],
+      [name, "input", draw],
+      [prompt, "input", draw],
+      [close, "click", () => finish(false)],
+      [cancel, "click", () => finish(false)],
+      [go, "click", create],
+      [dialog, "close", () => finish(false)],
+      [dialog, "cancel", (event) => { if (progress) event.preventDefault(); }],
+      [dialog, "keydown", keys],
     ];
-    for (const [node, handler] of clicks) node.addEventListener("click", handler);
-    dialog.addEventListener("close", closed);
-    dialog.addEventListener("keydown", keys);
+    for (const [node, event, handler] of listeners) node.addEventListener(event, handler);
     dialog.showModal();
-    field.focus?.();
+    query.focus?.();
+    void loadAccount();
   });
 }
 
@@ -6059,7 +6455,7 @@ async function openAssistant() {
   const residents = (await call("residents", {})) || [];
   if (residents.length) {
     const last = remembered("orochi.assistant")[0];
-    const mine = residents.find((r) => r.thread_id === last) || residents[0];
+    const mine = residents.find((r) => r.thread_id === last) || residents.find((r) => isBrain(r.name)) || residents[0];
     remember("orochi.assistant", [mine.thread_id]);
     await select(mine.thread_id);
     return;
@@ -9706,11 +10102,11 @@ function character(m, mood) {
 /// The person the Office draws for an agent, small, wherever the conversation names one: the
 /// same face every time, with the vendor's mark as a badge. A message from a member is from
 /// *someone*, not from a logo.
-function person(m) {
+function person(m, portrait) {
   const avatar = text("span", "avatar sm");
   avatar.style.setProperty("--hue", String(hueOf(m)));
   const frame = text("span", "frame");
-  frame.append(character(m, "idle"));
+  frame.append(portrait || character(m, "idle"));
   avatar.append(frame);
   const badge = face(m.agent, m.provider, m.model);
   badge.classList?.add?.("badge");
@@ -10866,12 +11262,14 @@ async function refresh(full) {
 
   if (state.workspace) {
     el("app").dataset.resident = "false";
+    el("app").dataset.brain = "false";
     if (full) await drawWorkspace();
     return;
   }
   paneMode(false);
   if (!state.thread) {
     el("app").dataset.resident = "false";
+    el("app").dataset.brain = "false";
     el("thread-title").textContent = "Nothing selected";
     el("timeline").replaceChildren(
       text("p", "empty", "Choose a folder below to start working in it."),
@@ -10883,14 +11281,17 @@ async function refresh(full) {
   if (!thread) return;
   state.resident = state.residents.find((resident) => resident.thread_id === thread.thread.id) || null;
   el("app").dataset.resident = String(Boolean(state.resident));
+  const brain = isBrain(state.resident?.name);
+  el("app").dataset.brain = String(brain);
+  el("message").placeholder = t(brain ? "Message Orochi Brain…" : "Message…");
   state.where = state.resident ? "" : `${thread.thread.project} · ${thread.thread.branch || "—"}`;
   el("thread-where").textContent = state.where;
   await drawPlace(thread.thread.cwd);
   // The first message names it; until then it is a conversation you have not started.
   el("thread-title").textContent = state.resident
-    ? (state.resident.name === "assistant" ? t("Assistant") : state.resident.name)
+    ? residentLabel(state.resident.name)
     : thread.thread.title || t("New conversation");
-  el("thread-status").textContent = thread.thread.status;
+  el("thread-status").textContent = brain ? t(STATES[thread.thread.status] || thread.thread.status) : thread.thread.status;
   state.cwd = thread.thread.cwd;
   el("interrupt").hidden = thread.thread.status !== "working";
   // A host can stop while this window stays open — its machine sleeps, it is killed, it
@@ -11069,8 +11470,9 @@ for (const tab of document.querySelectorAll(".tab")) {
 
 // The sidebar's pages, each known by a picture as well as its word, drawn after
 // the words, which are written over whatever a row holds where it has no label of its own.
+el("assistant-btn").prepend(brainPortrait("brain-nav"));
+el("thread-head").prepend(brainPortrait("brain-header-face"));
 for (const [id, icon] of Object.entries({
-  "assistant-btn": "sparkles",
   "office-btn": "building",
   activity: "activity",
   "new-thread": "square-pen",

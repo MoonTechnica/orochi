@@ -1,17 +1,25 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Keyboard,
   KeyboardAvoidingView,
   Modal,
   Platform,
   Pressable,
   ScrollView,
+  SectionList,
   Text,
   TextInput,
   View,
 } from 'react-native';
-import { RemoteClient, api, baseUrl } from '@orochi/protocol';
-import type { Browse, Placement } from '@orochi/protocol';
+import { RemoteError } from '@orochi/protocol';
+import type {
+  Api,
+  Browse,
+  GitHubAccountTemplates,
+  GitHubTemplate,
+  Placement,
+} from '@orochi/protocol';
 import { projectConversations } from '@orochi/core';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { usePrefs } from '../state/prefs';
@@ -63,6 +71,9 @@ type Page =
   | { kind: 'projects' }
   | { kind: 'place' }
   | { kind: 'folder'; listing: Browse | null }
+  | { kind: 'templates' }
+  | { kind: 'template' }
+  | { kind: 'template-folder'; listing: Browse }
   | { kind: 'clone' };
 
 interface Chosen {
@@ -78,11 +89,12 @@ interface Chosen {
  */
 export function NewThreadSheet({ visible, onClose }: { visible: boolean; onClose: () => void }) {
   const { colors, t } = usePrefs();
-  const { active } = useSession();
+  const { active, api: desktop } = useSession();
   const { snapshots } = useAttention();
   const open = useOpenThread();
   const insets = useSafeAreaInsets();
   const [busy, setBusy] = useState<'start' | 'browse' | 'adopt' | null>(null);
+  const running = useRef(false);
   const [error, setError] = useState<string | null>(null);
   const [page, setPage] = useState<Page>({ kind: 'form' });
   const [address, setAddress] = useState('');
@@ -91,6 +103,14 @@ export function NewThreadSheet({ visible, onClose }: { visible: boolean; onClose
   // Where it runs: read per project, so only the places that project already has are offered.
   const [placement, setPlacement] = useState<Placement | null>(null);
   const [place, setPlace] = useState<string | null>(null);
+  const [template, setTemplate] = useState<GitHubTemplate | null>(null);
+  const [templateName, setTemplateName] = useState('');
+  const [templateParent, setTemplateParent] = useState('');
+  const [templatePrompt, setTemplatePrompt] = useState('');
+  const [clonedRoot, setClonedRoot] = useState('');
+  const [templateThread, setTemplateThread] = useState('');
+  const [promptQueued, setPromptQueued] = useState(false);
+  const inTemplateFlow = ['templates', 'template', 'template-folder'].includes(page.kind);
 
   const machine = snapshots.find((s) => s.key === active?.key && s.state === 'online') ?? null;
   const projects = useMemo(
@@ -113,7 +133,7 @@ export function NewThreadSheet({ visible, onClose }: { visible: boolean; onClose
   useEffect(() => {
     setPlacement(null);
     setPlace(null);
-    const c = visible && chosen ? client() : null;
+    const c = visible && chosen ? desktop : null;
     if (!c || !chosen) return;
     let live = true;
     c.placement(chosen.root)
@@ -127,42 +147,49 @@ export function NewThreadSheet({ visible, onClose }: { visible: boolean; onClose
     return () => {
       live = false;
     };
-  }, [visible, chosen?.root, active?.key]);
+  }, [visible, chosen?.root, desktop]);
 
-  const client = () =>
-    active
-      ? api(new RemoteClient({ base: baseUrl(active.host, active.port), token: active.token }))
-      : null;
-  const close = () => {
-    if (busy === 'start') return;
+  const resetSheet = () => {
     setPage({ kind: 'form' });
     setError(null);
     setWorktree(false);
     setChosen(null);
+    setTemplate(null);
+    setTemplateName('');
+    setTemplateParent('');
+    setTemplatePrompt('');
+    setClonedRoot('');
+    setTemplateThread('');
+    setPromptQueued(false);
     onClose();
   };
+  const close = () => {
+    if (running.current) return;
+    resetSheet();
+  };
   const run = async (kind: 'start' | 'browse' | 'adopt', job: () => Promise<void>) => {
+    if (running.current) return;
+    running.current = true;
     setBusy(kind);
     setError(null);
     try {
       await job();
-    } catch (e: any) {
-      setError(String(e?.message ?? e));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
     } finally {
+      running.current = false;
       setBusy(null);
     }
   };
   const browse = (path: string | null) =>
     run('browse', async () => {
-      const c = client();
+      const c = desktop;
       if (!c) return;
       setPage({ kind: 'folder', listing: await c.browse(path) });
     });
-  const adopt = (
-    job: (c: NonNullable<ReturnType<typeof client>>) => Promise<{ root: string; name?: string }>,
-  ) =>
+  const adopt = (job: (c: Api) => Promise<{ root: string; name?: string }>) =>
     run('adopt', async () => {
-      const c = client();
+      const c = desktop;
       if (!c) return;
       const made = await job(c);
       setChosen({ name: made.name || baseName(made.root), root: made.root });
@@ -171,20 +198,80 @@ export function NewThreadSheet({ visible, onClose }: { visible: boolean; onClose
     });
   const start = () =>
     run('start', async () => {
-      const c = client();
+      const c = desktop;
       if (!c || !chosen || !active) return;
       // Only a choice other than the project's own is sent, as the window does: otherwise the
       // conversation follows the project's setting if it changes later.
       const sandbox = placement && place && place !== placement.mode ? place : null;
       const id = await c.newThread(chosen.root, worktree, sandbox);
       const key = active.key;
-      setBusy(null);
-      close();
+      resetSheet();
       await open(key, id);
     });
 
-  const back = () => {
+  const browseTemplateFolder = (path: string | null) =>
+    run('browse', async () => {
+      if (!desktop) return;
+      const listing = await desktop.browse(path);
+      if (!listing.clone_dir) {
+        throw new Error(
+          t('Choose a clone folder in Orochi’s mobile settings on the connected desktop.'),
+        );
+      }
+      const cloneFolder = listing.clone_dir.replace(/\\/g, '/').replace(/\/+$/, '');
+      const inside = (folder: string) => {
+        const normalized = folder.replace(/\\/g, '/').replace(/\/+$/, '');
+        return normalized === cloneFolder || normalized.startsWith(cloneFolder + '/');
+      };
+      if (!inside(listing.path)) {
+        throw new Error(t('Choose a destination inside the desktop’s clone folder.'));
+      }
+      setPage({
+        kind: 'template-folder',
+        listing: {
+          ...listing,
+          parent: listing.parent && inside(listing.parent) ? listing.parent : null,
+        },
+      });
+    });
+  const chooseTemplate = (item: GitHubTemplate) => {
+    Keyboard.dismiss();
+    setTemplate(item);
+    if (!templateName || templateName === baseName(template?.full_name || '')) {
+      setTemplateName(baseName(item.full_name));
+    }
     setError(null);
+    setPage({ kind: 'template' });
+  };
+  const startTemplate = () =>
+    run('start', async () => {
+      if (!desktop || !active || !template) return;
+      const name = templateName.trim();
+      if (!/^[a-z0-9_-][a-z0-9._-]{0,99}$/i.test(name) || name.endsWith('.')) {
+        throw new Error(
+          t('Use letters, digits, dots, underscores or hyphens for the folder name.'),
+        );
+      }
+      Keyboard.dismiss();
+      const root =
+        clonedRoot || (await desktop.cloneProjectTemplate(template, templateParent, name)).root;
+      setClonedRoot(root);
+      const thread = templateThread || (await desktop.newThread(root, false, 'host'));
+      setTemplateThread(thread);
+      if (!promptQueued) {
+        await desktop.send(thread, templatePrompt.trim());
+        setPromptQueued(true);
+      }
+      await desktop.ensureHost(thread);
+      resetSheet();
+      await open(active.key, thread);
+    });
+  const back = () => {
+    if (busy) return;
+    setError(null);
+    if (page.kind === 'template-folder') return setPage({ kind: 'template' });
+    if (page.kind === 'template' && !clonedRoot) return setPage({ kind: 'templates' });
+    if (page.kind === 'template') return close();
     setPage(
       page.kind === 'folder' || page.kind === 'clone' ? { kind: 'projects' } : { kind: 'form' },
     );
@@ -196,9 +283,13 @@ export function NewThreadSheet({ visible, onClose }: { visible: boolean; onClose
         ? t('Project')
         : page.kind === 'place'
           ? t('Environment')
-          : page.kind === 'folder'
-            ? t('Add a folder')
-            : t('Clone a repository');
+          : page.kind === 'templates' || page.kind === 'template'
+            ? t('New project')
+            : page.kind === 'template-folder'
+              ? t('Save in')
+              : page.kind === 'folder'
+                ? t('Add a folder')
+                : t('Clone a repository');
 
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={close}>
@@ -243,8 +334,12 @@ export function NewThreadSheet({ visible, onClose }: { visible: boolean; onClose
           >
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={page.kind === 'form' ? t('Cancel') : t('Back')}
-              disabled={busy === 'start'}
+              accessibilityLabel={
+                page.kind === 'form' || (page.kind === 'template' && !!clonedRoot)
+                  ? t('Cancel')
+                  : t('Back')
+              }
+              disabled={!!busy}
               onPress={page.kind === 'form' ? close : back}
               hitSlop={6}
               style={{
@@ -255,7 +350,7 @@ export function NewThreadSheet({ visible, onClose }: { visible: boolean; onClose
                 alignItems: 'center',
               }}
             >
-              {page.kind === 'form' ? (
+              {page.kind === 'form' || (page.kind === 'template' && !!clonedRoot) ? (
                 <Text style={{ color: colors.text, fontSize: 16 }}>{t('Cancel')}</Text>
               ) : (
                 <>
@@ -325,6 +420,16 @@ export function NewThreadSheet({ visible, onClose }: { visible: boolean; onClose
                   divided
                 />
               </Group>
+              <Label text={t('New project')} />
+              <Group>
+                <Row
+                  testID="new-project-from-template"
+                  icon="git-branch-outline"
+                  label={t('From GitHub template')}
+                  disabled={!!busy}
+                  onPress={() => setPage({ kind: 'templates' })}
+                />
+              </Group>
               {error ? <ErrorText text={error} /> : null}
               <PrimaryButton
                 testID="new-thread-start"
@@ -357,9 +462,16 @@ export function NewThreadSheet({ visible, onClose }: { visible: boolean; onClose
               <Label text={t('Add a project')} />
               <Group>
                 <Row
+                  icon="git-branch-outline"
+                  label={t('From GitHub template')}
+                  disabled={!!busy}
+                  onPress={() => setPage({ kind: 'templates' })}
+                />
+                <Row
                   icon="add-circle-outline"
                   label={t('Add a folder…')}
                   disabled={!!busy}
+                  divided
                   onPress={() => browse(null)}
                 />
                 <Row
@@ -399,6 +511,83 @@ export function NewThreadSheet({ visible, onClose }: { visible: boolean; onClose
                 })}
               </Group>
             </ScrollView>
+          ) : inTemplateFlow && desktop ? (
+            <>
+              <View style={page.kind === 'templates' ? { flexShrink: 1 } : { display: 'none' }}>
+                <TemplatePicker
+                  desktop={desktop}
+                  selected={template?.full_name}
+                  onSelect={chooseTemplate}
+                />
+              </View>
+              {page.kind === 'template-folder' ? (
+                <FolderPage
+                  listing={page.listing}
+                  busy={!!busy}
+                  error={error}
+                  onOpen={browseTemplateFolder}
+                  onUse={(parent) => {
+                    setTemplateParent(parent);
+                    setPage({ kind: 'template' });
+                  }}
+                />
+              ) : page.kind === 'template' && template ? (
+                <ScrollView
+                  keyboardShouldPersistTaps="handled"
+                  contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: 8 }}
+                >
+                  <Label text={t('GitHub template')} />
+                  <Text style={{ color: colors.text, fontSize: 16, paddingHorizontal: 4 }}>
+                    {template.full_name}
+                  </Text>
+                  <Label text={t('Save in')} />
+                  <Group>
+                    <Row
+                      testID="template-save-in"
+                      icon="folder-outline"
+                      label={templateParent || t('Choose a folder')}
+                      disabled={!!busy || !!clonedRoot}
+                      onPress={() => browseTemplateFolder(templateParent || null)}
+                    />
+                  </Group>
+                  <Label text={t('Folder name')} />
+                  <TemplateInput
+                    label={t('Folder name')}
+                    value={templateName}
+                    onChangeText={setTemplateName}
+                    editable={!busy && !clonedRoot}
+                    maxLength={100}
+                  />
+                  <Label text={t('What do you want to build?')} />
+                  <TemplateInput
+                    label={t('What do you want to build?')}
+                    testID="template-prompt"
+                    placeholder={t('Build an app to keep track of books I’ve read.')}
+                    value={templatePrompt}
+                    onChangeText={setTemplatePrompt}
+                    editable={!busy && !promptQueued}
+                    multiline
+                  />
+                  <Text style={{ color: colors.sub, fontSize: 13, margin: 4, marginTop: 12 }}>
+                    {t('The files and conversation are on the connected desktop.')}
+                  </Text>
+                  {error ? <ErrorText text={error} /> : null}
+                  <PrimaryButton
+                    testID="template-create"
+                    label={
+                      busy === 'start'
+                        ? t(clonedRoot ? 'Starting…' : 'Cloning…')
+                        : t('Create and start')
+                    }
+                    busy={busy === 'start'}
+                    disabled={
+                      !!busy || !templateParent || !templateName.trim() || !templatePrompt.trim()
+                    }
+                    onPress={startTemplate}
+                  />
+                </ScrollView>
+              ) : null}
+            </>
           ) : page.kind === 'folder' ? (
             <FolderPage
               listing={page.listing}
@@ -447,6 +636,259 @@ export function NewThreadSheet({ visible, onClose }: { visible: boolean; onClose
         </View>
       </KeyboardAvoidingView>
     </Modal>
+  );
+}
+
+function TemplatePicker({
+  desktop,
+  selected,
+  onSelect,
+}: {
+  desktop: Api;
+  selected?: string;
+  onSelect: (item: GitHubTemplate) => void;
+}) {
+  const { colors, t } = usePrefs();
+  const [publicOpen, setPublicOpen] = useState(false);
+  const [filter, setFilter] = useState('');
+  const [query, setQuery] = useState('');
+  const [accountRefresh, setAccountRefresh] = useState(0);
+  const [account, setAccount] = useState<GitHubAccountTemplates | null>(null);
+  const [accountError, setAccountError] = useState('');
+  const [publicSearch, setPublicSearch] = useState<{ query: string } | null>(null);
+  const [publicItems, setPublicItems] = useState<GitHubTemplate[] | null>(null);
+  const [publicError, setPublicError] = useState('');
+  const errorMessage = (error: unknown) =>
+    error instanceof RemoteError && error.status === 404
+      ? t('Update Orochi on the connected desktop to use templates.')
+      : error instanceof Error
+        ? error.message
+        : String(error);
+
+  useEffect(() => {
+    let live = true;
+    setAccount(null);
+    setAccountError('');
+    desktop.githubAccountTemplates().then(
+      (result) => {
+        if (live) setAccount(result);
+      },
+      (error) => {
+        if (live) setAccountError(errorMessage(error));
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [desktop, accountRefresh, t]);
+
+  useEffect(() => {
+    if (!publicSearch) return;
+    let live = true;
+    setPublicItems(null);
+    setPublicError('');
+    desktop.githubTemplates(publicSearch.query).then(
+      (result) => {
+        if (live) setPublicItems(result);
+      },
+      (error) => {
+        if (live) setPublicError(errorMessage(error));
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [desktop, publicSearch, t]);
+
+  const term = filter
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\/github\.com\//, '')
+    .replace(/\.git\/?$|\/$/, '');
+  const matches = (item: GitHubTemplate) =>
+    `${item.full_name} ${item.description ?? ''}`.toLowerCase().includes(term);
+  const mine = account?.status === 'ready' ? account.owned.filter(matches) : [];
+  const shared = account?.status === 'ready' ? account.shared.filter(matches) : [];
+  const sections = [
+    { title: t('Owned by you'), data: mine },
+    { title: t('Shared with you'), data: shared },
+  ].filter((section) => section.data.length > 0);
+  const empty = term
+    ? t('No templates found.')
+    : account?.status === 'no_cli'
+      ? t('Set up GitHub CLI on the connected desktop to see your templates.')
+      : account?.status === 'signed_out'
+        ? t('Sign in to GitHub on the connected desktop to see your templates.')
+        : t('No templates in this GitHub account yet.');
+  const searchPublic = () => {
+    Keyboard.dismiss();
+    setPublicSearch({ query: query.trim() });
+  };
+  const togglePublic = () => {
+    Keyboard.dismiss();
+    setPublicOpen(!publicOpen);
+    if (!publicOpen && !publicSearch) setPublicSearch({ query: '' });
+  };
+  const renderTemplate = ({ item, index }: { item: GitHubTemplate; index: number }) => (
+    <View style={{ backgroundColor: colors.card }}>
+      <Choice
+        testID={`github-template-${item.full_name}`}
+        icon="git-branch-outline"
+        label={item.full_name}
+        detail={[item.private ? t('Private') : '', item.description].filter(Boolean).join(' · ')}
+        selected={selected === item.full_name}
+        divided={index > 0}
+        onPress={() => onSelect(item)}
+      />
+    </View>
+  );
+
+  return (
+    <View testID="template-picker" style={{ flexShrink: 1, paddingHorizontal: 16, gap: 8 }}>
+      <Text
+        accessibilityRole="header"
+        style={{ color: colors.text, fontSize: 16, fontWeight: '700', marginHorizontal: 4 }}
+      >
+        {t('My templates')}
+      </Text>
+      <TemplateInput
+        label={t('Filter your templates')}
+        value={filter}
+        onChangeText={setFilter}
+        maxLength={200}
+      />
+      <SectionList
+        style={{ flexShrink: 1, flexGrow: 0, maxHeight: publicOpen ? 208 : 290 }}
+        keyboardShouldPersistTaps="handled"
+        stickySectionHeadersEnabled={false}
+        sections={sections}
+        keyExtractor={(item) => item.full_name}
+        ListHeaderComponent={
+          account?.status === 'ready' && !term && !mine.length && shared.length ? (
+            <Label text={t('You don’t own any templates yet.')} />
+          ) : undefined
+        }
+        ListEmptyComponent={
+          !account && !accountError ? (
+            <ActivityIndicator color={colors.sub} style={{ margin: 14 }} />
+          ) : (
+            <>
+              {accountError ? <ErrorText text={accountError} /> : <Label text={empty} />}
+              {account?.status !== 'ready' || accountError ? (
+                <Row
+                  icon="refresh-outline"
+                  label={t('Refresh templates')}
+                  onPress={() => setAccountRefresh((n) => n + 1)}
+                />
+              ) : null}
+            </>
+          )
+        }
+        renderSectionHeader={({ section }) => <Label text={section.title} />}
+        renderItem={renderTemplate}
+      />
+      <Group>
+        <Row
+          testID="template-public-disclosure"
+          icon="globe-outline"
+          label={t('Explore public templates')}
+          expanded={publicOpen}
+          onPress={togglePublic}
+        />
+      </Group>
+      {publicOpen ? (
+        <>
+          <View style={{ flexDirection: 'row', gap: 8 }}>
+            <View style={{ flex: 1 }}>
+              <TemplateInput
+                testID="template-public-query"
+                label={t('Search by name or GitHub URL')}
+                value={query}
+                onChangeText={setQuery}
+                onSubmitEditing={searchPublic}
+                maxLength={200}
+              />
+            </View>
+            <Pressable
+              accessibilityRole="button"
+              onPress={searchPublic}
+              style={{
+                minHeight: 48,
+                minWidth: 56,
+                paddingHorizontal: 10,
+                justifyContent: 'center',
+                alignItems: 'center',
+                borderRadius: 12,
+                borderWidth: 1,
+                borderColor: colors.line,
+                backgroundColor: colors.card,
+              }}
+            >
+              <Text style={{ color: colors.text, fontWeight: '600' }}>{t('Search')}</Text>
+            </Pressable>
+          </View>
+          <SectionList
+            style={{ flexShrink: 1, flexGrow: 0, maxHeight: 215 }}
+            keyboardShouldPersistTaps="handled"
+            stickySectionHeadersEnabled={false}
+            sections={
+              publicItems?.length
+                ? [
+                    {
+                      title: publicSearch?.query
+                        ? t('Search results')
+                        : t('Popular public templates'),
+                      data: publicItems,
+                    },
+                  ]
+                : []
+            }
+            keyExtractor={(item) => item.full_name}
+            ListEmptyComponent={
+              publicError ? (
+                <ErrorText text={publicError} />
+              ) : publicItems ? (
+                <Label text={t('No templates found.')} />
+              ) : (
+                <ActivityIndicator color={colors.sub} style={{ margin: 14 }} />
+              )
+            }
+            renderSectionHeader={({ section }) => <Label text={section.title} />}
+            renderItem={renderTemplate}
+          />
+        </>
+      ) : null}
+    </View>
+  );
+}
+
+function TemplateInput({
+  label,
+  ...props
+}: { label: string } & React.ComponentProps<typeof TextInput>) {
+  const { colors } = usePrefs();
+  return (
+    <TextInput
+      accessibilityLabel={label}
+      placeholder={label}
+      placeholderTextColor={colors.sub}
+      autoCapitalize={props.multiline ? 'sentences' : 'none'}
+      autoCorrect={!!props.multiline}
+      returnKeyType={props.onSubmitEditing ? 'search' : undefined}
+      {...props}
+      style={{
+        color: colors.text,
+        backgroundColor: colors.card,
+        borderWidth: 1,
+        borderColor: colors.line,
+        borderRadius: 12,
+        minHeight: props.multiline ? 106 : 48,
+        paddingHorizontal: 14,
+        paddingVertical: 12,
+        fontSize: 16,
+        textAlignVertical: props.multiline ? 'top' : 'center',
+      }}
+    />
   );
 }
 
@@ -538,6 +980,7 @@ function Row({
   disabled,
   onPress,
   testID,
+  expanded,
 }: {
   icon: IconName;
   label: string;
@@ -547,6 +990,7 @@ function Row({
   disabled?: boolean;
   onPress?: () => void;
   testID?: string;
+  expanded?: boolean;
 }) {
   const { colors } = usePrefs();
   return (
@@ -555,6 +999,7 @@ function Row({
       <Pressable
         testID={testID}
         accessibilityRole={onPress ? 'button' : 'text'}
+        accessibilityState={expanded === undefined ? undefined : { expanded }}
         accessibilityLabel={[label, value].filter(Boolean).join(', ')}
         disabled={disabled || !onPress}
         onPress={onPress}
@@ -587,7 +1032,13 @@ function Row({
           {value ?? ''}
         </Text>
         {onPress ? (
-          <Icon name="chevron-forward" size={18} color={colors.sub} />
+          <Icon
+            name={
+              expanded === undefined ? 'chevron-forward' : expanded ? 'chevron-up' : 'chevron-down'
+            }
+            size={18}
+            color={colors.sub}
+          />
         ) : (
           <View style={{ width: 18 }} />
         )}
@@ -768,6 +1219,7 @@ function FolderPage({
       </ScrollView>
       {listing ? (
         <PrimaryButton
+          testID="use-desktop-folder"
           label={t('Use this folder')}
           busy={busy}
           disabled={busy}

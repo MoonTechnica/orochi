@@ -6,6 +6,7 @@ import { useAttention } from '../../src/state/attention';
 import { useOpenAssistant } from '../../src/state/open';
 import { usePrefs } from '../../src/state/prefs';
 import { useWorkspaceReadings } from '../../src/state/workspaceReadings';
+import { BRAIN, BrainPortrait, isBrain } from '../../src/ui/BrainPortrait';
 import { Icon } from '../../src/ui/Icon';
 import { OverviewCards, WorkspaceHeading } from '../../src/ui/OverviewCards';
 import { radius } from '../../src/ui/theme';
@@ -24,7 +25,7 @@ export default function AllAssistants() {
 
   return (
     <OverviewCards
-      title={t('Assistant')}
+      title={'Orochi Brain'}
       snapshots={snapshots}
       refresh={async () => {
         await Promise.all([refreshAll(), refresh()]);
@@ -46,6 +47,8 @@ export default function AllAssistants() {
                 </Text>
               ) : (
                 residents.map((resident) => {
+                  const brain = isBrain(resident.name);
+                  const name = brain ? BRAIN : resident.name;
                   const next = toMs(resident.next_at);
                   const planned =
                     next !== null && !resident.paused
@@ -69,9 +72,7 @@ export default function AllAssistants() {
                     <Pressable
                       key={resident.thread_id}
                       accessibilityRole="button"
-                      accessibilityLabel={[resident.name, status, planned]
-                        .filter(Boolean)
-                        .join(', ')}
+                      accessibilityLabel={[name, status, planned].filter(Boolean).join(', ')}
                       onPress={() => void open(workspace.key, resident.thread_id)}
                       style={({ pressed }) => ({
                         backgroundColor: pressed ? colors.raised : colors.card,
@@ -85,11 +86,15 @@ export default function AllAssistants() {
                         style={{ flexDirection: 'row', alignItems: 'center', gap: 10, padding: 12 }}
                       >
                         <View style={{ backgroundColor: colors.mine, borderRadius: 9, padding: 9 }}>
-                          <Icon name="sparkles-outline" size={20} color={colors.text} />
+                          {brain ? (
+                            <BrainPortrait size={24} />
+                          ) : (
+                            <Icon name="sparkles-outline" size={24} color={colors.text} />
+                          )}
                         </View>
                         <View style={{ flex: 1, gap: 4 }}>
                           <Text style={{ color: colors.text, fontSize: 17, fontWeight: '700' }}>
-                            {resident.name}
+                            {name}
                           </Text>
                           <Text style={{ color: colors.sub, fontSize: 13 }}>{status}</Text>
                         </View>

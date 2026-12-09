@@ -817,7 +817,12 @@ OpenAI's Dot, whose phone app is one conversation with its assistant and nothing
 scheduler. So the user's decision (2026-11-21): the phone's main place is the conversation with a
 resident, and a routine is made by asking for it there.
 
-**An agent's `schedule` only proposes.** The routine is written with `proposed = 1` and paused, so
+**Orochi Brain registers time-based routines immediately.** In a direct user turn, `schedule`
+can pass `requested = true` for an explicitly requested routine. Orochi records it as the user's
+routine. Time-based routines Brain creates on its own are recorded as agent-made. Both get a first
+due time and can be paused or removed from the routine list. Shell watches still need approval.
+
+**A proposal waits for approval.** The routine is written with `proposed = 1` and paused, so
 neither the keeper nor *Run now* nor *Resume* starts it; an `ask` notice tells the person (and so
 pushes as an approval does); the agent is told it waits for an answer. *Allow* (`orochi routines
 approve`, the window, the phone's card) clears it, works out the next due time from now and removes

@@ -2005,7 +2005,7 @@ fn turning_on_an_assistant_queues_its_greeting() {
         .next_queued(&thread)
         .unwrap()
         .expect("a greeting waits");
-    assert!(text.contains("Greet them"), "{text}");
+    assert!(text.contains("You are Orochi Brain. Greet"), "{text}");
     assert!(text.contains("`ja-JP`"), "in the person's language: {text}");
     let origin: Option<String> = activity
         .connection()

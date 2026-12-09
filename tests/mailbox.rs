@@ -2245,3 +2245,290 @@ fn an_agent_can_hand_over_a_picture_but_not_a_file_elsewhere_or_of_another_kind(
         );
     }
 }
+
+#[test]
+fn a_resident_starts_a_visible_development_team_after_project_approval() {
+    use orochi::{activity::Activity, storage::Store};
+    use std::{
+        fs,
+        os::unix::fs::PermissionsExt,
+        time::{Duration, Instant},
+    };
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let data = root.join("data");
+    let projects = root.join("projects");
+    fs::create_dir(&projects).unwrap();
+    fs::create_dir_all(data.join("remote")).unwrap();
+    fs::write(
+        data.join("remote/projects.json"),
+        json!({"clone_dir":projects}).to_string(),
+    )
+    .unwrap();
+    let bin = orochi::setup::bin(&data);
+    fs::create_dir_all(&bin).unwrap();
+    let gh = bin.join("gh");
+    fs::write(
+        &gh,
+        r#"#!/bin/sh
+set -eu
+case "$*" in
+  'api --hostname github.com user')
+    echo '{"login":"tester"}' ;;
+  'api --hostname github.com --paginate --slurp user/repos?sort=updated&per_page=100')
+    echo '[[{"full_name":"tester/recipes","description":"Recipe app","private":true,"is_template":true,"archived":false}]]' ;;
+  *'search/repositories'*)
+    echo '{"items":[]}' ;;
+  'api --hostname github.com --method POST repos/tester/recipes/generate -f owner=tester -F include_all_branches=false -f name=hosted -F private=true')
+    echo '{"full_name":"tester/hosted","private":true}' ;;
+  'api --hostname github.com --method POST user/repos -F auto_init=true -f name=github-empty -F private=true')
+    echo '{"full_name":"tester/github-empty","private":true}' ;;
+  'repo clone --no-upstream https://github.com/tester/'*)
+    git init --quiet --template= "$5"
+    git -C "$5" remote add origin "$4"
+    if [ "$4" = "https://github.com/tester/hosted" ]; then
+      echo template > "$5/template.txt"
+      git -C "$5" add template.txt
+    fi
+    git -C "$5" -c user.name=Test -c user.email=test@example.test commit -q --allow-empty --no-gpg-sign -m initial ;;
+  *) echo "unexpected mock gh command: $*" >&2; exit 1 ;;
+esac
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let config_path = seats_config(&root);
+    let mut config = Config::load(&config_path).unwrap();
+    config.agents[0]
+        .env
+        .insert("MOCK_BEHAVIOR".into(), "project_launch".into());
+    config.activity.host_idle_secs = 60;
+    fs::write(&config_path, toml::to_string(&config).unwrap()).unwrap();
+
+    let db = Activity::open(&data, config.activity.retention_days).unwrap();
+    let store = Store::open(&data).unwrap();
+    let (assistant, _) =
+        orochi::resident::create(&config, &store, &db, &data, "helper", "", "read").unwrap();
+
+    let logs = root.join("assistant.log");
+    let mut host = Command::new(env!("CARGO_BIN_EXE_orochi"))
+        .arg("--config")
+        .arg(&config_path)
+        .arg("--data-dir")
+        .arg(&data)
+        .args(["host", "--thread", &assistant])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(fs::File::create(&logs).unwrap())
+        .spawn()
+        .unwrap();
+    let wait_for = |description: &str, ready: &dyn Fn() -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(25);
+        while !ready() {
+            assert!(
+                Instant::now() < deadline,
+                "{description}: {}\n{}",
+                fs::read_to_string(&logs).unwrap_or_default(),
+                fs::read_to_string(root.join("agent.jsonl.err")).unwrap_or_default(),
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+
+    for (name, template, approve) in [
+        ("declined", "", false),
+        ("empty", "", true),
+        ("hosted", " from a personal template", true),
+        ("github-empty", " on GitHub", true),
+    ] {
+        let turn = db
+            .queue_turn(
+                &assistant,
+                &format!("Please start a new development project named {name}{template}"),
+                &[],
+                "auto",
+                "desktop",
+            )
+            .unwrap();
+        let card = || {
+            db.thread(&assistant)
+                .unwrap()
+                .unwrap()
+                .items
+                .into_iter()
+                .find(|item| item.turn == turn && item.kind == "project_launch")
+        };
+        wait_for("project was never offered", &|| card().is_some());
+        assert!(!projects.join(name).exists());
+        let planned = card().unwrap();
+        assert_eq!(planned.status.as_deref(), Some("awaiting_approval"));
+        let planned = planned.data.unwrap();
+        assert_eq!(planned["root"], json!(projects.join(name)));
+        assert!(
+            db.answer_prompt(
+                planned["approval"].as_str().unwrap(),
+                approve.then_some("create"),
+                "desktop",
+            )
+            .unwrap()
+        );
+        wait_for("project launch never finished", &|| {
+            matches!(
+                card().unwrap().status.as_deref(),
+                Some("started" | "failed" | "declined")
+            )
+        });
+        let result = card().unwrap();
+        if !approve {
+            assert_eq!(result.status.as_deref(), Some("declined"));
+            assert!(!projects.join(name).exists());
+            continue;
+        }
+        assert_eq!(result.status.as_deref(), Some("started"), "{}", result.text);
+        let details = result.data.unwrap();
+        let thread = details["thread"].as_str().unwrap();
+        let checkout = projects.join(name);
+        let opened = || db.thread(thread).unwrap().unwrap();
+        wait_for("the development lead never received the brief", &|| {
+            checkout.join("handoff.txt").is_file() && opened().seats.len() >= 2
+        });
+        assert_eq!(opened().thread.project_root, checkout.to_str().unwrap());
+        assert!(
+            opened()
+                .items
+                .iter()
+                .any(|item| item.turn_origin.as_deref() == Some("project_launch")
+                    && item.text == "Build a small recipe organizer.")
+        );
+        assert_eq!(checkout.join("template.txt").is_file(), name == "hosted");
+        if name == "hosted" || name == "github-empty" {
+            assert_eq!(
+                details["repository"],
+                format!("https://github.com/tester/{name}")
+            );
+            git(&checkout, &["remote", "get-url", "origin"]);
+        } else {
+            assert!(details["repository"].is_null());
+            git(&checkout, &["rev-parse", "--verify", "HEAD"]);
+        }
+        db.control(thread, "stop", None).unwrap();
+    }
+    let act = |message: &str| {
+        let turn = db
+            .queue_turn(&assistant, message, &[], "auto", "desktop")
+            .unwrap();
+        let card = || {
+            db.thread(&assistant)
+                .unwrap()
+                .unwrap()
+                .items
+                .into_iter()
+                .find(|item| item.turn == turn && item.kind == "brain_action")
+        };
+        wait_for("Brain never offered an action", &|| card().is_some());
+        let offered = card().unwrap();
+        assert_eq!(offered.status.as_deref(), Some("awaiting_approval"));
+        let prompt = offered.data.unwrap();
+        assert!(
+            db.answer_prompt(
+                prompt["approval"].as_str().unwrap(),
+                Some("brain_apply"),
+                "desktop"
+            )
+            .unwrap()
+        );
+        wait_for("Brain's action did not finish", &|| {
+            matches!(
+                card().unwrap().status.as_deref(),
+                Some("completed" | "failed")
+            )
+        });
+        let finished = card().unwrap();
+        assert_eq!(
+            finished.status.as_deref(),
+            Some("completed"),
+            "{}",
+            finished.text
+        );
+        finished.data.unwrap()
+    };
+    let assigned = act("Brain test: start work in empty");
+    let thread = assigned["thread"].as_str().unwrap();
+    wait_for("the existing project never got a team", &|| {
+        db.thread(thread).unwrap().unwrap().seats.len() >= 2
+    });
+    let opened = db.thread(thread).unwrap().unwrap();
+    assert_eq!(opened.thread.project, "empty");
+    assert!(
+        opened
+            .items
+            .iter()
+            .any(|item| item.turn_origin.as_deref() == Some("brain_team")
+                && item.text.contains("Add an import workflow"))
+    );
+    assert!(!opened.thread.pinned);
+    act(&format!("Brain test: pin the new conversation {thread}"));
+    assert!(db.thread(thread).unwrap().unwrap().thread.pinned);
+    let schedule_turn = db
+        .queue_turn(
+            &assistant,
+            "Brain test: send me news daily at 07:30",
+            &[],
+            "auto",
+            "desktop",
+        )
+        .unwrap();
+    wait_for("Brain did not register the requested briefing", &|| {
+        db.routines(Some(&assistant)).unwrap().len() == 3
+    });
+    for routine in db.routines(Some(&assistant)).unwrap() {
+        match routine.name.as_str() {
+            "direct-news" => {
+                assert_eq!(routine.made_by, "user");
+                assert!(!routine.proposed && !routine.paused);
+                assert!(routine.next_at.is_some());
+                assert_eq!(routine.notify, "always");
+            }
+            "suggested-news" => {
+                assert_eq!(routine.made_by, "agent");
+                assert!(!routine.proposed && !routine.paused);
+                assert!(routine.next_at.is_some() && routine.expires_at.is_none());
+            }
+            "test-watch" => assert!(routine.proposed && routine.paused),
+            name => panic!("unexpected routine {name}"),
+        }
+    }
+    let action_turn = db
+        .queue_turn(
+            &assistant,
+            &format!("Brain test: schedule a daily check for conversation {thread}"),
+            &[],
+            "auto",
+            "desktop",
+        )
+        .unwrap();
+    wait_for("Brain did not schedule the project check", &|| {
+        db.routines(Some(thread))
+            .unwrap()
+            .iter()
+            .any(|routine| routine.name == "project-check" && !routine.proposed && !routine.paused)
+    });
+    let prompts: i64 = db
+        .connection()
+        .query_row(
+            "SELECT count(*) FROM prompts WHERE turn_id IN (?1,?2)",
+            [&schedule_turn, &action_turn],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        prompts, 0,
+        "explicit routine requests need no approval card"
+    );
+
+    db.control(thread, "stop", None).unwrap();
+    db.control(&assistant, "stop", None).unwrap();
+    let _ = host.wait().unwrap();
+}

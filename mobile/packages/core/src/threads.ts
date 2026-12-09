@@ -181,7 +181,7 @@ export function threadView(lines: ThreadLine[]): {
 const atOfEntry = (e: Entry): number | null =>
   e.type === 'post'
     ? toMs(e.voice.at)
-    : e.type === 'media'
+    : e.type === 'media' || e.type === 'project'
       ? toMs(e.at)
       : e.type === 'foot'
         ? toMs(e.endedAt)

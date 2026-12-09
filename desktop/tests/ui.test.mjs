@@ -1322,9 +1322,10 @@ async function select_(el) {
 
 test("the sidebar's pages are rows with a picture each, and the open one says so", async () => {
   const { el } = await open({});
-  const icons = ["assistant-btn", "office-btn", "activity", "new-thread"]
+  assert.equal(el("assistant-btn").querySelectorAll(".brain-nav")[0]?.src, "orochi-brain-team.png");
+  const icons = ["office-btn", "activity", "new-thread"]
     .map((id) => el(id).querySelectorAll(".icon")[0]?.dataset.icon);
-  assert.deepEqual(icons, ["sparkles", "building", "activity", "square-pen"]);
+  assert.deepEqual(icons, ["building", "activity", "square-pen"]);
   el("office-btn").dispatch("click");
   assert.equal(el("office-btn").getAttribute("aria-current"), "page", "the office is where the window is");
   assert.notEqual(el("activity").getAttribute("aria-current"), "page");
@@ -3766,7 +3767,7 @@ test("a place that is ready skips making the sandbox", async () => {
   assert.equal(newThreadCalls(calls)[0].sandbox, "container");
 });
 
-test("the + by Projects opens a dialog that asks for the folder only, and creating it adds the project and nothing else", async () => {
+test("the + by Projects can add an existing folder without a thread", async () => {
   const picked = [];
   const { el, calls } = await open({ add_project: "ok" }, {
     pick: (options) => {
@@ -3783,8 +3784,9 @@ test("the + by Projects opens a dialog that asks for the folder only, and creati
   assert.equal(picked.length, 0, "the picker waits to be asked for");
   assert.equal(el("newproject-go").disabled, true, "nothing to create before there is a folder");
   assert.match(el("newproject-root").render(), /Choose a folder…/);
-  const drawn = el("newproject").render() + markup.slice(markup.indexOf('id="newproject"'), markup.indexOf('id="spawn"'));
-  assert.doesNotMatch(drawn, /Runs on|spawn-place|Advanced|Docker|sandbox/i, "no 実行先, no advanced, no Docker, no sandbox text");
+  assert.equal(el("newproject-template-fields").hidden, false);
+  el("newproject-existing").dispatch("click");
+  assert.equal(el("newproject-template-fields").hidden, true);
   el("newproject-root").dispatch("click");
   await settle();
   assert.equal(picked.length, 1, "the system's own picker, from the field");
@@ -3799,6 +3801,7 @@ test("the + by Projects opens a dialog that asks for the folder only, and creati
   const keyed = await open({ add_project: "ok" }, { pick: () => "/work/other" });
   keyed.el("add-project").dispatch("click");
   await settle();
+  keyed.el("newproject-existing").dispatch("click");
   keyed.el("newproject-root").dispatch("click");
   await settle();
   keyed.el("newproject").dispatch("keydown", { key: "Enter", metaKey: true });
@@ -3825,6 +3828,7 @@ test("dismissing the new project dialog, by Cancel or Esc, adds nothing", async 
   const c = await open({ add_project: new Error("not a folder") }, { pick: () => "/nope" });
   c.el("add-project").dispatch("click");
   await settle();
+  c.el("newproject-existing").dispatch("click");
   c.el("newproject-root").dispatch("click");
   await settle();
   c.el("newproject-go").dispatch("click");
@@ -3840,8 +3844,142 @@ test("the new project dialog speaks Japanese", async () => {
   assert.equal(el("newproject-title").textContent, "新しいプロジェクト");
   assert.equal(el("newproject-label").textContent, "プロジェクト");
   assert.match(el("newproject-root").render(), /フォルダを選択…/);
-  assert.equal(el("newproject-go").textContent, "作成");
+  assert.equal(el("newproject-go").textContent, "作成して開始");
   assert.equal(el("newproject-cancel").textContent, "キャンセル");
+  assert.equal(el("newproject-query-label").textContent, "自分のテンプレート");
+  assert.equal(el("newproject-public-label").textContent, "公開テンプレートを探す");
+  assert.equal(el("newproject-existing").textContent, "既存のフォルダを追加…");
+});
+
+test("the new project dialog lists owned templates first and opens public templates on demand", async () => {
+  let showAccount;
+  const { el, calls } = await open({
+    github_templates: [{ full_name: "example/public-starter", private: false }],
+    github_account_templates: new Promise((resolve) => { showAccount = resolve; }),
+  });
+  el("add-project").dispatch("click");
+  await settle();
+  assert.equal(el("newproject-template-fields").hidden, false);
+  assert.equal(el("newproject-public-fields").hidden, true);
+  assert.match(el("newproject-status").textContent, /Loading your GitHub templates/);
+  assert.equal(calls.some(([name]) => name === "github_templates"), false);
+  assert.equal(el("newproject-template-details").hidden, true);
+  showAccount({
+    status: "ready",
+    owned: [{ full_name: "me/my-starter", private: true }],
+    shared: [{ full_name: "team/team-starter", private: true }],
+  });
+  await settle();
+  assert.match(el("newproject-account-results").textContent, /Owned by you.*me\/my-starterPrivate/);
+  assert.match(el("newproject-shared-results").textContent, /Shared with you.*team\/team-starterPrivate/);
+  el("newproject-query").value = "my-starter";
+  el("newproject-query").dispatch("input");
+  assert.equal(el("newproject-shared-results").hidden, true);
+  el("newproject-account-results").querySelectorAll("button")[0].dispatch("click");
+  assert.equal(el("newproject-template-details").hidden, false);
+  assert.equal(el("newproject-name").value, "my-starter");
+  el("newproject-public").dispatch("click");
+  await settle();
+  assert.match(el("newproject-search-results").textContent, /Popular public templates.*example\/public-starter/);
+  assert.equal(el("newproject-public-fields").hidden, false);
+  assert.equal(el("newproject-account-results").hidden, false);
+  assert.match(el("newproject-selected").textContent, /me\/my-starter/);
+  el("newproject-public").dispatch("click");
+  assert.equal(el("newproject-public-fields").hidden, true);
+  el("newproject-public").dispatch("click");
+  assert.match(el("newproject-search-results").textContent, /example\/public-starter/);
+  assert.equal(el("newproject-query").value, "my-starter");
+  assert.deepEqual(calls.filter(([name]) => name === "github_templates"), [
+    ["github_templates", { query: "" }],
+  ]);
+});
+
+test("signed-out users can browse public templates or sign in and refresh the account list", async () => {
+  let first = true;
+  const { el, calls } = await open({
+    github_account_templates: () => {
+      if (first) {
+        first = false;
+        return { status: "signed_out" };
+      }
+      return { status: "ready", owned: [], shared: [] };
+    },
+    github_templates: [{ full_name: "example/public-starter", private: false }],
+  });
+  el("add-project").dispatch("click");
+  await settle();
+  assert.match(el("newproject-status").textContent, /Sign in/);
+  el("newproject-public").dispatch("click");
+  await settle();
+  assert.match(el("newproject-search-results").textContent, /example\/public-starter/);
+  assert.match(el("newproject-status").textContent, /Sign in/);
+  el("newproject-status-action").dispatch("click");
+  await settle();
+  assert.deepEqual(calls.find(([name]) => name === "github_login"), ["github_login", {}]);
+  el("newproject-status-action").dispatch("click");
+  await settle();
+  assert.match(el("newproject-status").textContent, /no templates/);
+});
+
+test("a GitHub template is cloned and the prompt starts a conversation in the new project", async () => {
+  let sends = 0;
+  let clones = 0;
+  const { el, calls } = await open({
+    github_templates: ({ query }) => query
+      ? [{ full_name: "example/starter", description: "App starter", private: false }]
+      : [],
+    clone_project_template: () => {
+      if (++clones === 1) throw new Error("Folder already exists");
+      return "/work/apps/books";
+    },
+    new_thread: "books-thread",
+    send: () => {
+      if (++sends === 1) throw new Error("Could not queue turn");
+      return "books-turn";
+    },
+  }, { pick: () => "/work/apps" });
+  el("add-project").dispatch("click");
+  el("newproject-public").dispatch("click");
+  await settle();
+  assert.equal(el("newproject-go").disabled, true);
+  el("newproject-public-query").value = "example/starter";
+  el("newproject-find").dispatch("click");
+  await settle();
+  el("newproject-search-results").querySelectorAll("button")[0].dispatch("click");
+  assert.equal(el("newproject-name").value, "starter");
+  el("newproject-parent").dispatch("click");
+  await settle();
+  el("newproject-name").value = "books";
+  el("newproject-name").dispatch("input");
+  assert.equal(el("newproject-path").textContent, "/work/apps/books");
+  assert.equal(el("newproject-go").disabled, true);
+  el("newproject-prompt").value = "Build a reading tracker.";
+  el("newproject-prompt").dispatch("input");
+  el("newproject-go").dispatch("click");
+  await settle();
+  assert.match(el("newproject-error").textContent, /Folder already exists/);
+  assert.equal(calls.some(([name]) => name === "new_thread"), false);
+  el("newproject-go").dispatch("click");
+  await settle();
+  assert.equal(el("newproject").open, true);
+  assert.match(el("newproject-error").textContent, /Could not queue turn/);
+  assert.equal(el("newproject-prompt").value, "Build a reading tracker.");
+  el("newproject-go").dispatch("click");
+  await settle();
+  assert.equal(el("newproject").open, false);
+  assert.equal(el("office").hidden, true);
+  const creation = calls.filter(([name]) =>
+    ["clone_project_template", "new_thread", "send", "ensure_host"].includes(name));
+  const cloneArgs = { template: "example/starter", private: false, parent: "/work/apps", name: "books" };
+  const sendArgs = { thread: "books-thread", text: "Build a reading tracker." };
+  assert.deepEqual(creation, [
+    ["clone_project_template", cloneArgs],
+    ["clone_project_template", cloneArgs],
+    ["new_thread", { root: "/work/apps/books", sandbox: "host" }],
+    ["send", sendArgs],
+    ["send", sendArgs],
+    ["ensure_host", { thread: "books-thread" }],
+  ]);
 });
 
 test("a new thread names its project from a list of the existing ones only", async () => {
@@ -5659,7 +5797,7 @@ test("an assistant is turned on with one button, asks for no name or purpose, an
   });
   assert.equal(page.querySelectorAll("input").length, 0, "no name to type");
   assert.equal(page.querySelectorAll("textarea").length, 0, "no purpose to describe");
-  const go = page.querySelectorAll("button").find((b) => b.textContent === "Turn on my assistant");
+  const go = page.querySelectorAll("button").find((b) => b.textContent === "Activate Orochi Brain");
   go.dispatch("click");
   await new Promise((resolve) => setTimeout(resolve, 20));
   assert.deepEqual(calls.map(([name]) => name), ["resident_add", "ensure_host"], "made, then its greeting is run");
@@ -5691,22 +5829,29 @@ test("enabling an assistant opens its tab and keeps its private folder out of pr
   window.OrochiAssistant = assistant;
   el("assistant-btn").dispatch("click");
   await tick();
-  el("assistant-page").querySelectorAll("button").find((b) => b.textContent === "Turn on my assistant").dispatch("click");
+  el("assistant-page").querySelectorAll("button").find((b) => b.textContent === "Activate Orochi Brain").dispatch("click");
   await tick();
 
   assert.equal(el("assistant-btn").getAttribute("aria-current"), "page");
-  assert.equal(el("thread-title").textContent, "Assistant");
+  assert.equal(el("thread-title").textContent, "Orochi Brain");
   assert.equal(el("thread").hidden, false);
   assert.equal(el("projects").querySelectorAll(".project").length, 1, "keeps the ordinary project of the same name");
   assert.doesNotMatch(el("projects").render(), /Internal greeting prompt/);
   assert.equal(el("app").dataset.resident, "true");
+  assert.equal(el("thread-head").querySelectorAll(".brain-header-face")[0]?.src, "orochi-brain-team.png");
+  const reply = el("timeline").querySelectorAll(".post").find((post) => post.dataset.brainVoice === "true");
+  assert.equal(reply.querySelectorAll(".name")[0].textContent, "Orochi Brain");
+  assert.equal(reply.querySelectorAll(".avatar").length, 1);
+  assert.equal(reply.querySelectorAll(".brain-speaker")[0]?.src, "orochi-brain-speaker.png");
+  assert.doesNotMatch(reply.render(), /orochi-brain-team\.png/);
+
 
   el("office-btn").dispatch("click");
   assert.equal(el("assistant-btn").getAttribute("aria-current"), "false");
   el("assistant-btn").dispatch("click");
   await tick();
   assert.equal(el("assistant-btn").getAttribute("aria-current"), "page");
-  assert.equal(el("thread-title").textContent, "Assistant");
+  assert.equal(el("thread-title").textContent, "Orochi Brain");
 });
 
 test("a simulator that boots opens beside the tab being looked at, which stays where it is", async () => {
@@ -6049,4 +6194,49 @@ test("what was typed under one issue is still there after reading another", asyn
   page.querySelectorAll("button").find((b) => b.dataset.number === "9").dispatch("click");
   await settle();
   assert.equal(replyBox(page).value, "half a thought");
+});
+
+test("an assistant's project card survives its turn and opens the development conversation", async () => {
+  const sourceId = recorded.thread.thread.id;
+  const developmentId = "development-thread";
+  const request = recorded.thread.items.find((item) => item.kind === "user_message");
+  const card = {
+    ...request, seq: request.seq + 1000, at: request.at + 1, kind: "project_launch",
+    status: "started", text: "", data: {
+      launch: { name: "recipe-organizer" }, root: "/work/recipe-organizer", thread: developmentId,
+    },
+  };
+  const action = {
+    ...card, seq: card.seq + 1, at: card.at + 1, kind: "brain_action",
+    status: "completed", data: {
+      title: "Start a project team", detail: "recipe-organizer · /work/recipe-organizer",
+      thread: developmentId,
+    },
+  };
+  const { calls, el } = await open({
+    residents: [{ thread_id: sourceId, name: "Assistant", home: recorded.thread.thread.cwd }],
+    thread: ({ id }) => id === developmentId
+      ? {
+        ...recorded.thread, thread: { ...recorded.thread.thread, id: developmentId, title: "Develop recipe-organizer" },
+        items: [{ ...request, text: "Build a recipe organizer.", turn_origin: "project_launch" }],
+      }
+      : { ...recorded.thread, items: [request, card, action], running_turn: null },
+  });
+  el("assistant-btn").dispatch("click");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const launched = el("timeline").querySelectorAll(".project-launch")[0];
+  assert.match(launched.textContent, /Development session started/);
+  assert.match(launched.textContent, /\/work\/recipe-organizer/);
+  const assigned = el("timeline").querySelectorAll(".brain-action")[0];
+  assert.match(assigned.textContent, /Start a project team.*Completed/);
+  assigned.querySelectorAll("button")[0].dispatch("click");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.ok(calls.some(([name, args]) => name === "thread" && args.id === developmentId));
+  assert.match(el("timeline").textContent, /Build a recipe organizer/);
+  const handoff = el("timeline").querySelectorAll(".post").find((post) => post.dataset.who === "Orochi Brain");
+  assert.equal(handoff.querySelectorAll(".name")[0].textContent, "Orochi Brain");
+  for (const selector of [".avatar", ".mark", "img"]) {
+    assert.equal(handoff.querySelectorAll(selector).length, 0);
+  }
+
 });

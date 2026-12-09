@@ -278,13 +278,18 @@ offered, the server having no such operation. Details and what was verified: `mo
 
 ## New projects from the phone (2026-11-18)
 
-The phone's "New conversation" sheet can add a project the desktop does not have yet, by two
-whitelisted writes and one read, and then starts the first thread in it:
+The phone's "New conversation" sheet can add a project the desktop does not have yet and start
+the first thread in it:
 
 - `browse {path?}` lists the visible sub-folders of `path` (the clone folder, else home, when
   none is given; marks git checkouts; names the parent only while it is still allowed).
 - `add_project {root}` registers an existing folder (`view::Client::add_project`).
 - `clone_project {url, name?}` runs `git clone` into the **clone folder** and registers it.
+- `github_account_templates {}` lists the desktop's GitHub account templates by ownership.
+  `github_templates {query}` searches public templates.
+- `clone_project_template {template, private, parent, name}` creates a checkout of a GitHub
+  template and registers it. The destination is the clone folder or a directory inside it.
+  The phone then creates a thread in the new checkout, queues the first message and starts its host.
 
 Where a phone may reach is fixed by the desktop, never by the phone: `browse` and `add_project`
 accept only a folder inside the user's home or the clone folder (symlinks resolved first), and

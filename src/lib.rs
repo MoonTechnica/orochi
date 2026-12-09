@@ -2,6 +2,7 @@ pub mod acp;
 pub mod activity;
 pub mod agents;
 pub mod benchmark;
+mod brain;
 pub mod browser;
 pub mod chat;
 pub mod cli;
@@ -44,6 +45,7 @@ pub mod process {
         true
     }
 }
+pub mod projects;
 pub mod quota_sources;
 pub mod reclaim;
 pub mod resident;

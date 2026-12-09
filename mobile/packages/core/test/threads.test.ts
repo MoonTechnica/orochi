@@ -1,3 +1,4 @@
+import type { ItemRow } from '@orochi/protocol';
 import { describe, expect, it } from 'vitest';
 import {
   ago,
@@ -277,5 +278,59 @@ describe("Slack's New line", () => {
       return;
     }
     throw new Error('no member thread with replies in the fixture');
+  });
+});
+
+it('shows the project handoff after the assistant turn ends', () => {
+  const base = input();
+  const request = base.thread.items.find((item: ItemRow) => item.kind === 'user_message')!;
+  const timeline = buildTimeline({
+    ...base,
+    said: [],
+    thread: {
+      ...base.thread,
+      running_turn: null,
+      items: [
+        request,
+        {
+          ...request,
+          seq: request.seq + 1,
+          at: request.at + 1,
+          kind: 'project_launch',
+          status: 'started',
+          text: '',
+          data: {
+            launch: { name: 'recipe-organizer' },
+            root: '/work/recipe-organizer',
+            thread: 'development-thread',
+          },
+        },
+        {
+          ...request,
+          seq: request.seq + 2,
+          at: request.at + 2,
+          kind: 'brain_action',
+          status: 'completed',
+          text: '',
+          data: {
+            title: 'Start a project team',
+            detail: 'recipe-organizer · /work/recipe-organizer\n\nBuild an import workflow.',
+            thread: 'assigned-thread',
+          },
+        },
+      ],
+    },
+  });
+  expect(timeline.find((entry) => entry.type === 'project')).toMatchObject({
+    name: 'recipe-organizer',
+    path: '/work/recipe-organizer',
+    status: 'Development session started',
+    thread: 'development-thread',
+  });
+  expect(timeline.find((entry) => entry.type === 'project' && entry.action)).toMatchObject({
+    name: 'Start a project team',
+    path: 'recipe-organizer · /work/recipe-organizer',
+    status: 'Completed',
+    thread: 'assigned-thread',
   });
 });

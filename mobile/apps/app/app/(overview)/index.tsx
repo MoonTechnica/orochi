@@ -159,7 +159,7 @@ export default function Home() {
   const answer = async (n: NeedItem, option: string | null) => {
     const c = clientFor(n.machineKey);
     if (!c || !n.prompt) throw new Error('no desktop');
-    await c.answer(n.prompt.id, option);
+    await c.answer(n.prompt.id, option, n.prompt.thread_id);
     await refreshAll();
   };
   const dismiss = async (n: NeedItem) => {
