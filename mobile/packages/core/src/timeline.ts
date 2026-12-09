@@ -75,6 +75,12 @@ export type Entry =
       error: string;
       at: number;
     }
+  | {
+      type: 'brain-check-report';
+      key: string;
+      at: number;
+      updates: { thread: string; project: string; title: string; summary: string }[];
+    }
   | { type: 'bar'; key: string; bar: BarData }
   | { type: 'route'; key: string; text: string; resumed: boolean }
   | { type: 'work'; key: string; items: ItemRow[]; tools: number; thoughts: number }
@@ -323,6 +329,17 @@ export function buildTimeline(input: TimelineInput): Entry[] {
     }
     if (item.kind === 'note' || item.kind === 'unavailable') {
       notes.push(item);
+      continue;
+    }
+    if (item.kind === 'brain_check_report' && Array.isArray(item.data?.updates)) {
+      flush();
+      push({
+        type: 'brain-check-report',
+        key: `brain-check${item.seq}`,
+        at: item.at,
+        updates: item.data.updates,
+      });
+      voice = null;
       continue;
     }
     if (item.kind === 'brain_action' && item.data?.title) {

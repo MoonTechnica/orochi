@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   FlatList,
+  Image,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -15,9 +16,11 @@ import {
   buildTimeline,
   galleryOf,
   mentionCandidates,
+  projectCheckStatus,
   summarizeThreads,
   toMs,
   unreadThreads,
+  whenOf,
   withDays,
   withNewLine,
   type Entry,
@@ -30,7 +33,7 @@ import { useData } from '../state/data';
 import { usePrefs } from '../state/prefs';
 import { useSession } from '../state/session';
 import { useThreadData, type ThreadData } from '../state/thread';
-import { BRAIN, BrainPortrait, isBrain } from './BrainPortrait';
+import { BRAIN, BrainPortrait, brainSpeakerPortrait, isBrain } from './BrainPortrait';
 import { Composer } from './Composer';
 import {
   AskCard,
@@ -102,6 +105,8 @@ function ConversationBody({
   const { seen } = useThreadSeen(id);
   const [me, setMe] = useState<ResidentRow | null>(null);
   const [routines, setRoutines] = useState<RoutineRow[]>([]);
+  const check = routines.find((r) => r.id.startsWith('brain-check-'));
+  const proposals = routines.filter((r) => r.proposed);
   const assistant = Boolean(switchable || me);
   const brain = isBrain(
     me?.name ?? switchable?.residents.find((resident) => resident.thread_id === id)?.name,
@@ -113,7 +118,7 @@ function ConversationBody({
       api.routines().catch(() => null),
     ]);
     setMe(all?.find((r) => r.thread_id === id) ?? null);
-    if (rows) setRoutines(rows.filter((r) => r.thread_id === id && r.proposed));
+    if (rows) setRoutines(rows.filter((r) => r.thread_id === id));
   }, [api, id]);
   // A proposal arrives with the reply that made it, so it is read again as the conversation
   // moves, and now and then for a run that ended elsewhere.
@@ -260,6 +265,47 @@ function ConversationBody({
           />
         ) : null;
       }
+      case 'brain-check-report':
+        return (
+          <View style={{ marginVertical: 8, gap: 8 }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+              <Image
+                source={brainSpeakerPortrait}
+                style={{ width: 32, height: 32 }}
+                accessible={false}
+              />
+              <Text style={{ color: colors.text, fontWeight: '700' }}>{BRAIN}</Text>
+            </View>
+            <View
+              style={{
+                marginLeft: 40,
+                borderRadius: 12,
+                padding: 12,
+                gap: 12,
+                borderWidth: 1,
+                borderColor: colors.line,
+              }}
+            >
+              {item.updates.map((update, index) => (
+                <View key={`${update.thread}/${index}`}>
+                  <Pressable
+                    accessibilityRole="link"
+                    onPress={() => void openThread(active?.key, update.thread)}
+                    style={{ justifyContent: 'center', minHeight: 44 }}
+                  >
+                    <Text style={{ color: colors.primary, fontWeight: '700' }}>
+                      {[update.project, update.title].filter(Boolean).join(' · ') ||
+                        t('Open conversation')}
+                    </Text>
+                  </Pressable>
+                  <Text selectable style={{ color: colors.text, lineHeight: 21 }}>
+                    {update.summary}
+                  </Text>
+                </View>
+              ))}
+            </View>
+          </View>
+        );
       case 'project':
         return (
           <View
@@ -419,9 +465,9 @@ function ConversationBody({
           maxToRenderPerBatch={8}
           contentContainerStyle={{ paddingVertical: 8 }}
           ListHeaderComponent={
-            routines.length ? (
+            proposals.length ? (
               <View>
-                {routines.map((r) => (
+                {proposals.map((r) => (
                   <ProposalCard
                     key={r.id}
                     routine={r}
@@ -511,7 +557,24 @@ function ConversationBody({
             },
             ...(assistant
               ? [
-                  // Pausing is the one switch; anything finer is asked of the assistant.
+                  ...(check
+                    ? [
+                        {
+                          label: t(check.paused ? 'Resume project check' : 'Pause project check'),
+                          detail: [
+                            t('Every 30 minutes'),
+                            check.last_at ? `${t('Last check')} ${whenOf(check.last_at)}` : null,
+                            t(projectCheckStatus(check)),
+                          ]
+                            .filter(Boolean)
+                            .join(' · '),
+                          onPress: async () => {
+                            await api?.routineAction(check.id, check.paused ? 'resume' : 'pause');
+                            await loadResident();
+                          },
+                        },
+                      ]
+                    : []),
                   {
                     label: me?.paused ? t('Resume') : t('Pause everything it has scheduled'),
                     onPress: async () => {

@@ -6240,3 +6240,36 @@ test("an assistant's project card survives its turn and opens the development co
   }
 
 });
+
+
+test("Brain shows a project check report with a conversation link and its own pause button", async () => {
+  const sourceId = recorded.thread.thread.id;
+  const reportId = "brain-check-routine";
+  const sample = recorded.thread.items.find((item) => item.kind === "user_message");
+  const checkReport = {
+    ...sample, seq: sample.seq + 1000, kind: "brain_check_report", turn_origin: "routine",
+    data: { updates: [{ thread: "recipe-thread", title: "Import", project: "Recipes", summary: "Import is ready." }] },
+  };
+  const { calls, el } = await open({
+    residents: [{ thread_id: sourceId, name: "assistant", home: recorded.thread.thread.cwd }],
+    routines: [{ id: reportId, thread_id: sourceId, paused: false, proposed: false, last_at: 1000, last_state: "reported" }],
+    thread: ({ id }) => ({
+      ...recorded.thread, thread: { ...recorded.thread.thread, id },
+      items: id === sourceId ? [checkReport] : [sample], running_turn: null,
+    }),
+    routine_action: true,
+  });
+  el("assistant-btn").dispatch("click");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const timeline = el("timeline");
+  assert.match(timeline.textContent, /Every 30 minutes.*Last check.*Report posted/);
+  const pause = timeline.querySelectorAll("button").find((button) => button.textContent === "Pause project check");
+  pause.dispatch("click");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.ok(calls.some(([name, args]) => name === "routine_action" && args.id === reportId && args.action === "pause"));
+  const update = timeline.querySelectorAll(".brain-check-update")[0];
+  assert.match(update.textContent, /Recipes · Import.*Import is ready/);
+  update.querySelectorAll("button")[0].dispatch("click");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.ok(calls.some(([name, args]) => name === "thread" && args.id === "recipe-thread"));
+});

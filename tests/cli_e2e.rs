@@ -5001,7 +5001,9 @@ fn a_resident_proposes_shell_watches_that_run_only_once_the_person_allows_them()
             .json(&workspace, &["--json", "routines", "list"])
             .as_array()
             .unwrap()
-            .len(),
+            .iter()
+            .filter(|r| !r["id"].as_str().unwrap().starts_with("brain-check-"))
+            .count(),
         2
     );
 

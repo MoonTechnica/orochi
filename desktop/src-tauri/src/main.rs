@@ -660,11 +660,12 @@ fn resident_add(
     instruction: String,
     language: Option<String>,
 ) -> Result<serde_json::Value, String> {
-    open.0
-        .lock()
-        .unwrap()
+    let client = open.0.lock().unwrap();
+    let made = client
         .resident_add(&name, &instruction, language.as_deref())
-        .map_err(fail)
+        .map_err(fail)?;
+    client.ensure_keeper(&orochi());
+    Ok(made)
 }
 
 #[tauri::command]
@@ -1671,7 +1672,11 @@ fn main() {
         .setup(|app| {
             let data = data_dir()?;
             let client = Arc::new(Mutex::new(Client::open(&data)?));
-            client.lock().unwrap().reclaim_at_start();
+            {
+                let client = client.lock().unwrap();
+                client.reclaim_at_start();
+                client.ensure_keeper(&orochi());
+            }
             app.manage(Open(client.clone()));
             app.manage(Mobile {
                 remote: orochi_desktop::remote::Remote::new(&data, client, orochi()),

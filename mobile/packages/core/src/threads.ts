@@ -181,7 +181,7 @@ export function threadView(lines: ThreadLine[]): {
 const atOfEntry = (e: Entry): number | null =>
   e.type === 'post'
     ? toMs(e.voice.at)
-    : e.type === 'media' || e.type === 'project'
+    : e.type === 'media' || e.type === 'project' || e.type === 'brain-check-report'
       ? toMs(e.at)
       : e.type === 'foot'
         ? toMs(e.endedAt)
@@ -252,7 +252,11 @@ const newAfter = (voice: Voice, seenAt: number) => !voice.mine && (toMs(voice.at
  */
 export function withNewLine(entries: Entry[], seenAt: number | null | undefined): Entry[] {
   if (seenAt == null) return entries;
-  let at = entries.findIndex((e) => e.type === 'post' && newAfter(e.voice, seenAt));
+  let at = entries.findIndex((e) =>
+    e.type === 'brain-check-report'
+      ? (toMs(e.at) ?? 0) > seenAt
+      : e.type === 'post' && newAfter(e.voice, seenAt),
+  );
   if (at < 0) return entries;
   while (at > 0 && ['route', 'work', 'aside'].includes(entries[at - 1].type)) at -= 1;
   return [...entries.slice(0, at), NEW_LINE, ...entries.slice(at)];

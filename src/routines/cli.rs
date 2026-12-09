@@ -294,9 +294,15 @@ pub fn run_routines(
                 zone,
             )?;
             match turn {
-                Some(turn) if json => println!("{}", json!({ "turn": turn })),
-                Some(turn) => println!("{turn}"),
-                None => bail!("the last run of {} has not finished", r.name),
+                crate::keeper::RunNow::Started(turn) if json => {
+                    println!("{}", json!({ "turn": turn }))
+                }
+                crate::keeper::RunNow::Started(turn) => println!("{turn}"),
+                crate::keeper::RunNow::Unchanged if json => {
+                    println!("{}", json!({ "turn": null, "result": "unchanged" }))
+                }
+                crate::keeper::RunNow::Unchanged => println!("No project changes"),
+                crate::keeper::RunNow::Busy => bail!("the last run of {} has not finished", r.name),
             }
         }
         RoutinesCommand::Pause { id } => {

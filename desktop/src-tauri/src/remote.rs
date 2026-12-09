@@ -1145,15 +1145,19 @@ fn call(
             value(client.routine_action(&shared.binary, &text(args, "id")?, &action))
         }
         "read_notices" => value(client.read_notices(args.get("id").and_then(Value::as_i64))),
-        "resident_add" => value(
-            client.resident_add(
+        "resident_add" => {
+            let made = client.resident_add(
                 &text(args, "name")?,
                 args.get("instruction")
                     .and_then(Value::as_str)
                     .unwrap_or(""),
                 args.get("language").and_then(Value::as_str),
-            ),
-        ),
+            );
+            if made.is_ok() {
+                client.ensure_keeper(&shared.binary);
+            }
+            value(made)
+        }
         // The phone pauses or resumes a resident, its one switch for everything the resident
         // has scheduled; deleting one stays at the window.
         "resident_action" => {

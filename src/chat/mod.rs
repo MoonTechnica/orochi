@@ -4828,28 +4828,35 @@ impl Session<'_> {
         let by_person = message.origin.is_none();
         let resident = self.is_resident();
         let project_tools = phase.is_none() && resident && !routine_turn;
-        let may_schedule =
-            self.config.routines.enabled && own_session && (routine_turn || resident);
+        let brain_check = routine_turn && is_brain_check(self.recorded.as_ref());
+        let may_schedule = self.config.routines.enabled
+            && own_session
+            && (routine_turn || resident)
+            && !brain_check;
         let lead_reads_project_mail = own_session
             && !routine_turn
             && !self.config.org.links.is_empty()
             && seats[0].writes
             && !guest;
-        let _delegation =
-            ((seats[0].writes && !guest) || (routine_turn && may_schedule) || project_tools)
-                .then(|| {
-                    crate::mailbox::delegate_tier(
-                        named.then_some(lead),
-                        crate::mailbox::Tier {
-                            manager: self.config.manager.enabled && own_session && !routine_turn,
-                            team: false,
-                            link: lead_reads_project_mail,
-                            schedule: may_schedule,
-                            project: project_tools,
-                        },
-                    )
-                })
-                .flatten();
+        let _delegation = ((seats[0].writes && !guest)
+            || (routine_turn && may_schedule)
+            || project_tools
+            || brain_check)
+            .then(|| {
+                crate::mailbox::delegate_tier(
+                    named.then_some(lead),
+                    crate::mailbox::Tier {
+                        observer: brain_check,
+                        manager: self.config.manager.enabled && own_session && !routine_turn,
+                        team: false,
+                        link: lead_reads_project_mail,
+                        schedule: may_schedule,
+                        project: project_tools,
+                        project_read: resident && own_session && routine_turn,
+                    },
+                )
+            })
+            .flatten();
         let env = self.env();
         let descriptor = profile.clone();
         let lead_read_only = !seats[0].writes;
@@ -7465,9 +7472,19 @@ async fn next_aside(
     .await
 }
 
-/// What a conversation's routine turns may change: its resident's own setting, else the
-/// default in `residents.access`.
+fn is_brain_check(recorded: Option<&Recorded>) -> bool {
+    recorded.is_some_and(|r| {
+        r.turn
+            .as_deref()
+            .is_some_and(|turn| crate::brain::checks::is_turn(&r.store(), turn))
+    })
+}
+
+/// The built-in check always reads. Other routines inherit the resident's reach.
 fn routine_reach(recorded: Option<&Recorded>, config: &Config) -> String {
+    if is_brain_check(recorded) {
+        return "read".into();
+    }
     recorded
         .and_then(|r| Some((r, r.thread.clone()?)))
         .map(|(r, thread)| r.store().reach_of(&thread, &config.residents.access))

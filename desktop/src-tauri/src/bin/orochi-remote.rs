@@ -166,7 +166,9 @@ async fn run(args: Args) -> Result<()> {
         Some(config) => client.with_config(config),
         None => client,
     };
-    let remote = Remote::new(&data, Arc::new(Mutex::new(client)), orochi());
+    let binary = orochi();
+    client.ensure_keeper(&binary);
+    let remote = Remote::new(&data, Arc::new(Mutex::new(client)), binary);
     #[cfg(target_os = "macos")]
     if args.login_agent {
         return orochi_desktop::remote_login::serve(&remote).await;

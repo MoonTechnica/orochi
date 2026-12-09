@@ -111,6 +111,7 @@ pub fn run_resident(
                 &instruction,
                 "read",
             )?;
+            let _ = crate::keeper::ensure(config, &paths.config, &paths.data);
             if json {
                 println!("{}", json!({ "thread": thread, "home": home }));
             } else {

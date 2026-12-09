@@ -170,7 +170,7 @@ impl Client {
                     Zone::Local,
                 )?;
                 ensure!(
-                    turn.is_some(),
+                    !matches!(turn, orochi::keeper::RunNow::Busy),
                     "the last run of {} has not finished",
                     routine.name
                 );
@@ -223,6 +223,15 @@ impl Client {
         )?;
         self.activity.turn_origin(&turn, "greeting")?;
         Ok(json!({ "thread": thread, "home": home }))
+    }
+
+    pub fn ensure_keeper(&self, binary: &Path) {
+        let result = Config::load(&self.config).and_then(|config| {
+            orochi::keeper::ensure_with(binary, &config, &self.config, &self.data)
+        });
+        if let Err(error) = result {
+            eprintln!("Could not start the routine keeper: {error:#}");
+        }
     }
 
     /// `pause`, `resume` or `delete`.

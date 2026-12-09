@@ -136,6 +136,10 @@ pub fn create(
         instruction,
         access,
     )?;
+    if matches!(name, "assistant" | "orochi-brain") {
+        activity.title(&thread, "Orochi Brain", false)?;
+        crate::brain::checks::provision(activity, crate::routines::now())?;
+    }
     Ok((thread, home))
 }
 

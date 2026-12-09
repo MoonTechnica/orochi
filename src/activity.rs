@@ -267,6 +267,7 @@ pub enum ItemKind {
     Apply,
     ProjectLaunch,
     BrainAction,
+    BrainCheckReport,
     Acp,
     /// A picture, a sound or a video the conversation produced; its bytes are a file
     /// (`media.rs`) and this row says which and where it came from.
@@ -292,6 +293,7 @@ impl ItemKind {
             Self::Apply => "apply",
             Self::ProjectLaunch => "project_launch",
             Self::BrainAction => "brain_action",
+            Self::BrainCheckReport => "brain_check_report",
             Self::Acp => "acp",
             Self::Media => "media",
         }
@@ -1910,8 +1912,10 @@ impl Activity {
     pub fn transcript(&self, thread: &str) -> Result<Vec<(String, String)>> {
         let mut statement = self.connection.prepare(
             "SELECT i.turn_id, i.kind, i.text FROM items i JOIN turns t ON t.id=i.turn_id
-             WHERE i.thread_id=?1 AND i.kind IN ('user_message','agent_message')
-               AND (i.kind='user_message' OR i.status='completed')
+             WHERE i.thread_id=?1
+               AND ((t.brain_check=0 AND (i.kind='user_message'
+                        OR (i.kind='agent_message' AND i.status='completed')))
+                    OR i.kind='brain_check_report')
              ORDER BY t.ordinal, i.id",
         )?;
         let rows = statement.query_map([thread], |r| {
@@ -2740,7 +2744,8 @@ impl Activity {
             "SELECT s.thread_id, t.title, p.name,
                     snippet(search, 0, '[', ']', '…', 12)
              FROM search s JOIN threads t ON t.id=s.thread_id JOIN projects p ON p.id=t.project_id
-             WHERE search MATCH ?1 ORDER BY rank LIMIT ?2",
+             JOIN items i ON i.id=s.item_id JOIN turns w ON w.id=i.turn_id
+             WHERE search MATCH ?1 AND w.brain_check=0 ORDER BY rank LIMIT ?2",
         )?;
         for row in statement.query_map(params![fts, (limit * 4) as i64], |r| {
             Ok(SearchHit {
@@ -3283,8 +3288,14 @@ impl Activity {
 const ADDED: &[(&str, &str, &str)] = &[
     ("firings", "waiting", "INTEGER NOT NULL DEFAULT 0"),
     ("routines", "member", "TEXT"),
+    ("routines", "brain_checked_at", "INTEGER"),
     // What a resident's routine turns may change (`read`, `home`, `full`); none: `residents.access`.
     ("residents", "reach", "TEXT"),
+    (
+        "residents",
+        "brain_check_provisioned",
+        "INTEGER NOT NULL DEFAULT 0",
+    ),
     // What a seat was started for, in a few words (a background seat's title), whether it
     // outlives its turn, who started it, and what it reported back. Content, so here only.
     ("seats", "title", "TEXT"),
@@ -3293,6 +3304,7 @@ const ADDED: &[(&str, &str, &str)] = &[
     ("seats", "result", "TEXT"),
     // `background` for a turn Orochi wrote to hand results back; NULL for one someone typed.
     ("turns", "origin", "TEXT"),
+    ("turns", "brain_check", "INTEGER NOT NULL DEFAULT 0"),
     // The lead's plan for the conversation, as it wrote it with `set_plan`; content, so here.
     ("threads", "management", "TEXT"),
     // Where this conversation runs, as chosen when it was made (`host`, `runner`, `container`,
@@ -3388,6 +3400,7 @@ CREATE TABLE IF NOT EXISTS routines (
   proposed INTEGER NOT NULL DEFAULT 0,
   -- The member of the conversation's team that runs it; none: the lead does.
   member TEXT,
+  brain_checked_at INTEGER,
   CHECK ((schedule IS NULL) <> (watch IS NULL)));
 CREATE INDEX IF NOT EXISTS routines_due ON routines(next_at) WHERE paused = 0;
 CREATE INDEX IF NOT EXISTS routines_thread ON routines(thread_id);
@@ -3423,7 +3436,7 @@ CREATE TABLE IF NOT EXISTS residents (
   name TEXT NOT NULL UNIQUE, home TEXT NOT NULL,
   instruction TEXT NOT NULL, access TEXT NOT NULL CHECK (access IN ('read','home')),
   paused INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL,
-  reach TEXT);
+  reach TEXT, brain_check_provisioned INTEGER NOT NULL DEFAULT 0);
 CREATE TRIGGER IF NOT EXISTS ch_residents_i AFTER INSERT ON residents BEGIN
   INSERT INTO changes (tbl,row,thread_id,at)
     VALUES ('residents',new.thread_id,new.thread_id,CAST(strftime('%s','now') AS INTEGER)*1000); END;
@@ -4017,9 +4030,10 @@ SELECT t.id, t.project_id, p.name AS project, p.root AS project_root, lower(p.na
        (SELECT count(*) FROM prompts pr WHERE pr.thread_id=t.id AND pr.answer IS NULL) AS asking,
        (SELECT count(*) FROM seats s JOIN turns tn ON tn.id=s.turn_id
          WHERE tn.thread_id=t.id AND s.ended_at IS NULL) AS seats,
-       (SELECT tn.state FROM turns tn WHERE tn.thread_id=t.id
+       (SELECT tn.state FROM turns tn WHERE tn.thread_id=t.id AND tn.brain_check=0
          ORDER BY tn.ordinal DESC LIMIT 1) AS last_state,
-       (SELECT max(i.id) FROM items i WHERE i.thread_id=t.id) AS last_item,
+       (SELECT i.id FROM items i JOIN turns tn ON tn.id=i.turn_id WHERE i.thread_id=t.id
+          AND (tn.brain_check=0 OR i.kind='brain_check_report') ORDER BY i.id DESC LIMIT 1) AS last_item,
        COALESCE((SELECT u.last_seen_item FROM ui_state u WHERE u.thread_id=t.id),0) AS last_seen_item,
        (SELECT i.text FROM items i
           JOIN attempts a ON a.id=i.attempt_id JOIN seats s ON s.id=a.seat_id
@@ -4052,7 +4066,8 @@ SELECT i.thread_id, i.id AS seq, i.turn_id, tn.ordinal AS turn_ordinal,
 FROM items i
 JOIN turns tn ON tn.id=i.turn_id
 LEFT JOIN attempts a ON a.id=i.attempt_id
-LEFT JOIN seats s ON s.id=COALESCE(a.seat_id, i.seat_id);
+LEFT JOIN seats s ON s.id=COALESCE(a.seat_id, i.seat_id)
+WHERE tn.brain_check=0 OR i.kind='brain_check_report';
 
 DROP VIEW IF EXISTS v_media;
 CREATE VIEW v_media AS
@@ -4170,8 +4185,14 @@ SELECT r.id AS routine_id, r.thread_id, t.title AS thread_title, r.name, r.instr
        r.expires_at, r.paused, r.next_at, r.last_at, r.created_at, r.proposed, r.member,
        (SELECT f.skipped FROM firings f WHERE f.routine_id=r.id ORDER BY f.id DESC LIMIT 1)
          AS last_skipped,
-       (SELECT tn.state FROM firings f JOIN turns tn ON tn.id=f.turn_id
-         WHERE f.routine_id=r.id ORDER BY f.id DESC LIMIT 1) AS last_state
+       (SELECT CASE WHEN r.id GLOB 'brain-check-*' AND f.settled=1
+                         AND f.skipped IS NULL AND tn.state='completed'
+                    THEN CASE WHEN EXISTS (SELECT 1 FROM items i WHERE i.turn_id=tn.id
+                                            AND i.kind='brain_check_report')
+                              THEN 'reported' ELSE 'quiet' END
+                    ELSE tn.state END
+          FROM firings f LEFT JOIN turns tn ON tn.id=f.turn_id
+          WHERE f.routine_id=r.id ORDER BY f.id DESC LIMIT 1) AS last_state
 FROM routines r JOIN threads t ON t.id=r.thread_id;
 
 DROP VIEW IF EXISTS v_firings;

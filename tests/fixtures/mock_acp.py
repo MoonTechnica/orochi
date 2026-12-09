@@ -50,17 +50,20 @@ def mailbox_tools():
     names = [t["name"] for t in rpc("tools/list", {})["result"]["tools"]]
     # `start_agent` is offered to the lead of a console turn, and to nobody else; the manager's
     # tools only beside it.
-    assert names[:4] == ["list_peers", "send_message", "read_messages", "set_status"], names
+    assert names[:4] == ["list_peers", "send_message", "read_messages", "set_status"] or names == ["orochi_workspace", "orochi_conversation"], names
     manager = ["set_plan", "list_work", "stop_agent", "merge_trial", "apply_merge"]
     lead = ["start_agent", "finish_workspace", "list_roles", "save_role"]
     sublead = ["start_agent", "finish_workspace"]
-    assert names[4:8] == ["post", "read_channel", "read_thread", "share_file"], names
+    if names[:1] == ["list_peers"]:
+        assert names[4:8] == ["post", "read_channel", "read_thread", "share_file"], names
     team = ["list_work", "stop_agent"]
     link = ["list_projects", "message_project"]
     schedule = ["schedule", "list_schedules", "cancel_schedule", "pause_schedule", "resume_schedule"]
     ranks = [[], lead, [*lead, *manager], [*sublead, *team]]
     ranks += [[*r, *schedule] for r in ranks]
-    ranks += [[*r, "orochi_workspace", "orochi_conversation", "orochi_action", "find_project_templates", "start_project"] for r in ranks]
+    workspace = ["orochi_workspace", "orochi_conversation"]
+    ranks += [[*r, *workspace, *writes] for r in ranks
+              for writes in ([], ["orochi_action", "find_project_templates", "start_project"])]
     assert names[8:] in [*ranks, *[[*r, *link] for r in ranks]], names
     offered.extend(names)
 
@@ -804,6 +807,30 @@ for line in sys.stdin:
         elif behavior == "mailbox_chat":
             mailbox_chat(request)
             finish(request)
+        elif behavior == "brain_project_check":
+            try:
+                text = " ".join(p.get("text", "") for p in params["prompt"])
+                snapshot = json.JSONDecoder().raw_decode(text.split("Changed conversations: ", 1)[1])[0]
+                assert len(snapshot["conversations"]) == 1, snapshot
+                thread = snapshot["conversations"][0]["thread"]
+                proc, tool = mailbox_tools()
+                assert "orochi_conversation" in offered, offered
+                assert set(offered).isdisjoint({"orochi_action", "start_project", "schedule", "start_agent"}), offered
+                review = tool("orochi_conversation", thread=thread)
+                recent = review["recent_newest_first"][0]["text"]
+                updates = []
+                if recent == "Ready to release":
+                    updates.append({"thread": thread, "kind": "completed", "topic": "release",
+                                    "summary": "The recipe team finished the import workflow."})
+                send({"method": "session/update", "params": {"sessionId": session, "update": {
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": {"type": "text", "text": json.dumps({"updates": updates})}
+                }}})
+                proc.terminate()
+                result(request, {"stopReason": "end_turn", "usage": {"totalTokens": 12, "inputTokens": 8, "outputTokens": 4}})
+            except BaseException:
+                record_failure()
+                raise
         elif behavior == "project_launch":
             try:
                 text = " ".join(p.get("text", "") for p in params["prompt"])
@@ -834,7 +861,7 @@ for line in sys.stdin:
                     proc.terminate()
                 if "Brain test: send me news daily at 07:30" in text:
                     proc, tool = mailbox_tools()
-                    active = tool("schedule", when="daily at 07:30", instruction="Send the news",
+                    active = tool("schedule", when="daily at 07:30", instruction="Check project progress as a scheduled Brain briefing",
                                   name="direct-news", notify="always", requested=True)
                     assert active.get("scheduled") and active.get("next"), active
                     suggestion = tool("schedule", when="daily at 08:00", instruction="Review yesterday's news",
@@ -843,6 +870,19 @@ for line in sys.stdin:
                     watch = tool("schedule", watch="git log -1", every="15m", instruction="Describe the latest commit",
                                  name="test-watch", requested=True)
                     assert watch.get("proposed"), watch
+                    proc.terminate()
+                if "Check project progress as a scheduled Brain briefing" in text and "Nobody is at the keyboard" in text:
+                    proc, tool = mailbox_tools()
+                    assert set(offered).isdisjoint({"orochi_action", "start_project", "find_project_templates"}), offered
+                    workspace = tool("orochi_workspace", query="empty")
+                    project = next(p for p in workspace["projects"] if p["name"] == "empty")
+                    picked = next(th for th in project["conversations"] if th["archived"] is False)
+                    report = tool("orochi_conversation", thread=picked["id"])
+                    assert report["conversation"]["project_id"] == project["id"], report
+                    send({"method": "session/update", "params": {"sessionId": session, "update": {
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": {"type": "text", "text": "Scheduled briefing: checked the recipe project conversation."}
+                    }}})
                     proc.terminate()
                 if "Brain test: schedule a daily check for conversation" in text:
                     proc, tool = mailbox_tools()

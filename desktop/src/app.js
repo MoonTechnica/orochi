@@ -780,6 +780,18 @@ const WORDS = {
     "Development session started": "開発セッションを開始しました",
     "Project creation declined": "プロジェクトの作成を見送りました",
     "Could not start the project": "プロジェクトを開始できませんでした",
+    "Project check": "プロジェクト状況チェック",
+    "Every 30 minutes": "30分ごと",
+    "Last check": "最終確認",
+    "No project changes": "変更なし",
+    "Nothing to report": "報告事項なし",
+    "Report posted": "報告済み",
+    "Checking": "確認中",
+    "Check failed": "確認に失敗",
+    "Check skipped": "確認を見送り",
+    "First check pending": "初回確認待ち",
+    "Pause project check": "プロジェクト状況チェックを一時停止",
+    "Resume project check": "プロジェクト状況チェックを再開",
     "Open development conversation": "開発の会話を開く",
     "New project": "新しいプロジェクト",
     "Folder not found": "フォルダが見つかりません",
@@ -2170,6 +2182,15 @@ function watchSizes(host, held) {
   for (const child of host.children) held.sizes.observe(child);
 }
 
+function projectCheckStatus(routine) {
+  if (routine.last_skipped === "unchanged") return "No project changes";
+  if (routine.last_skipped === "failed" || ["failed", "interrupted"].includes(routine.last_state)) return "Check failed";
+  if (routine.last_skipped) return "Check skipped";
+  if (routine.last_state === "reported") return "Report posted";
+  if (routine.last_state === "quiet") return "Nothing to report";
+  return routine.last_at ? "Checking" : "First check pending";
+}
+
 /// What only an assistant's conversation has: the pause switch, and what its agents proposed
 /// for the person to allow. Everything else is the conversation as it is for any thread.
 async function drawResident(thread) {
@@ -2192,6 +2213,23 @@ async function drawResident(thread) {
     if ((await call("resident_action", { name: me.name, action: me.paused ? "resume" : "pause" })) === null) report(t("That did not work."));
     await again();
   });
+  const check = (routines || []).find((r) => r.thread_id === id && r.id.startsWith("brain-check-"));
+  if (check) {
+    const at = check.last_at ? new Date(check.last_at * 1000).toLocaleString() : null;
+    bar.append(
+      text("strong", null, t("Project check")),
+      text("span", "state", [t("Every 30 minutes"), at && `${t("Last check")} ${at}`, t(projectCheckStatus(check))].filter(Boolean).join(" · ")),
+    );
+    const toggle = text("button", "pause", t(check.paused ? "Resume project check" : "Pause project check"));
+    toggle.type = "button";
+    toggle.addEventListener("click", async () => {
+      toggle.disabled = true;
+      if ((await call("routine_action", { id: check.id, action: check.paused ? "resume" : "pause" })) === null) report(t("That did not work."));
+      await again();
+    });
+    bar.append(toggle);
+    pause.textContent = t(me.paused ? "Resume" : "Pause everything it has scheduled");
+  }
   bar.append(pause);
   if (host.prepend) host.prepend(bar);
   else host.append(bar);
@@ -2239,6 +2277,26 @@ function brainActionCard(item) {
     button.addEventListener("click", () => thread ? select(thread) : openWorkspace(target));
     card.append(button);
   }
+  return card;
+}
+
+function brainCheckReport(item) {
+  const card = text("div", "post");
+  card.dataset.brainVoice = "true";
+  const who = text("div", "who");
+  who.append(brainPortrait("brain-speaker", "orochi-brain-speaker.png"), text("span", "name", "Orochi Brain"));
+  if (item.at) who.append(text("span", "at", clock(item.at)));
+  card.append(who);
+  const body = text("div", "body");
+  for (const update of item.data.updates) {
+    const entry = text("div", "brain-check-update");
+    const link = text("button", "project-launch-open", [update.project, update.title].filter(Boolean).join(" · ") || t("Open conversation"));
+    link.type = "button";
+    link.addEventListener("click", () => select(update.thread));
+    entry.append(link, text("p", "", update.summary));
+    body.append(entry);
+  }
+  card.append(body);
   return card;
 }
 
@@ -2468,6 +2526,17 @@ function drawTimeline(thread, said = []) {
       );
       host.append(turn);
       voice = who;
+      continue;
+    }
+    if (item.kind === "brain_check_report" && item.data?.updates?.length) {
+      flush();
+      end();
+      turn = text("div", "turn");
+      turn.dataset.turn = item.turn;
+      turn.append(brainCheckReport(item));
+      host.append(turn);
+      turn = null;
+      voice = null;
       continue;
     }
     if (!turn) {

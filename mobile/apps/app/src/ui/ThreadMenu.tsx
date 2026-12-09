@@ -27,7 +27,7 @@ export function ThreadMenu({
   /** Shown as a right-hand drawer (a conversation's own panel) instead of a bottom sheet. */
   drawer?: {
     statusLabel: string;
-    nav: (SheetAction & { badge?: string })[];
+    nav: (SheetAction & { badge?: string; detail?: string })[];
   };
   visible: boolean;
   onClose: () => void;
@@ -108,6 +108,8 @@ export function ThreadMenu({
             key={a.label}
             label={a.label}
             badge={a.badge}
+            detail={a.detail}
+            detailLines={2}
             onPress={() => {
               onClose();
               a.onPress();
