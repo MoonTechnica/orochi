@@ -3437,7 +3437,11 @@ impl Moved {
         moved
     }
     fn set(&self, at: i64) {
-        std::fs::write(&self.clock, at.to_string()).unwrap();
+        // The keeper polls this file concurrently. Publish the next value in one rename
+        // so it cannot read an empty file and fall back to the real clock.
+        let next = self.clock.with_extension("next");
+        std::fs::write(&next, at.to_string()).unwrap();
+        std::fs::rename(&next, &self.clock).unwrap();
     }
     fn run(&self, workspace: &Workspace, args: &[&str]) -> Output {
         workspace
