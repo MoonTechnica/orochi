@@ -21,6 +21,31 @@ fn executable(path: &Path, contents: &str) {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
+#[tokio::test]
+async fn serve_sim_installs_when_the_data_directory_is_a_symlink() {
+    let scratch = tempfile::tempdir().unwrap();
+    let data = scratch.path().join("data");
+    let alias = scratch.path().join("alias");
+    let bin = setup::bin(&data);
+    std::fs::create_dir_all(&bin).unwrap();
+    std::os::unix::fs::symlink(&data, &alias).unwrap();
+    executable(
+        &bin.join("npm"),
+        r#"#!/bin/sh
+set -eu
+test "$2" = --prefix
+test "$3" = "$(pwd -P)"
+mkdir -p node_modules/serve-sim/dist
+touch node_modules/serve-sim/dist/serve-sim.js
+cat >node_modules/.package-lock.json <<'EOF'
+{"packages":{"node_modules/serve-sim":{"integrity":"sha512-Q2SC29YDY30+qrfNA7Auv4etGqe++FYT3bionmpnKi3kd1xgisI/ohSyrrLqD9N5UsBMXjITcVecxMCQAV5sgg=="}}}
+EOF
+"#,
+    );
+    setup::install_serve_sim(&alias).await.unwrap();
+    assert!(orochi::simulator::installed_serve_sim(&data).is_file());
+}
+
 /// A stand-in for nodejs.org: the release index, one release's checksums, and its archive
 /// for this machine, holding a `node` that says its version and an `npm` that installs by
 /// writing the command a package would have put in `node_modules/.bin`.

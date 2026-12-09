@@ -1201,9 +1201,12 @@ pub async fn install_serve_sim(data: &Path) -> Result<()> {
     let stage = tempfile::Builder::new()
         .prefix(".setup-")
         .tempdir_in(&root)?;
+    // npm compares its prefix with the real working directory when writing lockfile keys.
+    // Use the same path for both, including on macOS where /var points to /private/var.
+    let prefix = stage.path().canonicalize()?;
     let output = tokio::process::Command::new(npm)
         .args(["install", "--prefix"])
-        .arg(stage.path())
+        .arg(&prefix)
         .arg("--cache")
         .arg(root.join("npm-cache"))
         .args([
@@ -1213,7 +1216,7 @@ pub async fn install_serve_sim(data: &Path) -> Result<()> {
             "--no-fund",
         ])
         .arg(format!("serve-sim@{SERVE_SIM_VERSION}"))
-        .current_dir(stage.path())
+        .current_dir(&prefix)
         .env("PATH", &path)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
