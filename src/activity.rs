@@ -67,7 +67,7 @@ const TITLE_CHARS: usize = 60;
 /// How the text Orochi puts ahead of a task begins (`mailbox::prompt_note_for`,
 /// `chat::LANGUAGE`, a memory note, a helper's brief). An agent title starting with one of these
 /// is the preamble echoed back.
-const ORCHESTRATION: [&str; 8] = [
+const ORCHESTRATION: [&str; 9] = [
     "Coordination: you are peer",
     "Language: write your answer",
     "What you have told Orochi",
@@ -78,6 +78,7 @@ const ORCHESTRATION: [&str; 8] = [
     // What a lead is told when the whole request is its to divide, and when it is resumed.
     "You lead this work and the user has given it to you whole",
     "Your reports have finished",
+    "You are the development lead for this new Orochi project session.",
 ];
 
 fn derive_title(text: &str) -> String {
@@ -264,6 +265,8 @@ pub enum ItemKind {
     Handover,
     Merge,
     Apply,
+    ProjectLaunch,
+    BrainAction,
     Acp,
     /// A picture, a sound or a video the conversation produced; its bytes are a file
     /// (`media.rs`) and this row says which and where it came from.
@@ -287,6 +290,8 @@ impl ItemKind {
             Self::Handover => "handover",
             Self::Merge => "merge",
             Self::Apply => "apply",
+            Self::ProjectLaunch => "project_launch",
+            Self::BrainAction => "brain_action",
             Self::Acp => "acp",
             Self::Media => "media",
         }
@@ -1166,7 +1171,12 @@ impl Activity {
 
     /// The sidebar's rows, with or without the projects the user hid: a thread in a hidden
     /// project is still a thread, and reads back by its id.
-    fn listing(&self, limit: usize, archived: bool, hidden: bool) -> Result<Vec<ProjectRow>> {
+    pub(crate) fn listing(
+        &self,
+        limit: usize,
+        archived: bool,
+        hidden: bool,
+    ) -> Result<Vec<ProjectRow>> {
         self.reap_hosts()?;
         let mut statement = self.connection.prepare(
             "SELECT id, project, project_id, project_root, project_pinned, project_collapsed,
@@ -1995,18 +2005,32 @@ impl Activity {
         steps: &str,
         source: &str,
     ) -> Result<String> {
-        let id = uuid::Uuid::new_v4().to_string();
-        let at = millis();
         let tx = rusqlite::Transaction::new_unchecked(
             &self.connection,
             rusqlite::TransactionBehavior::Immediate,
         )?;
-        let ordinal: i64 = tx.query_row(
+        let id = self.queue_turn_in_transaction(thread, text, attachments, steps, source)?;
+        tx.commit()?;
+        Ok(id)
+    }
+
+    /// Queues a turn inside the transaction of a caller creating its conversation.
+    pub(crate) fn queue_turn_in_transaction(
+        &self,
+        thread: &str,
+        text: &str,
+        attachments: &[crate::types::Attachment],
+        steps: &str,
+        source: &str,
+    ) -> Result<String> {
+        let id = uuid::Uuid::new_v4().to_string();
+        let at = millis();
+        let ordinal: i64 = self.connection.query_row(
             "SELECT COALESCE(max(ordinal),0)+1 FROM turns WHERE thread_id=?1",
             [thread],
             |r| r.get(0),
         )?;
-        tx.execute(
+        self.connection.execute(
             "INSERT INTO turns (id, thread_id, ordinal, state, source, steps, created_at)
              VALUES (?1,?2,?3,'queued',?4,?5,?6)",
             params![id, thread, ordinal, source, steps, at],
@@ -2021,7 +2045,7 @@ impl Activity {
             })
             .collect();
         let (text, truncated) = bounded_tail(text, MAX_TEXT);
-        tx.execute(
+        self.connection.execute(
             "INSERT INTO items (thread_id, turn_id, kind, text, data, truncated, created_at, updated_at)
              VALUES (?1,?2,'user_message',?3,?4,?5,?6,?6)",
             params![
@@ -2034,11 +2058,10 @@ impl Activity {
                 at
             ],
         )?;
-        tx.execute(
+        self.connection.execute(
             "UPDATE threads SET updated_at=?2 WHERE id=?1",
             params![thread, at],
         )?;
-        tx.commit()?;
         self.autotitle(thread, text.as_str())?;
         Ok(id)
     }
@@ -2168,6 +2191,27 @@ impl Activity {
             params![thread, serde_json::to_string(overrides)?],
         )?;
         Ok(())
+    }
+
+    /// Pins the next route and hands the same change to an already running host.
+    pub fn set_route(&self, thread: &str, route: Option<&str>) -> Result<()> {
+        let mut overrides = crate::types::Overrides::default();
+        if let Some(route) = route {
+            let mut words = route.split_whitespace();
+            let (agent, model) = match words.next().unwrap_or("").split_once('/') {
+                Some((agent, model)) => (agent.to_owned(), Some(model.to_owned())),
+                None => (
+                    route.split_whitespace().next().unwrap_or("").to_owned(),
+                    None,
+                ),
+            };
+            anyhow::ensure!(!agent.is_empty(), "a route names an agent");
+            overrides.agent = Some(agent);
+            overrides.model = model.filter(|m| !m.is_empty());
+            overrides.reasoning = words.next().map(str::to_owned);
+        }
+        self.set_overrides(thread, &overrides)?;
+        self.control(thread, "reroute", Some(route.unwrap_or("auto")))
     }
 
     /// Marks a turn Orochi wrote rather than someone typed.
@@ -3156,6 +3200,12 @@ impl Activity {
             [turn],
             |r| r.get(0),
         )?)
+    }
+
+    pub fn queued_origin(&self, turn: &str) -> Result<Option<String>> {
+        Ok(self
+            .connection
+            .query_row("SELECT origin FROM turns WHERE id=?1", [turn], |r| r.get(0))?)
     }
 
     /// Whether a question in this thread is still waiting for an answer.

@@ -42,8 +42,39 @@ export interface BarData {
   needs: string | null;
 }
 
+const projectLaunchLabels: Record<string, string> = {
+  awaiting_approval: 'Waiting for approval',
+  queued: 'Project creation queued',
+  preparing: 'Preparing the project',
+  started: 'Development session started',
+  declined: 'Project creation declined',
+  failed: 'Could not start the project',
+};
+
+const brainActionLabels: Record<string, string> = {
+  awaiting_approval: 'Waiting for approval',
+  queued: 'Queued',
+  running: 'In progress',
+  completed: 'Completed',
+  declined: 'Declined',
+  failed: 'Could not complete the action',
+};
+
 export type Entry =
   | { type: 'post'; key: string; voice: Voice; run: boolean; turn: string | null }
+  | {
+      type: 'project';
+      action?: boolean;
+      project?: string;
+      key: string;
+      name: string;
+      path: string;
+      repository: string | null;
+      status: string;
+      thread: string | null;
+      error: string;
+      at: number;
+    }
   | { type: 'bar'; key: string; bar: BarData }
   | { type: 'route'; key: string; text: string; resumed: boolean }
   | { type: 'work'; key: string; items: ItemRow[]; tools: number; thoughts: number }
@@ -263,9 +294,12 @@ export function buildTimeline(input: TimelineInput): Entry[] {
         voice = null;
         continue;
       }
+      const who = ['project_launch', 'brain_dispatch', 'brain_team'].includes(origin ?? '')
+        ? 'Orochi Brain'
+        : 'you';
       post(
         {
-          who: 'you',
+          who,
           to: null,
           role: null,
           agent: null,
@@ -273,14 +307,14 @@ export function buildTimeline(input: TimelineInput): Entry[] {
           model: null,
           at: item.at,
           text: item.text,
-          mine: true,
+          mine: who === 'you',
           mentions: [],
           mentionsYou: false,
         },
         false,
         `u${item.seq}`,
       );
-      voice = 'you';
+      voice = who;
       continue;
     }
     if (item.kind === 'thought' || item.kind === 'tool_call' || item.kind === 'plan') {
@@ -289,6 +323,40 @@ export function buildTimeline(input: TimelineInput): Entry[] {
     }
     if (item.kind === 'note' || item.kind === 'unavailable') {
       notes.push(item);
+      continue;
+    }
+    if (item.kind === 'brain_action' && item.data?.title) {
+      flush();
+      push({
+        type: 'project',
+        action: true,
+        key: `brain${item.seq}`,
+        name: item.data.title,
+        path: item.data.detail?.split('\n', 1)[0] ?? '',
+        repository: null,
+        thread: item.status === 'running' ? null : item.data.thread,
+        project: item.data.project ?? undefined,
+        status: brainActionLabels[item.status ?? ''] ?? '',
+        error: item.text,
+        at: item.at,
+      });
+      voice = null;
+      continue;
+    }
+    if (item.kind === 'project_launch' && item.data?.launch) {
+      flush();
+      push({
+        type: 'project',
+        key: `p${item.seq}`,
+        name: item.data.launch.name,
+        path: item.data.root,
+        repository: item.data.repository,
+        thread: item.data.thread,
+        status: projectLaunchLabels[item.status ?? ''] ?? '',
+        error: item.text,
+        at: item.at,
+      });
+      voice = null;
       continue;
     }
     if (item.failed && item.text) {

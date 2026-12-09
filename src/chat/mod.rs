@@ -2385,11 +2385,7 @@ fn press(term: &mut Term, key: Key, root: &Path) -> Action {
     let picking = !term.suggestions.is_empty();
     let navigating = picking && matches!(key, Key::Up | Key::Down);
     match key {
-        Key::Queued {
-            turn,
-            text,
-            routine,
-        } => {
+        Key::Queued { turn, text, origin } => {
             // A message written elsewhere (the window, `orochi threads send`) names files the
             // way a typed one does, so its `@path`s are attached the way a typed one's are.
             let mut prompt = Prompt::default();
@@ -2402,7 +2398,7 @@ fn press(term: &mut Term, key: Key, root: &Path) -> Action {
                 attachments,
                 steps: Steps::Auto,
                 from_helpers: false,
-                origin: routine.then_some("routine"),
+                origin,
             });
         }
         Key::Char(c) => term.prompt.insert(&c.to_string()),
@@ -2865,6 +2861,20 @@ impl Session<'_> {
         held
     }
 
+    fn is_resident(&self) -> bool {
+        self.headless
+            && self.recorded.as_ref().is_some_and(|recorded| {
+                recorded.thread.as_ref().is_some_and(|thread| {
+                    recorded
+                        .store()
+                        .resident_for(thread)
+                        .ok()
+                        .flatten()
+                        .is_some()
+                })
+            })
+    }
+
     async fn run_turn(&mut self, mut message: Message) -> Result<()> {
         // Settings edited in the window take effect for the next turn, without restarting
         // a conversation or changing the rules of helpers already running.
@@ -2917,7 +2927,7 @@ impl Session<'_> {
             );
         }
         // `@lead` only says who the message is for; the lead is asked what follows it.
-        let addressed = if message.from_helpers || message.origin == Some("routine") {
+        let addressed = if message.from_helpers || message.origin.is_some() {
             None
         } else {
             let lead = self.lead_name.clone().unwrap_or_default();
@@ -2955,7 +2965,14 @@ impl Session<'_> {
         };
         // A routine reads only, so a design → implement → review split would be three
         // read-only sessions in a row; its team sits beside it in one turn instead.
-        let steps = if message.from_helpers || message.origin == Some("routine") {
+        let project_kickoff = matches!(message.origin, Some("project_launch" | "brain_team"));
+        let resident_request =
+            matches!(message.origin, None | Some("greeting")) && self.is_resident();
+        let steps = if message.from_helpers
+            || message.origin == Some("routine")
+            || project_kickoff
+            || resident_request
+        {
             vec![]
         } else {
             self.steps(&message, &task)
@@ -4515,6 +4532,14 @@ impl Session<'_> {
                 profile.task_type = "discussion".into();
             }
         }
+        // This launch was approved as team work. Start a peer alongside the lead even
+        // when the initial brief is too short for the router to infer a larger task.
+        if matches!(message.origin, Some("project_launch" | "brain_team")) {
+            if profile.task_type == "discussion" {
+                profile.task_type = "implementation".into();
+            }
+            profile.collaborative = true;
+        }
         let mut seats = crate::router::roles::seats(&profile);
         if phase.is_some_and(|p| p.stage != IMPLEMENT) {
             seats[0].writes = false;
@@ -4645,6 +4670,11 @@ impl Session<'_> {
                 message.text
             )
         };
+        if matches!(message.origin, Some("project_launch" | "brain_team")) {
+            task = format!(
+                "You are the development lead for this new Orochi project session. Orochi Brain handed over the brief below. Start development in this checkout. Give the agents already seated concrete assignments. Use list_roles and start_agent to add implementation or independent verification when needed. Use set_plan when available. Follow the project's permissions and worktree settings, integrate the team's work, verify the result, and report what actually ran and any blockers.\n\n{task}"
+            );
+        }
         if let Some(pending) = self.conversation.pending.take() {
             task = format!("{pending}\n\n{task}");
         }
@@ -4794,31 +4824,25 @@ impl Session<'_> {
         // routine's turn is offered, since it reads only and runs no helpers.
         let routine_turn = message.origin == Some("routine");
         let by_person = message.origin.is_none();
-        let resident = own_session
-            && self.config.routines.enabled
-            && self
-                .recorded
-                .as_ref()
-                .and_then(|r| {
-                    let thread = r.thread.clone()?;
-                    r.store().resident_for(&thread).ok().flatten()
-                })
-                .is_some();
+        let resident = self.is_resident();
+        let project_tools = phase.is_none() && resident && !routine_turn;
         let may_schedule =
             self.config.routines.enabled && own_session && (routine_turn || resident);
-        let _delegation = ((seats[0].writes && !guest) || (routine_turn && may_schedule))
-            .then(|| {
-                crate::mailbox::delegate_tier(
-                    named.then_some(lead),
-                    crate::mailbox::Tier {
-                        manager: self.config.manager.enabled && own_session && !routine_turn,
-                        team: false,
-                        link: own_session && !routine_turn && !self.config.org.links.is_empty(),
-                        schedule: may_schedule,
-                    },
-                )
-            })
-            .flatten();
+        let _delegation =
+            ((seats[0].writes && !guest) || (routine_turn && may_schedule) || project_tools)
+                .then(|| {
+                    crate::mailbox::delegate_tier(
+                        named.then_some(lead),
+                        crate::mailbox::Tier {
+                            manager: self.config.manager.enabled && own_session && !routine_turn,
+                            team: false,
+                            link: own_session && !routine_turn && !self.config.org.links.is_empty(),
+                            schedule: may_schedule,
+                            project: project_tools,
+                        },
+                    )
+                })
+                .flatten();
         let env = self.env();
         let descriptor = profile.clone();
         let lead_read_only = !seats[0].writes;
@@ -6377,6 +6401,118 @@ fn decide_request<'a>(
             .to_owned()
     };
     match request.kind.as_str() {
+        "orochi_workspace" | "orochi_conversation" | "orochi_action" => {
+            let (Some(recorded), Some(thread)) = (recorded, &thread) else {
+                refuse("Orochi Brain needs a recorded conversation");
+                return;
+            };
+            let store = recorded.store();
+            if !headless || sub.is_some() || !matches!(store.resident_for(thread), Ok(Some(_))) {
+                refuse("Only Orochi Brain can coordinate the workspace here");
+                return;
+            }
+            let result = match request.kind.as_str() {
+                "orochi_workspace" => crate::brain::workspace(
+                    &store,
+                    &text("query"),
+                    request.payload["include_hidden"].as_bool().unwrap_or(false),
+                ),
+                "orochi_conversation" => crate::brain::inspect(&store, &text("thread")),
+                _ => (|| -> Result<Value> {
+                    anyhow::ensure!(
+                        by_person,
+                        "Workspace changes need a direct request from the user"
+                    );
+                    anyhow::ensure!(
+                        !matches!(env.permission, PermissionMode::Deny),
+                        "Workspace changes are disabled in this conversation"
+                    );
+                    let turn = recorded
+                        .turn
+                        .as_deref()
+                        .ok_or_else(|| anyhow::anyhow!("No user turn is active"))?;
+                    crate::brain::request(
+                        &store,
+                        thread,
+                        turn,
+                        serde_json::from_value(request.payload.clone())?,
+                        matches!(env.permission, PermissionMode::Ask),
+                    )
+                })(),
+            };
+            match result {
+                Ok(value) => answer(value),
+                Err(error) => refuse(&format!("{error:#}")),
+            }
+        }
+        "find_project_templates" | "start_project" => {
+            let (Some(recorded), Some(thread)) = (recorded, &thread) else {
+                refuse("Project launches need a recorded assistant conversation");
+                return;
+            };
+            let store = recorded.store();
+            if !headless
+                || !by_person
+                || sub.is_some()
+                || !matches!(store.resident_for(thread), Ok(Some(_)))
+            {
+                refuse(
+                    "Only the resident assistant can start a project during a direct user request",
+                );
+                return;
+            }
+            if request.kind == "find_project_templates" {
+                let query = text("query");
+                if query.len() > 200 {
+                    refuse("Use a search query of at most 200 bytes");
+                    return;
+                }
+                match feed.mailbox.claim_catalog(&request.id) {
+                    Ok(true) => {}
+                    Ok(false) => return,
+                    Err(error) => {
+                        refuse(&format!("{error:#}"));
+                        return;
+                    }
+                }
+                let (data, config, id) = (
+                    env.data.to_owned(),
+                    env.config.mailbox.clone(),
+                    request.id.clone(),
+                );
+                tokio::spawn(async move {
+                    let result = crate::projects::catalog(&data, &query).await;
+                    if let Ok(mailbox) = crate::mailbox::Mailbox::open(&data, &config) {
+                        let _ = mailbox.end_catalog(&id, "started", &result.to_string());
+                    }
+                });
+                return;
+            }
+            if matches!(env.permission, PermissionMode::Deny) {
+                refuse("This conversation's permissions do not allow creating a project");
+                return;
+            }
+            let Some(turn) = &recorded.turn else {
+                refuse("No user turn is active");
+                return;
+            };
+            let result = serde_json::from_value(request.payload.clone())
+                .map_err(anyhow::Error::from)
+                .and_then(|launch| {
+                    crate::projects::request(
+                        &store,
+                        env.data,
+                        thread,
+                        turn,
+                        launch,
+                        matches!(env.permission, PermissionMode::Ask),
+                    )
+                });
+            match result {
+                Ok(value) => answer(value),
+                Err(error) => refuse(&format!("{error:#}")),
+            }
+        }
         "roles" => {
             let config = match env.config_path.as_ref().filter(|p| p.is_file()) {
                 Some(path) => match Config::load(path) {
@@ -6454,8 +6590,28 @@ fn decide_request<'a>(
                         refuse(&format!("{error:#}"));
                         return;
                     }
-                    // An agent proposes; nothing runs until the person allows it in the
-                    // conversation, the window or the phone.
+                    use crate::routines::api::Registration;
+                    let registration = if watch.is_empty()
+                        && headless
+                        && sub.is_none()
+                        && matches!(activity.resident_for(thread), Ok(Some(_)))
+                    {
+                        if by_person && request.payload["requested"].as_bool() == Some(true) {
+                            Registration::User
+                        } else {
+                            Registration::Brain
+                        }
+                    } else {
+                        Registration::Proposal
+                    };
+                    if registration != Registration::Proposal
+                        && matches!(env.permission, PermissionMode::Deny)
+                    {
+                        refuse(
+                            "This conversation's permissions do not allow registering a routine",
+                        );
+                        return;
+                    }
                     let made = if watch.is_empty() {
                         crate::routines::api::add(
                             env.config,
@@ -6466,7 +6622,7 @@ fn decide_request<'a>(
                             &text("instruction"),
                             &notify,
                             "once",
-                            true,
+                            registration,
                             at,
                             zone,
                         )
@@ -6491,6 +6647,18 @@ fn decide_request<'a>(
                         Ok(made)
                     });
                     match made {
+                        Ok(made) if registration != Registration::Proposal => {
+                            let scheduler_error =
+                                crate::keeper::ensure_remembered(env.config, env.data)
+                                    .err()
+                                    .map(|error| format!("{error:#}"));
+                            answer(json!({
+                                "scheduled": made.id,
+                                "when": made.words,
+                                "next": made.next_at.map(|time| crate::routines::cli::stamp(zone, time)),
+                                "scheduler_error": scheduler_error,
+                            }));
+                        }
                         Ok(made) => {
                             let _ = activity.add_notice(
                                 "ask",

@@ -1,6 +1,4 @@
-// A resident for the mock desktop: an assistant's conversation with a routine's wake, what it
-// read to answer, and a proposal waiting to be allowed — what the Assistant tab shows. Asking it
-// for something "every morning" (毎朝) makes it propose a routine, as a real one would.
+// Orochi Brain on the mock desktop, with a routine's wake and a user's scheduled news briefing.
 
 const item = (now, seq, over) => ({
   seq,
@@ -47,6 +45,13 @@ const read = (now, seq, turn, path) =>
     data: { tool_kind: 'read', title: `Read ${path}`, locations: [{ path, line: null }] },
     provider: 'anthropic',
   });
+
+function nextDailyRun(hour, minute, now) {
+  const next = new Date(now);
+  next.setHours(hour, minute, 0, 0);
+  if (next.getTime() <= now) next.setDate(next.getDate() + 1);
+  return Math.floor(next.getTime() / 1000);
+}
 
 export function installResidents({ projects, threads, changed, sync, rpc }) {
   const now = Date.now();
@@ -118,7 +123,7 @@ export function installResidents({ projects, threads, changed, sync, rpc }) {
         now - 110_000,
         9,
         'a3',
-        '毎朝 7:30 にニュースをまとめる予定を提案しました。下の「許可」を押すと始まります。',
+        '毎朝7:30にニュースを5本にまとめてお届けするよう設定しました。',
       ),
     ],
   });
@@ -170,11 +175,10 @@ export function installResidents({ projects, threads, changed, sync, rpc }) {
       name: 'news',
       instruction: 'ニュースを 5 本にまとめて伝える',
       schedule: 'daily at 07:30',
-      made_by: 'agent',
-      paused: true,
-      proposed: true,
-      expires_at: Math.floor(now / 1000) + 7 * 86400,
-      next_at: null,
+      made_by: 'user',
+      paused: false,
+      proposed: false,
+      next_at: nextDailyRun(7, 30, now),
       last_at: null,
       last_state: null,
     },
@@ -227,10 +231,10 @@ export function installResidents({ projects, threads, changed, sync, rpc }) {
             name: 'every morning',
             instruction: args.text,
             schedule: 'daily at 08:00',
-            made_by: 'agent',
-            paused: true,
-            proposed: true,
-            next_at: null,
+            made_by: 'user',
+            paused: false,
+            proposed: false,
+            next_at: nextDailyRun(8, 0, Date.now()),
             last_at: null,
             last_state: null,
           });

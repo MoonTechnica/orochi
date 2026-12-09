@@ -9,6 +9,8 @@
 //! An issue is text written by whoever could open one. `brief` is the only way it reaches an
 //! agent, it says so above the text, and it is a draft the person sends, never sent for them.
 
+pub mod templates;
+
 use crate::context::git;
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -141,12 +143,28 @@ pub fn gh(data: &Path) -> Result<PathBuf> {
 }
 
 /// The sign-in as a line for a terminal: it takes a browser and a keyboard, so it is never run
-/// here. The host was checked when the remote was read, and the path is quoted.
+/// here. The command uses the installed GitHub CLI and the repository's host.
 pub fn login_command(gh: &Path, repo: &Repo) -> String {
+    login_command_for_host(gh, &repo.host)
+}
+
+pub fn public_login_command(gh: &Path) -> String {
+    login_command_for_host(gh, "github.com")
+}
+
+fn login_command_for_host(gh: &Path, host: &str) -> String {
+    let host = if host
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b".-".contains(&b))
+    {
+        host.to_owned()
+    } else {
+        format!("'{}'", host.replace('\'', "'\\''"))
+    };
     format!(
         "'{}' auth login --hostname {}",
         gh.display().to_string().replace('\'', "'\\''"),
-        repo.host
+        host
     )
 }
 

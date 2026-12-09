@@ -2,6 +2,8 @@ import type {
   AgentRow,
   Browse,
   Folder,
+  GitHubAccountTemplates,
+  GitHubTemplate,
   Placement,
   ProjectAdded,
   LiveSeat,
@@ -85,7 +87,13 @@ export const api = (c: RemoteClient) => ({
   send: (thread: string, text: string) => c.rpc<string>('send', { thread, text }),
   say: (thread: string, text: string, to: string | null = null, member: string | null = null) =>
     c.rpc<null>('say', { thread, to, text, member }),
-  answer: (prompt: string, option: string | null) => c.rpc<boolean>('answer', { prompt, option }),
+  answer: async (prompt: string, option: string | null, thread?: string) => {
+    const saved = await c.rpc<boolean>('answer', { prompt, option });
+    if (saved && thread && (option === 'create' || option === 'brain_apply')) {
+      await c.rpc<boolean>('ensure_host', { thread }).catch(() => {});
+    }
+    return saved;
+  },
   interrupt: (thread: string) => c.rpc<null>('interrupt', { thread }),
   stopSeat: (thread: string, seat: string | null) => c.rpc<null>('stop_seat', { thread, seat }),
   seen: (thread: string) => c.rpc<null>('seen', { thread }),
@@ -96,6 +104,16 @@ export const api = (c: RemoteClient) => ({
   placement: (root: string) => c.rpc<Placement>('placement', { root }),
   browse: (path: string | null = null) => c.rpc<Browse>('browse', { path }),
   addProject: (root: string) => c.rpc<ProjectAdded>('add_project', { root }),
+  githubAccountTemplates: () =>
+    c.rpc<GitHubAccountTemplates>('github_account_templates', {}, 35_000),
+  githubTemplates: (query: string) =>
+    c.rpc<GitHubTemplate[]>('github_templates', { query }, 45_000),
+  cloneProjectTemplate: (template: GitHubTemplate, parent: string, name: string) =>
+    c.rpc<ProjectAdded>(
+      'clone_project_template',
+      { template: template.full_name, private: template.private, parent, name },
+      6 * 60 * 1000,
+    ),
   /** A clone can take minutes: the desktop stops it after 15, so the wait is a little longer. */
   cloneProject: (url: string, name: string | null = null) =>
     c.rpc<ProjectAdded>('clone_project', { url, name }, 16 * 60 * 1000),

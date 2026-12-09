@@ -370,6 +370,16 @@ export interface Placement {
   ready: string[];
 }
 
+export interface GitHubTemplate {
+  full_name: string;
+  description: string | null;
+  private: boolean;
+}
+
+export type GitHubAccountTemplates =
+  | { status: 'no_cli' | 'signed_out' }
+  | { status: 'ready'; owned: GitHubTemplate[]; shared: GitHubTemplate[] };
+
 export interface ProjectAdded {
   id: string;
   root: string;

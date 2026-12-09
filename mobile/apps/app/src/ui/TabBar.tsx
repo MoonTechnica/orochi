@@ -3,15 +3,14 @@ import { Pressable, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { BottomTabBarProps } from 'expo-router/tabs';
 import { usePrefs } from '../state/prefs';
+import { BrainPortrait } from './BrainPortrait';
 import { Icon, type IconName } from './Icon';
 
 const icons: Record<string, IconName> = {
   index: 'home-outline',
   'all-conversations': 'chatbubbles-outline',
   'all-activity': 'pulse-outline',
-  'all-assistants': 'sparkles-outline',
   conversations: 'chatbubbles-outline',
-  assistant: 'sparkles-outline',
   activity: 'pulse-outline',
 };
 
@@ -80,7 +79,11 @@ export function TabBar({ state, descriptors, emitter, navigateToTab }: BottomTab
                 }}
               />
               <View>
-                <Icon name={icons[route.name] ?? 'ellipse-outline'} size={20} color={ink} />
+                {['assistant', 'all-assistants'].includes(route.name) ? (
+                  <BrainPortrait size={24} />
+                ) : (
+                  <Icon name={icons[route.name] ?? 'ellipse-outline'} size={20} color={ink} />
+                )}
                 {badge ? (
                   <View
                     style={{

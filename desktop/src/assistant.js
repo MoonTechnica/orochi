@@ -69,17 +69,20 @@
     const box = node("div", "as-start");
     // Closed from where the title is, as every other dialog in the window is.
     const head = node("div", "as-start-head");
-    head.append(node("h2", "", t("Your assistant")));
+    head.append(node("h2", "", "Orochi Brain"));
     if (ctx.close) head.append(button("×", () => ctx.close(), "as-close"));
-    box.append(head);
+    const portrait = node("img", "brain-start-face");
+    portrait.src = "orochi-brain-team.png";
+    portrait.alt = "";
+    box.append(portrait, head);
     box.append(
       node(
         "p",
         "",
-        t("Your assistant leads a team of agents: it brings in the members each job needs and lets them go when the job is done. Talk to it here; ask it to check something every morning and it proposes a routine for you to allow."),
+        t("Ask Orochi Brain to check progress, direct a team, or start work in any project."),
       ),
     );
-    const make = button(t("Turn on my assistant"), async () => {
+    const make = button(t("Activate Orochi Brain"), async () => {
       make.disabled = true;
       const made = await call("resident_add", { name: "assistant", instruction: "", language: ctx.lang });
       if (!made) {

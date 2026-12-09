@@ -12,12 +12,14 @@ export function Header({
   title,
   subtitle,
   right,
+  portrait,
   back = true,
   safeArea = true,
 }: {
   title: string;
   subtitle?: string;
   right?: React.ReactNode;
+  portrait?: React.ReactNode;
   back?: boolean;
   safeArea?: boolean;
 }) {
@@ -48,6 +50,7 @@ export function Header({
         ) : (
           <View style={{ width: 12 }} />
         )}
+        {portrait ? <View style={{ marginRight: 7 }}>{portrait}</View> : null}
         <View style={{ flex: 1 }}>
           <Text
             accessibilityRole="header"

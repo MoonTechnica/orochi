@@ -60,6 +60,7 @@ def mailbox_tools():
     schedule = ["schedule", "list_schedules", "cancel_schedule", "pause_schedule", "resume_schedule"]
     ranks = [[], lead, [*lead, *manager], [*sublead, *team]]
     ranks += [[*r, *schedule] for r in ranks]
+    ranks += [[*r, "orochi_workspace", "orochi_conversation", "orochi_action", "find_project_templates", "start_project"] for r in ranks]
     assert names[8:] in [*ranks, *[[*r, *link] for r in ranks]], names
     offered.extend(names)
 
@@ -91,7 +92,7 @@ def schedule_asks(request):
     """A resident asks to be woken later; what Orochi answered goes to a file the test reads."""
     proc, tool = mailbox_tools()
     answers = {
-        "good": tool("schedule", when="daily at 07:30", instruction="Brief me on the news", name="news"),
+        "good": tool("schedule", watch="git status --short", every="30m", instruction="Report working tree changes", name="news"),
         "fast": tool("schedule", when="every 5m", instruction="poll all day"),
         "watch": tool("schedule", watch="git log -1 --format=%h", every="15m", instruction="Say what landed"),
         "list": tool("list_schedules"),
@@ -786,6 +787,72 @@ for line in sys.stdin:
             result(request, {"stopReason": "end_turn", "usage": {"totalTokens": 40, "inputTokens": 30, "outputTokens": 10}})
         elif behavior == "mailbox_chat":
             mailbox_chat(request)
+            finish(request)
+        elif behavior == "project_launch":
+            try:
+                text = " ".join(p.get("text", "") for p in params["prompt"])
+                if "start a new development project named" in text:
+                    proc, tool = mailbox_tools()
+                    name = re.search(r"start a new development project named (\S+)", text)[1]
+                    arguments = {
+                        "name": name, "brief": "Build a small recipe organizer.",
+                        "github": "on GitHub" in text,
+                    }
+                    if "from a personal template" in text:
+                        catalog = tool("find_project_templates", query="recipe")
+                        assert catalog["owned"][0]["full_name"] == "tester/recipes", catalog
+                        arguments.update(template=catalog["owned"][0]["full_name"], github=True)
+                    queued = tool("start_project", **arguments)
+                    assert queued["status"] == "awaiting_approval", queued
+                    proc.terminate()
+                if "Brain test: start work in empty" in text:
+                    proc, tool = mailbox_tools()
+                    workspace = tool("orochi_workspace", query="empty")
+                    project = next(p for p in workspace["projects"] if p["name"] == "empty")
+                    original = project["conversations"][0]["id"]
+                    review = tool("orochi_conversation", thread=original)
+                    assert review["conversation"]["project_id"] == project["id"], review
+                    queued = tool("orochi_action", action="assign", project=project["id"], team=True,
+                                  brief="Build a small recipe organizer. Add an import workflow.")
+                    assert queued["status"] == "awaiting_approval", queued
+                    proc.terminate()
+                if "Brain test: send me news daily at 07:30" in text:
+                    proc, tool = mailbox_tools()
+                    active = tool("schedule", when="daily at 07:30", instruction="Send the news",
+                                  name="direct-news", notify="always", requested=True)
+                    assert active.get("scheduled") and active.get("next"), active
+                    suggestion = tool("schedule", when="daily at 08:00", instruction="Review yesterday's news",
+                                      name="suggested-news")
+                    assert suggestion.get("scheduled") and suggestion.get("next"), suggestion
+                    watch = tool("schedule", watch="git log -1", every="15m", instruction="Describe the latest commit",
+                                 name="test-watch", requested=True)
+                    assert watch.get("proposed"), watch
+                    proc.terminate()
+                if "Brain test: schedule a daily check for conversation" in text:
+                    proc, tool = mailbox_tools()
+                    target = re.search(r"Brain test: schedule a daily check for conversation ([-a-z0-9]+)", text)[1]
+                    queued = tool("orochi_action", action="schedule_routine", thread=target,
+                                  name="project-check", brief="Check project progress", when="daily at 08:00")
+                    assert queued["status"] == "queued", queued
+                    proc.terminate()
+                if "Brain test: pin the new conversation" in text:
+                    proc, tool = mailbox_tools()
+                    target = re.search(r"Brain test: pin the new conversation ([-a-z0-9]+)", text)[1]
+                    queued = tool("orochi_action", action="pin_conversation", thread=target, enabled=True)
+                    assert queued["status"] == "awaiting_approval", queued
+                    proc.terminate()
+                if "You are the development lead for this new Orochi project session." in text:
+                    proc, tool = mailbox_tools()
+                    assert "start_project" not in offered, offered
+                    assert "start_agent" in offered, offered
+                    assert "Build a small recipe organizer." in text
+                    roles = tool("list_roles")
+                    assert "roles" in roles, roles
+                    (root / "handoff.txt").write_text("The development lead received the brief.")
+                    proc.terminate()
+            except BaseException:
+                record_failure()
+                raise
             finish(request)
         elif behavior == "schedule_asks":
             try:

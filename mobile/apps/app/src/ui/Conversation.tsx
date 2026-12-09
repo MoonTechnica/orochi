@@ -25,10 +25,12 @@ import {
 } from '@orochi/core';
 import type { ResidentRow, RoutineRow } from '@orochi/protocol';
 import * as Clipboard from 'expo-clipboard';
+import { useOpenThread } from '../state/open';
 import { useData } from '../state/data';
 import { usePrefs } from '../state/prefs';
 import { useSession } from '../state/session';
 import { useThreadData, type ThreadData } from '../state/thread';
+import { BRAIN, BrainPortrait, isBrain } from './BrainPortrait';
 import { Composer } from './Composer';
 import {
   AskCard,
@@ -92,6 +94,7 @@ function ConversationBody({
   const { prompts, refresh } = useData();
   const { colors, t, lang } = usePrefs();
   const router = useRouter();
+  const openThread = useOpenThread();
   const [menu, setMenu] = useState(false);
   const [pressed, setPressed] = useState<Voice | null>(null);
   const { thread, said, members } = data;
@@ -100,6 +103,9 @@ function ConversationBody({
   const [me, setMe] = useState<ResidentRow | null>(null);
   const [routines, setRoutines] = useState<RoutineRow[]>([]);
   const assistant = Boolean(switchable || me);
+  const brain = isBrain(
+    me?.name ?? switchable?.residents.find((resident) => resident.thread_id === id)?.name,
+  );
   const loadResident = useCallback(async () => {
     if (!api) return;
     const [all, rows] = await Promise.all([
@@ -220,7 +226,7 @@ function ConversationBody({
     router.push({ pathname: '/viewer/media', params: { thread: id, id: mid } });
   const answer = useCallback(
     async (prompt: string, option: string | null) => {
-      await api?.answer(prompt, option);
+      await api?.answer(prompt, option, id);
       await api?.seeMentions(id);
       await data.reload();
       await refresh();
@@ -236,6 +242,7 @@ function ConversationBody({
             voice={item.voice}
             run={item.run}
             ctx={ctx}
+            brain={brain}
             onLongPress={setPressed}
             onOpenThread={member}
           />
@@ -253,6 +260,62 @@ function ConversationBody({
           />
         ) : null;
       }
+      case 'project':
+        return (
+          <View
+            style={{
+              padding: 12,
+              marginVertical: 6,
+              gap: 5,
+              borderRadius: 10,
+              borderWidth: 1,
+              borderColor: colors.line,
+            }}
+          >
+            <Text style={{ color: colors.text, fontWeight: '700' }}>
+              {item.action ? t(item.name) : item.name}
+            </Text>
+            <Text style={{ color: colors.sub, fontSize: 13 }}>{t(item.status)}</Text>
+            <Text selectable style={{ color: colors.sub, fontSize: 12 }}>
+              {item.path}
+            </Text>
+            {item.repository ? (
+              <Text selectable style={{ color: colors.sub, fontSize: 12 }}>
+                {item.repository}
+              </Text>
+            ) : null}
+            {item.error ? (
+              <Text selectable style={{ color: colors.text }}>
+                {item.error}
+              </Text>
+            ) : null}
+            {item.thread ? (
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => {
+                  if (item.thread) void openThread(active?.key, item.thread);
+                }}
+                style={{ minHeight: 44, alignSelf: 'flex-start', justifyContent: 'center' }}
+              >
+                <Text style={{ color: colors.primary, fontWeight: '700' }}>
+                  {t(item.action ? 'Open conversation' : 'Open development conversation')}
+                </Text>
+              </Pressable>
+            ) : item.project ? (
+              <Pressable
+                accessibilityRole="button"
+                onPress={() =>
+                  router.navigate({ pathname: '/conversations', params: { project: item.project } })
+                }
+                style={{ minHeight: 44, alignSelf: 'flex-start', justifyContent: 'center' }}
+              >
+                <Text style={{ color: colors.primary, fontWeight: '700' }}>
+                  {t('Open project')}
+                </Text>
+              </Pressable>
+            ) : null}
+          </View>
+        );
       case 'route':
         return <RouteChip text={item.text} resumed={item.resumed} />;
       case 'work':
@@ -290,7 +353,8 @@ function ConversationBody({
       <Header
         safeArea={!switchable}
         back={!switchable}
-        title={me?.name ?? (thread?.thread.title || t('New conversation'))}
+        title={brain ? BRAIN : (me?.name ?? (thread?.thread.title || t('New conversation')))}
+        portrait={brain ? <BrainPortrait size={42} /> : undefined}
         subtitle={
           assistant
             ? working
@@ -397,7 +461,7 @@ function ConversationBody({
       </View>
       <Composer
         safeArea={!switchable}
-        placeholder={t('Message…')}
+        placeholder={t(brain ? 'Message Orochi Brain…' : 'Message…')}
         focus={Boolean(reply)}
         initial={reply && reply !== '-' ? `@${reply} ` : undefined}
         working={working}
@@ -459,7 +523,10 @@ function ConversationBody({
                   ...(switchable?.residents ?? [])
                     .filter((r) => r.thread_id !== id)
                     .map((r) => ({
-                      label: t('Talk to {name}').replace('{name}', r.name),
+                      label: t('Talk to {name}').replace(
+                        '{name}',
+                        isBrain(r.name) ? BRAIN : r.name,
+                      ),
                       onPress: () => switchable?.onSwitch(r.thread_id),
                     })),
                 ]

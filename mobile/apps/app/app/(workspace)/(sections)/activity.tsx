@@ -73,7 +73,7 @@ export default function Activity() {
   const open = (id: string) => router.push({ pathname: '/thread/[id]', params: { id } });
 
   const answer = async (id: string, option: string | null) => {
-    await api?.answer(id, option);
+    await api?.answer(id, option, prompts.find((prompt) => prompt.id === id)?.thread_id);
     await refresh();
   };
 

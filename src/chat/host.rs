@@ -108,6 +108,16 @@ pub async fn run(
         None
     };
 
+    let project_launches = {
+        let db = activity.lock().expect("activity store");
+        if db.resident_for(thread)?.is_some() {
+            crate::projects::recover(&db, thread)?;
+            crate::brain::recover(&db, thread)?;
+            Some((data.to_owned(), config_path.to_owned()))
+        } else {
+            None
+        }
+    };
     let (keys, keyboard) = crate::chat::term::Keyboard::channel();
     let typist = tokio::spawn(feed(
         activity.clone(),
@@ -115,6 +125,7 @@ pub async fn run(
         host.clone(),
         keys,
         Duration::from_secs(config.activity.host_idle_secs),
+        project_launches,
     ));
     let code = crate::chat::run_with(
         config,
@@ -145,7 +156,10 @@ async fn feed(
     host: String,
     keys: tokio::sync::mpsc::UnboundedSender<Key>,
     idle: Duration,
+    project_launches: Option<(PathBuf, PathBuf)>,
 ) {
+    let mut launches = tokio::task::JoinSet::new();
+    let mut actions = tokio::task::JoinSet::new();
     let mut last = Instant::now();
     let line = |keys: &tokio::sync::mpsc::UnboundedSender<Key>, text: &str| {
         keys.send(Key::Paste(text.to_owned())).is_ok() && keys.send(Key::Enter).is_ok()
@@ -204,6 +218,18 @@ async fn feed(
             }
             last = Instant::now();
         }
+        if let Some((data, config)) = &project_launches
+            && let Err(error) =
+                crate::projects::advance(&mut launches, &activity, &thread, data, config)
+        {
+            tracing::warn!(%error, "could not process project launches");
+        }
+        if let Some((data, config)) = &project_launches
+            && let Err(error) =
+                crate::brain::advance(&mut actions, &activity, &thread, data, config)
+        {
+            tracing::warn!(%error, "could not process Orochi Brain actions");
+        }
         let queued = activity
             .lock()
             .expect("activity store")
@@ -217,19 +243,21 @@ async fn feed(
                 if !matches!(claimed, Ok(true)) {
                     continue;
                 }
-                let routine = activity
+                let origin = activity
                     .lock()
                     .expect("activity store")
-                    .turn_is_routine(&turn)
-                    .unwrap_or(false);
-                if keys
-                    .send(Key::Queued {
-                        turn,
-                        text,
-                        routine,
-                    })
-                    .is_err()
-                {
+                    .queued_origin(&turn)
+                    .ok()
+                    .flatten();
+                let origin = match origin.as_deref() {
+                    Some("routine") => Some("routine"),
+                    Some("project_launch") => Some("project_launch"),
+                    Some("brain_dispatch") => Some("brain_dispatch"),
+                    Some("brain_team") => Some("brain_team"),
+                    Some("greeting") => Some("greeting"),
+                    _ => None,
+                };
+                if keys.send(Key::Queued { turn, text, origin }).is_err() {
                     return;
                 }
                 last = Instant::now();
@@ -244,7 +272,7 @@ async fn feed(
                     .ok()
                     .flatten()
                     .is_some();
-                let working = activity
+                let working = !actions.is_empty() || !launches.is_empty() || activity
                     .lock()
                     .expect("activity store")
                     .live_seats()

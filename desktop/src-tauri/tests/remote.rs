@@ -1011,6 +1011,122 @@ async fn a_phone_browses_and_adds_folders_only_inside_the_clone_folder_or_home()
 }
 
 #[tokio::test]
+#[cfg(unix)]
+async fn a_paired_phone_creates_a_conversation_from_a_template_inside_the_clone_folder() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let door = door().await;
+    let token = paired(&door).await;
+    let clones = door._dir.path().join("clones");
+    let projects = clones.join("projects");
+    std::fs::create_dir_all(&projects).unwrap();
+    let gh = door.data.join("toolchain/bin/gh");
+    std::fs::create_dir_all(gh.parent().unwrap()).unwrap();
+    git(&door.repo, &["init", "--quiet"]);
+    git(&door.repo, &["add", "note.txt"]);
+    git(&door.repo, &["commit", "--quiet", "-m", "starter"]);
+    std::fs::write(&gh, format!(
+        r#"#!/bin/sh
+case "$*" in
+  "api --hostname github.com user") printf '%s' '{{"login":"me"}}' ;;
+  *user/repos*) printf '%s' '[[{{"full_name":"team/shared","description":null,"private":true,"is_template":true,"archived":false}}],[{{"full_name":"me/starter","description":null,"private":true,"is_template":true,"archived":false}}]]' ;;
+  *search/repositories*) printf '%s' '{{"items":[{{"full_name":"example/starter","description":null,"private":false,"is_template":true,"archived":false}}]}}' ;;
+  "repo clone --no-upstream https://github.com/me/starter "*) git clone --quiet -- '{}' "$5" ;;
+  *) exit 1 ;;
+esac
+"#,
+        door.repo.display()
+    ))
+    .unwrap();
+    std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+    for command in [
+        "github_account_templates",
+        "github_templates",
+        "clone_project_template",
+    ] {
+        assert_eq!(
+            request(
+                door.addr,
+                "POST",
+                &format!("/rpc/{command}"),
+                None,
+                &[],
+                Some(&json!({}))
+            )
+            .await
+            .status,
+            401
+        );
+    }
+    let account = rpc(&door, &token, "github_account_templates", json!({})).await;
+    assert_eq!(account.status, 200);
+    assert_eq!(account.json()["owned"][0]["full_name"], "me/starter");
+    assert_eq!(account.json()["shared"][0]["full_name"], "team/shared");
+    let public = rpc(
+        &door,
+        &token,
+        "github_templates",
+        json!({"query": "starter"}),
+    )
+    .await;
+    assert_eq!(public.status, 200);
+    assert_eq!(public.json()[0]["full_name"], "example/starter");
+
+    let args = json!({"template":"me/starter", "private":true, "parent":projects, "name":"books"});
+    assert_eq!(
+        rpc(&door, &token, "clone_project_template", args.clone())
+            .await
+            .status,
+        400
+    );
+    door.remote.set_clone_dir(clones.to_str().unwrap()).unwrap();
+    let mut outside = args.clone();
+    outside["parent"] = json!(door.repo);
+    assert_eq!(
+        rpc(&door, &token, "clone_project_template", outside)
+            .await
+            .status,
+        400
+    );
+
+    let made = rpc(&door, &token, "clone_project_template", args.clone()).await;
+    assert_eq!(made.status, 200, "{}", made.json());
+    let made = made.json();
+    let root = made["root"].as_str().unwrap();
+    assert_eq!(
+        PathBuf::from(root),
+        projects.join("books").canonicalize().unwrap()
+    );
+    assert!(PathBuf::from(root).join("note.txt").is_file());
+    assert_eq!(
+        rpc(&door, &token, "clone_project_template", args)
+            .await
+            .status,
+        400
+    );
+    let started = rpc(
+        &door,
+        &token,
+        "new_thread",
+        json!({"root": root, "sandbox": "host"}),
+    )
+    .await;
+    assert_eq!(started.status, 200, "{}", started.json());
+    let thread = started.json();
+    let sent = rpc(
+        &door,
+        &token,
+        "send",
+        json!({"thread": thread, "text": "Build a reading tracker."}),
+    )
+    .await;
+    assert_eq!(sent.status, 200);
+    let view = rpc(&door, &token, "thread", json!({"id": thread})).await;
+    assert_eq!(view.json()["thread"]["cwd"], root);
+    assert_eq!(view.json()["items"][0]["text"], "Build a reading tracker.");
+}
+
+#[tokio::test]
 async fn a_phone_clones_a_repository_into_the_chosen_folder_and_nothing_else() {
     let door = door().await;
     let token = paired(&door).await;

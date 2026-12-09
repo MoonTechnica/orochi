@@ -131,7 +131,7 @@ impl Client {
                 instruction,
                 notify,
                 catch_up,
-                false,
+                api::Registration::User,
                 now(),
                 Zone::Local,
             )?

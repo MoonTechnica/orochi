@@ -10,7 +10,7 @@
 <div id="app">
   <aside id="sidebar">
     <header>
-      <button type="button" id="assistant-btn" title="Talk to your assistant"><span class="label">Assistant</span><span id="assistant-count"></span></button>
+      <button type="button" id="assistant-btn" title="Talk to Orochi Brain"><span class="label">Orochi Brain</span><span id="assistant-count"></span></button>
       <button type="button" id="office-btn" title="See every team at work"><span class="label">Office</span></button>
       <button type="button" id="activity" title="Every conversation, by what it needs"><span class="label">Activity</span><span id="activity-count"></span></button>
       <button type="button" id="new-thread" title="Start a thread here"><span class="label">New thread</span></button>
@@ -192,13 +192,57 @@
       <button type="button" id="newproject-close" aria-label="Close">×</button>
     </header>
     <div id="newproject-body">
-      <div class="place-label" id="newproject-label">Project</div>
-      <button type="button" id="newproject-root" class="select empty" aria-labelledby="newproject-label newproject-root"></button>
+      <div id="newproject-existing-fields" class="newproject-fields" hidden>
+        <button type="button" id="newproject-template" class="newproject-link">Back to templates</button>
+        <div class="place-label" id="newproject-label">Project</div>
+        <button type="button" id="newproject-root" class="select empty" aria-labelledby="newproject-label newproject-root"></button>
+      </div>
+      <div id="newproject-template-fields" class="newproject-fields">
+        <label class="place-label" for="newproject-query" id="newproject-query-label">My templates</label>
+        <input type="search" id="newproject-query" maxlength="200" placeholder="Filter your templates">
+        <p id="newproject-status" role="status" hidden></p>
+        <button type="button" id="newproject-status-action" hidden></button>
+        <div id="newproject-results" role="group" aria-labelledby="newproject-query-label" hidden>
+          <div id="newproject-account-results" class="newproject-results-group" hidden></div>
+          <div id="newproject-shared-results" class="newproject-results-group" hidden></div>
+        </div>
+        <div class="newproject-public">
+          <button type="button" id="newproject-public" aria-expanded="false" aria-controls="newproject-public-fields">
+            <span id="newproject-public-label">Explore public templates</span>
+          </button>
+          <div id="newproject-public-fields" class="newproject-fields" hidden>
+            <div class="newproject-search">
+              <input type="search" id="newproject-public-query" maxlength="200" aria-label="Search public templates" placeholder="Search by name or paste a GitHub URL">
+              <button type="button" id="newproject-find">Search</button>
+            </div>
+            <p id="newproject-public-status" role="status" hidden></p>
+            <div id="newproject-search-results" class="newproject-results-group" hidden></div>
+          </div>
+        </div>
+        <div id="newproject-template-details" class="newproject-fields" hidden>
+          <p id="newproject-selected"></p>
+          <div class="newproject-location">
+            <div class="newproject-fields">
+              <div class="place-label" id="newproject-parent-label">Save in</div>
+              <button type="button" id="newproject-parent" class="select empty" aria-labelledby="newproject-parent-label newproject-parent"></button>
+            </div>
+            <div class="newproject-fields">
+              <label class="place-label" for="newproject-name" id="newproject-name-label">Folder name</label>
+              <input type="text" id="newproject-name" maxlength="100" spellcheck="false">
+            </div>
+          </div>
+          <p id="newproject-path" hidden></p>
+          <label class="place-label" for="newproject-prompt" id="newproject-prompt-label">What do you want to build?</label>
+          <textarea id="newproject-prompt" rows="3" placeholder="Build an app to keep track of books I’ve read."></textarea>
+          <p id="newproject-place">The conversation runs on this computer.</p>
+        </div>
+      </div>
       <p id="newproject-error" role="alert" hidden></p>
     </div>
     <footer id="newproject-foot">
+      <button type="button" id="newproject-existing" class="newproject-link">Add an existing folder…</button>
       <button type="button" id="newproject-cancel">Cancel</button>
-      <button type="button" class="primary" id="newproject-go" disabled>Create</button>
+      <button type="button" class="primary" id="newproject-go" disabled>Create and start</button>
     </footer>
   </dialog>
   <dialog id="spawn" aria-labelledby="spawn-title">

@@ -1859,24 +1859,7 @@ impl Client {
     /// Pins the route a thread's next messages take (`agent[/model] [effort]`), or with `None`
     /// lets Orochi choose. The row says so at once; the host acts on it as `/model`.
     pub fn set_route(&self, thread: &str, route: Option<&str>) -> Result<()> {
-        let mut overrides = orochi::types::Overrides::default();
-        if let Some(route) = route {
-            let mut words = route.split_whitespace();
-            let (agent, model) = match words.next().unwrap_or("").split_once('/') {
-                Some((agent, model)) => (agent.to_owned(), Some(model.to_owned())),
-                None => (
-                    route.split_whitespace().next().unwrap_or("").to_owned(),
-                    None,
-                ),
-            };
-            anyhow::ensure!(!agent.is_empty(), "a route names an agent");
-            overrides.agent = Some(agent);
-            overrides.model = model.filter(|m| !m.is_empty());
-            overrides.reasoning = words.next().map(str::to_owned);
-        }
-        self.activity.set_overrides(thread, &overrides)?;
-        self.activity
-            .control(thread, "reroute", Some(route.unwrap_or("auto")))
+        self.activity.set_route(thread, route)
     }
 
     /// Threads by name, then by what was said in them.
@@ -1997,8 +1980,13 @@ impl Client {
         self.activity.reap_hosts()?;
         let (still, queued): (bool, bool) = self.activity.connection().query_row(
             "SELECT EXISTS(SELECT 1 FROM turns WHERE thread_id=?1 AND state='running'),
-                    EXISTS(SELECT 1 FROM turns WHERE thread_id=?1 AND state='queued')",
-            [thread],
+                    EXISTS(SELECT 1 FROM turns WHERE thread_id=?1 AND state='queued')
+                    OR EXISTS(SELECT 1 FROM items i LEFT JOIN prompts p ON p.item_id=i.id
+                      WHERE i.thread_id=?1 AND i.kind IN ('project_launch','brain_action') AND
+                        (i.status IN ('queued','preparing','running') OR
+                          (i.status='awaiting_approval' AND
+                            (p.answer IS NOT NULL OR p.expires_at<=?2))))",
+            rusqlite::params![thread, orochi::activity::millis()],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
         Ok(Watch {
