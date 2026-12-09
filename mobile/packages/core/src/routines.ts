@@ -1,3 +1,18 @@
+import type { RoutineRow } from '@orochi/protocol';
+
+export function projectCheckStatus(routine: RoutineRow): string {
+  if (routine.last_skipped === 'unchanged') return 'No project changes';
+  if (
+    routine.last_skipped === 'failed' ||
+    ['failed', 'interrupted'].includes(routine.last_state ?? '')
+  )
+    return 'Check failed';
+  if (routine.last_skipped) return 'Check skipped';
+  if (routine.last_state === 'reported') return 'Report posted';
+  if (routine.last_state === 'quiet') return 'Nothing to report';
+  return routine.last_at ? 'Checking' : 'First check pending';
+}
+
 /** A moment in unix seconds, as a list says it: today's clock, or the day and the clock. */
 export function whenOf(seconds: number | null | undefined, now = Date.now()): string {
   if (!seconds) return '—';

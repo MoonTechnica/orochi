@@ -179,7 +179,7 @@ impl Activity {
 
     pub fn routines_on(&self, thread: &str) -> Result<i64> {
         Ok(self.connection.query_row(
-            "SELECT count(*) FROM routines WHERE thread_id=?1",
+            "SELECT count(*) FROM routines WHERE thread_id=?1 AND id NOT GLOB 'brain-check-*'",
             [thread],
             |r| r.get(0),
         )?)
@@ -285,22 +285,34 @@ impl Activity {
             &self.connection,
             rusqlite::TransactionBehavior::Immediate,
         )?;
-        tx.execute(
+        let id = self.begin_firing_in_transaction(routine, due_at, skipped, next_at, now)?;
+        tx.commit()?;
+        Ok(id)
+    }
+
+    pub(crate) fn begin_firing_in_transaction(
+        &self,
+        routine: &str,
+        due_at: i64,
+        skipped: Option<&str>,
+        next_at: Option<i64>,
+        now: i64,
+    ) -> Result<i64> {
+        self.connection.execute(
             "INSERT INTO firings (routine_id, due_at, started_at, skipped) VALUES (?1,?2,?3,?4)",
             params![routine, due_at, skipped.is_none().then_some(now), skipped],
         )?;
-        let id = tx.last_insert_rowid();
-        tx.execute(
+        let id = self.connection.last_insert_rowid();
+        self.connection.execute(
             "UPDATE routines SET next_at=?2, last_at=?3 WHERE id=?1",
             params![routine, next_at, now],
         )?;
         // A watch looks every few minutes; only the latest of its looks are kept.
-        tx.execute(
+        self.connection.execute(
             "DELETE FROM firings WHERE routine_id=?1 AND id NOT IN
                (SELECT id FROM firings WHERE routine_id=?1 ORDER BY id DESC LIMIT 200)",
             [routine],
         )?;
-        tx.commit()?;
         Ok(id)
     }
 

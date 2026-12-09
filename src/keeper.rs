@@ -137,7 +137,8 @@ pub fn ensure_with(
         return Ok(false);
     }
     let activity = Activity::open(data, config.activity.retention_days)?;
-    if activity.active_routines()? == 0 || status(data)?.is_some() {
+    crate::brain::checks::provision(&activity, now())?;
+    if (activity.active_routines()? == 0 && activity.awaiting()? == 0) || status(data)?.is_some() {
         return Ok(false);
     }
     let dir = dir(data);
@@ -218,10 +219,17 @@ async fn run(config_path: &Path, data: &Path, clock: Clock) -> Result<()> {
     let config = Config::load(&paths.config)?;
     let activity = Activity::open(data, config.activity.retention_days)?;
     let zone = Zone::Local;
+    crate::brain::checks::provision(&activity, clock.now())?;
     loop {
         let at = clock.now();
         if !config.routines.enabled {
             return Ok(());
+        }
+        if let Some((turn, thread)) = crate::brain::checks::pending_turn(&activity)?
+            && let Err(error) = start_host(&activity, config_path, data, &thread).await
+        {
+            activity.turn_state(&turn, crate::activity::TurnState::Failed)?;
+            eprintln!("could not resume a project check: {error:#}");
         }
         for expired in activity.expire_routines(at)? {
             let _ = activity.add_notice(
@@ -476,8 +484,10 @@ async fn fire(
     let latest = latest_due(&schedule, due, at, zone);
     let next = schedule.next_after(at, zone);
     let late = at - latest;
-    let skipped = if late > config.routines.max_late_secs
-        || (routine.catch_up == "skip" && late > ON_TIME_SECS)
+    let brain_check = crate::brain::checks::is_check(&routine.id);
+    let skipped = if !brain_check
+        && (late > config.routines.max_late_secs
+            || (routine.catch_up == "skip" && late > ON_TIME_SECS))
     {
         Some("late")
     } else if activity
@@ -492,6 +502,16 @@ async fn fire(
     } else {
         None
     };
+    if brain_check && skipped.is_none() {
+        if let crate::brain::checks::Queued::Turn(turn) =
+            crate::brain::checks::queue(activity, routine, next, at)?
+            && let Err(error) = start_host(activity, config_path, data, &routine.thread_id).await
+        {
+            activity.turn_state(&turn, crate::activity::TurnState::Failed)?;
+            return Err(error);
+        }
+        return Ok(());
+    }
     let firing = activity.begin_firing(&routine.id, latest, skipped, next, at)?;
     if skipped.is_some() {
         return Ok(());
@@ -600,8 +620,14 @@ async fn start_host(
         .await?
 }
 
+pub enum RunNow {
+    Busy,
+    Unchanged,
+    Started(String),
+}
+
 /// Runs a routine now instead of at its time: through the same gate for a turn still going,
-/// leaving its next due time as it was. `None` when its last turn has not finished.
+/// leaving its next due time as it was.
 #[allow(clippy::too_many_arguments)]
 pub fn run_now(
     binary: &Path,
@@ -612,27 +638,40 @@ pub fn run_now(
     routine: &Routine,
     at: i64,
     zone: Zone,
-) -> Result<Option<String>> {
+) -> Result<RunNow> {
     anyhow::ensure!(
         !routine.proposed,
         "that routine is a proposal waiting for your answer; allow it first"
     );
-    if activity.routine_busy(&routine.id)? {
-        return Ok(None);
-    }
-    let firing = activity.begin_firing(&routine.id, at, None, routine.next_at, at)?;
-    let turn = activity.queue_turn(
-        &routine.thread_id,
-        &wake_text(activity, config, routine, at, zone),
-        &[],
-        "auto",
-        "desktop",
-    )?;
-    activity.turn_origin(&turn, "routine")?;
-    activity.firing_turn(firing, &turn)?;
+    let brain_check = crate::brain::checks::is_check(&routine.id);
+    let turn = if brain_check {
+        anyhow::ensure!(config.routines.enabled, "Routines are disabled");
+        match crate::brain::checks::queue(activity, routine, None, at)? {
+            crate::brain::checks::Queued::Busy => return Ok(RunNow::Busy),
+            crate::brain::checks::Queued::Unchanged => return Ok(RunNow::Unchanged),
+            crate::brain::checks::Queued::Turn(turn) => turn,
+        }
+    } else {
+        if activity.routine_busy(&routine.id)? {
+            return Ok(RunNow::Busy);
+        }
+        let firing = activity.begin_firing(&routine.id, at, None, routine.next_at, at)?;
+        let turn = activity.queue_turn(
+            &routine.thread_id,
+            &wake_text(activity, config, routine, at, zone),
+            &[],
+            "auto",
+            "desktop",
+        )?;
+        activity.turn_origin(&turn, "routine")?;
+        activity.firing_turn(firing, &turn)?;
+        turn
+    };
     #[cfg(unix)]
     {
-        let _ = config;
+        if brain_check {
+            ensure_with(binary, config, config_path, data)?;
+        }
         if !crate::chat::host::running(activity, &routine.thread_id)? {
             let global: Vec<OsString> = vec![
                 "--config".into(),
@@ -640,12 +679,18 @@ pub fn run_now(
                 "--data-dir".into(),
                 data.into(),
             ];
-            crate::chat::host::spawn(binary, &global, data, &routine.thread_id)?;
+            if let Err(error) = crate::chat::host::spawn(binary, &global, data, &routine.thread_id)
+            {
+                if brain_check {
+                    activity.turn_state(&turn, crate::activity::TurnState::Failed)?;
+                }
+                return Err(error);
+            }
         }
     }
     #[cfg(not(unix))]
     let _ = (binary, config, config_path, data);
-    Ok(Some(turn))
+    Ok(RunNow::Started(turn))
 }
 
 /// Local midnight before `at`, in unix seconds.
@@ -713,14 +758,22 @@ async fn settle(activity: &Activity, config: &Config, now: i64) -> Result<()> {
         let reply = activity.last_reply(&done.turn_id)?;
         let tokens = activity.turn_tokens(&done.turn_id)?;
         activity.set_firing_tokens(done.firing, tokens)?;
+        let mut failed = matches!(done.state.as_str(), "failed" | "interrupted");
+        if crate::brain::checks::is_check(&done.routine_id) {
+            if !failed && crate::brain::checks::settle(activity, &done, &reply)? {
+                continue;
+            }
+            activity.firing_failed(done.firing)?;
+            failed = true;
+        }
         let mut shown = crate::resident::split_notes(&reply).0;
-        if let Some(resident) = activity.resident_for(&done.thread_id)?
+        if !crate::brain::checks::is_check(&done.routine_id)
+            && let Some(resident) = activity.resident_for(&done.thread_id)?
             && let Ok(Some((added, removed))) =
                 crate::resident::apply_notes(std::path::Path::new(&resident.home), &reply)
         {
             shown.push_str(&format!("\n\n(Notes updated: +{added} −{removed} lines.)"));
         }
-        let failed = matches!(done.state.as_str(), "failed" | "interrupted");
         let mentions = shown.contains("@you");
         let wanted = match done.notify.as_str() {
             "always" => true,
@@ -787,6 +840,8 @@ fn failed_in_a_row(activity: &Activity, routine: &str, upto: i64) -> Result<i64>
         }
         match (firing.turn_id.as_ref(), firing.turn_state.as_deref()) {
             (None, _) => continue,
+            (Some(_), Some("interrupted")) => break,
+            (Some(_), _) if firing.skipped.as_deref() == Some("failed") => count += 1,
             (Some(_), Some("failed")) => count += 1,
             _ => break,
         }

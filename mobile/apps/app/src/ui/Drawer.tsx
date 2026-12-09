@@ -220,6 +220,7 @@ export function DrawerSection({ title, children }: { title?: string; children: R
 export function DrawerItem({
   label,
   detail,
+  detailLines = 1,
   onPress,
   danger,
   selected,
@@ -228,6 +229,7 @@ export function DrawerItem({
 }: {
   label: string;
   detail?: string;
+  detailLines?: number;
   /** A face or mark before the label. */
   leading?: React.ReactNode;
   onPress: () => void;
@@ -262,7 +264,7 @@ export function DrawerItem({
           {label}
         </Text>
         {detail ? (
-          <Text numberOfLines={1} style={{ color: colors.sub, fontSize: 12 }}>
+          <Text numberOfLines={detailLines} style={{ color: colors.sub, fontSize: 12 }}>
             {detail}
           </Text>
         ) : null}

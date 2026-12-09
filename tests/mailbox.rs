@@ -2528,7 +2528,219 @@ esac
         "explicit routine requests need no approval card"
     );
 
+    let briefing = db
+        .routines(Some(&assistant))
+        .unwrap()
+        .into_iter()
+        .find(|routine| routine.name == "direct-news")
+        .unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_orochi"))
+        .arg("--config")
+        .arg(&config_path)
+        .arg("--data-dir")
+        .arg(&data)
+        .args(["routines", "run", &briefing.id])
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    wait_for(
+        "Brain's scheduled briefing did not inspect the project",
+        &|| {
+            db.thread(&assistant)
+                .unwrap()
+                .unwrap()
+                .items
+                .iter()
+                .any(|item| {
+                    item.turn_origin.as_deref() == Some("routine")
+                        && item.text.contains(
+                            "Scheduled briefing: checked the recipe project conversation.",
+                        )
+                })
+        },
+    );
+
     db.control(thread, "stop", None).unwrap();
     db.control(&assistant, "stop", None).unwrap();
     let _ = host.wait().unwrap();
+}
+
+#[test]
+fn brain_checks_changed_projects_and_reports_a_milestone_once() {
+    use orochi::{
+        activity::{Activity, ItemKind, Origin, TurnState},
+        storage::Store,
+    };
+    use std::{
+        fs,
+        time::{Duration, Instant},
+    };
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let data = root.join("data");
+    let path = seats_config(&root);
+    let mut config = Config::load(&path).unwrap();
+    config.agents[0]
+        .env
+        .insert("MOCK_BEHAVIOR".into(), "brain_project_check".into());
+    fs::write(&path, toml::to_string(&config).unwrap()).unwrap();
+    let db = Activity::open(&data, 0).unwrap();
+    let store = Store::open(&data).unwrap();
+    let (brain, _) =
+        orochi::resident::create(&config, &store, &db, &data, "assistant", "", "home").unwrap();
+    let routines = db.routines(Some(&brain)).unwrap();
+    assert_eq!(routines.len(), 1);
+    let check = &routines[0];
+    assert!(!check.paused && !check.proposed);
+    assert_eq!(check.next_at.unwrap() - check.created_at, 1800);
+
+    let clock = root.join("clock");
+    let mut at = check.created_at;
+    let set_clock = |at: i64| {
+        let next = clock.with_extension("next");
+        fs::write(&next, at.to_string()).unwrap();
+        fs::rename(next, &clock).unwrap();
+    };
+    set_clock(at);
+    struct Keeper(std::process::Child);
+    impl Drop for Keeper {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let keeper_dir = orochi::keeper::dir(&data);
+    fs::create_dir_all(&keeper_dir).unwrap();
+    let _keeper = Keeper(
+        Command::new(env!("CARGO_BIN_EXE_orochi"))
+            .arg("--internal-keeper")
+            .arg(&path)
+            .arg(&data)
+            .env("OROCHI_KEEPER_CLOCK", &clock)
+            .stderr(fs::File::create(keeper_dir.join("keeper.log")).unwrap())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    assert_eq!(db.routines(Some(&brain)).unwrap().len(), 1);
+    let firings = || db.firings(&check.id, 10).unwrap();
+    let wait_for = |description: &str, ready: &dyn Fn() -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !ready() {
+            assert!(
+                Instant::now() < deadline,
+                "{description}: {:?}\n{}\n{}",
+                firings(),
+                fs::read_to_string(data.join("keeper/keeper.log")).unwrap_or_default(),
+                fs::read_to_string(root.join("agent.jsonl.err")).unwrap_or_default(),
+            );
+            std::thread::sleep(Duration::from_millis(70));
+        }
+    };
+    let jump = |at: &mut i64, seconds| {
+        *at += seconds;
+        set_clock(*at);
+    };
+    jump(&mut at, 1800);
+    wait_for("The first quiet tick did not run", &|| {
+        firings()
+            .first()
+            .is_some_and(|f| f.skipped.as_deref() == Some("unchanged"))
+    });
+    assert!(firings()[0].turn_id.is_none());
+
+    let folder = root.join("recipes");
+    fs::create_dir(&folder).unwrap();
+    let project = db.project_for(&folder, &store.salt().unwrap()).unwrap();
+    let thread = db
+        .create_thread(
+            &project,
+            &folder,
+            None,
+            &store.repository_id(&folder).unwrap(),
+            Origin::Desktop,
+            &Default::default(),
+            "ask",
+        )
+        .unwrap();
+    let record = |message, at: i64| {
+        let turn = db
+            .queue_turn(&thread, "Build a recipe organizer", &[], "solo", "desktop")
+            .unwrap();
+        db.item(
+            &thread,
+            &turn,
+            None,
+            ItemKind::AgentMessage,
+            None,
+            None,
+            message,
+            None,
+        )
+        .unwrap();
+        db.turn_state(&turn, TurnState::Completed).unwrap();
+        db.connection()
+            .execute(
+                "UPDATE items SET updated_at=?2 WHERE turn_id=?1",
+                rusqlite::params![turn, at * 1000],
+            )
+            .unwrap();
+        db.connection()
+            .execute(
+                "UPDATE turns SET ended_at=?2 WHERE id=?1",
+                rusqlite::params![turn, at * 1000],
+            )
+            .unwrap();
+    };
+    record("Ready to release", at + 1);
+    jump(&mut at, 5400);
+    let reports = || db.thread(&brain).unwrap().unwrap().items;
+    let settled = |turns| {
+        db.connection().query_row(
+            "SELECT count(*) FROM firings WHERE routine_id=?1 AND settled=1 AND skipped IS NULL",
+            [&check.id], |r| r.get::<_, i64>(0),
+        ).unwrap() == turns
+    };
+    wait_for("The catch-up report was not delivered", &|| settled(1));
+    assert_eq!(
+        firings().len(),
+        2,
+        "missed intervals coalesce into one firing"
+    );
+    let items = reports();
+    assert_eq!(items.len(), 1, "internal prompt and reply are hidden");
+    assert_eq!(items[0].kind, "brain_check_report");
+    assert_eq!(
+        items[0].data.as_ref().unwrap()["updates"][0]["thread"],
+        thread
+    );
+    let notices = || {
+        db.notices(false, 50)
+            .unwrap()
+            .into_iter()
+            .filter(|n| n.routine_id.as_deref() == Some(check.id.as_str()))
+            .count()
+    };
+    assert_eq!(notices(), 1);
+
+    record("Ready to release", at + 1);
+    jump(&mut at, 1800);
+    wait_for("The repeated milestone was not checked", &|| settled(2));
+    assert_eq!(reports().len(), 1);
+    assert_eq!(notices(), 1);
+
+    record("Ordinary progress", at + 1);
+    jump(&mut at, 1800);
+    wait_for("Ordinary progress was not checked", &|| settled(3));
+    assert_eq!(reports().len(), 1);
+    assert_eq!(notices(), 1);
+
+    db.set_routine_paused(&check.id, true).unwrap();
+    jump(&mut at, 1800);
+    db.control(&brain, "stop", None).unwrap();
 }
