@@ -853,6 +853,9 @@ async fn real_decision_model_and_agent_read_pace() {
         ("ありがとう、次はテストを書いて", None),
         ("早くリリースしたいので、デプロイ手順をまとめて", None),
         ("ちゃんと動くか確認して", None),
+        // Urgent, but work: the user's call (2026-12-11).
+        ("急ぎの不具合です。ログインできない原因を調べて", None),
+        ("急いでデプロイして", None),
         ("ページの表示をもっと速くして", None),
         ("Make the page load faster", None),
         ("Speed up the build", None),
