@@ -392,6 +392,10 @@ const WORDS = {
     Later: "後で",
     "Update available": "利用可能なアップデート",
     "Orochi {version} is ready.": "Orochi {version} の準備ができています。",
+    "Orochi {version} is available.": "Orochi {version} が利用できます。",
+    "Downloading…": "ダウンロード中…",
+    "Downloading… {percent}%": "ダウンロード中… {percent}%",
+    "The download failed; it will be tried again.": "ダウンロードに失敗しました。もう一度試します。",
     "Conversations keep running.": "会話は中断されません。",
     "Conversations keep running; open terminals close.": "会話は中断されません。開いているターミナルは閉じます。",
     "Open terminals close.": "開いているターミナルは閉じます。",
@@ -11366,24 +11370,41 @@ el("message").addEventListener("keydown", (event) => {
 
 el("interrupt").addEventListener("click", () => call("interrupt", { thread: state.thread }));
 
-// A newer version of the window, downloaded and its signature checked before it is offered,
-// so "Update" only swaps and restarts. Put away, it stays away until the next launch.
-const update = { dismissed: null, installing: false };
+// A newer version of the window, offered as soon as it is found while it downloads behind the
+// card (its signature is checked before anything is installed); "Update" pressed early waits
+// for the download. Put away, it stays away until the next launch. A failed look is tried again
+// in ten minutes rather than at the next six-hour one, and a failed download at the next look.
+const update = { dismissed: null, installing: false, retry: null, follow: null };
+const UPDATE_RETRY_MS = 10 * 60 * 1000;
 async function checkUpdate() {
   if (update.installing) return;
+  clearTimeout(update.retry);
+  clearTimeout(update.follow);
   let ready = null;
   try {
     ready = await invoke("update_check", {});
   } catch {
+    update.retry = setTimeout(checkUpdate, UPDATE_RETRY_MS);
     return;
   }
   if (!ready || ready.version === update.dismissed) return;
-  el("update-ready").textContent = t("Orochi {version} is ready.").replace("{version}", `v${ready.version}`);
-  el("update-note").textContent = ready.conversations_keep
+  const version = `v${ready.version}`;
+  el("update-ready").textContent = ready.downloaded
+    ? t("Orochi {version} is ready.").replace("{version}", version)
+    : t("Orochi {version} is available.").replace("{version}", version);
+  const keep = ready.conversations_keep
     ? t(ready.terminals > 0 ? "Conversations keep running; open terminals close." : "Conversations keep running.")
     : ready.terminals > 0 ? t("Open terminals close.") : "";
+  const fetching = ready.failed
+    ? t("The download failed; it will be tried again.")
+    : ready.downloaded ? ""
+    : ready.progress == null ? t("Downloading…")
+    : t("Downloading… {percent}%").replace("{percent}", String(Math.floor(ready.progress * 100)));
+  el("update-note").textContent = [fetching, keep].filter(Boolean).join(" ");
   el("update").dataset.version = ready.version;
   el("update").hidden = false;
+  if (ready.failed) update.retry = setTimeout(checkUpdate, UPDATE_RETRY_MS);
+  else if (!ready.downloaded) update.follow = setTimeout(checkUpdate, 2000);
 }
 el("update-title").textContent = t("Update available");
 el("update-notes").textContent = t("Release notes");
@@ -11391,12 +11412,14 @@ el("update-go").textContent = t("Update");
 el("update-close").addEventListener("click", () => {
   update.dismissed = el("update").dataset.version;
   el("update").hidden = true;
+  clearTimeout(update.follow);
 });
 el("update-notes").addEventListener("click", () => call("update_notes", {}));
 el("update-go").addEventListener("click", async () => {
   update.installing = true;
   el("update-go").disabled = true;
   el("update-go").textContent = t("Updating…");
+  clearTimeout(update.follow);
   try {
     await invoke("update_install", {});
   } catch (error) {
@@ -11404,6 +11427,7 @@ el("update-go").addEventListener("click", async () => {
     update.installing = false;
     el("update-go").disabled = false;
     el("update-go").textContent = t("Update");
+    checkUpdate();
   }
 });
 setInterval(checkUpdate, 6 * 60 * 60 * 1000);

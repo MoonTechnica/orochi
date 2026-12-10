@@ -1210,15 +1210,33 @@ fn notify(app: tauri::AppHandle, title: String, body: String, sound: bool) -> Re
     builder.show().map_err(|error| error.to_string())
 }
 
-/// A newer version, downloaded and its signature checked, waiting for the person to say so.
-#[derive(Default)]
-struct Waiting(tokio::sync::Mutex<Option<(tauri_plugin_updater::Update, Vec<u8>)>>);
+/// A newer version, offered as soon as it is found and downloaded behind the offer: the 57 MB
+/// archive took GitHub five minutes here (2026-12-11), and a card that waited for it was a card
+/// nobody saw. Its signature is checked by the download, before anything is installed.
+#[derive(Default, Clone)]
+struct Waiting(Arc<tokio::sync::Mutex<Option<Pending>>>);
+
+struct Pending {
+    update: tauri_plugin_updater::Update,
+    /// Which download this is, so one that was given up on cannot fill in a later one.
+    generation: u64,
+    bytes: Option<Vec<u8>>,
+    failed: bool,
+    got: Arc<std::sync::atomic::AtomicU64>,
+    total: Arc<std::sync::atomic::AtomicU64>,
+}
 
 const RELEASES: &str = "https://github.com/MoonTechnica/orochi/releases/tag/v";
 
 #[derive(serde::Serialize)]
 struct Ready {
     version: String,
+    /// Whether "Update" can swap at once; until then it waits for the download.
+    downloaded: bool,
+    /// How much of the download has arrived, 0 to 1, where its size is known.
+    progress: Option<f64>,
+    /// The download failed; the next look starts it again.
+    failed: bool,
     /// Terminal tabs end with the window; conversations do not, their hosts are processes of
     /// their own.
     terminals: usize,
@@ -1227,47 +1245,110 @@ struct Ready {
     conversations_keep: bool,
 }
 
-/// Whether a newer version is ready. It is downloaded before the window is told, so "Update"
-/// only has to swap and restart. A failed check (offline, no release yet) is not the person's
-/// problem: it says nothing and is tried again on the next look.
+/// Whether a newer version is available, starting its download the first time it is seen and
+/// again after a failed one. A failed check is returned as an error so the window can look
+/// again soon rather than at the next long interval.
 #[tauri::command]
 async fn update_check(
     app: tauri::AppHandle,
     waiting: State<'_, Waiting>,
     shells: State<'_, Shells>,
 ) -> Result<Option<Ready>, String> {
+    use std::sync::atomic::Ordering;
     // A development build would replace itself with the release.
     if cfg!(debug_assertions) {
         return Ok(None);
     }
     let mut held = waiting.0.lock().await;
-    if held.is_none() {
+    if held.as_ref().is_none_or(|pending| pending.failed) {
         use tauri_plugin_updater::UpdaterExt;
-        let found = async {
-            let Some(update) = app.updater()?.check().await? else {
-                return Ok(None);
-            };
-            let bytes = update.download(|_, _| {}, || {}).await?;
-            Ok::<_, tauri_plugin_updater::Error>(Some((update, bytes)))
+        let found = async { app.updater()?.check().await }
+            .await
+            .map_err(|error| {
+                eprintln!("update check failed: {error}");
+                error.to_string()
+            })?;
+        let Some(update) = found else {
+            *held = None;
+            return Ok(None);
         };
-        match found.await {
-            Ok(found) => *held = found,
-            Err(error) => eprintln!("update check failed: {error}"),
-        }
+        let generation = held.as_ref().map_or(0, |pending| pending.generation + 1);
+        let pending = Pending {
+            update: update.clone(),
+            generation,
+            bytes: None,
+            failed: false,
+            got: Arc::default(),
+            total: Arc::default(),
+        };
+        let (got, total, shared) = (
+            pending.got.clone(),
+            pending.total.clone(),
+            waiting.0.clone(),
+        );
+        *held = Some(pending);
+        tauri::async_runtime::spawn(async move {
+            let result = update
+                .download(
+                    |chunk, length| {
+                        got.fetch_add(chunk as u64, Ordering::Relaxed);
+                        if let Some(length) = length {
+                            total.store(length, Ordering::Relaxed);
+                        }
+                    },
+                    || {},
+                )
+                .await;
+            let mut held = shared.lock().await;
+            let Some(pending) = held.as_mut().filter(|p| p.generation == generation) else {
+                return;
+            };
+            match result {
+                Ok(bytes) => pending.bytes = Some(bytes),
+                Err(error) => {
+                    eprintln!("update download failed: {error}");
+                    pending.failed = true;
+                }
+            }
+        });
     }
-    Ok(held.as_ref().map(|(update, _)| Ready {
-        version: update.version.clone(),
-        terminals: shells.0.count(),
-        conversations_keep: cfg!(target_os = "macos"),
+    Ok(held.as_ref().map(|pending| {
+        let (got, total) = (
+            pending.got.load(Ordering::Relaxed),
+            pending.total.load(Ordering::Relaxed),
+        );
+        Ready {
+            version: pending.update.version.clone(),
+            downloaded: pending.bytes.is_some(),
+            progress: (total > 0).then(|| (got as f64 / total as f64).min(1.0)),
+            failed: pending.failed,
+            terminals: shells.0.count(),
+            conversations_keep: cfg!(target_os = "macos"),
+        }
     }))
 }
 
-/// Puts the waiting version in place and starts it.
+/// Puts the waiting version in place and starts it, first waiting for its download to end.
 #[tauri::command]
 async fn update_install(app: tauri::AppHandle, waiting: State<'_, Waiting>) -> Result<(), String> {
-    let Some((update, bytes)) = waiting.0.lock().await.take() else {
-        return Err("no update is waiting".into());
+    let (update, bytes) = loop {
+        {
+            let mut held = waiting.0.lock().await;
+            match held.as_mut() {
+                None => return Err("no update is waiting".into()),
+                Some(pending) if pending.failed => {
+                    return Err("the update could not be downloaded; it will be tried again".into());
+                }
+                Some(pending) => {
+                    if let Some(bytes) = pending.bytes.take() {
+                        break (pending.update.clone(), bytes);
+                    }
+                }
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
     };
+    *waiting.0.lock().await = None;
     update.install(&bytes).map_err(|error| error.to_string())?;
     app.state::<Shells>().0.close_all();
     app.restart();
@@ -1281,7 +1362,7 @@ async fn update_notes(waiting: State<'_, Waiting>) -> Result<(), String> {
         .lock()
         .await
         .as_ref()
-        .map(|(update, _)| update.version.clone())
+        .map(|pending| pending.update.version.clone())
     else {
         return Err("no update is waiting".into());
     };

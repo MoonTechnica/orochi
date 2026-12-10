@@ -120,7 +120,10 @@ async function open(answers = {}, { prompt, pick, language, stored = {}, setup }
   // rather than run, so a test drives time instead of waiting for it.
   let poll = () => {};
   const intervals = [];
-  new Function("window", "document", "localStorage", "setInterval", source)(
+  // A wait of two seconds or more is held the same way (a test runs it with `fn()`); a shorter
+  // one is an animation or a debounce and runs.
+  const timeouts = [];
+  new Function("window", "document", "localStorage", "setInterval", "setTimeout", "clearTimeout", source)(
     window,
     document,
     localStorage,
@@ -129,6 +132,16 @@ async function open(answers = {}, { prompt, pick, language, stored = {}, setup }
       intervals.push({ fn, ms });
       return 0;
     },
+    (fn, ms, ...rest) => {
+      if (ms < 2000) return setTimeout(fn, ms, ...rest);
+      const held = { fn, ms, cleared: false };
+      timeouts.push(held);
+      return held;
+    },
+    (id) => {
+      if (id && typeof id === "object" && "cleared" in id) id.cleared = true;
+      else clearTimeout(id);
+    },
   );
   // The app refreshes on load; give its promises a tick to settle.
   await new Promise((resolve) => setTimeout(resolve, 20));
@@ -136,7 +149,7 @@ async function open(answers = {}, { prompt, pick, language, stored = {}, setup }
     await poll();
     await new Promise((resolve) => setTimeout(resolve, 20));
   };
-  return { calls, tick, intervals, window, localStorage, el: (id) => document.getElementById(id) };
+  return { calls, tick, intervals, timeouts, window, localStorage, el: (id) => document.getElementById(id) };
 }
 
 /// What `orochi setup --check` says on a machine with Node but no usable agent.
@@ -5741,7 +5754,7 @@ test("a proposed watch shows its command, and a proposed schedule its time", () 
 
 test("a newer version that is ready is offered in a card, in the window's language", async () => {
   const { el, calls } = await open(
-    { update_check: { version: "0.1.2", terminals: 0, conversations_keep: true } },
+    { update_check: { version: "0.1.2", downloaded: true, progress: 1, failed: false, terminals: 0, conversations_keep: true } },
     { language: "ja-JP" },
   );
   assert.equal(el("update").hidden, false);
@@ -5755,8 +5768,44 @@ test("a newer version that is ready is offered in a card, in the window's langua
   assert.ok(calls.some(([name]) => name === "update_install"));
 });
 
+test("a newer version is offered as soon as it is found, and the card follows its download", async () => {
+  const answers = { update_check: { version: "0.1.2", downloaded: false, progress: null, failed: false, terminals: 0, conversations_keep: true } };
+  const { el, timeouts, calls } = await open(answers, { language: "ja-JP" });
+  assert.equal(el("update").hidden, false, "offered before the download ends");
+  assert.equal(el("update-ready").textContent, "Orochi v0.1.2 が利用できます。");
+  assert.equal(el("update-note").textContent, "ダウンロード中… 会話は中断されません。");
+  const follow = () => timeouts.filter((h) => !h.cleared && h.ms === 2000).at(-1);
+  answers.update_check = { ...answers.update_check, progress: 0.42 };
+  await follow().fn();
+  assert.equal(el("update-note").textContent, "ダウンロード中… 42% 会話は中断されません。");
+  answers.update_check = { ...answers.update_check, downloaded: true, progress: 1 };
+  await follow().fn();
+  assert.equal(el("update-ready").textContent, "Orochi v0.1.2 の準備ができています。");
+  assert.equal(el("update-note").textContent, "会話は中断されません。");
+  assert.equal(follow(), undefined, "nothing left to follow once it is downloaded");
+  // "Update" pressed while downloading is still sent: the window's side waits for the bytes.
+  el("update-go").dispatch("click");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.ok(calls.some(([name]) => name === "update_install"));
+});
+
+test("a failed look or download is tried again in minutes, not at the next six-hour look", async () => {
+  const answers = { update_check: new Error("offline") };
+  const { el, timeouts, intervals } = await open(answers);
+  assert.equal(el("update").hidden, true, "a failed look says nothing");
+  const retry = () => timeouts.filter((h) => !h.cleared && h.ms === 10 * 60 * 1000).at(-1);
+  assert.ok(retry(), "looked at again in ten minutes");
+  answers.update_check = { version: "0.1.2", downloaded: false, progress: 0.3, failed: true, terminals: 0, conversations_keep: true };
+  await retry().fn();
+  assert.equal(el("update").hidden, false);
+  assert.equal(el("update-note").textContent, "The download failed; it will be tried again. Conversations keep running.");
+  assert.ok(retry(), "the download is started again at the next look");
+  assert.equal(timeouts.filter((h) => !h.cleared && h.ms === 2000).length, 0, "a failed download is not polled");
+  assert.ok(intervals.some((i) => i.ms === 6 * 60 * 60 * 1000), "the long look stays");
+});
+
 test("the update card says what a restart closes, and stays away once put away", async () => {
-  const { el, intervals } = await open({ update_check: { version: "0.1.2", terminals: 2, conversations_keep: false } });
+  const { el, intervals } = await open({ update_check: { version: "0.1.2", downloaded: true, progress: 1, failed: false, terminals: 2, conversations_keep: false } });
   assert.equal(el("update-note").textContent, "Open terminals close.");
   el("update-close").dispatch("click");
   assert.equal(el("update").hidden, true);
