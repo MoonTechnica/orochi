@@ -144,7 +144,7 @@ fn interpolate(values: &[String], known: &[Option<u8>]) -> Vec<(String, u8)> {
 }
 
 /// The level one rung from `from` the way `pace` asks, among the levels the agent offers: the
-/// nearest rung that way, in the agent's first word for it. `None` where the ladder ends there,
+/// nearest rung that way, in the agent's first word for it that names a level. `None` where the ladder ends there,
 /// where the agent offers no levels, or where `from` is not one of them and cannot be placed.
 pub fn step(values: &[String], from: Option<&str>, pace: crate::types::Pace) -> Option<String> {
     if values.is_empty() {
@@ -165,5 +165,22 @@ pub fn step(values: &[String], from: Option<&str>, pace: crate::types::Pace) -> 
         .map(|(_, r)| *r)
         .filter(|r| beyond(*r))
         .min_by_key(|r| r.abs_diff(here))?;
-    ladder.at(next).next().map(str::to_owned)
+    // A word that leaves the level to the agent says nothing about where it lands, so a level
+    // that names itself goes first on the rung (Claude's `default` sits beside `medium`).
+    ladder
+        .at(next)
+        .min_by_key(|value| leaves_it_to_the_agent(value))
+        .map(str::to_owned)
+}
+
+fn leaves_it_to_the_agent(value: &str) -> bool {
+    let value: String = value
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    matches!(
+        value.as_str(),
+        "default" | "auto" | "automatic" | "dynamic" | "recommended"
+    )
 }

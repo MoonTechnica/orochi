@@ -3761,6 +3761,12 @@ mod effort {
             Some("low")
         );
         assert_eq!(step(&claude, Some("low"), Pace::Faster), None);
+        // Down from high lands on medium, not on `default`, which leaves the level to the agent
+        // (measured with claude-agent-acp, 2026-12-11: high → default).
+        assert_eq!(
+            step(&claude, Some("high"), Pace::Faster).as_deref(),
+            Some("medium")
+        );
         // `default` sits on the middle rung, as does a session with no level recorded.
         assert_eq!(
             step(&claude, Some("default"), Pace::Faster).as_deref(),

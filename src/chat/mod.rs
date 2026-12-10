@@ -4676,6 +4676,20 @@ impl Session<'_> {
         // that way in the session it already has. Where its ladder ends, the work is routed again
         // one step up or down; a fresh route is asked for one step more or less from the start.
         let mut paced = None;
+        if profile.pace.is_some() {
+            profile.pace = crate::decision::confirm_pace(
+                self.config,
+                &policies,
+                self.store,
+                self.root,
+                &message.text,
+            )
+            .await
+            .unwrap_or_else(|error| {
+                tracing::debug!(%error, "a pace nobody confirmed is not acted on");
+                None
+            });
+        }
         if let Some(pace) = profile.pace {
             let held = self
                 .conversation

@@ -238,7 +238,7 @@ pub fn chosen(config: &DecisionConfig) -> bool {
 }
 
 /// Bumped whenever the questions change, so a cached answer to other questions is not reused.
-const QUESTIONS_VERSION: u32 = 2;
+const QUESTIONS_VERSION: u32 = 4;
 const MAX_TASK_CHARS: usize = 4000;
 /// A `noul` raises a capability need or a flag only above this: raising one narrows the field
 /// or seats another agent, and an uncalibrated threshold should err towards the heuristic.
@@ -247,47 +247,52 @@ const RAISE: f64 = 0.8;
 const NAME: f64 = 0.6;
 const NONE: &str = "none";
 
-/// What a message may ask of the work under way. `as_before` is where a message that says
-/// neither goes, and it is most of them, so it is offered first.
+/// What a message may ask of the work under way. Asked as what the message asks *for*, since
+/// a small model reads "faster" and "careful" as a change of pace wherever they appear
+/// (measured on lev, 2026-12-11: the wording "is it telling the agent to change how it works"
+/// took "make the page load faster" for a hurry 0.99 sure); `work` first, since most messages
+/// are work.
 fn pace_question(about: &str) -> Value {
     json!({"type": "choice", "instructions": about, "criteria": {
-        "as_before": "says nothing about how much thought or time the work should take",
-        "deeper": "asks whoever is doing the work to think harder, take more care or be more thorough, or complains the work was careless, shallow or wrong for lack of thought",
-        "faster": "asks whoever is doing the work to hurry, be quicker or briefer, or complains they are taking too long",
+        "work": "some work of its own: to build, fix, write, check, explain, look into or change something, whatever that work is about, including work on the speed, performance or quality of what is built",
+        "more_thought": "no work of its own: only that the agent itself think harder or take more care than it has been",
+        "more_speed": "no work of its own: only that the agent itself hurry or spend less time than it has been",
     }})
 }
 
-const PACE_IN_REQUEST: &str =
-    "Does the request ask for more thought or for more speed than before?";
+const PACE_IN_REQUEST: &str = "What does this message ask the agent for?";
 
-/// A pace is taken only where the model is this sure of it: it changes what the next turn
-/// costs, and an uncalibrated threshold should leave the conversation as it was.
+/// A message the decision model thinks more likely than not asks for no work, only a change of
+/// pace, goes on to an agent (`confirm_pace`), which says which way or that it is work after
+/// all. The decision model only screens: it tells work from the rest well and the direction
+/// badly (measured on lev, 2026-12-11: "you are overthinking it" read as more thought, 0.94),
+/// so a low bar here costs an agent's question, never a wrong move.
+const SCREEN: f64 = 0.5;
+
 fn read_pace(answers: &Value, name: &str) -> Option<Pace> {
-    let answer = &answers[name];
-    let picked = answer["choice"].as_str()?;
-    let sure = answer["probabilities"][picked]
-        .as_f64()
-        .or_else(|| answer["confidence"].as_f64())
-        .unwrap_or(0.0);
-    if sure < RAISE {
+    let probabilities = &answers[name]["probabilities"];
+    let p = |choice: &str| probabilities[choice].as_f64().unwrap_or(0.0);
+    let (thought, speed) = (p("more_thought"), p("more_speed"));
+    if thought + speed < SCREEN {
         return None;
     }
-    match picked {
-        "deeper" => Some(Pace::Deeper),
-        "faster" => Some(Pace::Faster),
-        _ => None,
-    }
+    Some(if thought >= speed {
+        Pace::Deeper
+    } else {
+        Pace::Faster
+    })
 }
 
 /// Whether what someone said to an agent already at work — the person, the lead, another
-/// agent — asks it for more thought or more speed. `None` when no decision model is chosen,
-/// it does not answer, or it is not sure: the work goes on as it was. Nothing is cached.
+/// agent — may ask it for more thought or more speed rather than for work: the screen before
+/// `confirm_pace`. `None` when no decision model is chosen, it does not answer, or it reads
+/// work: the work goes on as it was. Nothing is cached.
 pub async fn pace(config: &DecisionConfig, data: &Path, said: &str) -> Option<Pace> {
     if !chosen(config) || said.trim().is_empty() {
         return None;
     }
     let target = target(config, data).await.ok()?;
-    let questions = json!({"pace": pace_question("This was said to an agent already working on something. Does it ask the agent for more thought or for more speed than before?")});
+    let questions = json!({"pace": pace_question("This was said to an agent already working on something. What does it ask the agent for?")});
     let text: String = said.chars().take(MAX_TASK_CHARS).collect();
     let answers = ask(
         &target,
@@ -298,6 +303,50 @@ pub async fn pace(config: &DecisionConfig, data: &Path, said: &str) -> Option<Pa
     .await
     .ok()?;
     read_pace(&answers, "pace")
+}
+
+/// What an agent is asked when the decision model reads a pace: the decision model screens
+/// every message for nothing, and is wrong about some that name speed or care as the subject
+/// of the work ("speed up the build", measured 0.85 sure on lev), so the few it flags are read
+/// again by an agent before anything moves.
+pub const CONFIRM_PACE: &str = "You read one message said to a coding agent that is already working. Do not read files, run commands or use any tool. Decide whether the message tells the agent to change how it works compared with how it has been working: to think harder or take more care (\"deeper\"), or to hurry and spend less time (\"faster\"). A request for work is \"none\", whatever the work is about: making software faster, writing more thorough tests or handling errors carefully is work, not a change in how the agent works. Reply ONLY with a JSON object: {\"pace\": \"deeper\" | \"faster\" | \"none\"}.\n\nThe message:\n";
+
+/// An agent's word on a message the decision model screened as a change of pace. Its answer
+/// stands, direction included: it is the stronger reader. No agent answering keeps things as they were, since the
+/// decision model alone is too often wrong here to act on.
+pub async fn confirm_pace(
+    config: &Config,
+    policies: &Registry,
+    store: &Store,
+    root: &Path,
+    said: &str,
+) -> Result<Option<Pace>> {
+    let text: String = said.chars().take(MAX_TASK_CHARS).collect();
+    // The instruction replaces the agent's system prompt where it can; the question carries it
+    // too, for an agent that has no way to take one.
+    let question = format!("{CONFIRM_PACE}{text}");
+    let reply = classifier::consult_as(
+        config,
+        policies,
+        store,
+        root,
+        "pace",
+        CONFIRM_PACE,
+        &question,
+    )
+    .await?;
+    let start = reply
+        .find('{')
+        .context("the agent did not answer with JSON")?;
+    let end = reply
+        .rfind('}')
+        .context("the agent did not answer with JSON")?;
+    let value: Value = serde_json::from_str(&reply[start..=end])?;
+    Ok(match value["pace"].as_str() {
+        Some("deeper") => Some(Pace::Deeper),
+        Some("faster") => Some(Pace::Faster),
+        _ => None,
+    })
 }
 
 fn task_types() -> Value {

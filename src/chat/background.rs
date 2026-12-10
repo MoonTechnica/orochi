@@ -341,7 +341,14 @@ impl<'a> Background<'a> {
             };
             let policies = Registry::load(env.data)?;
             if let Some(paced) = &paced {
-                pace(&config, env.data, paced, &mut options, &sender).await;
+                pace(
+                    (&config, &policies, env.store, &run_root),
+                    env.data,
+                    paced,
+                    &mut options,
+                    &sender,
+                )
+                .await;
             }
             let mut slot: Option<Continuation> = None;
             let result = scheduler::run_turn(
@@ -819,13 +826,27 @@ pub struct Paced {
 /// already has. At the end of its ladder, or with no levels recorded, it goes on as it was and
 /// says so: a member keeps its session, which another model could not pick up.
 async fn pace(
-    config: &crate::config::Config,
+    (config, policies, store, root): (
+        &crate::config::Config,
+        &Registry,
+        &crate::storage::Store,
+        &std::path::Path,
+    ),
     data: &std::path::Path,
     paced: &Paced,
     options: &mut RunOptions,
     sender: &mpsc::UnboundedSender<crate::acp::ExecutionEvent>,
 ) {
-    let Some(pace) = crate::decision::pace(&config.decision, data, &paced.said).await else {
+    // The decision model reads every message for nothing; an agent confirms the few it flags.
+    if crate::decision::pace(&config.decision, data, &paced.said)
+        .await
+        .is_none()
+    {
+        return;
+    }
+    let Ok(Some(pace)) =
+        crate::decision::confirm_pace(config, policies, store, root, &paced.said).await
+    else {
         return;
     };
     let efforts: Vec<String> = paced.previous["efforts"]

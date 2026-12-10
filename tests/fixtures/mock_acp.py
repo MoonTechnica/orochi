@@ -789,6 +789,16 @@ for line in sys.stdin:
             send({"method": "session/update", "params": {"sessionId": session, "update": {
                 "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": os.environ["MOCK_CLASSIFICATION"]}}}})
             result(request, {"stopReason": "end_turn", "usage": {"totalTokens": 20, "inputTokens": 15, "outputTokens": 5}})
+        elif os.environ.get("MOCK_PACE") and "You read one message said to a coding agent" in request["params"]["prompt"][0]["text"]:
+            # The agent asked to confirm a pace the decision model read; `@path` reads the
+            # answer from a file a test rewrites between turns.
+            said = os.environ["MOCK_PACE"]
+            if said.startswith("@"):
+                with open(said[1:]) as f:
+                    said = f.read()
+            send({"method": "session/update", "params": {"sessionId": session, "update": {
+                "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": said}}}})
+            result(request, {"stopReason": "end_turn", "usage": {"totalTokens": 20, "inputTokens": 15, "outputTokens": 5}})
         elif os.environ.get("MOCK_SUGGESTION") and "You are choosing which models" in request["params"]["prompt"][0]["text"]:
             send({"method": "session/update", "params": {"sessionId": session, "update": {
                 "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": os.environ["MOCK_SUGGESTION"]}}}})

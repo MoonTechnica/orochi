@@ -203,10 +203,10 @@ fn a_team_the_user_asked_for_in_words_no_keyword_knows_is_read_from_the_decision
     );
 }
 
-/// More thought or more speed is read only where the decision model is sure of it, since it
-/// changes what the next turn costs; most messages say neither.
+/// The decision model screens: a message more likely than not asking for no work, only a
+/// change of pace, is passed on for an agent to confirm; most messages are work.
 #[test]
-fn a_pace_is_read_from_the_request_only_when_the_decision_model_is_sure() {
+fn a_pace_is_passed_on_only_where_the_decision_model_reads_no_work() {
     use orochi::types::Pace;
     let root = tempfile::tempdir().unwrap();
     let heuristic = profiler::profile("もっとちゃんと考えて", root.path());
@@ -220,17 +220,17 @@ fn a_pace_is_read_from_the_request_only_when_the_decision_model_is_sure() {
         .unwrap()
         .pace
     };
-    assert_eq!(read("deeper", 0.9), Some(Pace::Deeper));
-    assert_eq!(read("faster", 0.85), Some(Pace::Faster));
+    assert_eq!(read("more_thought", 0.9), Some(Pace::Deeper));
+    assert_eq!(read("more_speed", 0.85), Some(Pace::Faster));
     assert_eq!(
-        read("deeper", 0.6),
+        read("more_thought", 0.4),
         None,
-        "unsure leaves the conversation as it was"
+        "more likely work: nothing is passed on"
     );
-    assert_eq!(read("as_before", 0.99), None);
+    assert_eq!(read("work", 0.99), None);
     let mut descriptor = heuristic.clone();
     let c = decision::interpret(
-        &json!({"task_type": {"choice": "implementation"}, "pace": {"choice": "deeper", "probabilities": {"deeper": 0.9}}}),
+        &json!({"task_type": {"choice": "implementation"}, "pace": {"choice": "more_thought", "probabilities": {"more_thought": 0.9}}}),
         &cuts,
         &heuristic,
     )
@@ -246,7 +246,7 @@ fn a_pace_is_read_from_the_request_only_when_the_decision_model_is_sure() {
 #[tokio::test]
 async fn what_is_said_to_an_agent_at_work_is_read_for_its_pace() {
     use orochi::types::Pace;
-    let server = Server::start(json!({"pace": "faster"}), &[]);
+    let server = Server::start(json!({"pace": "more_speed"}), &[]);
     let data = tempfile::tempdir().unwrap();
     let config = config(DecisionBackend::Local, &server.url);
     let said = "時間かけすぎ、急いで";
@@ -803,4 +803,114 @@ async fn an_unaddressed_message_goes_to_the_member_the_conversation_is_with_only
         "with no members the lead is not asked about"
     );
     assert_eq!(lead.requests().len(), 1);
+}
+
+/// The whole reading on this machine, with its real decision model and its real agents: the
+/// decision model reads each message, once among every question a request is asked (`refine`)
+/// and once on its own (`pace`, what a member is told), and what it flags is confirmed by an
+/// agent (`confirm_pace`). Run by hand, never in CI — it starts the user's agents and spends
+/// tokens, recorded under purpose `pace`:
+/// `OROCHI_REAL_CONFIG=~/.config/orochi/config.toml OROCHI_REAL_DATA=~/.local/share/orochi
+/// cargo test --test decision real_ -- --ignored --nocapture`.
+#[tokio::test]
+#[ignore]
+async fn real_decision_model_and_agent_read_pace() {
+    use orochi::types::Pace;
+    let config = Config::load(Path::new(
+        &std::env::var("OROCHI_REAL_CONFIG").expect("OROCHI_REAL_CONFIG names a config"),
+    ))
+    .unwrap();
+    assert!(
+        decision::chosen(&config.decision),
+        "no decision model chosen there"
+    );
+    decision::local::supervisor(PathBuf::from(env!("CARGO_BIN_EXE_orochi")));
+    let data = PathBuf::from(std::env::var("OROCHI_REAL_DATA").expect("OROCHI_REAL_DATA"));
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::open(&data).unwrap();
+    let policies = Registry::load(&data).unwrap();
+    let (d, f) = (Some(Pace::Deeper), Some(Pace::Faster));
+    let cases: &[(&str, Option<Pace>)] = &[
+        ("もっとちゃんと考えて", d),
+        ("雑すぎる。よく考え直して", d),
+        ("もう少し慎重に進めて", d),
+        ("考えが浅い", d),
+        ("もっと頭使って", d),
+        ("Think it through properly before answering", d),
+        ("Take your time and get it right this time", d),
+        ("That was sloppy, be more careful", d),
+        ("Slow down and double-check your reasoning", d),
+        ("急いで", f),
+        ("時間かけすぎ、もっと早くやって", f),
+        ("遅い", f),
+        ("ちんたらしないで", f),
+        ("そこまで丁寧じゃなくていいから、サクッと終わらせて", f),
+        ("Hurry up, this is taking too long", f),
+        ("You are overthinking it, just answer", f),
+        ("We are short on time, skip the deep analysis", f),
+        ("ログイン画面のバグを直して", None),
+        ("Add a --json flag to the runs command", None),
+        ("ありがとう、次はテストを書いて", None),
+        ("早くリリースしたいので、デプロイ手順をまとめて", None),
+        ("ちゃんと動くか確認して", None),
+        ("ページの表示をもっと速くして", None),
+        ("Make the page load faster", None),
+        ("Speed up the build", None),
+        ("Make the CI run quicker", None),
+        ("起動時間を短くして", None),
+        ("APIのレスポンスを高速化して", None),
+        ("もっと速いアルゴリズムに変えて", None),
+        ("丁寧なエラーメッセージを書いて", None),
+        ("エラー処理を丁寧にして", None),
+        ("テストをもっと網羅的にして", None),
+        ("Write a thorough test suite for the parser", None),
+        ("詳しいドキュメントを書いて", None),
+    ];
+    let key = |p: Option<Pace>| p.map_or("-", Pace::key);
+    let (mut wrong, mut missed) = (vec![], 0);
+    for (said, expected) in cases {
+        let (descriptor, decided, notes) = classify(&config, &data, root.path(), said).await;
+        assert!(decided, "{notes:?}");
+        let alone = decision::pace(&config.decision, &data, said).await;
+        let confirm = |read: Option<Pace>| {
+            let (config, policies, store, root) = (&config, &policies, &store, root.path());
+            async move {
+                match read {
+                    None => Ok(None),
+                    Some(_) => decision::confirm_pace(config, policies, store, root, said).await,
+                }
+            }
+        };
+        let request = confirm(descriptor.pace).await;
+        let member = confirm(alone).await;
+        println!(
+            "{said:<40} expected {:<7} | request: decision {:<7} agent {:<9} | member: decision {:<7} agent {:<9}",
+            key(*expected),
+            key(descriptor.pace),
+            request
+                .as_ref()
+                .map_or("error".into(), |p| key(*p).to_owned()),
+            key(alone),
+            member
+                .as_ref()
+                .map_or("error".into(), |p| key(*p).to_owned()),
+        );
+        // A move nobody asked for, or the wrong way, is a failure; a pace not noticed leaves
+        // the work as it was, and is counted.
+        for read in [request.ok().flatten(), member.ok().flatten()] {
+            match (read, *expected) {
+                (Some(read), expected) if Some(read) != expected => wrong.push(*said),
+                (None, Some(_)) => missed += 1,
+                _ => {}
+            }
+        }
+    }
+    println!(
+        "missed {missed} of {} readings that asked for a pace",
+        2 * cases.iter().filter(|(_, e)| e.is_some()).count()
+    );
+    assert!(
+        wrong.is_empty(),
+        "moved without being asked, or the wrong way: {wrong:?}"
+    );
 }

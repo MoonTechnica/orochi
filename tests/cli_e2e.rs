@@ -3301,6 +3301,8 @@ struct Decisions {
     child: std::process::Child,
     answers: PathBuf,
     log: PathBuf,
+    /// What the agent says when asked to confirm a pace (`MOCK_PACE`), rewritten with `confirm`.
+    confirmed: PathBuf,
 }
 impl Decisions {
     fn start(workspace: &mut Workspace) -> Self {
@@ -3327,14 +3329,26 @@ impl Decisions {
         .unwrap();
         workspace.config.decision.backend = Some(orochi::config::DecisionBackend::Local);
         workspace.config.decision.endpoint = Some(format!("{}/v1/systemone", url.trim()));
+        let confirmed = workspace.dir.path().join("confirmed.json");
+        std::fs::write(&confirmed, r#"{"pace": "none"}"#).unwrap();
+        for agent in &mut workspace.config.agents {
+            agent
+                .env
+                .insert("MOCK_PACE".into(), format!("@{}", confirmed.display()));
+        }
         Self {
             child,
             answers,
             log,
+            confirmed,
         }
     }
     fn answer(&self, answers: serde_json::Value) {
         std::fs::write(&self.answers, answers.to_string()).unwrap();
+    }
+    /// What the agent answers when asked to confirm a pace: `deeper`, `faster` or `none`.
+    fn confirm(&self, pace: &str) {
+        std::fs::write(&self.confirmed, json!({ "pace": pace }).to_string()).unwrap();
     }
 }
 impl Drop for Decisions {
@@ -3414,7 +3428,8 @@ fn asked_to_think_harder_at_the_top_of_its_ladder_a_conversation_is_routed_again
         completed_turns(&workspace) == 1
     });
     assert_eq!(attempts(&workspace)[0]["reasoning"], "medium");
-    fake.answer(json!({"task_type": "implementation", "complexity": 0.5, "pace": "deeper"}));
+    fake.answer(json!({"task_type": "implementation", "complexity": 0.5, "pace": "more_thought"}));
+    fake.confirm("deeper");
     success(&workspace.run(&["threads", "send", &thread, "雑すぎる。もっとちゃんと考えて"]));
     until("the second turn did not complete", || {
         completed_turns(&workspace) == 2
@@ -3432,6 +3447,49 @@ fn asked_to_think_harder_at_the_top_of_its_ladder_a_conversation_is_routed_again
     assert!(
         !notes.iter().any(|n| n.contains("reasoning medium →")),
         "no rung was invented: {notes:?}"
+    );
+    success(&workspace.run(&["threads", "stop", &thread]));
+}
+
+/// The decision model reads "speed up the build" as a hurry (measured on lev, 0.85 sure): what
+/// it flags is read again by an agent, and an agent that calls it work moves nothing.
+#[test]
+fn a_pace_the_agent_calls_work_moves_nothing() {
+    let mut workspace = Workspace::new();
+    workspace.config.activity.host_idle_secs = 60;
+    workspace.config.agents = vec![fixture(
+        "test",
+        "success",
+        "sol-test",
+        &workspace.dir.path().join("agent.jsonl"),
+    )];
+    let fake = Decisions::start(&mut workspace);
+    let thread = thread_in(&workspace);
+    success(&workspace.run(&["threads", "send", &thread, "Implement endpoint"]));
+    until("the first turn did not complete", || {
+        completed_turns(&workspace) == 1
+    });
+    let first = attempts(&workspace)[0].clone();
+    fake.answer(json!({"task_type": "implementation", "complexity": 0.5, "pace": "more_speed"}));
+    fake.confirm("none");
+    success(&workspace.run(&["threads", "send", &thread, "Speed up the build"]));
+    until("the second turn did not complete", || {
+        completed_turns(&workspace) == 2
+    });
+    let tried = attempts(&workspace);
+    let last = tried.last().unwrap();
+    assert_eq!(last["reasoning"], first["reasoning"], "{tried:?}");
+    assert_eq!(last["resumed"], true, "{tried:?}");
+    assert!(
+        workspace
+            .log()
+            .contains("You read one message said to a coding agent"),
+        "the agent was asked"
+    );
+    let notes = notes(&workspace);
+    assert!(
+        !notes.iter().any(|n| n.contains("going faster")),
+        "{notes:?}"
     );
     success(&workspace.run(&["threads", "stop", &thread]));
 }
@@ -3471,10 +3529,15 @@ fn a_member_told_to_hurry_or_think_harder_moves_one_rung_in_its_own_session() {
         .expect("the member ran");
     // sol-test offers low and medium: whichever it ran on, the other is one rung away.
     let (said, pace, to) = match first["reasoning"].as_str() {
-        Some("medium") => ("@spec 遅い、もっと早くやって", "faster", "low"),
-        _ => ("@spec もっとちゃんと考えて調べて", "deeper", "medium"),
+        Some("medium") => ("@spec 遅い、もっと早くやって", "more_speed", "low"),
+        _ => ("@spec もっとちゃんと考えて調べて", "more_thought", "medium"),
     };
     fake.answer(json!({"task_type": "investigation", "complexity": 0.5, "pace": pace}));
+    fake.confirm(if pace == "more_speed" {
+        "faster"
+    } else {
+        "deeper"
+    });
     success(&workspace.run(&["threads", "send", &thread, said]));
     until("the member was not continued by its name", || {
         repo.join("helper-spec.txt").exists()
@@ -3559,14 +3622,19 @@ fn asked_in_words_to_hurry_or_think_harder_a_conversation_moves_one_rung_in_its_
     assert_eq!(first["model"], "sol-test");
     // sol-test offers low and medium: whichever it started on, the other is one rung away.
     let (said, pace, to) = match first["reasoning"].as_str() {
-        Some("medium") => ("もっと早くやって", "faster", "low"),
-        _ => ("もっとちゃんと考えて", "deeper", "medium"),
+        Some("medium") => ("もっと早くやって", "more_speed", "low"),
+        _ => ("もっとちゃんと考えて", "more_thought", "medium"),
     };
     std::fs::write(
         &answers,
         format!(r#"{{"task_type": "implementation", "complexity": 0.5, "pace": "{pace}"}}"#),
     )
     .unwrap();
+    fake.confirm(if pace == "more_speed" {
+        "faster"
+    } else {
+        "deeper"
+    });
     send(said, 2);
     drop(fake);
     let routes = routes();
