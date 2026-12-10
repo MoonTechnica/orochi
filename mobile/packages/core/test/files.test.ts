@@ -1,8 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
   parseDiff,
-  routeChoices,
-  routeWith,
   sortTree,
   crumbs,
   fileKind,
@@ -22,7 +20,7 @@ describe('diff', () => {
   });
 });
 
-describe('files and routes', () => {
+describe('files', () => {
   it('sorts directories first and builds crumbs', () => {
     const e = (name: string, kind: any) => ({ name, path: name, kind }) as any;
     expect(
@@ -33,17 +31,6 @@ describe('files and routes', () => {
       { name: 'b', path: 'a/b' },
     ]);
     expect(fileKind('x/y.PNG')).toBe('image');
-  });
-  it('offers auto, routes seen and agents', () => {
-    const c = routeChoices(
-      [
-        { agent: 'claude', model: 'opus' },
-        { agent: 'claude', model: 'opus' },
-      ],
-      [{ agent: 'claude' }, { agent: 'codex' }],
-    );
-    expect(c.map((x) => x.route)).toEqual([null, 'claude/opus', 'claude', 'codex']);
-    expect(routeWith('claude', 'opus', 'high')).toBe('claude/opus high');
   });
 });
 

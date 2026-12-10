@@ -872,14 +872,6 @@ details[open] > summary .icon { transform: rotate(90deg); }
 .search-results .row:hover { background: var(--line); }
 .search-results .where { color: var(--muted); font-size: 11px; margin-left: auto; }
 .search-results .snippet { flex-basis: 100%; color: var(--muted); font-size: 12px; }
-#route-picker { position: relative; }
-#route-menu {
-  position: absolute; bottom: 100%; left: 0; margin-bottom: 4px; min-width: 220px; z-index: 5;
-  background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 4px;
-}
-#route-menu button { display: block; width: 100%; text-align: left; border: none; padding: 4px 8px; }
-#route-menu button:hover { background: var(--line); }
-#route, #effort { font-size: 12px; }
 
 /* Agent faces: the provider's colour and a letter. */
 :root {
@@ -1667,7 +1659,7 @@ button:disabled { opacity: .5; cursor: default; }
 #composer-row { flex-wrap: wrap; row-gap: 6px; }
 #composer-hint { flex: 1 1 140px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #send, #interrupt { flex: none; white-space: nowrap; }
-#folder, #route, #effort { white-space: nowrap; flex: none; }
+#folder { white-space: nowrap; flex: none; }
 #spawn { overflow: visible; }
 #newproject-go:disabled { cursor: default; }
 #spawn-menu { left: auto; right: 0; width: max(100%, min(340px, calc(100vw - 80px))); }

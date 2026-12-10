@@ -83,7 +83,6 @@ export const api = (c: RemoteClient) => ({
   board: (thread: string) => c.rpc<BoardPart[]>('board', { thread }),
   comment: (thread: string, comments: [string, number, string][]) =>
     c.rpc<string>('comment', { thread, comments }),
-  setRoute: (thread: string, route: string | null) => c.rpc<null>('set_route', { thread, route }),
   send: (thread: string, text: string) => c.rpc<string>('send', { thread, text }),
   say: (thread: string, text: string, to: string | null = null, member: string | null = null) =>
     c.rpc<null>('say', { thread, to, text, member }),

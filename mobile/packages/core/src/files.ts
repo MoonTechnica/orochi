@@ -56,29 +56,3 @@ export function parseDiff(text: string): DiffLine[] {
   }
   return out;
 }
-
-/** Route choices for `set_route`: `agent/model` for routes seen, then `agent` alone. */
-export function routeChoices(
-  routes: { agent: string; model: string }[],
-  agents: { agent: string }[],
-): { label: string; route: string | null }[] {
-  const out: { label: string; route: string | null }[] = [{ label: 'Auto', route: null }];
-  const seen = new Set<string>();
-  for (const r of routes) {
-    const key = `${r.agent}/${r.model}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push({ label: `${r.agent} · ${r.model}`, route: key });
-  }
-  for (const agent of new Set(agents.map((a) => a.agent))) {
-    out.push({ label: `${agent} · any model`, route: agent });
-  }
-  return out;
-}
-
-export const EFFORTS: (string | null)[] = [null, 'low', 'medium', 'high', 'xhigh'];
-
-export const routeWith = (agent: string, model: string | null, effort: string | null) => {
-  const base = model ? `${agent}/${model}` : agent;
-  return effort ? `${base} ${effort}` : base;
-};

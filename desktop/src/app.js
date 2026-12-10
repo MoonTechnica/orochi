@@ -575,7 +575,6 @@ const WORDS = {
     "is read only · this command runs in your working tree": "は読み取り専用です · このコマンドは作業ツリーで実行されます",
     cooling: "待機中",
     Search: "検索",
-    Auto: "自動",
     primary: "プライマリ",
     "no branch": "ブランチなし",
     "agents in this conversation": "この会話のエージェント",
@@ -586,7 +585,6 @@ const WORDS = {
     Unread: "未読",
     Idle: "アイドル",
     Failed: "失敗",
-    "any model": "任意のモデル",
     default: "既定",
     "Search conversations…": "会話を検索…",
     Files: "ファイル",
@@ -4508,79 +4506,9 @@ async function notify() {
   }
 }
 
-// Route ---------------------------------------------------------------------
-// Auto first: Orochi chooses unless the person pins an agent, a model and how hard it thinks.
-// The effort words are the canonical rungs; an agent that says them otherwise is translated by
-// the core, as it is for a policy.
-const EFFORTS = [null, "low", "medium", "high", "xhigh"];
-
 function openThread() {
   return state.projects.flatMap((p) => p.threads).find((th) => th.id === state.thread);
 }
-
-function drawRoute() {
-  const pinned = openThread()?.overrides || {};
-  el("route-name").textContent = pinned.agent
-    ? [pinned.agent, pinned.model].filter(Boolean).join(" · ")
-    : t("Auto");
-  el("effort-name").textContent = pinned.reasoning || t("default");
-  el("effort").hidden = !pinned.agent;
-}
-
-async function pin(route) {
-  if (!state.thread) return;
-  await call("set_route", { thread: state.thread, route });
-  await call("ensure_host", { thread: state.thread });
-  await refresh(false);
-}
-
-function closeRoutes() {
-  el("route-menu").hidden = true;
-  el("route").setAttribute("aria-expanded", "false");
-}
-
-function openRoutes() {
-  const menu = el("route-menu");
-  menu.replaceChildren();
-  const choices = [[t("Auto"), null]];
-  const seen = new Set();
-  for (const row of state.routes || []) {
-    const key = `${row.agent}/${row.model}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    choices.push([`${row.agent} · ${row.model}`, key]);
-  }
-  for (const agent of new Set((state.agents || []).map((a) => a.agent))) {
-    choices.push([`${agent} · ${t("any model")}`, agent]);
-  }
-  for (const [label, route] of choices) {
-    const row = document.createElement("button");
-    row.type = "button";
-    row.append(text("span", "name", label));
-    row.addEventListener("click", () => {
-      closeRoutes();
-      pin(route);
-    });
-    menu.append(row);
-  }
-  menu.hidden = false;
-  el("route").setAttribute("aria-expanded", "true");
-}
-
-el("route").addEventListener("click", (event) => {
-  event.stopPropagation();
-  el("route-menu").hidden ? openRoutes() : closeRoutes();
-});
-el("effort").addEventListener("click", () => {
-  const pinned = openThread()?.overrides || {};
-  if (!pinned.agent) return;
-  const next = EFFORTS[(EFFORTS.indexOf(pinned.reasoning || null) + 1) % EFFORTS.length];
-  const route = [pinned.agent, pinned.model].filter(Boolean).join("/");
-  pin(next ? `${route} ${next}` : route);
-});
-document.addEventListener("click", (event) => {
-  if (!el("route-picker").contains?.(event.target)) closeRoutes();
-});
 
 // Markdown ------------------------------------------------------------------
 // What agents write is Markdown. It is drawn as elements built here, never as HTML handed to
@@ -4939,7 +4867,7 @@ function showAccountRefresh(busy) {
   accountRefresh.setAttribute("aria-disabled", String(busy));
 }
 
-async function refreshAccountUsage(updateRoutes = false) {
+async function refreshAccountUsage() {
   if (state.agentsBusy) return;
   state.agentsBusy = true;
   state.agentsAt = Date.now();
@@ -4947,15 +4875,10 @@ async function refreshAccountUsage(updateRoutes = false) {
   try {
     await call("refresh_quota", {});
     state.agents = (await call("agents", {})) ?? state.agents;
-    if (updateRoutes) {
-      // The routes that have run here: what the route menu offers besides Auto.
-      state.routes = (await call("insights", {})) || [];
-    }
   } finally {
     state.agentsBusy = false;
     showAccountRefresh(false);
     drawStatus();
-    if (updateRoutes) drawRoute();
   }
 }
 
@@ -11304,9 +11227,8 @@ async function refresh(full) {
   // The accounts change when a probe runs, not when a key is pressed: read at most twice a
   // minute, and never waited for. A probe starts the vendor's own CLI and takes seconds; the
   // conversation and the list do not stand behind it, and the status bar fills in when it is in.
-  if (Date.now() - state.agentsAt > 30000) void refreshAccountUsage(true);
+  if (Date.now() - state.agentsAt > 30000) void refreshAccountUsage();
   drawStatus();
-  drawRoute();
   // Not awaited: the check runs `node --version` and asks the login shell, and the
   // conversation should not wait a second for it. The dialog opens over whatever is drawn.
   checkSetup();

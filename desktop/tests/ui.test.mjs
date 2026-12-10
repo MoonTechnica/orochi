@@ -42,8 +42,7 @@ async function open(answers = {}, { prompt, pick, language, stored = {}, setup }
   const calls = [];
   page([
     "sidebar", "projects", "projects-head", "projects-label", "add-project", "sidebar-foot", "new-thread", "office-btn", "office", "office-head", "office-title", "office-stats", "office-body", "activity", "activity-count",
-    "status-bar", "account-refresh", "accounts", "counts", "route-picker", "route", "route-name", "route-menu",
-    "effort", "effort-name",
+    "status-bar", "account-refresh", "accounts", "counts",
     "thread", "thread-head", "thread-where", "thread-title", "thread-status",
     "timeline", "composer", "message", "composer-row", "composer-hint", "interrupt", "send",
     "folder-picker", "folder", "folder-name", "folder-menu",
@@ -1888,22 +1887,11 @@ test("cmd-K finds a conversation by what was said in it and opens it", async () 
   assert.ok(calls.some(([name]) => name === "seen"), "a result opens its conversation");
 });
 
-test("the route is Auto until a person pins one, and pinning goes to the thread's host", async () => {
-  const insights = [
-    { agent: "claude", model: "opus", task_type: "implementation", reasoning: "high", verified: 1, failures: 0, weak: 0, success_rate: 1, mean_tokens: 1, mean_duration_ms: 1, last_at: 1 },
-  ];
-  const { el, calls } = await open({ insights });
-  assert.equal(el("route-name").textContent, "Auto");
-  assert.equal(el("effort").hidden, true, "effort is the pinned agent's, so it waits for one");
-  el("route").dispatch("click");
-  const choices = el("route-menu").querySelectorAll("button");
-  const labels = choices.map((b) => b.querySelectorAll(".name")[0].textContent);
-  assert.deepEqual(labels.slice(0, 2), ["Auto", "claude · opus"]);
-  choices[1].dispatch("click");
-  await new Promise((resolve) => setTimeout(resolve, 20));
-  const pinned = calls.find(([name]) => name === "set_route");
-  assert.deepEqual(pinned[1].route, "claude/opus");
-  assert.ok(calls.some(([name]) => name === "ensure_host"), "and something is there to act on it");
+test("Orochi chooses the agent and model: the composer offers no way to pin one", async () => {
+  const { calls } = await open({});
+  const html = readFileSync(join(here, "..", "src", "index.html"), "utf8");
+  assert.doesNotMatch(html, /id="(route|route-picker|effort)"/);
+  assert.ok(!calls.some(([name]) => name === "set_route" || name === "insights"));
 });
 
 test("while the window is away, a new question and a finished conversation are notified once", async () => {
