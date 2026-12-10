@@ -232,7 +232,8 @@ impl<'a> Background<'a> {
             .expect("some suffix is free")
     }
 
-    /// Starts one helper. `lead` is who asked, for its prompt.
+    /// Starts one helper. `lead` is who asked, for its prompt. `paced` is what was said to a
+    /// member being continued, read for whether it asks for more thought or more speed.
     #[allow(clippy::too_many_arguments)]
     pub fn start(
         &mut self,
@@ -246,6 +247,7 @@ impl<'a> Background<'a> {
         workspace: Option<std::path::PathBuf>,
         resume: Option<String>,
         post: Post,
+        paced: Option<Paced>,
     ) {
         let (sender, receiver) = mpsc::unbounded_channel();
         let learn = post.role.as_ref().and_then(|role| {
@@ -272,7 +274,7 @@ impl<'a> Background<'a> {
             shown: notes.clone().unwrap_or_default(),
             ..l
         });
-        let options = RunOptions {
+        let mut options = RunOptions {
             task: format!(
                 "{LANGUAGE}\n\n{}",
                 prompt(
@@ -338,6 +340,9 @@ impl<'a> Background<'a> {
                 )?)
             };
             let policies = Registry::load(env.data)?;
+            if let Some(paced) = &paced {
+                pace(&config, env.data, paced, &mut options, &sender).await;
+            }
             let mut slot: Option<Continuation> = None;
             let result = scheduler::run_turn(
                 &config,
@@ -359,7 +364,7 @@ impl<'a> Background<'a> {
                         "agent": session.session.agent, "model": session.session.model,
                         "reasoning": session.session.reasoning, "mode": session.session.mode,
                         "session_id": session.session.session_id, "run_id": session.run_id,
-                        "loadable": session.loadable,
+                        "loadable": session.loadable, "efforts": session.efforts,
                     }),
                 );
             }
@@ -801,4 +806,54 @@ fn prompt(
          reaches you through read_messages. {others}\n\n\
          Your task:\n{task}"
     )
+}
+
+/// What was said to a member being continued, and the session it left: whether the words ask
+/// it to think harder or to hurry is read before it starts again.
+pub struct Paced {
+    pub said: String,
+    pub previous: serde_json::Value,
+}
+
+/// Moves a continued member one rung of reasoning the way it was asked, in the session it
+/// already has. At the end of its ladder, or with no levels recorded, it goes on as it was and
+/// says so: a member keeps its session, which another model could not pick up.
+async fn pace(
+    config: &crate::config::Config,
+    data: &std::path::Path,
+    paced: &Paced,
+    options: &mut RunOptions,
+    sender: &mpsc::UnboundedSender<crate::acp::ExecutionEvent>,
+) {
+    let Some(pace) = crate::decision::pace(&config.decision, data, &paced.said).await else {
+        return;
+    };
+    let efforts: Vec<String> = paced.previous["efforts"]
+        .as_array()
+        .map(|values| {
+            values
+                .iter()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default();
+    let from = paced.previous["reasoning"].as_str();
+    let line = match crate::effort::step(&efforts, from, pace) {
+        Some(level) => {
+            let line = super::pace_line(pace, Some((from.unwrap_or("default"), &level)));
+            options.overrides.reasoning = Some(level);
+            line
+        }
+        None => match pace {
+            crate::types::Pace::Deeper => {
+                "asked to think harder · already at the most this session's model offers".to_owned()
+            }
+            crate::types::Pace::Faster => {
+                "asked to go faster · already at the least this session's model offers".to_owned()
+            }
+        },
+    };
+    let _ = sender.send(crate::acp::ExecutionEvent::Progress(
+        crate::acp::Progress::Note(line),
+    ));
 }

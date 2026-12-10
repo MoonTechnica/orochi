@@ -203,6 +203,75 @@ fn a_team_the_user_asked_for_in_words_no_keyword_knows_is_read_from_the_decision
     );
 }
 
+/// More thought or more speed is read only where the decision model is sure of it, since it
+/// changes what the next turn costs; most messages say neither.
+#[test]
+fn a_pace_is_read_from_the_request_only_when_the_decision_model_is_sure() {
+    use orochi::types::Pace;
+    let root = tempfile::tempdir().unwrap();
+    let heuristic = profiler::profile("もっとちゃんと考えて", root.path());
+    let cuts = decision::model("kev-4b").unwrap().cuts;
+    let read = |pace: &str, p: f64| {
+        decision::interpret(
+            &json!({"task_type": {"choice": "implementation"}, "pace": {"choice": pace, "probabilities": {pace: p}}}),
+            &cuts,
+            &heuristic,
+        )
+        .unwrap()
+        .pace
+    };
+    assert_eq!(read("deeper", 0.9), Some(Pace::Deeper));
+    assert_eq!(read("faster", 0.85), Some(Pace::Faster));
+    assert_eq!(
+        read("deeper", 0.6),
+        None,
+        "unsure leaves the conversation as it was"
+    );
+    assert_eq!(read("as_before", 0.99), None);
+    let mut descriptor = heuristic.clone();
+    let c = decision::interpret(
+        &json!({"task_type": {"choice": "implementation"}, "pace": {"choice": "deeper", "probabilities": {"deeper": 0.9}}}),
+        &cuts,
+        &heuristic,
+    )
+    .unwrap();
+    classifier::apply(&mut descriptor, &c);
+    assert_eq!(descriptor.pace, Some(Pace::Deeper));
+    // A label, not the task: it never follows the descriptor into a stored record.
+    assert!(!serde_json::to_string(&descriptor).unwrap().contains("pace"));
+}
+
+/// What one agent says to another already at work is read on its own: one question, nothing
+/// cached, and nothing at all without a chosen decision model.
+#[tokio::test]
+async fn what_is_said_to_an_agent_at_work_is_read_for_its_pace() {
+    use orochi::types::Pace;
+    let server = Server::start(json!({"pace": "faster"}), &[]);
+    let data = tempfile::tempdir().unwrap();
+    let config = config(DecisionBackend::Local, &server.url);
+    let said = "時間かけすぎ、急いで";
+    assert_eq!(
+        decision::pace(&config.decision, data.path(), said).await,
+        Some(Pace::Faster)
+    );
+    let requests = server.requests();
+    assert_eq!(requests.len(), 1);
+    let questions = requests[0]["request"]["questions"].as_object().unwrap();
+    assert_eq!(questions.keys().collect::<Vec<_>>(), ["pace"]);
+    assert!(
+        requests[0]["request"]["state"][0]
+            .as_str()
+            .unwrap()
+            .contains(said)
+    );
+    assert_eq!(
+        decision::pace(&Config::default().decision, data.path(), said).await,
+        None,
+        "no decision model chosen, nothing asked"
+    );
+    assert_eq!(server.requests().len(), 1);
+}
+
 #[tokio::test]
 async fn a_chosen_decision_model_labels_the_request_and_a_cached_answer_asks_nothing() {
     let server = Server::start(json!({"task_type": "bug_fix", "complexity": 1.7}), &[]);

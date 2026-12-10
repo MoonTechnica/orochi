@@ -84,6 +84,10 @@ pub struct Classification {
     pub suited: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub avoid: Option<String>,
+    /// More thought or less time, asked of whoever is doing the work. Only a decision model
+    /// answers it; an agent classifier is never asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pace: Option<crate::types::Pace>,
     /// Text the user said, so it must not follow the labels into the telemetry cache. Kept as
     /// loose values: a malformed entry here must not cost the classification itself.
     #[serde(default, skip_serializing)]
@@ -255,6 +259,7 @@ pub fn apply(descriptor: &mut TaskDescriptor, classification: &Classification) {
     descriptor.preferred = classification.prefer.as_deref().and_then(preference);
     descriptor.suited = classification.suited.as_deref().and_then(preference);
     descriptor.avoided = classification.avoid.as_deref().and_then(preference);
+    descriptor.pace = classification.pace;
     descriptor.complexity = descriptor.complexity.max(classification.complexity);
     descriptor.requires_architecture_change |= classification.requires_architecture_change;
     descriptor.long_horizon |= classification.long_horizon;

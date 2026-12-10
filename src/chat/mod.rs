@@ -23,8 +23,8 @@ use crate::{
     scheduler::{self, Continuation, RunOptions},
     storage::{Store, workspace_lock},
     types::{
-        Attachment, Feedback, Outcome, Overrides, Provider, SessionRecord, TaskDescriptor, Usage,
-        now,
+        Attachment, Feedback, Outcome, Overrides, Pace, Provider, SessionRecord, TaskDescriptor,
+        Usage, now,
     },
 };
 use anyhow::Result;
@@ -2001,14 +2001,8 @@ impl<'a> Session<'a> {
                 },
                 run_id: value["run_id"].as_str().unwrap_or("").to_owned(),
                 loadable: value["loadable"].as_bool().unwrap_or(false),
-                modes: value["modes"]
-                    .as_array()
-                    .map(|m| {
-                        m.iter()
-                            .filter_map(|v| v.as_str().map(str::to_owned))
-                            .collect()
-                    })
-                    .unwrap_or_default(),
+                modes: strings(&value["modes"]),
+                efforts: strings(&value["efforts"]),
             });
         }
         if self.conversation.turns.is_empty()
@@ -2720,6 +2714,30 @@ pub fn without_lead_mention(text: &str, lead: &[&str]) -> Option<String> {
     (stripped && !rest.trim().is_empty()).then(|| rest.trim_end().to_owned())
 }
 
+/// What the console says when a message moves the work's pace: the rung it moved between, or
+/// only the way it went where the scorer is left to pick the level.
+fn pace_line(pace: Pace, moved: Option<(&str, &str)>) -> String {
+    match (pace, moved) {
+        (Pace::Deeper, Some((from, to))) => format!("thinking harder · reasoning {from} → {to}"),
+        (Pace::Faster, Some((from, to))) => format!("going faster · reasoning {from} → {to}"),
+        (Pace::Deeper, None) => "thinking harder · asking for more than before".to_owned(),
+        (Pace::Faster, None) => "going faster · asking for less than before".to_owned(),
+    }
+}
+
+/// A JSON array of strings, as a recorded continuation keeps its lists; anything else is empty.
+fn strings(value: &Value) -> Vec<String> {
+    value
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 fn is_bare_continuation(text: &str) -> bool {
     matches!(
         text.trim()
@@ -3176,7 +3194,7 @@ impl Session<'_> {
                 "agent": c.session.agent, "model": c.session.model,
                 "reasoning": c.session.reasoning, "mode": c.session.mode,
                 "session_id": c.session.session_id, "run_id": c.run_id,
-                "loadable": c.loadable, "modes": c.modes,
+                "loadable": c.loadable, "modes": c.modes, "efforts": c.efforts,
             })
             .to_string()
         });
@@ -4654,6 +4672,56 @@ impl Session<'_> {
                 resume = Some(session.session_id.clone());
             }
         }
+        // Asked to think harder or to hurry: the conversation's model moves one rung of reasoning
+        // that way in the session it already has. Where its ladder ends, the work is routed again
+        // one step up or down; a fresh route is asked for one step more or less from the start.
+        let mut paced = None;
+        if let Some(pace) = profile.pace {
+            let held = self
+                .conversation
+                .current
+                .as_ref()
+                .filter(|_| own_session && !outgrown && !spent);
+            let (line, difficulty) = match held {
+                Some(current) if current.efforts.is_empty() => {
+                    // Levels this model offers were not recorded: the scorer picks one for the
+                    // harder or easier ask, on the same model and in the same session.
+                    overrides.reasoning = None;
+                    (pace_line(pace, None), Some(profile.complexity.paced(pace)))
+                }
+                Some(current) => {
+                    let from = current.session.reasoning.as_deref();
+                    match crate::effort::step(&current.efforts, from, pace) {
+                        Some(level) => {
+                            let line = pace_line(pace, Some((from.unwrap_or("default"), &level)));
+                            overrides.reasoning = Some(level);
+                            (line, None)
+                        }
+                        None => {
+                            overrides = Overrides::default();
+                            resume = None;
+                            (
+                                match pace {
+                                    Pace::Deeper => format!(
+                                        "{} is already thinking as hard as it can · picking a stronger model",
+                                        current.session.model
+                                    ),
+                                    Pace::Faster => format!(
+                                        "{} is already at its quickest · picking a faster model",
+                                        current.session.model
+                                    ),
+                                },
+                                Some(profile.complexity.paced(pace)),
+                            )
+                        }
+                    }
+                }
+                None => (pace_line(pace, None), Some(profile.complexity.paced(pace))),
+            };
+            self.view.note(&line);
+            self.note_in_thread(&line);
+            paced = difficulty;
+        }
         // Session modes are per model: only reuse one for the route it came from.
         let route = overrides
             .agent
@@ -4889,9 +4957,11 @@ impl Session<'_> {
                 RunOptions {
                     task,
                     descriptor: Some(profile.clone()),
-                    difficulty: phase
-                        .filter(|p| p.asks_less)
-                        .map(|_| profile.complexity.eased()),
+                    difficulty: paced.or_else(|| {
+                        phase
+                            .filter(|p| p.asks_less)
+                            .map(|_| profile.complexity.eased())
+                    }),
                     overrides,
                     dry_run: false,
                     json: false,
@@ -6249,6 +6319,12 @@ fn grant<'a>(
             brief,
         };
         let descriptor = descriptor.clone();
+        // A member taken up again is told something by someone: the person, the lead or
+        // another agent. Whether it asks for more thought or more speed is read before it starts.
+        let paced = continued.map(|previous| background::Paced {
+            said: request.task.clone(),
+            previous: previous.clone(),
+        });
         background.start(
             env.clone(),
             lead,
@@ -6260,6 +6336,7 @@ fn grant<'a>(
             workspace,
             resume,
             post,
+            paced,
         );
         // The turn's report is the helper's result, so the keeper holds it back until then.
         if unattended
@@ -6383,6 +6460,7 @@ fn resume_lead<'a>(
         waiting.workspace,
         resume,
         waiting.post,
+        None,
     );
 }
 
@@ -7050,6 +7128,7 @@ fn settle<'a>(
                     Some(trial.root.clone()),
                     None,
                     background::Post::default(),
+                    None,
                 );
                 manager.resolving(&name, &trial.id);
                 if let Some(t) = manager.trials.iter().find(|t| t.id == trial.id) {

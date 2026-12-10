@@ -327,6 +327,9 @@ pub struct Continuation {
     pub loadable: bool,
     /// Session modes the agent offers for this model (its own approval modes).
     pub modes: Vec<String>,
+    /// The reasoning levels this model offers, so a conversation can move one rung when it is
+    /// asked to think harder or to hurry without starting another session.
+    pub efforts: Vec<String>,
 }
 
 /// Like `run_with_events`, also reporting the last recorded execution session.
@@ -1106,6 +1109,7 @@ async fn run_recorded(
             run_id: record.id,
             loadable: clients[index].capabilities.load_session,
             modes: clients[index].modes(),
+            efforts: clients[index].efforts(),
         });
         save_quota(store, &clients[index])?;
         match outcome {

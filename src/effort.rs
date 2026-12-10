@@ -142,3 +142,28 @@ fn interpolate(values: &[String], known: &[Option<u8>]) -> Vec<(String, u8)> {
         })
         .collect()
 }
+
+/// The level one rung from `from` the way `pace` asks, among the levels the agent offers: the
+/// nearest rung that way, in the agent's first word for it. `None` where the ladder ends there,
+/// where the agent offers no levels, or where `from` is not one of them and cannot be placed.
+pub fn step(values: &[String], from: Option<&str>, pace: crate::types::Pace) -> Option<String> {
+    if values.is_empty() {
+        return None;
+    }
+    let ladder = Ladder::new(values);
+    let here = match from {
+        Some(from) => ladder.placed(from).or_else(|| rank(from))?,
+        None => 2,
+    };
+    let beyond = |r: u8| match pace {
+        crate::types::Pace::Deeper => r > here,
+        crate::types::Pace::Faster => r < here,
+    };
+    let next = ladder
+        .entries
+        .iter()
+        .map(|(_, r)| *r)
+        .filter(|r| beyond(*r))
+        .min_by_key(|r| r.abs_diff(here))?;
+    ladder.at(next).next().map(str::to_owned)
+}

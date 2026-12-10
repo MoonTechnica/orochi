@@ -29,7 +29,7 @@ use crate::{
     policy::Registry,
     router::classifier::{self, Classification, TASK_TYPES},
     storage::Store,
-    types::{Complexity, TaskDescriptor, now},
+    types::{Complexity, Pace, TaskDescriptor, now},
 };
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
@@ -238,7 +238,7 @@ pub fn chosen(config: &DecisionConfig) -> bool {
 }
 
 /// Bumped whenever the questions change, so a cached answer to other questions is not reused.
-const QUESTIONS_VERSION: u32 = 1;
+const QUESTIONS_VERSION: u32 = 2;
 const MAX_TASK_CHARS: usize = 4000;
 /// A `noul` raises a capability need or a flag only above this: raising one narrows the field
 /// or seats another agent, and an uncalibrated threshold should err towards the heuristic.
@@ -246,6 +246,59 @@ const RAISE: f64 = 0.8;
 /// A name in `suited`, `prefer` or `avoid` is taken only where the model is this sure of it.
 const NAME: f64 = 0.6;
 const NONE: &str = "none";
+
+/// What a message may ask of the work under way. `as_before` is where a message that says
+/// neither goes, and it is most of them, so it is offered first.
+fn pace_question(about: &str) -> Value {
+    json!({"type": "choice", "instructions": about, "criteria": {
+        "as_before": "says nothing about how much thought or time the work should take",
+        "deeper": "asks whoever is doing the work to think harder, take more care or be more thorough, or complains the work was careless, shallow or wrong for lack of thought",
+        "faster": "asks whoever is doing the work to hurry, be quicker or briefer, or complains they are taking too long",
+    }})
+}
+
+const PACE_IN_REQUEST: &str =
+    "Does the request ask for more thought or for more speed than before?";
+
+/// A pace is taken only where the model is this sure of it: it changes what the next turn
+/// costs, and an uncalibrated threshold should leave the conversation as it was.
+fn read_pace(answers: &Value, name: &str) -> Option<Pace> {
+    let answer = &answers[name];
+    let picked = answer["choice"].as_str()?;
+    let sure = answer["probabilities"][picked]
+        .as_f64()
+        .or_else(|| answer["confidence"].as_f64())
+        .unwrap_or(0.0);
+    if sure < RAISE {
+        return None;
+    }
+    match picked {
+        "deeper" => Some(Pace::Deeper),
+        "faster" => Some(Pace::Faster),
+        _ => None,
+    }
+}
+
+/// Whether what someone said to an agent already at work — the person, the lead, another
+/// agent — asks it for more thought or more speed. `None` when no decision model is chosen,
+/// it does not answer, or it is not sure: the work goes on as it was. Nothing is cached.
+pub async fn pace(config: &DecisionConfig, data: &Path, said: &str) -> Option<Pace> {
+    if !chosen(config) || said.trim().is_empty() {
+        return None;
+    }
+    let target = target(config, data).await.ok()?;
+    let questions = json!({"pace": pace_question("This was said to an agent already working on something. Does it ask the agent for more thought or for more speed than before?")});
+    let text: String = said.chars().take(MAX_TASK_CHARS).collect();
+    let answers = ask(
+        &target,
+        &json!([format!("Said to the agent: {text}")]),
+        &questions,
+        Duration::from_millis(config.timeout_ms),
+    )
+    .await
+    .ok()?;
+    read_pace(&answers, "pace")
+}
 
 fn task_types() -> Value {
     let describe = |t: &str| match t {
@@ -291,6 +344,7 @@ pub fn questions(models: &Value, agents: &[String], remembered: bool) -> Value {
         "requires_web": {"type": "noul", "instructions": "Does the task itself say the open internet must be searched?"},
         "requires_image": {"type": "noul", "instructions": "Must an image be generated, not just read?"},
         "collaborative": {"type": "noul", "instructions": "Does the user ask for several agents, a team or everyone, to take this on or talk it over together, rather than for one answer?"},
+        "pace": pace_question(PACE_IN_REQUEST),
     });
     if let Some(described) = models.as_object().filter(|m| !m.is_empty()) {
         let mut criteria: serde_json::Map<String, Value> = described.clone();
@@ -397,6 +451,7 @@ pub fn interpret(
     c.suited = named("suited");
     c.prefer = named("prefer");
     c.avoid = named("avoid");
+    c.pace = read_pace(answers, "pace");
     Some(c)
 }
 
@@ -766,7 +821,7 @@ pub async fn addressee(
 
 fn note(descriptor: &TaskDescriptor, how: &str) -> Progress {
     Progress::Note(format!(
-        "classified as {} / {}{} ({how})",
+        "classified as {} / {}{}{} ({how})",
         descriptor.task_type,
         descriptor.complexity.key(),
         descriptor
@@ -774,6 +829,11 @@ fn note(descriptor: &TaskDescriptor, how: &str) -> Progress {
             .as_deref()
             .map(|name| format!(" · you prefer {name}"))
             .unwrap_or_default(),
+        match descriptor.pace {
+            Some(Pace::Deeper) => " · asks for more thought",
+            Some(Pace::Faster) => " · asks for more speed",
+            None => "",
+        },
     ))
 }
 

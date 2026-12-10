@@ -156,6 +156,23 @@ pub enum Complexity {
     Complex,
     Extreme,
 }
+/// Which way a message asks the work to move: more thought, or less time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Pace {
+    Deeper,
+    Faster,
+}
+
+impl Pace {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Deeper => "deeper",
+            Self::Faster => "faster",
+        }
+    }
+}
+
 impl Complexity {
     pub fn key(self) -> &'static str {
         match self {
@@ -173,6 +190,17 @@ impl Complexity {
             Self::Extreme => Self::Complex,
             Self::Complex => Self::Normal,
             other => other,
+        }
+    }
+    /// One step either way, for a message that asks for more thought or for less time.
+    pub fn paced(self, pace: Pace) -> Self {
+        match (pace, self) {
+            (Pace::Deeper, Self::Simple) => Self::Normal,
+            (Pace::Deeper, Self::Normal) => Self::Complex,
+            (Pace::Deeper, _) => Self::Extreme,
+            (Pace::Faster, Self::Extreme) => Self::Complex,
+            (Pace::Faster, Self::Complex) => Self::Normal,
+            (Pace::Faster, _) => Self::Simple,
         }
     }
     pub fn index(self) -> usize {
@@ -245,6 +273,11 @@ pub struct TaskDescriptor {
     /// use for work like this, read by the classifier from memory. A tilt, never a gate.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub avoided: Option<String>,
+    /// The message asks whoever is doing the work to think harder or to go faster, as the
+    /// decision model reads it. A conversation already under way moves its reasoning one rung
+    /// that way; it says nothing about the task, so it never reaches a learning stratum.
+    #[serde(default, skip_serializing)]
+    pub pace: Option<Pace>,
 }
 impl TaskDescriptor {
     /// A descriptor for a decision that is not a task: what an adviser's or a proposal's own
@@ -252,6 +285,7 @@ impl TaskDescriptor {
     pub fn synthetic(task_type: &str, complexity: Complexity) -> Self {
         Self {
             handover: None,
+            pace: None,
             task_type: task_type.into(),
             language: "none".into(),
             framework: None,

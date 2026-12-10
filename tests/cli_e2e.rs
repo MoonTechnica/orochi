@@ -3295,6 +3295,116 @@ fn a_queued_member_mention_restarts_the_member_in_a_new_host() {
     );
 }
 
+/// A conversation under way is asked, in words, to hurry or to think harder: the decision model
+/// reads it, and the next turn moves one rung of reasoning that way on the same model, in the
+/// session it already has. Nobody picks a model in a menu.
+#[test]
+fn asked_in_words_to_hurry_or_think_harder_a_conversation_moves_one_rung_in_its_own_session() {
+    let mut workspace = Workspace::new();
+    workspace.config.activity.host_idle_secs = 60;
+    workspace.config.agents = vec![fixture(
+        "test",
+        "success",
+        "sol-test",
+        &workspace.dir.path().join("agent.jsonl"),
+    )];
+    let answers = workspace.dir.path().join("answers.json");
+    std::fs::write(
+        &answers,
+        r#"{"task_type": "implementation", "complexity": 0.5}"#,
+    )
+    .unwrap();
+    let decisions = workspace.dir.path().join("decisions.jsonl");
+    let mut fake = Command::new("python3")
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake_systemone.py"))
+        .env("MOCK_SYSTEMONE_ANSWERS", &answers)
+        .env("MOCK_SYSTEMONE_LOG", &decisions)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut url = String::new();
+    std::io::BufRead::read_line(
+        &mut std::io::BufReader::new(fake.stdout.as_mut().unwrap()),
+        &mut url,
+    )
+    .unwrap();
+    workspace.config.decision.backend = Some(orochi::config::DecisionBackend::Local);
+    workspace.config.decision.endpoint = Some(format!("{}/v1/systemone", url.trim()));
+    let data = workspace.dir.path().join("data");
+    let new = workspace.run(&["threads", "new", "--json"]);
+    success(&new);
+    let thread = serde_json::from_slice::<serde_json::Value>(&new.stdout).unwrap()["thread"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let send = |text: &str, turns: i64| {
+        success(&workspace.run(&["--json", "threads", "send", &thread, text]));
+        until("the turn did not complete", || {
+            orochi::activity::Activity::attach(&data, 30)
+                .unwrap()
+                .connection()
+                .query_row(
+                    "SELECT count(*) FROM turns WHERE state='completed'",
+                    [],
+                    |r| r.get::<_, i64>(0),
+                )
+                .is_ok_and(|done| done == turns)
+        });
+    };
+    let routes = || -> Vec<serde_json::Value> {
+        orochi::activity::Activity::attach(&data, 30)
+            .unwrap()
+            .connection()
+            .prepare("SELECT data FROM items WHERE kind='route' ORDER BY id")
+            .unwrap()
+            .query_map([], |r| r.get::<_, String>(0))
+            .unwrap()
+            .map(|d| serde_json::from_str(&d.unwrap()).unwrap())
+            .collect()
+    };
+    send("Implement endpoint", 1);
+    let first = routes()[0].clone();
+    assert_eq!(first["model"], "sol-test");
+    // sol-test offers low and medium: whichever it started on, the other is one rung away.
+    let (said, pace, to) = match first["reasoning"].as_str() {
+        Some("medium") => ("もっと早くやって", "faster", "low"),
+        _ => ("もっとちゃんと考えて", "deeper", "medium"),
+    };
+    std::fs::write(
+        &answers,
+        format!(r#"{{"task_type": "implementation", "complexity": 0.5, "pace": "{pace}"}}"#),
+    )
+    .unwrap();
+    send(said, 2);
+    let _ = fake.kill();
+    let _ = fake.wait();
+    let routes = routes();
+    let last = routes.last().unwrap();
+    assert_eq!(last["model"], "sol-test", "{routes:?}");
+    assert_eq!(last["reasoning"], to, "{routes:?}");
+    let log = workspace.log();
+    assert!(
+        log.contains("session/load"),
+        "the conversation kept its own session"
+    );
+    let notes: Vec<String> = orochi::activity::Activity::attach(&data, 30)
+        .unwrap()
+        .connection()
+        .prepare("SELECT text FROM items WHERE kind='note'")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert!(
+        notes.iter().any(|n| n.contains(&format!("→ {to}"))),
+        "the thread says what moved: {notes:?}"
+    );
+    let asked = std::fs::read_to_string(&decisions).unwrap();
+    assert!(asked.contains("\"pace\""), "the decision model was asked");
+}
+
 /// `orochi threads send` says a host is started when there is none. Nothing else will start
 /// one when no window is open, so a message sent from a script sat queued for ever.
 #[test]

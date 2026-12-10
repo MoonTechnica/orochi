@@ -1282,6 +1282,13 @@ impl Client {
         self.mode_selector().map(|s| s.values).unwrap_or_default()
     }
 
+    /// The reasoning levels the model in use offers, in the order the agent advertised them.
+    pub fn efforts(&self) -> Vec<String> {
+        selector(&self.state(), "thought_level")
+            .map(|s| s.values)
+            .unwrap_or_default()
+    }
+
     pub async fn prompt(&mut self, prompt: String, timeout: Duration) -> Result<bool, AgentError> {
         self.prompt_with(prompt, &[], timeout).await
     }

@@ -3733,6 +3733,65 @@ mod effort {
         assert_eq!(ladder.factor("nonsense"), orochi::effort::factor(None));
     }
 
+    /// Asked to think harder or to hurry, a model moves one rung of its own ladder, in its own
+    /// words; at the end of the ladder there is nowhere to move, which is the console's cue to
+    /// pick another model.
+    #[test]
+    fn a_pace_moves_one_rung_in_the_agents_own_words_and_stops_at_the_ends() {
+        use orochi::{effort::step, types::Pace};
+        let claude: Vec<String> = ["default", "low", "medium", "high", "xhigh", "max"]
+            .iter()
+            .map(|v| (*v).to_string())
+            .collect();
+        assert_eq!(
+            step(&claude, Some("medium"), Pace::Deeper).as_deref(),
+            Some("high")
+        );
+        assert_eq!(
+            step(&claude, Some("high"), Pace::Deeper).as_deref(),
+            Some("xhigh")
+        );
+        assert_eq!(
+            step(&claude, Some("xhigh"), Pace::Deeper),
+            None,
+            "max is the same rung"
+        );
+        assert_eq!(
+            step(&claude, Some("medium"), Pace::Faster).as_deref(),
+            Some("low")
+        );
+        assert_eq!(step(&claude, Some("low"), Pace::Faster), None);
+        // `default` sits on the middle rung, as does a session with no level recorded.
+        assert_eq!(
+            step(&claude, Some("default"), Pace::Faster).as_deref(),
+            Some("low")
+        );
+        assert_eq!(step(&claude, None, Pace::Deeper).as_deref(), Some("high"));
+        // A ladder with a gap skips it; words nobody wrote down go by the order advertised.
+        let codex: Vec<String> = ["minimal", "low", "high"]
+            .iter()
+            .map(|v| (*v).to_string())
+            .collect();
+        assert_eq!(
+            step(&codex, Some("low"), Pace::Deeper).as_deref(),
+            Some("high")
+        );
+        let own: Vec<String> = ["cheap-pass", "second-look", "grind-it-out"]
+            .iter()
+            .map(|v| (*v).to_string())
+            .collect();
+        assert_eq!(
+            step(&own, Some("second-look"), Pace::Deeper).as_deref(),
+            Some("grind-it-out")
+        );
+        assert_eq!(
+            step(&[], Some("high"), Pace::Deeper),
+            None,
+            "no levels, no rung"
+        );
+        assert_eq!(step(&claude, Some("nonsense-level"), Pace::Deeper), None);
+    }
+
     /// The canonical words keep the prices they had before there was a ladder, so nothing that
     /// was already measured against a prediction moves under it.
     #[test]
