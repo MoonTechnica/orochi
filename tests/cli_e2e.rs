@@ -3295,6 +3295,218 @@ fn a_queued_member_mention_restarts_the_member_in_a_new_host() {
     );
 }
 
+/// A decision model for a test: `fake_systemone.py`, chosen as the local backend, answering
+/// what `answers` names (rewritten between turns to change what it says) and logging each ask.
+struct Decisions {
+    child: std::process::Child,
+    answers: PathBuf,
+    log: PathBuf,
+}
+impl Decisions {
+    fn start(workspace: &mut Workspace) -> Self {
+        let answers = workspace.dir.path().join("answers.json");
+        std::fs::write(
+            &answers,
+            r#"{"task_type": "implementation", "complexity": 0.5}"#,
+        )
+        .unwrap();
+        let log = workspace.dir.path().join("decisions.jsonl");
+        let mut child = Command::new("python3")
+            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake_systemone.py"))
+            .env("MOCK_SYSTEMONE_ANSWERS", &answers)
+            .env("MOCK_SYSTEMONE_LOG", &log)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut url = String::new();
+        std::io::BufRead::read_line(
+            &mut std::io::BufReader::new(child.stdout.as_mut().unwrap()),
+            &mut url,
+        )
+        .unwrap();
+        workspace.config.decision.backend = Some(orochi::config::DecisionBackend::Local);
+        workspace.config.decision.endpoint = Some(format!("{}/v1/systemone", url.trim()));
+        Self {
+            child,
+            answers,
+            log,
+        }
+    }
+    fn answer(&self, answers: serde_json::Value) {
+        std::fs::write(&self.answers, answers.to_string()).unwrap();
+    }
+}
+impl Drop for Decisions {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// Every attempt in the thread, oldest first, with the member its seat was (none for the lead).
+fn attempts(workspace: &Workspace) -> Vec<serde_json::Value> {
+    orochi::activity::Activity::attach(&workspace.dir.path().join("data"), 30)
+        .unwrap()
+        .connection()
+        .prepare(
+            "SELECT s.member, a.model, a.reasoning, a.resumed FROM attempts a
+             JOIN seats s ON s.id = a.seat_id ORDER BY a.started_at, a.rowid",
+        )
+        .unwrap()
+        .query_map([], |r| {
+            Ok(json!({
+                "member": r.get::<_, Option<String>>(0)?,
+                "model": r.get::<_, String>(1)?,
+                "reasoning": r.get::<_, Option<String>>(2)?,
+                "resumed": r.get::<_, bool>(3)?,
+            }))
+        })
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap()
+}
+
+fn notes(workspace: &Workspace) -> Vec<String> {
+    orochi::activity::Activity::attach(&workspace.dir.path().join("data"), 30)
+        .unwrap()
+        .connection()
+        .prepare("SELECT text FROM items WHERE kind='note' ORDER BY id")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap()
+}
+
+fn completed_turns(workspace: &Workspace) -> i64 {
+    orochi::activity::Activity::attach(&workspace.dir.path().join("data"), 30)
+        .unwrap()
+        .connection()
+        .query_row(
+            "SELECT count(*) FROM turns WHERE state='completed'",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap_or(0)
+}
+
+/// Asked for more thought where the model already gives all it has, the conversation is not
+/// left where it was: it is routed again, a step harder, in a new session.
+#[test]
+fn asked_to_think_harder_at_the_top_of_its_ladder_a_conversation_is_routed_again() {
+    let mut workspace = Workspace::new();
+    workspace.config.activity.host_idle_secs = 60;
+    workspace.config.agents = vec![fixture(
+        "test",
+        "success",
+        "sol-test",
+        &workspace.dir.path().join("agent.jsonl"),
+    )];
+    // One level and nowhere above it.
+    workspace.config.agents[0]
+        .env
+        .insert("MOCK_EFFORT".into(), "medium".into());
+    let fake = Decisions::start(&mut workspace);
+    let thread = thread_in(&workspace);
+    success(&workspace.run(&["threads", "send", &thread, "Implement endpoint"]));
+    until("the first turn did not complete", || {
+        completed_turns(&workspace) == 1
+    });
+    assert_eq!(attempts(&workspace)[0]["reasoning"], "medium");
+    fake.answer(json!({"task_type": "implementation", "complexity": 0.5, "pace": "deeper"}));
+    success(&workspace.run(&["threads", "send", &thread, "雑すぎる。もっとちゃんと考えて"]));
+    until("the second turn did not complete", || {
+        completed_turns(&workspace) == 2
+    });
+    let tried = attempts(&workspace);
+    let last = tried.last().unwrap();
+    assert_eq!(last["resumed"], false, "a new session: {tried:?}");
+    let notes = notes(&workspace);
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.contains("already thinking as hard as it can · picking a stronger model")),
+        "{notes:?}"
+    );
+    assert!(
+        !notes.iter().any(|n| n.contains("reasoning medium →")),
+        "no rung was invented: {notes:?}"
+    );
+    success(&workspace.run(&["threads", "stop", &thread]));
+}
+
+/// A member taken up again is told something, here by the person: whether it asks for more
+/// thought or more speed is read by the decision model, and the member moves one rung in its
+/// own session.
+#[test]
+fn a_member_told_to_hurry_or_think_harder_moves_one_rung_in_its_own_session() {
+    let mut workspace = Workspace::new();
+    workspace.config.mailbox.enabled = true;
+    for (key, value) in [
+        ("MOCK_BEHAVIOR", "delegate"),
+        ("MOCK_HELPERS", "spec:Research the API"),
+        ("MOCK_MODELS", "sol-test"),
+    ] {
+        workspace.config.agents[0]
+            .env
+            .insert(key.into(), value.into());
+    }
+    workspace.config.activity.host_idle_secs = 60;
+    workspace.config.scheduler.prompt_timeout_secs = 60;
+    let fake = Decisions::start(&mut workspace);
+    let repo = workspace.dir.path().join("repo");
+    let thread = thread_in(&workspace);
+    success(&workspace.run(&["threads", "send", &thread, "Find out how the API is wired"]));
+    until("the helper never ran", || {
+        repo.join("helper-spec.txt").exists()
+    });
+    until("the helper's answer never came back", || {
+        repo.join("completions.txt").exists()
+    });
+    std::fs::remove_file(repo.join("helper-spec.txt")).unwrap();
+    let first = attempts(&workspace)
+        .into_iter()
+        .find(|a| a["member"] == "spec")
+        .expect("the member ran");
+    // sol-test offers low and medium: whichever it ran on, the other is one rung away.
+    let (said, pace, to) = match first["reasoning"].as_str() {
+        Some("medium") => ("@spec 遅い、もっと早くやって", "faster", "low"),
+        _ => ("@spec もっとちゃんと考えて調べて", "deeper", "medium"),
+    };
+    fake.answer(json!({"task_type": "investigation", "complexity": 0.5, "pace": pace}));
+    success(&workspace.run(&["threads", "send", &thread, said]));
+    until("the member was not continued by its name", || {
+        repo.join("helper-spec.txt").exists()
+    });
+    until("the member's second attempt was not recorded", || {
+        attempts(&workspace)
+            .iter()
+            .filter(|a| a["member"] == "spec")
+            .count()
+            == 2
+    });
+    let tried: Vec<_> = attempts(&workspace)
+        .into_iter()
+        .filter(|a| a["member"] == "spec")
+        .collect();
+    assert_eq!(tried[1]["model"], "sol-test", "{tried:?}");
+    assert_eq!(tried[1]["reasoning"], to, "{tried:?}");
+    assert_eq!(tried[1]["resumed"], true, "in its own session: {tried:?}");
+    let asked = std::fs::read_to_string(&fake.log).unwrap();
+    let words = &said["@spec ".len()..];
+    assert!(
+        asked
+            .lines()
+            .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+            .any(|l| l["request"]["state"][0]
+                .as_str()
+                .is_some_and(|s| s.starts_with("Said to the agent") && s.contains(words))),
+        "the member's words were read on their own: {asked}"
+    );
+    success(&workspace.run(&["threads", "stop", &thread]));
+}
+
 /// A conversation under way is asked, in words, to hurry or to think harder: the decision model
 /// reads it, and the next turn moves one rung of reasoning that way on the same model, in the
 /// session it already has. Nobody picks a model in a menu.
@@ -3308,29 +3520,8 @@ fn asked_in_words_to_hurry_or_think_harder_a_conversation_moves_one_rung_in_its_
         "sol-test",
         &workspace.dir.path().join("agent.jsonl"),
     )];
-    let answers = workspace.dir.path().join("answers.json");
-    std::fs::write(
-        &answers,
-        r#"{"task_type": "implementation", "complexity": 0.5}"#,
-    )
-    .unwrap();
-    let decisions = workspace.dir.path().join("decisions.jsonl");
-    let mut fake = Command::new("python3")
-        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake_systemone.py"))
-        .env("MOCK_SYSTEMONE_ANSWERS", &answers)
-        .env("MOCK_SYSTEMONE_LOG", &decisions)
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut url = String::new();
-    std::io::BufRead::read_line(
-        &mut std::io::BufReader::new(fake.stdout.as_mut().unwrap()),
-        &mut url,
-    )
-    .unwrap();
-    workspace.config.decision.backend = Some(orochi::config::DecisionBackend::Local);
-    workspace.config.decision.endpoint = Some(format!("{}/v1/systemone", url.trim()));
+    let fake = Decisions::start(&mut workspace);
+    let (answers, decisions) = (fake.answers.clone(), fake.log.clone());
     let data = workspace.dir.path().join("data");
     let new = workspace.run(&["threads", "new", "--json"]);
     success(&new);
@@ -3377,8 +3568,7 @@ fn asked_in_words_to_hurry_or_think_harder_a_conversation_moves_one_rung_in_its_
     )
     .unwrap();
     send(said, 2);
-    let _ = fake.kill();
-    let _ = fake.wait();
+    drop(fake);
     let routes = routes();
     let last = routes.last().unwrap();
     assert_eq!(last["model"], "sol-test", "{routes:?}");
