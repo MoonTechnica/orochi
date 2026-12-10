@@ -187,8 +187,10 @@ body.resizing { cursor: col-resize; user-select: none; -webkit-user-select: none
 .new-line::before { content: ""; flex: 1; border-top: 1px solid var(--brand); }
 .to-latest-dock { position: relative; height: 0; z-index: 5; }
 .to-latest { position: absolute; bottom: 10px; left: 50%; transform: translateX(-50%); padding: 5px 14px; border-radius: 999px; border: 0; background: var(--brand); color: var(--on-brand); font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; box-shadow: 0 2px 8px rgba(0,0,0,.25); white-space: nowrap; }
-/* A conversation is read, so it keeps a comfortable measure however wide the window is. */
-#timeline .turn, #timeline .ask { max-width: 900px; }
+/* A conversation is read, so it keeps a comfortable measure however wide the window is. The
+   measure is the content's, not the turn's: the rule between turns spans the timeline like the
+   composer under it, rather than stopping at the measure and looking cut off. */
+#timeline .turn > *, #timeline .ask { max-width: 900px; }
 /* The rule marks where the person spoke again, so it belongs above their message and nowhere
    else: a turn opened by an agent's aside is not a new turn of the conversation. */
 .turn { border-top: 1px solid var(--line); padding-top: 14px; margin-top: 14px; }

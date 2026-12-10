@@ -805,6 +805,51 @@ fn a_run_in_a_sandboxed_project_starts_the_vm_that_stopped_itself_and_then_works
     assert!(w.agent_log().contains("session/prompt"));
 }
 
+/// Lima lists a VM as Running as soon as its host agent is up, well before the guest answers;
+/// a run arriving while another process starts it (the console's warm-up, measured 2026-12-11)
+/// waits for that start instead of meeting "Connection refused".
+#[test]
+fn a_run_arriving_while_another_process_starts_the_vm_waits_for_it() {
+    let w = Workspace::new().behind_a_vm(true);
+    create(&w);
+    let tmp = w.dir.path().join("tmp");
+    std::fs::create_dir_all(&tmp).unwrap();
+    w.set_vm("Booting");
+    let state = w.dir.path().join("vm.state");
+    let mut starter = Command::new("python3")
+        .args([
+            "-c",
+            "import fcntl, sys, time\n\
+             lock = open(sys.argv[1], 'w')\n\
+             fcntl.flock(lock, fcntl.LOCK_EX)\n\
+             print('held', flush=True)\n\
+             time.sleep(2)\n\
+             open(sys.argv[2], 'w').write('Running')\n",
+            tmp.join("orochi-sandbox-sbx-host.lock").to_str().unwrap(),
+            state.to_str().unwrap(),
+        ])
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    std::io::BufRead::read_line(
+        &mut std::io::BufReader::new(starter.stdout.as_mut().unwrap()),
+        &mut line,
+    )
+    .unwrap();
+    assert_eq!(line.trim(), "held");
+    let output = w
+        .command()
+        .env("TMPDIR", &tmp)
+        .args(["Implement a small endpoint"])
+        .output()
+        .unwrap();
+    starter.wait().unwrap();
+    success(&output);
+    assert_eq!(w.starts(), 0, "the start under way is the one waited for");
+    assert!(w.agent_log().contains("session/prompt"));
+}
+
 #[test]
 fn looking_at_sandboxes_never_starts_the_vm() {
     let w = Workspace::new().behind_a_vm(true);

@@ -225,6 +225,7 @@ const WORDS = {
     "Message the team…": "チームにメモ…",
     "Delivered when the agent next checks.": "エージェントが次に確認したときに届きます。",
     "Starting the agent…": "エージェントを起動しています…",
+    "Starting the sandbox VM…": "サンドボックスの VM を起動しています…",
     "choosing an agent…": "エージェントを選んでいます…",
     "starting up…": "起動しています…",
     "working…": "作業しています…",
@@ -2651,8 +2652,11 @@ function drawTimeline(thread, said = []) {
     const seats = room.length ? [room.find((s) => !s.background) || room[0]] : [];
     const live = text("div", "live-turn");
     if (!seats.length) {
+      // A stopped sandbox VM is most of the wait when there is one: the turn says so in a note
+      // (`scheduler::SANDBOX_STARTING`), and the line says it in place of the generic one.
+      const vm = thread.items.some((i) => i.turn === running && i.kind === "note" && i.text?.startsWith("starting the sandbox VM"));
       live.append(drawn("loader", "state"));
-      live.append(text("span", null, t("Starting the agent…")));
+      live.append(text("span", null, t(vm ? "Starting the sandbox VM…" : "Starting the agent…")));
     } else {
       for (const seat of seats) {
         const row = text("div", "at-work");

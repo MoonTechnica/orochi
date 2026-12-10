@@ -74,6 +74,9 @@ pub(crate) async fn discover_as(
     )
     .await
 }
+/// The note a turn waiting for its sandbox VM is given; the window draws its live line from it.
+pub const SANDBOX_STARTING: &str = "starting the sandbox VM (it stops itself when unused)…";
+
 #[allow(clippy::too_many_arguments)]
 async fn discover_agents(
     config: &Config,
@@ -96,7 +99,13 @@ async fn discover_agents(
     // installs decides whether one can run; routing advisers stay here, where they see nothing.
     let placement = crate::sandbox::placement_for(store.data_dir(), root, &config.sandbox)?;
     if let Some(placement) = &placement {
-        placement.ready(&config.sandbox, store.data_dir())?;
+        placement.ready_then(&config.sandbox, store.data_dir(), || {
+            if let Some(events) = &events {
+                let _ = events.send(crate::acp::ExecutionEvent::Progress(
+                    crate::acp::Progress::Note(SANDBOX_STARTING.to_owned()),
+                ));
+            }
+        })?;
     }
     for agent in config.agents.iter().filter(|a| {
         a.enabled && (include_advisers || !a.routing_only) && only_agent.is_none_or(|id| id == a.id)

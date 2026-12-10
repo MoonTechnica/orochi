@@ -63,12 +63,20 @@ pub fn vm_status(config: &SandboxConfig) -> Result<Option<String>> {
 /// an Incus client, whose host is not this machine's to start. Runs arriving together start it
 /// once: the start is serialized by a lock beside Lima's own files.
 pub fn ensure_vm(config: &SandboxConfig, announce: bool) -> Result<()> {
+    ensure_vm_then(config, announce, || {})
+}
+
+/// `ensure_vm`, calling `starting` once if this call is going to wait for the VM to come up —
+/// its own start or one another process is making — so whoever is waiting can be told.
+pub fn ensure_vm_then(
+    config: &SandboxConfig,
+    announce: bool,
+    starting: impl FnOnce(),
+) -> Result<()> {
     if config.client != SandboxClient::Lima {
         return Ok(());
     }
-    if vm_status(config)?.as_deref() == Some("Running") {
-        return Ok(());
-    }
+    let mut starting = Some(starting);
     let lock_path =
         std::env::temp_dir().join(format!("orochi-sandbox-{}.lock", config.lima_instance));
     let lock = std::fs::OpenOptions::new()
@@ -76,18 +84,31 @@ pub fn ensure_vm(config: &SandboxConfig, announce: bool) -> Result<()> {
         .truncate(false)
         .write(true)
         .open(&lock_path)?;
+    // Taken even when Lima already says Running: it says so as soon as its host agent is up,
+    // long before Incus answers, and a start under way in another process holds this lock
+    // until Incus does (measured 2026-12-11: a turn sent as the window's warm-up started the
+    // VM met "Connection refused").
     #[cfg(unix)]
     {
         use std::os::fd::AsRawFd;
-        unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) };
+        let fd = lock.as_raw_fd();
+        if unsafe { libc::flock(fd, libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+            if let Some(starting) = starting.take() {
+                starting();
+            }
+            unsafe { libc::flock(fd, libc::LOCK_EX) };
+        }
     }
     match vm_status(config)?.as_deref() {
-        Some("Running") => {}
+        Some("Running") => return Ok(()),
         None => bail!(
             "the sandbox VM {} does not exist; `orochi sandbox up` creates it",
             config.lima_instance
         ),
         Some(_) => {
+            if let Some(starting) = starting.take() {
+                starting();
+            }
             if announce {
                 eprintln!(
                     "Starting the sandbox VM {} (it stops itself when unused)…",

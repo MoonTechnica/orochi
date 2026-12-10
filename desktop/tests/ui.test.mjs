@@ -864,6 +864,13 @@ test("a message that has been sent says so, from the moment it is sent", async (
   const drawn = el("timeline").render();
   assert.match(drawn, /Starting/i, `something happens the moment it is sent: ${drawn}`);
 
+  // Waiting for a stopped sandbox VM says so, with the same spinner.
+  const waiting = structuredClone(thread);
+  waiting.items.push({ seq: 2, turn: "t1", turn_ordinal: 1, lane: null, role: null, agent: null, model: null, kind: "note", status: null, text: "starting the sandbox VM (it stops itself when unused)…", data: null, truncated: false, patches: 0, at: 1001 });
+  const vm = await open({ thread: waiting, room: [] }, { language: "ja-JP" });
+  assert.match(vm.el("timeline").render(), /サンドボックスの VM を起動しています…/);
+  assert.ok(vm.el("timeline").querySelectorAll(".state").length, "with the spinner");
+
   // Once a seat exists, it says what that seat is doing rather than that something is.
   thread.seats = [
     { ...recorded.thread.seats[0], seat_id: "s1", turn: "t1", ordinal: 0, role: "implementer",

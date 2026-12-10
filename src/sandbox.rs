@@ -441,8 +441,18 @@ pub(crate) const LOCAL_ONLY: [&str; 6] = ["PATH", "HOME", "USER", "LOGNAME", "SH
 impl Placement {
     /// Starts the instance if it is stopped and marks the project used now.
     pub fn ready(&self, config: &SandboxConfig, data: &Path) -> Result<()> {
+        self.ready_then(config, data, || {})
+    }
+
+    /// `ready`, calling `starting` if it has to wait for the VM to start.
+    pub fn ready_then(
+        &self,
+        config: &SandboxConfig,
+        data: &Path,
+        starting: impl FnOnce(),
+    ) -> Result<()> {
         // The VM stops itself when unused; a run is a use. Quiet: a console owns the screen.
-        ops::ensure_vm(config, false)?;
+        ops::ensure_vm_then(config, false, starting)?;
         let incus = Incus::new(config);
         match incus.status(&self.name)?.as_deref() {
             Some("RUNNING") => {}
