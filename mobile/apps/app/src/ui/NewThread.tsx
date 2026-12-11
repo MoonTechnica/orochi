@@ -30,6 +30,42 @@ import { Icon, type IconName } from './Icon';
 
 export const FAB = 56;
 
+/** The smaller button stacked over the new-conversation one, which opens search: a second
+ *  action, so it is the surface's colour with a line rather than the primary fill. */
+export const MINI_FAB = 44;
+
+export function SearchButton({ onPress }: { onPress: () => void }) {
+  const { colors, t } = usePrefs();
+  return (
+    <Pressable
+      testID="search-conversations"
+      accessibilityRole="button"
+      accessibilityLabel={t('Search conversations…')}
+      onPress={onPress}
+      style={({ pressed }) => ({
+        position: 'absolute',
+        right: 18 + (FAB - MINI_FAB) / 2,
+        bottom: 18 + FAB + 14,
+        width: MINI_FAB,
+        height: MINI_FAB,
+        borderRadius: MINI_FAB / 2,
+        backgroundColor: pressed ? colors.raised : colors.card,
+        borderWidth: 1,
+        borderColor: colors.line,
+        alignItems: 'center',
+        justifyContent: 'center',
+        shadowColor: '#000',
+        shadowOpacity: 0.14,
+        shadowRadius: 6,
+        shadowOffset: { width: 0, height: 2 },
+        elevation: 4,
+      })}
+    >
+      <Icon name="search" size={20} color={colors.text} />
+    </Pressable>
+  );
+}
+
 /** A floating action button over the bottom-right of the list it starts a conversation in. */
 export function NewThreadButton() {
   const { colors, t } = usePrefs();

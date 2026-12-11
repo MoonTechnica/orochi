@@ -389,6 +389,8 @@ const ja: Record<string, string> = {
   Filters: '絞り込み',
   'Switch desktops from the name above.': '上の名前からデスクトップを切り替えられます。',
   'Clear search': '検索をクリア',
+  'Search by title, or by what was said in a conversation.':
+    '会話のタイトルや、会話の中で話した内容で探せます。',
   'No matching conversations.': '一致する会話がありません。',
   Agents: 'エージェント',
   active: '件がアクティブ',

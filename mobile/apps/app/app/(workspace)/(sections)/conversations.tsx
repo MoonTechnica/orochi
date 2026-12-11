@@ -1,5 +1,16 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Pressable, RefreshControl, SectionList, Text, TextInput, View } from 'react-native';
+import {
+  Animated,
+  BackHandler,
+  Keyboard,
+  Platform,
+  Pressable,
+  RefreshControl,
+  SectionList,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import type { ProjectRow, SearchHit, ThreadRow } from '@orochi/protocol';
 import {
@@ -21,7 +32,7 @@ import { DisclosureRow } from '../../../src/ui/Disclosure';
 import { radius, toneInk } from '../../../src/ui/theme';
 import { Empty } from '../../../src/ui/Screen';
 import { ThreadMenu } from '../../../src/ui/ThreadMenu';
-import { FAB, NewThreadButton } from '../../../src/ui/NewThread';
+import { FAB, NewThreadButton, SearchButton } from '../../../src/ui/NewThread';
 
 type Filter = 'all' | 'needs' | 'unread' | 'archived';
 
@@ -31,12 +42,17 @@ export default function Conversations() {
   const { colors, t } = usePrefs();
   const router = useRouter();
   const [query, setQuery] = useState('');
+  // Search is a mode the floating search button opens, not a field always over the list: the
+  // list keeps the room, and searching is one tap away where the thumb already is.
+  const [searching, setSearching] = useState(false);
+  const shown = useRef(new Animated.Value(0)).current;
   const [filter, setFilter] = useState<Filter>('all');
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [expandedProject, setExpandedProject] = useState<string | null>();
   const { project: focusedProject } = useLocalSearchParams<{ project?: string }>();
   useEffect(() => {
     if (focusedProject) {
+      setSearching(false);
       setQuery('');
       setFilter('all');
       setExpandedProject(focusedProject);
@@ -47,6 +63,28 @@ export default function Conversations() {
     null,
   );
   const searchInput = useRef<React.ElementRef<typeof TextInput>>(null);
+  const startSearch = () => {
+    setSearching(true);
+    setFiltersOpen(false);
+    shown.setValue(0);
+    Animated.timing(shown, { toValue: 1, duration: 180, useNativeDriver: true }).start();
+  };
+  useEffect(() => {
+    if (!searching || Platform.OS !== 'android') return;
+    const back = BackHandler.addEventListener('hardwareBackPress', () => {
+      endSearch();
+      return true;
+    });
+    return () => back.remove();
+    // endSearch only sets state.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searching]);
+  const endSearch = () => {
+    Keyboard.dismiss();
+    setSearching(false);
+    setQuery('');
+    setSearchResult(null);
+  };
   const term = query.trim();
   const residentThreads = useMemo(() => new Set(residents.map((r) => r.thread_id)), [residents]);
   const hits =
@@ -138,88 +176,125 @@ export default function Conversations() {
   return (
     <View style={{ flex: 1, backgroundColor: colors.bg }}>
       <View style={{ paddingHorizontal: 18, paddingTop: 12, gap: 10 }}>
-        <View
-          style={{
-            flexDirection: 'row',
-            alignItems: 'center',
-            backgroundColor: colors.card,
-            borderRadius: 12,
-            borderWidth: 1,
-            borderColor: colors.line,
-            paddingLeft: 12,
-          }}
-        >
-          <Icon name="search" size={18} color={colors.sub} />
-          <TextInput
-            ref={searchInput}
-            value={query}
-            onChangeText={(value) => {
-              if (value.trim() !== term) setSearchResult(null);
-              setQuery(value);
-            }}
-            accessibilityLabel={t('Search conversations…')}
-            returnKeyType="search"
-            placeholder={t('Search conversations…')}
-            placeholderTextColor={colors.sub}
-            autoCorrect={false}
-            autoCapitalize="none"
+        {searching ? (
+          <Animated.View
+            testID="search-bar"
             style={{
-              flex: 1,
-              minWidth: 0,
-              minHeight: 46,
-              paddingHorizontal: 8,
-              color: colors.text,
-              fontSize: 16,
-            }}
-          />
-          {query ? (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={t('Clear search')}
-              onPress={() => {
-                setQuery('');
-                setSearchResult(null);
-                searchInput.current?.focus();
-              }}
-              style={{ width: 44, height: 44, alignItems: 'center', justifyContent: 'center' }}
-            >
-              <Icon name="close-circle" size={20} color={colors.sub} />
-            </Pressable>
-          ) : null}
-        </View>
-        <View
-          style={{
-            flexDirection: 'row',
-            alignItems: 'center',
-            justifyContent: 'flex-end',
-            gap: 8,
-          }}
-        >
-          <Pressable
-            accessibilityRole="button"
-            aria-expanded={filtersOpen}
-            accessibilityLabel={
-              filter === 'all' ? t('Filters') : `${t('Filters')}, ${filterLabels[filter]}`
-            }
-            testID="conversation-filters"
-            onPress={() => setFiltersOpen((value) => !value)}
-            style={{
-              minHeight: 44,
-              paddingHorizontal: 8,
-              gap: 6,
-              flexDirection: 'row',
-              alignItems: 'center',
-              flexShrink: 1,
+              opacity: shown,
+              transform: [
+                { translateY: shown.interpolate({ inputRange: [0, 1], outputRange: [-8, 0] }) },
+              ],
             }}
           >
-            <Icon name="options-outline" size={19} color={colors.text} />
-            <Text style={{ color: colors.text, fontSize: 14, fontWeight: '600', flexShrink: 1 }}>
-              {filter === 'all' ? t('Filters') : filterLabels[filter]}
-            </Text>
-            <Icon name={filtersOpen ? 'chevron-up' : 'chevron-down'} size={13} color={colors.sub} />
-          </Pressable>
-        </View>
-        {filtersOpen ? (
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+              <View
+                style={{
+                  flex: 1,
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  backgroundColor: colors.card,
+                  borderRadius: 12,
+                  borderWidth: 1,
+                  borderColor: colors.line,
+                  paddingLeft: 12,
+                }}
+              >
+                <Icon name="search" size={18} color={colors.sub} />
+                <TextInput
+                  ref={searchInput}
+                  autoFocus
+                  value={query}
+                  onChangeText={(value) => {
+                    if (value.trim() !== term) setSearchResult(null);
+                    setQuery(value);
+                  }}
+                  accessibilityLabel={t('Search conversations…')}
+                  returnKeyType="search"
+                  placeholder={t('Search conversations…')}
+                  placeholderTextColor={colors.sub}
+                  autoCorrect={false}
+                  autoCapitalize="none"
+                  style={{
+                    flex: 1,
+                    minWidth: 0,
+                    minHeight: 46,
+                    paddingHorizontal: 8,
+                    color: colors.text,
+                    fontSize: 16,
+                  }}
+                />
+                {query ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={t('Clear search')}
+                    onPress={() => {
+                      setQuery('');
+                      setSearchResult(null);
+                      searchInput.current?.focus();
+                    }}
+                    style={{
+                      width: 44,
+                      height: 44,
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                    }}
+                  >
+                    <Icon name="close-circle" size={20} color={colors.sub} />
+                  </Pressable>
+                ) : null}
+              </View>
+              <Pressable
+                testID="search-cancel"
+                accessibilityRole="button"
+                accessibilityLabel={t('Cancel')}
+                onPress={endSearch}
+                hitSlop={6}
+                style={{ minHeight: 44, paddingHorizontal: 8, justifyContent: 'center' }}
+              >
+                <Text style={{ color: colors.text, fontSize: 16 }}>{t('Cancel')}</Text>
+              </Pressable>
+            </View>
+          </Animated.View>
+        ) : null}
+        {searching ? null : (
+          <View
+            style={{
+              flexDirection: 'row',
+              alignItems: 'center',
+              justifyContent: 'flex-end',
+              gap: 8,
+            }}
+          >
+            <Pressable
+              accessibilityRole="button"
+              aria-expanded={filtersOpen}
+              accessibilityLabel={
+                filter === 'all' ? t('Filters') : `${t('Filters')}, ${filterLabels[filter]}`
+              }
+              testID="conversation-filters"
+              onPress={() => setFiltersOpen((value) => !value)}
+              style={{
+                minHeight: 44,
+                paddingHorizontal: 8,
+                gap: 6,
+                flexDirection: 'row',
+                alignItems: 'center',
+                flexShrink: 1,
+              }}
+            >
+              <Icon name="options-outline" size={19} color={colors.text} />
+              <Text style={{ color: colors.text, fontSize: 14, fontWeight: '600', flexShrink: 1 }}>
+                {filter === 'all' ? t('Filters') : filterLabels[filter]}
+              </Text>
+              <Icon
+                name={filtersOpen ? 'chevron-up' : 'chevron-down'}
+                size={13}
+                color={colors.sub}
+              />
+            </Pressable>
+          </View>
+        )}
+        {filtersOpen && !searching ? (
           <View
             style={{
               borderRadius: radius.card,
@@ -256,34 +331,51 @@ export default function Conversations() {
         ) : null}
       </View>
       {error && !loaded ? <Empty text={`${t('Error')}: ${error}`} /> : null}
+      {searching && !term ? (
+        <Text
+          testID="search-hint"
+          style={{ color: colors.sub, fontSize: 13, paddingHorizontal: 30, paddingTop: 10 }}
+        >
+          {t('Search by title, or by what was said in a conversation.')}
+        </Text>
+      ) : null}
       {hits.length > 0 ? (
         <SectionList
           sections={[{ key: 'hits', title: t('Conversations'), data: hits }]}
           keyExtractor={(h) => h.thread_id}
           keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="on-drag"
           contentContainerStyle={{ paddingTop: 8, paddingBottom: FAB + 36 }}
-          renderItem={({ item }) => (
+          renderItem={({ item, index }) => (
             <Pressable
               onPress={() => open(item.thread_id)}
               accessibilityRole="button"
-              style={{
+              accessibilityLabel={`${item.title || t('New conversation')}, ${item.project}`}
+              style={({ pressed }) => ({
                 marginHorizontal: 18,
-                padding: 12,
-                minHeight: 56,
-                backgroundColor: colors.card,
-                borderBottomWidth: 1,
-                borderBottomColor: colors.line,
-              }}
+                paddingHorizontal: 12,
+                paddingVertical: 10,
+                minHeight: 66,
+                justifyContent: 'center',
+                gap: 3,
+                borderTopWidth: index > 0 ? 1 : 0,
+                borderTopColor: colors.line,
+                borderRadius: radius.card,
+                backgroundColor: pressed ? colors.raised : undefined,
+              })}
             >
-              <Text style={{ color: colors.text, fontSize: 16, fontWeight: '600' }}>
+              <Text
+                style={{ color: colors.text, fontSize: 16, fontWeight: '600' }}
+                numberOfLines={2}
+              >
                 {item.title || t('New conversation')}
               </Text>
-              <Text style={{ color: colors.sub, fontSize: 12 }}>{item.project}</Text>
               {item.snippet ? (
                 <Text style={{ color: colors.sub, fontSize: 13 }} numberOfLines={2}>
                   {item.snippet}
                 </Text>
               ) : null}
+              <Text style={{ color: colors.sub, fontSize: 12 }}>{item.project}</Text>
             </Pressable>
           )}
           renderSectionHeader={() => null}
@@ -301,8 +393,9 @@ export default function Conversations() {
           refreshControl={
             <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={colors.text} />
           }
-          contentContainerStyle={{ paddingBottom: FAB + 36 }}
+          contentContainerStyle={{ paddingBottom: searching ? 24 : FAB * 2 + 48 }}
           keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="on-drag"
           stickySectionHeadersEnabled={false}
           ListEmptyComponent={
             <Empty text={loaded ? t(term ? 'No matching conversations.' : 'Nothing here.') : ''} />
@@ -359,7 +452,12 @@ export default function Conversations() {
         onClose={() => setMenu(null)}
         onChanged={() => filter === 'archived' && loadArchived()}
       />
-      <NewThreadButton />
+      {searching ? null : (
+        <>
+          <SearchButton onPress={startSearch} />
+          <NewThreadButton />
+        </>
+      )}
     </View>
   );
 }
