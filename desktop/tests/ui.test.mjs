@@ -6108,6 +6108,29 @@ test("a simulator that boots opens beside the tab being looked at, which stays w
   assert.deepEqual(tabIds(el), ["chat", "s1"], "a tab closed or kept is not added twice");
 });
 
+test("a simulator's frame is the hardware of its model: island, notch, home button, iPad, or none", async () => {
+  const cases = [
+    ["iPhone 18 Pro", "island"],
+    ["iPhone 17", "island"],
+    ["iPhone 14 Pro", "island"],
+    ["iPhone 14", "notch"],
+    ["iPhone 13 mini", "notch"],
+    ["iPhone 16e", "notch"],
+    ["iPhone SE (3rd generation)", "home"],
+    ["iPad Pro 13-inch (M5)", "ipad"],
+    ["Apple Watch Series 11 (46mm)", "plain"],
+  ];
+  for (const [name, shape] of cases) {
+    const { el } = await open({
+      simulator_devices: [{ udid: "U", name, state: "Booted", runtime: "iOS 27.0" }],
+      simulator_watch: { udid: "U", name, stream: "http://127.0.0.1:3100/helper/U/stream.mjpeg" },
+    });
+    await newIn(el, 0, "simulator");
+    await settle(80);
+    assert.equal(el("doc-body").querySelectorAll(".device")[0].dataset.shape, shape, name);
+  }
+});
+
 test("the Simulator tab lists the simulators, streams a booted one and sends it nothing", async () => {
   const devices = [
     { udid: "U-OFF", name: "iPad mini", state: "Shutdown", runtime: "iOS 27.0" },
@@ -6128,7 +6151,9 @@ test("the Simulator tab lists the simulators, streams a booted one and sends it 
   assert.deepEqual(watched.map(([, a]) => a.device), ["U-ON"], "the booted one is watched without being asked");
   const frame = el("doc-body").querySelectorAll(".simulator-frame")[0];
   assert.match(frame.src, /^http:\/\/127\.0\.0\.1:3100\/helper\/U-ON\/stream\.mjpeg\?t=\d+$/);
-  assert.equal(frame.hidden, false);
+  const device = el("doc-body").querySelectorAll(".device")[0];
+  assert.equal(device.hidden, false, "the screen is shown inside a drawn device");
+  assert.equal(device.dataset.shape, "island", "an iPhone 18 Pro is drawn with its Dynamic Island");
   // Looking only: nothing the window can do reaches the simulator but asking where to look.
   assert.deepEqual([...new Set(calls.map(([name]) => name).filter((n) => n.startsWith("simulator")))].sort(),
     ["simulator_devices", "simulator_watch"]);
@@ -6160,17 +6185,19 @@ test("an open simulator tab follows boot and shutdown, even without serve-sim", 
   const panel = el("doc-body");
   const select = panel.querySelectorAll("select")[0];
   const frame = panel.querySelectorAll(".simulator-frame")[0];
+  // The screen is shown and hidden with the device drawn around it.
+  const device = panel.querySelectorAll(".device")[0];
   const install = panel.querySelectorAll("button").find((b) => b.textContent === "Enable live video and input");
   const poll = () => intervals.find((i) => i.ms === 4000).fn();
   assert.equal(select.value, "", "a shutdown Vision Pro is not selected");
-  assert.equal(frame.hidden, true);
+  assert.equal(device.hidden, true);
 
   booted = true;
   await poll();
   assert.equal(select.value, "PHONE");
   assert.deepEqual(calls.filter(([name]) => name === "simulator_watch").map(([, a]) => a.device), ["PHONE"]);
   assert.equal(frame.src, "data:image/jpeg;base64,QQ==");
-  assert.equal(frame.hidden, false);
+  assert.equal(device.hidden, false);
   assert.equal(install.hidden, false);
   await poll();
   assert.equal(snapshots, 2, "the screen updates without restarting the watch");
@@ -6186,7 +6213,7 @@ test("an open simulator tab follows boot and shutdown, even without serve-sim", 
   booted = false;
   await poll();
   assert.equal(select.value, "");
-  assert.equal(frame.hidden, true);
+  assert.equal(device.hidden, true);
 });
 
 // ---- GitHub issues ----------------------------------------------------------------------------

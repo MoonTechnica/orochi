@@ -10082,9 +10082,22 @@ async function startSimulator(id, panel) {
   const frame = document.createElement("img");
   frame.className = "simulator-frame";
   frame.alt = t("Simulator");
-  frame.hidden = true;
-  view.append(note, frame);
+  const device = deviceFrame(frame);
+  device.hidden = true;
+  view.append(note, device);
   panel.append(bar, view);
+  // The bezel follows the picture: its proportions decide the frame's, and a turned device
+  // turns the frame.
+  let shape = "island";
+  const fit = () => layoutDevice(device, view, frame, shape);
+  if (typeof ResizeObserver === "function") new ResizeObserver(fit).observe(view);
+  // A stream's picture has no load event in every engine: its size is looked for a few times.
+  const settle = (tries = 20) => {
+    fit();
+    if (!alive() || device.hidden || frame.naturalWidth || tries <= 0) return;
+    setTimeout(() => settle(tries - 1), 150);
+  };
+  frame.addEventListener("load", fit);
   const alive = () => tabs.panels.get(id) === panel;
   let watching = "";
   let revision = 0;
@@ -10094,7 +10107,12 @@ async function startSimulator(id, panel) {
   const say = (message) => {
     note.textContent = t(message);
     note.hidden = false;
-    frame.hidden = true;
+    device.hidden = true;
+  };
+  const reveal = () => {
+    device.hidden = false;
+    note.hidden = true;
+    settle();
   };
   const capture = async () => {
     if (capturing || !screenshots || panel.hidden) return;
@@ -10104,8 +10122,7 @@ async function startSimulator(id, panel) {
       const source = await invoke("simulator_screenshot", { device: watching });
       if (!alive() || current !== revision) return;
       frame.src = source;
-      frame.hidden = false;
-      note.hidden = true;
+      reveal();
     } catch {
       if (alive() && current === revision) say("Could not capture the simulator screen.");
     } finally {
@@ -10141,8 +10158,7 @@ async function startSimulator(id, panel) {
       say("The stream ended. Choose Refresh to start it again.");
     };
     frame.src = `${watch.stream}${watch.stream.includes("?") ? "&" : "?"}t=${Date.now()}`;
-    frame.hidden = false;
-    note.hidden = true;
+    reveal();
   };
   const update = async (devices, force = false) => {
     if (!alive()) return;
@@ -10151,7 +10167,12 @@ async function startSimulator(id, panel) {
       return;
     }
     const booted = devices.filter((device) => device.state === "Booted");
-    const next = (booted.find((device) => device.udid === watching) || booted[0])?.udid || "";
+    const chosen = booted.find((device) => device.udid === watching) || booted[0];
+    const next = chosen?.udid || "";
+    if (chosen && deviceShape(chosen) !== shape) {
+      shape = deviceShape(chosen);
+      fit();
+    }
     const key = JSON.stringify(devices);
     if (list !== key) {
       list = key;
@@ -10176,7 +10197,12 @@ async function startSimulator(id, panel) {
   };
   const load = async () => update(await call("simulator_devices"), true);
   simulatorPanels.set(panel, update);
-  choose.addEventListener("change", () => { if (choose.value) show(choose.value); });
+  choose.addEventListener("change", async () => {
+    if (!choose.value) return;
+    const picked = (await call("simulator_devices"))?.find((d) => d.udid === choose.value);
+    if (picked) shape = deviceShape(picked);
+    show(choose.value);
+  });
   refresh.addEventListener("click", load);
   install.addEventListener("click", async () => {
     install.disabled = true;
@@ -10189,6 +10215,58 @@ async function startSimulator(id, panel) {
     }
   });
   load();
+}
+
+/// What the hardware around a simulator's screen looks like, from its device type: a Dynamic
+/// Island, a notch, a home button, an iPad's even bezel, or no frame for anything else.
+function deviceShape(device) {
+  const name = `${device.type_id || ""} ${device.name || ""}`.replace(/[-.]/g, " ");
+  if (/\biPad\b/i.test(name)) return "ipad";
+  if (!/\biPhone\b/i.test(name)) return "plain";
+  if (/\bSE\b|iPhone [678]\b/i.test(name)) return "home";
+  if (/iPhone (X|XS|XR|11|12|13)\b|iPhone 14( Plus)?\b(?! Pro)|iPhone 1[67]e\b/i.test(name)) return "notch";
+  return "island";
+}
+
+function deviceFrame(screenImage) {
+  const device = text("div", "device");
+  for (const button of ["action", "volume-up", "volume-down", "power"]) {
+    const part = text("span", "device-button");
+    part.dataset.button = button;
+    device.append(part);
+  }
+  const screen = text("div", "device-screen");
+  screen.append(screenImage, text("span", "device-cutout"));
+  device.append(screen, text("span", "device-home"));
+  return device;
+}
+
+/// Sizes the frame to the largest that fits the tab: the bezel is a fixed share of the screen's
+/// width, so a small window gets a small phone rather than a cropped one.
+function layoutDevice(device, view, image, shape) {
+  const width = image.naturalWidth || 1179;
+  const height = image.naturalHeight || 2556;
+  const landscape = width > height;
+  const short = Math.min(width, height);
+  const bezel = shape === "plain" ? 0 : shape === "ipad" ? 0.045 : 0.045;
+  const chin = shape === "home" ? 0.2 : 0;
+  // Bezel and chin are shares of the screen's short side.
+  const across = (landscape ? width : height) / short;
+  const outerShort = 1 + 2 * bezel;
+  const outerLong = across + 2 * bezel + 2 * chin;
+  const room = { w: Math.max(0, view.clientWidth - 48), h: Math.max(0, view.clientHeight - 48) };
+  const unit = landscape
+    ? Math.min(room.w / outerLong, room.h / outerShort)
+    : Math.min(room.w / outerShort, room.h / outerLong);
+  const radius = { island: 0.14, notch: 0.11, home: 0, ipad: 0.05, plain: 0.03 }[shape] ?? 0.12;
+  device.dataset.shape = shape;
+  device.dataset.landscape = String(landscape);
+  device.style.setProperty("--unit", `${Math.max(1, unit)}px`);
+  device.style.setProperty("--bezel", String(bezel));
+  device.style.setProperty("--chin", String(chin));
+  device.style.setProperty("--radius", String(radius));
+  device.style.setProperty("--screen-w", `${(landscape ? across : 1) * unit}px`);
+  device.style.setProperty("--screen-h", `${(landscape ? 1 : across) * unit}px`);
 }
 
 async function drawFileTab(id, panel, source) {
