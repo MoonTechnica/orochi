@@ -12012,14 +12012,17 @@ el("interrupt").addEventListener("click", () => call("interrupt", { thread: stat
 
 // A newer version of the window, offered as soon as it is found while it downloads behind the
 // card (its signature is checked before anything is installed); "Update" pressed early waits
-// for the download. Put away, it stays away until the next launch. A failed look is tried again
-// in ten minutes rather than at the next six-hour one, and a failed download at the next look.
-const update = { dismissed: null, installing: false, retry: null, follow: null };
+// for the download. The backend asks again while a version waits, so a release that comes out
+// meanwhile replaces it and "Update" goes to the newest in one step. Put away, a version stays
+// away until a newer one or the next launch. Looked for hourly and when the window comes back
+// (at most every ten minutes); a failed look is tried again in ten minutes.
+const update = { dismissed: null, installing: false, retry: null, follow: null, looked: 0 };
 const UPDATE_RETRY_MS = 10 * 60 * 1000;
 async function checkUpdate() {
   if (update.installing) return;
   clearTimeout(update.retry);
   clearTimeout(update.follow);
+  update.looked = Date.now();
   let ready = null;
   try {
     ready = await invoke("update_check", {});
@@ -12027,7 +12030,11 @@ async function checkUpdate() {
     update.retry = setTimeout(checkUpdate, UPDATE_RETRY_MS);
     return;
   }
-  if (!ready || ready.version === update.dismissed) return;
+  if (!ready) {
+    el("update").hidden = true;
+    return;
+  }
+  if (ready.version === update.dismissed) return;
   const version = `v${ready.version}`;
   el("update-ready").textContent = ready.downloaded
     ? t("Orochi {version} is ready.").replace("{version}", version)
@@ -12070,7 +12077,10 @@ el("update-go").addEventListener("click", async () => {
     checkUpdate();
   }
 });
-setInterval(checkUpdate, 6 * 60 * 60 * 1000);
+setInterval(checkUpdate, 60 * 60 * 1000);
+window.addEventListener("focus", () => {
+  if (Date.now() - update.looked > UPDATE_RETRY_MS) checkUpdate();
+});
 
 // A quiet tick costs one query over the change feed; the conversation is re-read only when
 // the feed says this thread moved.

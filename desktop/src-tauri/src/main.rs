@@ -1371,8 +1371,18 @@ fn notify(app: tauri::AppHandle, title: String, body: String, sound: bool) -> Re
 /// A newer version, offered as soon as it is found and downloaded behind the offer: the 57 MB
 /// archive took GitHub five minutes here (2026-12-11), and a card that waited for it was a card
 /// nobody saw. Its signature is checked by the download, before anything is installed.
+/// The server is asked again even while a version waits, so a newer release replaces it and the
+/// window goes to the newest in one step rather than through every version in between; the
+/// second field is when it was last asked.
 #[derive(Default, Clone)]
-struct Waiting(Arc<tokio::sync::Mutex<Option<Pending>>>);
+struct Waiting(
+    Arc<tokio::sync::Mutex<Option<Pending>>>,
+    Arc<std::sync::Mutex<Option<std::time::Instant>>>,
+);
+
+/// How often the server is asked while a version is already waiting: the window looks every
+/// two seconds while a download runs, and that must not become a request every two seconds.
+const RECHECK: std::time::Duration = std::time::Duration::from_secs(60);
 
 struct Pending {
     update: tauri_plugin_updater::Update,
@@ -1417,59 +1427,7 @@ async fn update_check(
     if cfg!(debug_assertions) {
         return Ok(None);
     }
-    let mut held = waiting.0.lock().await;
-    if held.as_ref().is_none_or(|pending| pending.failed) {
-        use tauri_plugin_updater::UpdaterExt;
-        let found = async { app.updater()?.check().await }
-            .await
-            .map_err(|error| {
-                eprintln!("update check failed: {error}");
-                error.to_string()
-            })?;
-        let Some(update) = found else {
-            *held = None;
-            return Ok(None);
-        };
-        let generation = held.as_ref().map_or(0, |pending| pending.generation + 1);
-        let pending = Pending {
-            update: update.clone(),
-            generation,
-            bytes: None,
-            failed: false,
-            got: Arc::default(),
-            total: Arc::default(),
-        };
-        let (got, total, shared) = (
-            pending.got.clone(),
-            pending.total.clone(),
-            waiting.0.clone(),
-        );
-        *held = Some(pending);
-        tauri::async_runtime::spawn(async move {
-            let result = update
-                .download(
-                    |chunk, length| {
-                        got.fetch_add(chunk as u64, Ordering::Relaxed);
-                        if let Some(length) = length {
-                            total.store(length, Ordering::Relaxed);
-                        }
-                    },
-                    || {},
-                )
-                .await;
-            let mut held = shared.lock().await;
-            let Some(pending) = held.as_mut().filter(|p| p.generation == generation) else {
-                return;
-            };
-            match result {
-                Ok(bytes) => pending.bytes = Some(bytes),
-                Err(error) => {
-                    eprintln!("update download failed: {error}");
-                    pending.failed = true;
-                }
-            }
-        });
-    }
+    let held = look(&app, &waiting, false).await?;
     Ok(held.as_ref().map(|pending| {
         let (got, total) = (
             pending.got.load(Ordering::Relaxed),
@@ -1486,9 +1444,93 @@ async fn update_check(
     }))
 }
 
-/// Puts the waiting version in place and starts it, first waiting for its download to end.
+/// Asks the server for the newest version and starts its download, unless one is already held
+/// that is that version, or was asked about less than `RECHECK` ago (`force` asks regardless).
+/// A held version the server no longer names as newest is dropped for the one it does name.
+/// A failed check with a good version held keeps that version rather than failing the window.
+async fn look<'a>(
+    app: &tauri::AppHandle,
+    waiting: &'a Waiting,
+    force: bool,
+) -> Result<tokio::sync::MutexGuard<'a, Option<Pending>>, String> {
+    use std::sync::atomic::Ordering;
+    use tauri_plugin_updater::UpdaterExt;
+    let mut held = waiting.0.lock().await;
+    let usable = held.as_ref().is_some_and(|pending| !pending.failed);
+    let recent = waiting
+        .1
+        .lock()
+        .ok()
+        .and_then(|at| *at)
+        .is_some_and(|at| at.elapsed() < RECHECK);
+    if usable && recent && !force {
+        return Ok(held);
+    }
+    let found = match async { app.updater()?.check().await }.await {
+        Ok(found) => found,
+        Err(error) => {
+            eprintln!("update check failed: {error}");
+            return if usable { Ok(held) } else { Err(error.to_string()) };
+        }
+    };
+    if let Ok(mut at) = waiting.1.lock() {
+        *at = Some(std::time::Instant::now());
+    }
+    let Some(update) = found else {
+        *held = None;
+        return Ok(held);
+    };
+    if usable && held.as_ref().is_some_and(|p| p.update.version == update.version) {
+        return Ok(held);
+    }
+    let generation = held.as_ref().map_or(0, |pending| pending.generation + 1);
+    let pending = Pending {
+        update: update.clone(),
+        generation,
+        bytes: None,
+        failed: false,
+        got: Arc::default(),
+        total: Arc::default(),
+    };
+    let (got, total, shared) = (
+        pending.got.clone(),
+        pending.total.clone(),
+        waiting.0.clone(),
+    );
+    *held = Some(pending);
+    tauri::async_runtime::spawn(async move {
+        let result = update
+            .download(
+                |chunk, length| {
+                    got.fetch_add(chunk as u64, Ordering::Relaxed);
+                    if let Some(length) = length {
+                        total.store(length, Ordering::Relaxed);
+                    }
+                },
+                || {},
+            )
+            .await;
+        let mut held = shared.lock().await;
+        let Some(pending) = held.as_mut().filter(|p| p.generation == generation) else {
+            return;
+        };
+        match result {
+            Ok(bytes) => pending.bytes = Some(bytes),
+            Err(error) => {
+                eprintln!("update download failed: {error}");
+                pending.failed = true;
+            }
+        }
+    });
+    Ok(held)
+}
+
+/// Puts the newest version in place and starts it, first waiting for its download to end: the
+/// server is asked once more, so a release that came out after the card appeared is the one
+/// installed, not the one the card first named.
 #[tauri::command]
 async fn update_install(app: tauri::AppHandle, waiting: State<'_, Waiting>) -> Result<(), String> {
+    drop(look(&app, &waiting, true).await);
     let (update, bytes) = loop {
         {
             let mut held = waiting.0.lock().await;

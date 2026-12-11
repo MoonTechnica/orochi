@@ -74,8 +74,9 @@ async function open(answers = {}, { prompt, pick, language, stored = {}, setup }
     innerWidth: 1400,
     listeners: new Map(),
     addEventListener(name, handler) {
-      this.listeners.set(name, handler);
       (this.all[name] ||= []).push(handler);
+      // Every listener of that kind, the way the window fires them.
+      this.listeners.set(name, (event) => (this.all[name] || []).forEach((h) => h(event)));
     },
     removeEventListener(name, handler) { this.all[name] = (this.all[name] || []).filter((h) => h !== handler); },
     // An event the window hears: a drag's moves arrive here, wherever the pointer is.
@@ -5988,7 +5989,7 @@ test("a newer version is offered as soon as it is found, and the card follows it
   assert.ok(calls.some(([name]) => name === "update_install"));
 });
 
-test("a failed look or download is tried again in minutes, not at the next six-hour look", async () => {
+test("a failed look or download is tried again in minutes, not at the next hourly look", async () => {
   const answers = { update_check: new Error("offline") };
   const { el, timeouts, intervals } = await open(answers);
   assert.equal(el("update").hidden, true, "a failed look says nothing");
@@ -6000,7 +6001,7 @@ test("a failed look or download is tried again in minutes, not at the next six-h
   assert.equal(el("update-note").textContent, "The download failed; it will be tried again. Conversations keep running.");
   assert.ok(retry(), "the download is started again at the next look");
   assert.equal(timeouts.filter((h) => !h.cleared && h.ms === 2000).length, 0, "a failed download is not polled");
-  assert.ok(intervals.some((i) => i.ms === 6 * 60 * 60 * 1000), "the long look stays");
+  assert.ok(intervals.some((i) => i.ms === 60 * 60 * 1000), "the hourly look stays");
 });
 
 test("the update card says what a restart closes, and stays away once put away", async () => {
@@ -6008,8 +6009,23 @@ test("the update card says what a restart closes, and stays away once put away",
   assert.equal(el("update-note").textContent, "Open terminals close.");
   el("update-close").dispatch("click");
   assert.equal(el("update").hidden, true);
-  await intervals.find((i) => i.ms === 6 * 60 * 60 * 1000).fn();
+  await intervals.find((i) => i.ms === 60 * 60 * 1000).fn();
   assert.equal(el("update").hidden, true, "the same version is not offered again");
+});
+
+test("a release that comes out while the card waits replaces the version it names", async () => {
+  const answers = { update_check: { version: "0.1.20", downloaded: true, progress: 1, failed: false, terminals: 0, conversations_keep: true } };
+  const { el, intervals } = await open(answers);
+  assert.equal(el("update-ready").textContent, "Orochi v0.1.20 is ready.");
+  el("update-close").dispatch("click");
+  // The backend asked the server again and is downloading the newer one instead.
+  answers.update_check = { version: "0.1.21", downloaded: false, progress: 0.1, failed: false, terminals: 0, conversations_keep: true };
+  await intervals.find((i) => i.ms === 60 * 60 * 1000).fn();
+  assert.equal(el("update").hidden, false, "a newer version than the one put away is offered");
+  assert.equal(el("update-ready").textContent, "Orochi v0.1.21 is available.");
+  answers.update_check = null;
+  await intervals.find((i) => i.ms === 60 * 60 * 1000).fn();
+  assert.equal(el("update").hidden, true, "nothing newer, no card");
 });
 
 test("no card while nothing newer is ready", async () => {
