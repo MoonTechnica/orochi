@@ -79,7 +79,9 @@ export function TabBar({ state, descriptors, emitter, navigateToTab }: BottomTab
                 }}
               />
               <View>
-                {['assistant', 'all-assistants'].includes(route.name) ? (
+                {options.tabBarIcon ? (
+                  options.tabBarIcon({ focused: selected, color: ink, size: 20 })
+                ) : ['assistant', 'all-assistants'].includes(route.name) ? (
                   <BrainPortrait size={24} />
                 ) : (
                   <Icon name={icons[route.name] ?? 'ellipse-outline'} size={20} color={ink} />

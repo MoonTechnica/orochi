@@ -19,7 +19,6 @@ import {
   projectCheckStatus,
   summarizeThreads,
   toMs,
-  unreadThreads,
   whenOf,
   withDays,
   withNewLine,
@@ -58,7 +57,7 @@ import { Sheet } from './Sheet';
 import { ThreadFooter } from './Threads';
 import { useNow } from '../state/now';
 import { useThreadSeen } from '../state/threadSeen';
-import { ThreadMenu } from './ThreadMenu';
+import { ToolsDrawer } from './ToolsDrawer';
 import { ProposalCard } from './assistant/Bubbles';
 
 /**
@@ -201,7 +200,6 @@ function ConversationBody({
     () => (thread ? summarizeThreads({ thread, said, members }, lang) : []),
     [thread, said, members, lang],
   );
-  const unread = unreadThreads(summaries, seen) > 0;
   const known = useMemo(
     () =>
       new Set([
@@ -380,7 +378,7 @@ function ConversationBody({
         return (
           <FootView
             entry={item}
-            onFiles={() => router.push({ pathname: '/thread/[id]/changes', params: { id } })}
+            onFiles={() => router.navigate({ pathname: '/thread/[id]/changes', params: { id } })}
           />
         );
       case 'live':
@@ -420,10 +418,16 @@ function ConversationBody({
                   .join(' · ')
               : undefined
         }
+        onTitlePress={
+          assistant
+            ? undefined
+            : () => router.push({ pathname: '/thread/[id]/details', params: { id } })
+        }
+        titleHint={t('Conversation details')}
         right={
           <HeaderButton
-            icon="ellipsis-horizontal"
-            label={t('More')}
+            icon="grid-outline"
+            label={t('Tools')}
             testID="conversation-menu"
             onPress={() => setMenu(true)}
           />
@@ -509,7 +513,7 @@ function ConversationBody({
       </View>
       <LiveScreens thread={id} />
       <Composer
-        safeArea={!switchable}
+        safeArea={false}
         placeholder={t(brain ? 'Message Orochi Brain…' : 'Message…')}
         focus={Boolean(reply)}
         initial={reply && reply !== '-' ? `@${reply} ` : undefined}
@@ -550,37 +554,42 @@ function ConversationBody({
             : []
         }
       />
-      <ThreadMenu
-        thread={thread?.thread ?? null}
+      <ToolsDrawer
         visible={menu}
         onClose={() => setMenu(false)}
-        onChanged={data.reload}
-        drawer={{
-          statusLabel: thread ? t(STATE_LABELS[thread.thread.status]) : '',
-          nav: [
-            {
-              label: `${t('Threads')} (${summaries.length})`,
-              badge: unread ? '•' : undefined,
-              onPress: () => router.push({ pathname: '/thread/[id]/threads', params: { id } }),
-            },
-            {
-              label: t('Browser'),
-              onPress: () => router.push({ pathname: '/viewer/browser', params: { thread: id } }),
-            },
-            {
-              label: t('Simulator'),
-              onPress: () => router.push({ pathname: '/viewer/simulator', params: { thread: id } }),
-            },
-            {
-              label: t('Terminal'),
-              onPress: () => router.push({ pathname: '/viewer/terminal', params: { thread: id } }),
-            },
-            ...(assistant
-              ? [
+        thread={id}
+        running={{
+          browser: () => router.push({ pathname: '/viewer/browser', params: { thread: id } }),
+          simulator: () => router.push({ pathname: '/viewer/simulator', params: { thread: id } }),
+          terminal: () => router.push({ pathname: '/viewer/terminal', params: { thread: id } }),
+        }}
+        look={
+          assistant
+            ? []
+            : [
+                {
+                  label: 'Git',
+                  icon: 'git-branch-outline',
+                  onPress: () => router.push({ pathname: '/thread/[id]/git', params: { id } }),
+                },
+                {
+                  label: t('Gallery'),
+                  icon: 'images-outline',
+                  badge: gallery.length ? String(gallery.length) : undefined,
+                  onPress: () => router.push({ pathname: '/thread/[id]/gallery', params: { id } }),
+                },
+              ]
+        }
+        more={
+          assistant
+            ? {
+                title: me?.name && !isBrain(me.name) ? me.name : BRAIN,
+                tools: [
                   ...(check
                     ? [
                         {
                           label: t(check.paused ? 'Resume project check' : 'Pause project check'),
+                          icon: 'time-outline' as const,
                           detail: [
                             t('Every 30 minutes'),
                             check.last_at ? `${t('Last check')} ${whenOf(check.last_at)}` : null,
@@ -597,6 +606,7 @@ function ConversationBody({
                     : []),
                   {
                     label: me?.paused ? t('Resume') : t('Pause everything it has scheduled'),
+                    icon: me?.paused ? ('play-outline' as const) : ('pause-outline' as const),
                     onPress: async () => {
                       if (!me) return;
                       await api?.residentAction(me.name, me.paused ? 'resume' : 'pause');
@@ -606,40 +616,17 @@ function ConversationBody({
                   ...(switchable?.residents ?? [])
                     .filter((r) => r.thread_id !== id)
                     .map((r) => ({
+                      icon: 'chatbubble-outline' as const,
                       label: t('Talk to {name}').replace(
                         '{name}',
                         isBrain(r.name) ? BRAIN : r.name,
                       ),
                       onPress: () => switchable?.onSwitch(r.thread_id),
                     })),
-                ]
-              : [
-                  {
-                    label: t('Files'),
-                    onPress: () => router.push({ pathname: '/thread/[id]/files', params: { id } }),
-                  },
-                  {
-                    label: t('Changes'),
-                    onPress: () =>
-                      router.push({ pathname: '/thread/[id]/changes', params: { id } }),
-                  },
-                  {
-                    label: 'Git',
-                    onPress: () => router.push({ pathname: '/thread/[id]/git', params: { id } }),
-                  },
-                  {
-                    label: t('Work'),
-                    onPress: () => router.push({ pathname: '/thread/[id]/work', params: { id } }),
-                  },
-                  {
-                    label: t('Gallery'),
-                    badge: gallery.length ? String(gallery.length) : undefined,
-                    onPress: () =>
-                      router.push({ pathname: '/thread/[id]/gallery', params: { id } }),
-                  },
-                ]),
-          ],
-        }}
+                ],
+              }
+            : undefined
+        }
       />
     </KeyboardAvoidingView>
   );

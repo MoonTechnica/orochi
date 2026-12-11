@@ -102,9 +102,9 @@ appId: dev.orochi.mobile
 - takeScreenshot: ios-10-viewer-video-playing-b
 - tapOn: 'Close.*'
 - waitForAnimationToEnd
-- tapOn: 'More'
+- tapOn: 'Tools'
 - extendedWaitUntil:
-    visible: 'Rename'
+    visible: 'Git'
 - takeScreenshot: ios-11-drawer
 - takeScreenshot: ios-chat-avatars-03-drawer
 - takeScreenshot: ios-home6-03-drawer-light
@@ -130,8 +130,8 @@ appId: dev.orochi.mobile
 - extendedWaitUntil:
     visible: 'Message.*'
 - takeScreenshot: ios-14-markdown-links
-- tapOn: 'More'
-- tapOn: 'Files'
+- tapOn: 'Files, tab'
+- waitForAnimationToEnd
 - waitForAnimationToEnd
 - tapOn: 'README.md'
 - waitForAnimationToEnd
@@ -147,9 +147,9 @@ appId: dev.orochi.mobile
 - tapOn: 'Changed'
 - waitForAnimationToEnd
 - takeScreenshot: ios-18-files-changed
-- tapOn: 'Back'
+- tapOn: 'Chat, tab'
 - waitForAnimationToEnd
-- tapOn: 'More'
+- tapOn: 'Tools'
 - tapOn: 'Git'
 - waitForAnimationToEnd
 - takeScreenshot: ios-19-git

@@ -15,6 +15,8 @@ export function Header({
   portrait,
   back = true,
   safeArea = true,
+  onTitlePress,
+  titleHint,
 }: {
   title: string;
   subtitle?: string;
@@ -22,6 +24,9 @@ export function Header({
   portrait?: React.ReactNode;
   back?: boolean;
   safeArea?: boolean;
+  /** The title opens something (a conversation's details). */
+  onTitlePress?: () => void;
+  titleHint?: string;
 }) {
   const { colors, t } = usePrefs();
   const router = useRouter();
@@ -51,7 +56,7 @@ export function Header({
           <View style={{ width: 12 }} />
         )}
         {portrait ? <View style={{ marginRight: 7 }}>{portrait}</View> : null}
-        <View style={{ flex: 1 }}>
+        <TitleArea onPress={onTitlePress} hint={titleHint}>
           <Text
             accessibilityRole="header"
             numberOfLines={1}
@@ -64,10 +69,35 @@ export function Header({
               {subtitle}
             </Text>
           ) : null}
-        </View>
+        </TitleArea>
         {right}
       </View>
     </View>
+  );
+}
+
+/** A title that opens something is a button; any other is plain text. */
+function TitleArea({
+  onPress,
+  hint,
+  children,
+}: {
+  onPress?: () => void;
+  hint?: string;
+  children: React.ReactNode;
+}) {
+  const style = { flex: 1, alignSelf: 'stretch', justifyContent: 'center' } as const;
+  if (!onPress) return <View style={style}>{children}</View>;
+  return (
+    <Pressable
+      style={style}
+      onPress={onPress}
+      accessibilityRole="button"
+      accessibilityHint={hint}
+      testID="header-title"
+    >
+      {children}
+    </Pressable>
   );
 }
 

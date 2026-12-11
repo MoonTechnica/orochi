@@ -1,12 +1,13 @@
 import React from 'react';
 import { FlatList, Pressable, Text, View } from 'react-native';
-import { useLocalSearchParams, useRouter } from 'expo-router';
-import { usePrefs } from '../../../../src/state/prefs';
-import { useThreadData } from '../../../../src/state/thread';
-import { Empty, Header } from '../../../../src/ui/Screen';
+import { useRouter } from 'expo-router';
+import { useConversationId } from '../../../../../src/state/conversationId';
+import { usePrefs } from '../../../../../src/state/prefs';
+import { useThreadData } from '../../../../../src/state/thread';
+import { Empty, Header } from '../../../../../src/ui/Screen';
 
 export default function Changes() {
-  const { id } = useLocalSearchParams<{ id: string }>();
+  const id = useConversationId();
   const { colors, t } = usePrefs();
   const router = useRouter();
   const { thread } = useThreadData(id);

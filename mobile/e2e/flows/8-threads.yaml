@@ -1,4 +1,4 @@
-# Thread footers and the Threads list in the conversation menu, a thread screen (parent, "N replies", replies, the "Also send to the channel" checkbox), the
+# Thread footers and the conversation's Threads tab, a thread screen (parent, "N replies", replies, the "Also send to the channel" checkbox), the
 # unread marker clearing. run-ios.sh paired the app with tools/mock-threads.mjs by deep link first
 # (a team channel with implementer, reviewer and docs; docs needs you; nothing seen yet).
 appId: dev.orochi.mobile
@@ -58,10 +58,8 @@ appId: dev.orochi.mobile
 - assertNotVisible: 'Thread docs.*unread'
 - assertVisible: 'Thread docs.*Needs you.*'
 - takeScreenshot: ios-threads-06-channel-seen
-# The Threads list, from the conversation menu.
-- tapOn:
-    id: conversation-menu
-- tapOn: 'Threads \(3\).*'
+# The Threads list, the conversation's second tab.
+- tapOn: 'Threads, tab'
 - extendedWaitUntil:
     visible: 'Thread implementer.*unread'
     timeout: 15000
@@ -75,7 +73,7 @@ appId: dev.orochi.mobile
 - waitForAnimationToEnd
 - assertNotVisible: 'Thread reviewer.*unread'
 - takeScreenshot: ios-threads-09-list-reviewer-seen
-- tapOn: 'Back'
+- tapOn: 'Chat, tab'
 - waitForAnimationToEnd
 - longPressOn: 'lead: @docs readme.*'
 - extendedWaitUntil:

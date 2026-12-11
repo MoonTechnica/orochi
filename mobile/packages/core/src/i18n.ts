@@ -518,6 +518,12 @@ const ja: Record<string, string> = {
   'Orochi, in rooms': 'フロアと部屋で見る',
   'to everyone': '全員宛て',
   Manage: '管理',
+  Chat: 'チャット',
+  Tools: '道具',
+  'Look at': '見る',
+  'Running now': '動いているもの',
+  Members: 'メンバー',
+  'No members yet.': 'まだメンバーはいません。',
   Usage: '使用状況',
   // home
   '{n} head needs you': '{n}つの頭が待っています',
