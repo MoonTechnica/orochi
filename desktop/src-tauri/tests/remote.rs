@@ -1484,6 +1484,17 @@ async fn a_phone_sees_what_agents_drive_through_the_windows_own_settings() {
         json!({"agents": [], "off": true}),
         "a browser turned off is said to be"
     );
+    let unknown = rpc(
+        &door,
+        &token,
+        "agent_pages",
+        json!({"thread": "no-such-thread"}),
+    )
+    .await;
+    assert_eq!(
+        unknown.status, 400,
+        "a conversation's own are asked for by one that exists"
+    );
     let frame = rpc(&door, &token, "agent_frame", json!({"agent": "a"})).await;
     assert_eq!(frame.json()["off"], true);
 

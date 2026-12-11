@@ -96,6 +96,8 @@ struct State {
     shown: bool,
     /// The agent has handed the page to the person: why, and since when.
     handoff: Option<(String, Instant)>,
+    /// The folder the agent's session works in, so a conversation shows its own agents' pages.
+    cwd: Option<std::path::PathBuf>,
 }
 
 struct Tab {
@@ -427,6 +429,7 @@ impl Engines {
                 "tabs": 1, "engine": "servo",
                 "shown": state.shown,
                 "handoff": state.handoff.as_ref().map(|(reason, _)| reason),
+                "cwd": state.cwd,
             }));
         }
         agents.sort_by(|a, b| a["scope"].as_str().cmp(&b["scope"].as_str()));

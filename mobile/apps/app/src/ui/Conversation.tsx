@@ -34,6 +34,7 @@ import { usePrefs } from '../state/prefs';
 import { useSession } from '../state/session';
 import { useThreadData, type ThreadData } from '../state/thread';
 import { BRAIN, BrainPortrait, brainSpeakerPortrait, isBrain } from './BrainPortrait';
+import { LiveScreens } from './LiveScreens';
 import { Composer } from './Composer';
 import { bytesOf } from '../lib/attach';
 import {
@@ -506,6 +507,7 @@ function ConversationBody({
           </Pressable>
         ) : null}
       </View>
+      <LiveScreens thread={id} />
       <Composer
         safeArea={!switchable}
         placeholder={t(brain ? 'Message Orochi Brain…' : 'Message…')}
@@ -562,8 +564,12 @@ function ConversationBody({
               onPress: () => router.push({ pathname: '/thread/[id]/threads', params: { id } }),
             },
             {
-              label: t("Agents' screens"),
-              onPress: () => router.push('/viewer/agents'),
+              label: t('Browser'),
+              onPress: () => router.push({ pathname: '/viewer/browser', params: { thread: id } }),
+            },
+            {
+              label: t('Simulator'),
+              onPress: () => router.push({ pathname: '/viewer/simulator', params: { thread: id } }),
             },
             ...(assistant
               ? [

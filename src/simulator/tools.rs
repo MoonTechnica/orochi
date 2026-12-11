@@ -165,6 +165,13 @@ pub struct Settings {
     pub serve: Option<ServeSim>,
 }
 
+impl Settings {
+    /// What a lease says of who holds it: this session, then the folder it works in.
+    fn holder(&self) -> String {
+        format!("{}\n{}", self.scope, self.cwd.display())
+    }
+}
+
 pub struct Session {
     s: Settings,
     ctl: Ctl,
@@ -429,7 +436,7 @@ impl Session {
             && on.device.udid == device.udid
         {
             if lease && on.lease.is_none() {
-                let taken = lease::take(&self.s.data, &device.udid, &self.s.scope)?;
+                let taken = lease::take(&self.s.data, &device.udid, &self.s.holder())?;
                 self.attached.as_mut().expect("checked").lease = Some(taken);
             }
             return Ok(device);
@@ -438,7 +445,7 @@ impl Session {
             return self.attach_copy(&device);
         }
         let taken = if lease {
-            match lease::take(&self.s.data, &device.udid, &self.s.scope) {
+            match lease::take(&self.s.data, &device.udid, &self.s.holder()) {
                 Ok(taken) => Some(taken),
                 Err(error)
                     if self.s.clone_when_busy
@@ -490,7 +497,7 @@ impl Session {
         } else {
             self.ctl.clone_device(&source.udid, &name)?
         };
-        let taken = lease::take(&self.s.data, &udid, &self.s.scope)?;
+        let taken = lease::take(&self.s.data, &udid, &self.s.holder())?;
         if let Err(error) = self.ctl.boot(&udid) {
             let _ = self.ctl.delete(&udid);
             return Err(error);

@@ -193,6 +193,9 @@ impl Engines {
         let string = |key: &str| args[key].as_str().map(str::to_owned);
         let need = |key: &str| string(key).with_context(|| format!("{key} is needed"));
         let tab: Arc<Tab> = self.ensure(&request.scope).await?;
+        if request.cwd.is_some() {
+            tab.state.lock().unwrap().cwd = request.cwd.clone();
+        }
         tab.stop_unwatched().await;
         if tool == "browser_handoff" {
             return self.handoff(&tab, need("reason").ok()).await;

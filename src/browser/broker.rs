@@ -74,6 +74,8 @@ struct Scope {
     context: Option<String>,
     tabs: Vec<String>,
     active: usize,
+    /// The folder the agent's session works in, so a conversation shows its own agents' pages.
+    cwd: Option<PathBuf>,
 }
 
 #[derive(Default)]
@@ -343,6 +345,10 @@ impl Browser {
         if !allowed {
             return failure(format!("{} is not available to this session", request.tool));
         }
+        if request.cwd.is_some() {
+            let mut state = self.state.lock().unwrap();
+            state.scopes.entry(request.scope.clone()).or_default().cwd = request.cwd.clone();
+        }
         match self.run(&request).await {
             Ok(value) => value,
             Err(error) => failure(format!("{error:#}")),
@@ -370,6 +376,7 @@ impl Browser {
                     "scope": name,
                     "label": name.rsplit_once('-').map_or(name.as_str(), |(label, _)| label),
                     "title": tab.title, "url": tab.url, "tabs": scope.tabs.len(),
+                    "cwd": scope.cwd,
                 }))
             })
             .collect();

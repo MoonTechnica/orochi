@@ -101,12 +101,12 @@ export const api = (c: RemoteClient) => ({
   keepUpload: (thread: string, name: string, data: string) =>
     c.rpc<string>('keep_upload', { thread, name, data }, 120_000),
   /** The pages agents' browsers are on (the window's Agents' browser tab). Looking only. */
-  agentPages: () => c.rpc<AgentPages>('agent_pages', {}),
+  agentPages: (thread?: string) => c.rpc<AgentPages>('agent_pages', thread ? { thread } : {}),
   agentFrame: (agent: string, since: number | null, width: number, height: number) =>
     c.rpc<AgentFrame>('agent_frame', { agent, since, width, height }, 30_000),
   agentUnwatch: (agent: string) => c.rpc<unknown>('agent_unwatch', { agent }),
   /** This Mac's iOS simulators, and a screenshot of a booted one. */
-  simulators: () => c.rpc<Simulator[]>('simulators', {}),
+  simulators: (thread?: string) => c.rpc<Simulator[]>('simulators', thread ? { thread } : {}),
   simulatorFrame: (device: string) =>
     c.rpc<{ image: string }>('simulator_frame', { device }, 30_000),
   answer: async (prompt: string, option: string | null, thread?: string) => {
@@ -169,4 +169,6 @@ export interface Simulator {
   name: string;
   state: string;
   runtime?: string;
+  /** The folder of the agent session driving it, while one is. */
+  driven_in?: string | null;
 }

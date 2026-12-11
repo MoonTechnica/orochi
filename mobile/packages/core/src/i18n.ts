@@ -34,14 +34,15 @@ const ja: Record<string, string> = {
   Activity: '稼働状況',
   Settings: '設定',
   Gallery: 'ギャラリー',
-  "Agents' screens": 'ブラウザ・シミュレーター',
   Browser: 'ブラウザ',
   'Loading…': '読み込んでいます…',
   Simulator: 'シミュレーター',
   'The browser is off in the desktop settings.':
     'デスクトップの設定でブラウザがオフになっています。',
-  'No agent has a page open now.': '今ページを開いているエージェントはいません。',
-  'No simulator is running on the desktop.': 'デスクトップで動いているシミュレーターはありません。',
+  'No agent in this conversation has a page open now.':
+    'この会話のエージェントは、今ページを開いていません。',
+  'No agent in this conversation is driving a simulator now.':
+    'この会話のエージェントは、今シミュレーターを動かしていません。',
   Thread: 'スレッド',
   'View thread': 'スレッドを見る',
   'Replied to a thread': 'スレッドに返信しました',

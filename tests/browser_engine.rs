@@ -690,9 +690,11 @@ async fn logged(data: &Path, wanted: impl Fn(&Value) -> bool) {
 async fn the_window_sees_an_agents_page_and_drives_it_only_while_the_agent_has_handed_it_over() {
     let dir = tempfile::tempdir().unwrap();
     let hub = hub(dir.path(), BrowserEngine::Servo, Some(fake()));
+    let project = dir.path().join("project");
     let agent = |tool: &str, args: Value| {
         let hub = hub.clone();
-        let request = request(AGENT, tool, args);
+        let mut request = request(AGENT, tool, args);
+        request.cwd = Some(project.clone());
         async move { hub.call(request).await }
     };
     let window = |tool: &str, args: Value| {
@@ -710,6 +712,8 @@ async fn the_window_sees_an_agents_page_and_drives_it_only_while_the_agent_has_h
 
     let listed = answer(&window("view_agents", json!({})).await);
     assert_eq!(listed["agents"][0]["scope"], AGENT, "{listed}");
+    // Which folder the agent works in, so a conversation shows only its own agents' pages.
+    assert_eq!(listed["agents"][0]["cwd"], json!(project), "{listed}");
     assert_eq!(listed["agents"][0]["shown"], false, "{listed}");
     assert_eq!(listed["agents"][0]["handoff"], Value::Null, "{listed}");
 

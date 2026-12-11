@@ -29,13 +29,35 @@ pub fn take(data: &Path, udid: &str, holder: &str) -> Result<Lease> {
         let _ = file.read_to_string(&mut who);
         bail!(
             "{udid} is being driven by another agent session ({}); use another simulator, or look at it with simulator_screenshot and simulator_snapshot",
-            who.trim()
+            who.lines().next().unwrap_or_default().trim()
         );
     }
     file.set_len(0)?;
     file.seek(SeekFrom::Start(0))?;
     write!(file, "{holder}")?;
     Ok(Lease { _file: file })
+}
+
+/// The session driving a simulator and the folder it works in, while one is (`holder` is
+/// written by `take` as the scope, then the folder on the next line).
+pub fn driver(data: &Path, udid: &str) -> Option<(String, Option<std::path::PathBuf>)> {
+    let path = data.join("simulator").join(format!("lease-{udid}"));
+    let mut file = File::open(&path).ok()?;
+    // SAFETY: flock on a descriptor this process owns; a shared lock is refused only while
+    // someone holds the device, and is let go at once.
+    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) } == 0 {
+        unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_UN) };
+        return None;
+    }
+    let mut who = String::new();
+    file.read_to_string(&mut who).ok()?;
+    let mut lines = who.lines();
+    let scope = lines.next()?.trim().to_owned();
+    let cwd = lines
+        .next()
+        .map(|l| std::path::PathBuf::from(l.trim()))
+        .filter(|p| p.is_absolute());
+    Some((scope, cwd))
 }
 
 /// How long a person's touch keeps the simulator theirs.
