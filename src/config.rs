@@ -32,6 +32,7 @@ pub struct Config {
     pub sandbox: SandboxConfig,
     pub browser: BrowserConfig,
     pub simulator: SimulatorConfig,
+    pub android: AndroidConfig,
     pub routines: RoutinesConfig,
     pub residents: ResidentsConfig,
     pub notify: NotifyConfig,
@@ -79,6 +80,7 @@ impl Default for Config {
             sandbox: SandboxConfig::default(),
             browser: BrowserConfig::default(),
             simulator: SimulatorConfig::default(),
+            android: AndroidConfig::default(),
             routines: RoutinesConfig::default(),
             residents: ResidentsConfig::default(),
             notify: NotifyConfig::default(),
@@ -550,6 +552,32 @@ impl Default for SimulatorConfig {
     }
 }
 
+/// The Android emulator the agents can see and drive, from the Android SDK on this machine.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AndroidConfig {
+    /// Offers every agent session the `emulator_*` tools, and says so in its prompt, when this
+    /// machine has the Android SDK's `adb`. Nothing is started until a tool is used.
+    pub enabled: bool,
+    /// May an agent start a virtual device that is not running. Off: only one the person
+    /// started. Wiping or deleting a virtual device is never offered.
+    pub boot: bool,
+    /// The `adb` to use, when not the SDK's (`$ANDROID_HOME`, `~/Library/Android/sdk`).
+    pub adb: Option<std::path::PathBuf>,
+    /// The SDK's `emulator`, when not beside that `adb`'s SDK.
+    pub emulator: Option<std::path::PathBuf>,
+}
+impl Default for AndroidConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            boot: true,
+            adb: None,
+            emulator: None,
+        }
+    }
+}
+
 /// Messages between agents that separate Orochi processes run in the same repository.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -753,7 +781,7 @@ impl LeanConfig {
 fn simulator_active() -> bool {
     #[cfg(unix)]
     {
-        crate::simulator::active()
+        crate::simulator::active() || crate::emulator::active()
     }
     #[cfg(not(unix))]
     {

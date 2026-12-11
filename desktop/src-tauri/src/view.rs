@@ -490,9 +490,28 @@ pub fn simulators(config: &Path) -> Result<serde_json::Value> {
     #[cfg(unix)]
     {
         let loaded = orochi::config::Config::load(config).unwrap_or_default();
-        Ok(serde_json::to_value(orochi::simulator::devices(
-            &loaded.simulator,
-        )?)?)
+        // Android emulators follow the iOS simulators; a machine with only one of the two
+        // lists that one.
+        let ios = orochi::simulator::devices(&loaded.simulator);
+        let android = if loaded.android.enabled {
+            orochi::emulator::devices(&loaded.android).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let mut listed = match ios {
+            Ok(devices) => serde_json::to_value(devices)?,
+            Err(_) if !android.is_empty() => serde_json::json!([]),
+            Err(error) => return Err(error),
+        };
+        if let Some(all) = listed.as_array_mut() {
+            for device in all.iter_mut() {
+                device["platform"] = serde_json::json!("ios");
+            }
+            for device in android {
+                all.push(serde_json::to_value(device)?);
+            }
+        }
+        Ok(listed)
     }
     #[cfg(not(unix))]
     {
@@ -510,6 +529,9 @@ pub fn simulator_watch(
     #[cfg(unix)]
     {
         let loaded = orochi::config::Config::load(config).unwrap_or_default();
+        if device.is_some_and(|d| d.starts_with("android")) {
+            return Ok(serde_json::json!({ "screenshots": true, "android": true }));
+        }
         if orochi::simulator::find_serve_sim(&loaded.simulator, data).is_none() {
             return Ok(serde_json::json!({
                 "screenshots": true,
@@ -533,6 +555,10 @@ pub fn simulator_screenshot(config: &Path, device: &str) -> Result<String> {
     #[cfg(unix)]
     {
         let loaded = orochi::config::Config::load(config).unwrap_or_default();
+        if device.starts_with("android") {
+            let bytes = orochi::emulator::screenshot(&loaded.android, device)?;
+            return Ok(format!("data:image/png;base64,{}", base64(&bytes)));
+        }
         let bytes = orochi::simulator::screenshot(&loaded.simulator, device)?;
         Ok(format!("data:image/jpeg;base64,{}", base64(&bytes)))
     }

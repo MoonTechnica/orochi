@@ -1463,6 +1463,8 @@ async fn a_phone_sees_what_agents_drive_through_the_windows_own_settings() {
     let mut settings = orochi::config::Config::default();
     settings.browser.enabled = false;
     settings.simulator.xcrun = Some(dir.path().join("no-xcrun"));
+    // This machine may have the Android SDK; the test must not see it.
+    settings.android.enabled = false;
     settings.save(&config).unwrap();
     let client = Client::open(&data).unwrap().with_config(&config);
     let remote = Remote::new(&data, Arc::new(Mutex::new(client)), "orochi".into());

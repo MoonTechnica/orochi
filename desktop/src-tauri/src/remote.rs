@@ -1463,9 +1463,13 @@ fn watching(shared: &Shared, name: &str, args: &Value) -> Result<Value, Failure>
             let mut devices: Vec<Value> = listed.as_array().cloned().unwrap_or_default();
             #[cfg(unix)]
             for device in &mut devices {
-                let driver = device["udid"]
-                    .as_str()
-                    .and_then(|udid| orochi::simulator::lease::driver(&shared.data, udid));
+                let driver = device["udid"].as_str().and_then(|udid| {
+                    if udid.starts_with("android") {
+                        orochi::emulator::driver(&shared.data, udid)
+                    } else {
+                        orochi::simulator::lease::driver(&shared.data, udid)
+                    }
+                });
                 device["driven_in"] = json!(driver.as_ref().and_then(|(_, cwd)| cwd.clone()));
             }
             if let Some(root) = &root {

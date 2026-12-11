@@ -47,6 +47,8 @@ impl Workspace {
         // Likewise the simulator wherever Xcode answers `simctl`; its tests are
         // `tests/simulator.rs`.
         config.simulator.enabled = false;
+        // And the Android emulator wherever the Android SDK is; `tests/emulator.rs`.
+        config.android.enabled = false;
         // The skills and plugins this machine's CLIs have would otherwise reach every test's
         // agent; the tests of them are `tests/extensions.rs`.
         config.extensions.machine = false;

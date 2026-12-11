@@ -10149,7 +10149,8 @@ async function startSimulator(id, panel) {
     }
     if (watch.screenshots) {
       screenshots = true;
-      mode.hidden = false;
+      // An Android emulator is always looked at through screenshots; nothing is missing.
+      mode.hidden = !!watch.android;
       install.hidden = !watch.can_install;
       await capture();
       return;
@@ -10220,7 +10221,11 @@ async function startSimulator(id, panel) {
 /// What the hardware around a simulator's screen looks like, from its device type: a Dynamic
 /// Island, a notch, a home button, an iPad's even bezel, or no frame for anything else.
 function deviceShape(device) {
-  const name = `${device.type_id || ""} ${device.name || ""}`.replace(/[-.]/g, " ");
+  const name = `${device.type_id || ""} ${device.name || ""}`.replace(/[-._]/g, " ");
+  if (device.platform === "android") {
+    if (/\bTablet\b|\bFold/i.test(name)) return "ipad";
+    return /\b(Phone|Pixel)\b/i.test(name) ? "android" : "plain";
+  }
   if (/\biPad\b/i.test(name)) return "ipad";
   if (!/\biPhone\b/i.test(name)) return "plain";
   if (/\bSE\b|iPhone [678]\b/i.test(name)) return "home";
@@ -10248,7 +10253,7 @@ function layoutDevice(device, view, image, shape) {
   const height = image.naturalHeight || 2556;
   const landscape = width > height;
   const short = Math.min(width, height);
-  const bezel = shape === "plain" ? 0 : shape === "ipad" ? 0.045 : 0.045;
+  const bezel = shape === "plain" ? 0 : shape === "android" ? 0.03 : 0.045;
   const chin = shape === "home" ? 0.2 : 0;
   // Bezel and chin are shares of the screen's short side.
   const across = (landscape ? width : height) / short;
@@ -10258,7 +10263,7 @@ function layoutDevice(device, view, image, shape) {
   const unit = landscape
     ? Math.min(room.w / outerLong, room.h / outerShort)
     : Math.min(room.w / outerShort, room.h / outerLong);
-  const radius = { island: 0.14, notch: 0.11, home: 0, ipad: 0.05, plain: 0.03 }[shape] ?? 0.12;
+  const radius = { island: 0.14, notch: 0.11, home: 0, ipad: 0.05, plain: 0.03, android: 0.08 }[shape] ?? 0.12;
   device.dataset.shape = shape;
   device.dataset.landscape = String(landscape);
   device.style.setProperty("--unit", `${Math.max(1, unit)}px`);

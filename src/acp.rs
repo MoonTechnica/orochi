@@ -983,6 +983,23 @@ impl Client {
                 McpServerStdio::new(name, command).args(args),
             ));
         }
+        // The Android emulator's tools, the same way.
+        #[cfg(unix)]
+        if let Some((read_only, cwd)) = &self.browser
+            && self.peer.is_some()
+            && !self.config.sandboxed
+            && let Some((name, command, args)) = crate::emulator::server_for(
+                *read_only,
+                cwd,
+                self.peer
+                    .as_ref()
+                    .map_or("agent", |peer| peer.name.as_str()),
+            )
+        {
+            servers.push(McpServer::Stdio(
+                McpServerStdio::new(name, command).args(args),
+            ));
+        }
         servers.extend(self.mcp.iter().cloned());
         servers
     }

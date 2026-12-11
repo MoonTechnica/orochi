@@ -125,7 +125,7 @@ function SimulatorCard({ thread, device }: { thread: string; device: Simulator }
   return (
     <Card
       testID={`live-sim-${device.udid}`}
-      icon="phone-portrait-outline"
+      icon={device.platform === 'android' ? 'logo-android' : 'phone-portrait-outline'}
       title={device.name}
       subtitle={device.runtime ?? ''}
       uri={image}

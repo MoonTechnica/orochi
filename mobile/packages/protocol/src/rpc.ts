@@ -169,6 +169,8 @@ export interface Simulator {
   name: string;
   state: string;
   runtime?: string;
+  /** `android` for an Android emulator (its id starts `android:`); an iOS simulator otherwise. */
+  platform?: 'ios' | 'android';
   /** The folder of the agent session driving it, while one is. */
   driven_in?: string | null;
 }

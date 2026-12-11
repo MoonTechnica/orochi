@@ -106,7 +106,7 @@ pub struct Abilities {
     pub browser: bool,
     pub web: bool,
     pub image: bool,
-    /// Drive an iOS Simulator: Orochi's own tools, wherever they reach the agent.
+    /// Drive an iOS Simulator or an Android emulator: Orochi's own tools, wherever they reach the agent.
     pub simulator: bool,
 }
 impl Abilities {

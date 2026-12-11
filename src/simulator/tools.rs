@@ -1106,7 +1106,7 @@ fn bundle_id(a: &Value) -> Result<String> {
 }
 
 /// A file the agent asks to keep must stay inside the project folder.
-fn inside(cwd: &Path, requested: &str, extension: &str) -> Result<PathBuf> {
+pub(crate) fn inside(cwd: &Path, requested: &str, extension: &str) -> Result<PathBuf> {
     let target = if Path::new(requested).is_absolute() {
         PathBuf::from(requested)
     } else {

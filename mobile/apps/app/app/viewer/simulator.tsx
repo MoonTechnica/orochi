@@ -21,7 +21,9 @@ export default function SimulatorViewer() {
   const body = !devices ? (
     <Empty text={t('Loading…')} />
   ) : !devices.length ? (
-    <Empty text={t('No agent in this conversation is driving a simulator now.')} />
+    <Empty
+      text={t('No agent in this conversation is driving a simulator or an Android emulator now.')}
+    />
   ) : (
     <View style={{ flex: 1 }}>
       {devices.length > 1 ? (
@@ -52,7 +54,14 @@ export default function SimulatorViewer() {
   );
   return (
     <View style={{ flex: 1, backgroundColor: colors.bg }}>
-      <Header title={here?.name ?? t('Simulator')} subtitle={here?.runtime} />
+      <Header
+        title={here?.name ?? t('Simulator')}
+        subtitle={
+          here?.platform === 'android'
+            ? `${t('Android emulator')} · ${here.runtime ?? ''}`
+            : here?.runtime
+        }
+      />
       {body}
     </View>
   );

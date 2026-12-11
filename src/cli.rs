@@ -1038,6 +1038,11 @@ pub async fn execute(mut cli: Cli) -> Result<u8> {
     if joins && config.simulator.enabled && crate::simulator::available(&config.simulator) {
         crate::simulator::register(&paths.data, std::env::current_exe()?, &config.simulator);
     }
+    // The Android emulator's, where this machine has the Android SDK.
+    #[cfg(unix)]
+    if joins && config.android.enabled && crate::emulator::available(&config.android) {
+        crate::emulator::register(&paths.data, std::env::current_exe()?, &config.android);
+    }
     let _membership =
         if joins && config.mailbox.enabled && !matches!(cli.command, Some(Command::Host { .. })) {
             let membership = crate::mailbox::join(

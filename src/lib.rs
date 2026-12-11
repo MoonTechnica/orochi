@@ -12,6 +12,8 @@ pub mod context;
 pub mod decision;
 pub mod discovery;
 pub mod effort;
+#[cfg(unix)]
+pub mod emulator;
 pub mod evaluator;
 pub mod gateway;
 pub mod github;

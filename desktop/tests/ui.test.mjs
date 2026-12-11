@@ -6131,6 +6131,38 @@ test("a simulator's frame is the hardware of its model: island, notch, home butt
   }
 });
 
+test("an Android emulator is watched by screenshots in a phone's frame, and the window says nothing is missing", async () => {
+  const devices = [
+    { udid: "U-ON", name: "iPhone 18 Pro", state: "Booted", runtime: "iOS 27.0", platform: "ios" },
+    { udid: "android:emulator-5554", name: "Medium Phone API 37.0", state: "Booted", runtime: "Android 16", platform: "android" },
+    { udid: "android-avd:XR_Glasses_API34", name: "XR Glasses API34", state: "Shutdown", runtime: "Android", platform: "android" },
+  ];
+  const { el, calls } = await open({
+    simulator_devices: devices,
+    simulator_watch: (args) => args.device.startsWith("android")
+      ? { screenshots: true, android: true }
+      : { udid: "U-ON", stream: "http://127.0.0.1:3100/helper/U-ON/stream.mjpeg" },
+    simulator_screenshot: "data:image/png;base64,QQ==",
+  });
+  await newIn(el, 0, "simulator");
+  await settle(80);
+  const panel = el("doc-body");
+  const options = panel.querySelectorAll("option");
+  assert.deepEqual(options.map((o) => [o.value, Boolean(o.disabled)]),
+    [["U-ON", false], ["android:emulator-5554", false], ["android-avd:XR_Glasses_API34", true]]);
+  const select = panel.querySelectorAll("select")[0];
+  select.value = "android:emulator-5554";
+  select.dispatch("change");
+  await settle(80);
+  assert.deepEqual(calls.filter(([name]) => name === "simulator_screenshot").map(([, a]) => a.device).slice(-1),
+    ["android:emulator-5554"]);
+  assert.equal(panel.querySelectorAll(".simulator-frame")[0].src, "data:image/png;base64,QQ==");
+  assert.equal(panel.querySelectorAll(".device")[0].dataset.shape, "android");
+  const labels = panel.querySelectorAll(".watch-label");
+  assert.ok(labels.every((label) => label.hidden || !/serve-sim/.test(label.textContent)),
+    "no serve-sim notice for an emulator");
+});
+
 test("the Simulator tab lists the simulators, streams a booted one and sends it nothing", async () => {
   const devices = [
     { udid: "U-OFF", name: "iPad mini", state: "Shutdown", runtime: "iOS 27.0" },

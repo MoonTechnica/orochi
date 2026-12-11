@@ -41,8 +41,9 @@ const ja: Record<string, string> = {
     'デスクトップの設定でブラウザがオフになっています。',
   'No agent in this conversation has a page open now.':
     'この会話のエージェントは、今ページを開いていません。',
-  'No agent in this conversation is driving a simulator now.':
-    'この会話のエージェントは、今シミュレーターを動かしていません。',
+  'No agent in this conversation is driving a simulator or an Android emulator now.':
+    'この会話のエージェントは、今シミュレーターも Android エミュレーターも動かしていません。',
+  'Android emulator': 'Android エミュレーター',
   Thread: 'スレッド',
   'View thread': 'スレッドを見る',
   'Replied to a thread': 'スレッドに返信しました',
