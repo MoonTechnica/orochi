@@ -3620,8 +3620,9 @@ impl Session<'_> {
         for (server, source) in &inventory {
             let state = crate::cli::mcp_row(server, source, &vault).await;
             let from = match source {
-                crate::mcp::Source::Configured => "",
-                crate::mcp::Source::Repository { .. } => " (.mcp.json)",
+                crate::mcp::Source::Configured => String::new(),
+                crate::mcp::Source::Plugin(plugin) => format!(" (plugin {plugin})"),
+                crate::mcp::Source::Repository { .. } => " (.mcp.json)".to_owned(),
             };
             rows.push(format!(
                 "  {:<28} {}",

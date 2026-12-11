@@ -158,6 +158,62 @@ const LABELS = {
 /// has no words for gets English; nothing is half-translated.
 const WORDS = {
   ja: {
+    "MCP servers": "MCP サーバー",
+    Skills: "スキル",
+    Plugins: "プラグイン",
+    "Every agent Orochi starts gets these servers, whichever CLI it is. A remote server is signed in to once, here, for all of them.":
+      "Orochi が起動するエージェントは、どの CLI でもここのサーバーを使えます。リモートのサーバーへのログインもここで一度するだけで、全エージェントに効きます。",
+    "Every agent Orochi starts is told of these skills at the start of a conversation and reads one when the work calls for it, whichever CLI it is.":
+      "Orochi が起動するエージェントには、どの CLI でも会話の始めにこれらのスキルが伝えられ、必要なときに読まれます。",
+    "A plugin's skills, commands and MCP servers reach every agent. Hooks, sub-agents and LSP servers belong to one CLI and are left out.":
+      "プラグインのスキル・コマンド・MCP サーバーは全エージェントに渡ります。フック・サブエージェント・LSP は特定の CLI 専用なので使いません。",
+    "Use what this machine's CLIs have": "この Mac の CLI に入っているものも使う",
+    "Skills in ~/.claude/skills, ~/.codex/skills and ~/.agents/skills, and the plugins Claude Code has installed.":
+      "~/.claude/skills・~/.codex/skills・~/.agents/skills のスキルと、Claude Code に入っているプラグインです。",
+    "Add a server": "サーバーを追加",
+    "Add a skill folder": "スキルのフォルダを追加",
+    "Write a skill": "スキルを書く",
+    "Install a plugin": "プラグインを入れる",
+    "A folder, a Git address, or owner/repo on GitHub": "フォルダ、Git のアドレス、または GitHub の owner/repo",
+    Install: "入れる",
+    "Installing…": "入れています…",
+    "Which plugin?": "どのプラグインを入れますか？",
+    "Sign in": "ログイン",
+    "Sign out": "ログアウト",
+    "Signing in in the browser…": "ブラウザでログインしています…",
+    Edit: "編集",
+    Remove: "削除",
+    Use: "使う",
+    "Don't use": "使わない",
+    "From the config file": "設定ファイル",
+    "From plugin": "プラグイン",
+    "From this project's .mcp.json": "このプロジェクトの .mcp.json",
+    "Runs on this machine": "この Mac で起動",
+    "Signed in": "ログイン済み",
+    "Needs sign-in": "ログインが必要",
+    "Sign-in expired": "ログインの期限切れ",
+    "No sign-in needed": "ログイン不要",
+    "Key in its headers": "ヘッダーにキーあり",
+    "Unreachable": "つながりません",
+    "Approved": "承認済み",
+    "Not decided": "未決定",
+    "Refused": "使わない",
+    "No MCP servers yet.": "MCP サーバーはまだありません。",
+    "No skills yet.": "スキルはまだありません。",
+    "No plugins yet.": "プラグインはまだありません。",
+    Name: "名前",
+    Type: "種類",
+    Command: "コマンド",
+    "Arguments, one per line": "引数（1行に1つ）",
+    "Environment, NAME=value per line": "環境変数（1行に NAME=value）",
+    "Headers, Name: value per line": "ヘッダー（1行に Name: value）",
+    "A value shown as [redacted] is kept as it is.": "[redacted] と表示された値は今のまま残ります。",
+    "When to use it": "いつ使うか",
+    Instructions: "手順",
+    "Left out": "使わないもの",
+    command: "コマンド",
+    on: "オン",
+    "Remove {name}?": "{name} を削除しますか？",
     "Agent roles": "エージェントの役割",
     "Issues": "Issue",
     "Open issues": "オープン",
@@ -6538,6 +6594,9 @@ const SETTINGS_PAGES = [
   ["accounts", "Accounts"],
   ["insights", "Insights"],
   ["decision", "Decision model"],
+  ["mcp", "MCP servers"],
+  ["skills", "Skills"],
+  ["plugins", "Plugins"],
   ["sandboxes", "Sandboxes"],
   ["storage", "Storage"],
   ["mobile", "Orochi mobile app"],
@@ -6625,6 +6684,345 @@ async function drawScreen() {
   if (state.panel === "search") {
     drawSearch(host);
   }
+}
+
+// Settings → MCP servers, Skills, Plugins: what Orochi gives every agent it starts, whichever
+// CLI it is. The pages read and write the same files the CLI does (`orochi::skills`,
+// `orochi::plugins`, `[[mcp.servers]]`).
+function currentRoot() {
+  return state.projects.find((p) => p.threads?.some((th) => th.id === state.thread))?.root || null;
+}
+
+const MCP_STATE = {
+  stdio: "Runs on this machine",
+  configured: "Key in its headers",
+  signed_in: "Signed in",
+  stale: "Sign-in expired",
+  needs_sign_in: "Needs sign-in",
+  open: "No sign-in needed",
+  unreachable: "Unreachable",
+};
+const APPROVAL = { approved: "Approved", pending: "Not decided", rejected: "Refused" };
+
+async function drawMcp(host) {
+  host.append(text("p", "caveat", t("Every agent Orochi starts gets these servers, whichever CLI it is. A remote server is signed in to once, here, for all of them.")));
+  const add = document.createElement("button");
+  add.type = "button";
+  add.className = "mcp-add";
+  add.textContent = t("Add a server");
+  add.addEventListener("click", () => editMcp(host, null));
+  host.append(add);
+  const root = currentRoot();
+  const listing = await call("mcp_list", { root });
+  if (!listing) return;
+  if (!listing.servers.length) host.append(text("p", "empty", t("No MCP servers yet.")));
+  for (const server of listing.servers) {
+    const card = text("div", "card extension mcp-server");
+    card.dataset.name = server.name;
+    const head = text("div", "where");
+    head.append(text("span", null, server.name));
+    const from = server.from === "config" ? t("From the config file")
+      : server.from === "plugin" ? `${t("From plugin")} ${server.owner}`
+      : t("From this project's .mcp.json");
+    head.append(text("span", "badge muted", from));
+    head.append(text("span", `badge state-${server.state}`, t(MCP_STATE[server.state] || server.state)));
+    if (server.approval) head.append(text("span", `badge approval-${server.approval}`, t(APPROVAL[server.approval])));
+    card.append(head);
+    card.append(text("div", "path", server.type === "stdio" ? [server.command, ...server.args].join(" ") : server.url));
+    if (server.detail) card.append(text("div", "note", server.detail));
+    const actions = text("div", "actions");
+    const button = (label, onClick) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.textContent = t(label);
+      b.addEventListener("click", onClick);
+      actions.append(b);
+      return b;
+    };
+    if (server.type !== "stdio" && server.from !== "repository") {
+      if (["needs_sign_in", "stale"].includes(server.state)) {
+        const go = button("Sign in", async () => {
+          go.disabled = true;
+          report(t("Signing in in the browser…"));
+          if (await did("mcp_login", { name: server.name })) report(t("Signed in"));
+          await drawScreen();
+        });
+      }
+      if (server.state === "signed_in") {
+        button("Sign out", async () => {
+          await call("mcp_logout", { name: server.name });
+          await drawScreen();
+        });
+      }
+    }
+    if (server.from === "config") {
+      button("Edit", () => editMcp(host, server.name));
+      button("Remove", async () => {
+        if (!(await ask({ title: t("Remove {name}?").replace("{name}", server.name), body: "", verb: t("Remove") }))) return;
+        await call("mcp_remove", { name: server.name });
+        await drawScreen();
+      });
+    }
+    if (server.from === "repository") {
+      for (const [label, allow] of [["Use", true], ["Don't use", false]]) {
+        button(label, async () => {
+          await call("mcp_decide", { root, name: server.name, digest: server.digest, allow });
+          await drawScreen();
+        });
+      }
+    }
+    if (actions.children.length) card.append(actions);
+    host.append(card);
+  }
+  for (const note of listing.notes || []) host.append(text("p", "note", note));
+}
+
+const lines = (value) => value.split("\n").map((l) => l.trim()).filter(Boolean);
+
+async function editMcp(host, name) {
+  const form = name ? await call("mcp_get", { name }) : { name: "", type: "stdio", command: "", args: [], env: [], url: "", headers: [] };
+  if (!form) return;
+  host.replaceChildren();
+  const card = text("div", "card mcp-form");
+  const input = (label, value, cls) => {
+    const row = text("label", "field");
+    row.append(text("span", null, t(label)));
+    const box = document.createElement("input");
+    box.type = "text";
+    box.className = cls;
+    box.spellcheck = false;
+    box.value = value;
+    row.append(box);
+    card.append(row);
+    return box;
+  };
+  const area = (label, value, cls) => {
+    const row = text("label", "field");
+    row.append(text("span", null, t(label)));
+    const box = document.createElement("textarea");
+    box.className = cls;
+    box.rows = 3;
+    box.spellcheck = false;
+    box.value = value;
+    row.append(box);
+    card.append(row);
+    return box;
+  };
+  const nameBox = input("Name", form.name, "mcp-name");
+  const typeRow = text("label", "field");
+  typeRow.append(text("span", null, t("Type")));
+  const type = document.createElement("select");
+  type.className = "mcp-type";
+  for (const value of ["stdio", "http", "sse"]) {
+    const option = document.createElement("option");
+    option.value = value;
+    option.textContent = value;
+    type.append(option);
+  }
+  type.value = form.type;
+  typeRow.append(type);
+  card.append(typeRow);
+  const command = input("Command", form.command, "mcp-command");
+  const args = area("Arguments, one per line", form.args.join("\n"), "mcp-args");
+  const env = area("Environment, NAME=value per line", form.env.map(([k, v]) => `${k}=${v}`).join("\n"), "mcp-env");
+  const url = input("URL", form.url, "mcp-url");
+  const headers = area("Headers, Name: value per line", form.headers.map(([k, v]) => `${k}: ${v}`).join("\n"), "mcp-headers");
+  const shown = () => {
+    const local = type.value === "stdio";
+    for (const node of [command, args, env]) node.parentNode.hidden = !local;
+    for (const node of [url, headers]) node.parentNode.hidden = local;
+  };
+  type.addEventListener("change", shown);
+  shown();
+  if (name) card.append(text("div", "note", t("A value shown as [redacted] is kept as it is.")));
+  const actions = text("div", "actions");
+  const save = document.createElement("button");
+  save.type = "button";
+  save.className = "primary mcp-save";
+  save.textContent = t("Save");
+  save.addEventListener("click", async () => {
+    const pair = (line, sep) => {
+      const at = line.indexOf(sep);
+      return at < 0 ? [line, ""] : [line.slice(0, at).trim(), line.slice(at + 1).trim()];
+    };
+    const server = {
+      name: nameBox.value.trim(),
+      type: type.value,
+      command: command.value.trim(),
+      args: lines(args.value),
+      env: lines(env.value).map((l) => pair(l, "=")),
+      url: url.value.trim(),
+      headers: lines(headers.value).map((l) => pair(l, ":")),
+    };
+    if (await did("mcp_save", { original: name, server })) await drawScreen();
+  });
+  const cancel = document.createElement("button");
+  cancel.type = "button";
+  cancel.textContent = t("Cancel");
+  cancel.addEventListener("click", () => drawScreen());
+  actions.append(save, cancel);
+  card.append(actions);
+  host.append(card);
+}
+
+function toggleSwitch(on, onChange) {
+  const box = document.createElement("input");
+  box.type = "checkbox";
+  box.className = "extension-toggle";
+  box.checked = on;
+  box.addEventListener("change", () => onChange(box.checked));
+  return box;
+}
+
+async function drawExtensions(host, page) {
+  const found = await call("extensions", {});
+  if (!found) return;
+  host.append(text("p", "caveat", t(page === "skills"
+    ? "Every agent Orochi starts is told of these skills at the start of a conversation and reads one when the work calls for it, whichever CLI it is."
+    : "A plugin's skills, commands and MCP servers reach every agent. Hooks, sub-agents and LSP servers belong to one CLI and are left out.")));
+  const machine = text("label", "card machine");
+  machine.append(toggleSwitch(found.machine, async (on) => {
+    await call("extensions_machine", { on });
+    await drawScreen();
+  }));
+  const words = text("span");
+  words.append(text("div", "where", t("Use what this machine's CLIs have")));
+  words.append(text("div", "note", t("Skills in ~/.claude/skills, ~/.codex/skills and ~/.agents/skills, and the plugins Claude Code has installed.")));
+  machine.append(words);
+  host.append(machine);
+  const actions = text("div", "actions");
+  const button = (label, cls, onClick) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = cls;
+    b.textContent = t(label);
+    b.addEventListener("click", onClick);
+    actions.append(b);
+    return b;
+  };
+  if (page === "skills") {
+    button("Add a skill folder", "skill-add", async () => {
+      const path = await pickFolder();
+      if (path && (await call("skill_add", { path }))) await drawScreen();
+    });
+    button("Write a skill", "skill-write", () => writeSkill(host));
+  } else {
+    button("Install a plugin", "plugin-install", () => installPlugin(host));
+  }
+  host.append(actions);
+  const items = page === "skills" ? found.skills : found.plugins;
+  if (!items.length) host.append(text("p", "empty", t(page === "skills" ? "No skills yet." : "No plugins yet.")));
+  for (const item of items) {
+    const card = text("div", `card extension ${page === "skills" ? "skill" : "plugin"}`);
+    card.dataset.id = item.id;
+    const head = text("div", "where");
+    head.append(toggleSwitch(item.enabled, async (on) => {
+      await call("extension_toggle", { id: page === "skills" ? item.id : `plugin:${item.id}`, on });
+      await drawScreen();
+    }));
+    head.append(text("span", null, item.name));
+    if (item.kind === "command") head.append(text("span", "badge muted", t("command")));
+    if (item.version) head.append(text("span", "badge muted", item.version));
+    head.append(text("span", "badge muted", item.origin));
+    card.append(head);
+    if (item.description) card.append(text("div", "note", item.description));
+    if (page === "plugins") {
+      const parts = [];
+      const skills = item.skills.filter((s) => s.kind === "skill").length;
+      const commands = item.skills.length - skills;
+      if (skills) parts.push(`${t("Skills")} ${skills}`);
+      if (commands) parts.push(`${t("command")} ${commands}`);
+      if (item.servers.length) parts.push(`MCP ${item.servers.map((s) => s.name).join(", ")}`);
+      if (parts.length) card.append(text("div", "path", parts.join(" · ")));
+      if (item.left_out.length) card.append(text("div", "note", `${t("Left out")}: ${item.left_out.join(", ")}`));
+    } else {
+      card.append(text("div", "path", item.path));
+    }
+    if (item.origin === "orochi") {
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = "extension-remove";
+      remove.textContent = t("Remove");
+      remove.addEventListener("click", async () => {
+        if (!(await ask({ title: t("Remove {name}?").replace("{name}", item.name), body: "", verb: t("Remove") }))) return;
+        const name = page === "skills" ? item.name : item.root.split("/").pop();
+        await call(page === "skills" ? "skill_remove" : "plugin_remove", { name });
+        await drawScreen();
+      });
+      card.append(remove);
+    }
+    host.append(card);
+  }
+}
+
+function writeSkill(host) {
+  host.replaceChildren();
+  const card = text("div", "card skill-form");
+  const field = (label, node) => {
+    const row = text("label", "field");
+    row.append(text("span", null, t(label)), node);
+    card.append(row);
+    return node;
+  };
+  const name = field("Name", Object.assign(document.createElement("input"), { type: "text", className: "skill-name" }));
+  const description = field("When to use it", Object.assign(document.createElement("input"), { type: "text", className: "skill-description" }));
+  const body = field("Instructions", Object.assign(document.createElement("textarea"), { rows: 10, className: "skill-body" }));
+  const actions = text("div", "actions");
+  const save = Object.assign(document.createElement("button"), { type: "button", className: "primary skill-save", textContent: t("Save") });
+  save.addEventListener("click", async () => {
+    if (await call("skill_create", { name: name.value.trim(), description: description.value, body: body.value })) await drawScreen();
+  });
+  const cancel = Object.assign(document.createElement("button"), { type: "button", textContent: t("Cancel") });
+  cancel.addEventListener("click", () => drawScreen());
+  actions.append(save, cancel);
+  card.append(actions);
+  host.append(card);
+}
+
+function installPlugin(host) {
+  host.replaceChildren();
+  const card = text("div", "card plugin-form");
+  const source = Object.assign(document.createElement("input"), { type: "text", className: "plugin-source", spellcheck: false });
+  source.placeholder = t("A folder, a Git address, or owner/repo on GitHub");
+  const row = text("div", "template");
+  const browse = Object.assign(document.createElement("button"), { type: "button", textContent: t("Choose a folder") });
+  browse.addEventListener("click", async () => {
+    const path = await pickFolder();
+    if (path) source.value = path;
+  });
+  row.append(source, browse);
+  card.append(row);
+  const offers = text("div", "offers");
+  card.append(offers);
+  const actions = text("div", "actions");
+  const go = Object.assign(document.createElement("button"), { type: "button", className: "primary plugin-go", textContent: t("Install") });
+  const install = async (plugin) => {
+    go.disabled = true;
+    report(t("Installing…"));
+    const outcome = await call("plugin_install", { source: source.value.trim(), plugin });
+    go.disabled = false;
+    if (!outcome) return;
+    if (outcome.kind === "installed") {
+      report("");
+      await drawScreen();
+      return;
+    }
+    offers.replaceChildren(text("div", "where", t("Which plugin?")));
+    for (const offer of outcome.offers) {
+      const choice = Object.assign(document.createElement("button"), { type: "button", className: "offer" });
+      choice.dataset.name = offer.name;
+      choice.append(text("span", null, offer.name));
+      if (offer.description) choice.append(text("span", "note", offer.description));
+      choice.addEventListener("click", () => install(offer.name));
+      offers.append(choice);
+    }
+  };
+  go.addEventListener("click", () => install(null));
+  const cancel = Object.assign(document.createElement("button"), { type: "button", textContent: t("Cancel") });
+  cancel.addEventListener("click", () => drawScreen());
+  actions.append(go, cancel);
+  card.append(actions);
+  host.append(card);
 }
 
 // Storage: where the big things go. Each row is one place (`orochi places`), with where it is,
@@ -7305,6 +7703,14 @@ async function drawSettingsPage(page, host) {
   }
   if (page === "storage") {
     await drawStorage(host);
+    return;
+  }
+  if (page === "mcp") {
+    await drawMcp(host);
+    return;
+  }
+  if (page === "skills" || page === "plugins") {
+    await drawExtensions(host, page);
     return;
   }
   if (page === "mobile") {

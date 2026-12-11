@@ -764,6 +764,11 @@ async fn attempt(
         {
             task_prompt = format!("{note}\n\n{task_prompt}");
         }
+        if !client.config.sandboxed
+            && let Some(note) = crate::skills::note(store.data_dir(), &config.extensions)
+        {
+            task_prompt = format!("{note}\n\n{task_prompt}");
+        }
         cx.say(format!(
             "Stage {}, {} ({:?}{}): {} / {}",
             turn.stage,

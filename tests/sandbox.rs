@@ -115,6 +115,9 @@ impl Workspace {
         config.classifier.enabled = false;
         config.mcp.keychain = false;
         config.scheduler.discovery_timeout_secs = 5;
+        // The skills and plugins this machine's CLIs have would otherwise reach every test's
+        // agent; the tests of them are `tests/extensions.rs`.
+        config.extensions.machine = false;
         config.scheduler.prompt_timeout_secs = 5;
         config.sandbox.client = SandboxClient::Incus;
         config.sandbox.incus = incus.to_string_lossy().into_owned();

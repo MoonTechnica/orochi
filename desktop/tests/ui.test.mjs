@@ -1659,7 +1659,7 @@ test("everything that is not a conversation lives behind the row at the foot", a
   const pages = el("settings-nav").querySelectorAll("button").map((b) => b.dataset.page);
   assert.deepEqual(
     pages,
-    ["roster", "roles", "preferences", "accounts", "insights", "decision", "sandboxes", "storage", "mobile", "phone", "conversations", "notifications", "routines", "setup"],
+    ["roster", "roles", "preferences", "accounts", "insights", "decision", "mcp", "skills", "plugins", "sandboxes", "storage", "mobile", "phone", "conversations", "notifications", "routines", "setup"],
     "every former panel is a page of it",
   );
   el("settings-nav").querySelectorAll("button").find((b) => b.dataset.page === "insights").dispatch("click");
@@ -3251,6 +3251,104 @@ test("the storage page shows where each big thing goes, and a folder chosen ther
     { which: "worktrees", path: "/Volumes/Big/worktrees/{name}", force: false },
     { which: "worktrees", path: "/Volumes/Big/worktrees/{name}", force: false },
     { which: "vm", path: null, force: false },
+  ]);
+});
+
+test("the MCP page lists every server every agent gets, signs in a remote one and decides a project's own", async () => {
+  const listing = {
+    notes: [],
+    servers: [
+      { name: "notes", from: "config", owner: null, type: "stdio", command: "/usr/bin/notes", args: ["--serve"], url: "", env: ["TOKEN"], headers: [], state: "stdio", detail: null, approval: null, digest: null },
+      { name: "docs", from: "plugin", owner: "docs@market", type: "http", command: "", args: [], url: "https://docs.example/mcp", env: [], headers: [], state: "needs_sign_in", detail: null, approval: null, digest: null },
+      { name: "db", from: "repository", owner: "/repo", type: "stdio", command: "/usr/bin/db", args: [], url: "", env: [], headers: [], state: "stdio", detail: null, approval: "pending", digest: "abc" },
+    ],
+  };
+  const { el, calls } = await open({ mcp_list: listing, mcp_login: null, mcp_decide: null, mcp_get: { name: "notes", type: "stdio", command: "/usr/bin/notes", args: ["--serve"], env: [["TOKEN", "[redacted]"]], url: "", headers: [] }, mcp_save: null });
+  await openSettingsPage(el, "mcp");
+  await settle();
+  const cards = el("settings-body").querySelectorAll("div").filter((d) => d.className === "card extension mcp-server");
+  assert.deepEqual(cards.map((c) => c.dataset.name), ["notes", "docs", "db"]);
+  assert.match(cards[1].render(), /From plugin docs@market[\s\S]*Needs sign-in/);
+  assert.match(cards[2].render(), /Not decided/);
+  cards[1].querySelectorAll("button").find((b) => b.textContent === "Sign in").dispatch("click");
+  await settle();
+  cards[2].querySelectorAll("button").find((b) => b.textContent === "Use").dispatch("click");
+  await settle();
+  assert.deepEqual(calls.find(([n]) => n === "mcp_login")?.[1], { name: "docs" });
+  assert.equal(calls.find(([n]) => n === "mcp_decide")?.[1].digest, "abc");
+  assert.equal(calls.find(([n]) => n === "mcp_decide")?.[1].allow, true);
+  assert.equal(cards[1].querySelectorAll("button").some((b) => b.textContent === "Edit"), false, "a plugin's server is edited in the plugin");
+
+  // A configured one is edited with its secrets left as they were.
+  cards[0].querySelectorAll("button").find((b) => b.textContent === "Edit").dispatch("click");
+  await settle();
+  const form = el("settings-body").querySelectorAll("div").find((d) => d.className === "card mcp-form");
+  assert.equal(form.querySelectorAll("textarea").find((a) => a.className === "mcp-env").value, "TOKEN=[redacted]");
+  form.querySelectorAll("textarea").find((a) => a.className === "mcp-args").value = "--serve\n--quiet";
+  form.querySelectorAll("button").find((b) => b.className === "primary mcp-save").dispatch("click");
+  await settle();
+  assert.deepEqual(calls.find(([n]) => n === "mcp_save")?.[1], {
+    original: "notes",
+    server: { name: "notes", type: "stdio", command: "/usr/bin/notes", args: ["--serve", "--quiet"], env: [["TOKEN", "[redacted]"]], url: "", headers: [] },
+  });
+});
+
+test("the skills and plugins pages turn each one on or off, and use this machine's CLIs' own", async () => {
+  const found = {
+    machine: true,
+    skills: [
+      { id: "skill:orochi/release", name: "release", description: "Cut a release", path: "/d/skills/release/SKILL.md", origin: "orochi", kind: "skill", enabled: true },
+      { id: "skill:claude/deploy", name: "deploy", description: "Deploy it", path: "/h/.claude/skills/deploy/SKILL.md", origin: "claude", kind: "skill", enabled: false },
+    ],
+    plugins: [
+      { id: "docs@market", name: "docs", description: "Docs", version: "1.0", root: "/h/cache/docs", origin: "claude",
+        skills: [{ kind: "skill" }, { kind: "command" }], servers: [{ name: "docs" }], refused: [], left_out: ["hooks"], enabled: true },
+    ],
+  };
+  const { el, calls } = await open({ extensions: found, extension_toggle: null, extensions_machine: null, plugin_install: { kind: "choose", offers: [{ name: "alpha", description: "First" }] } });
+  await openSettingsPage(el, "skills");
+  await settle();
+  const body = el("settings-body");
+  const skills = body.querySelectorAll("div").filter((d) => d.className === "card extension skill");
+  assert.deepEqual(skills.map((c) => c.dataset.id), ["skill:orochi/release", "skill:claude/deploy"]);
+  assert.equal(skills[0].querySelectorAll("button").some((b) => b.className === "extension-remove"), true);
+  assert.equal(skills[1].querySelectorAll("button").some((b) => b.className === "extension-remove"), false, "another CLI's is turned off, never deleted");
+  const toggle = skills[1].querySelectorAll("input").find((i) => i.className === "extension-toggle");
+  toggle.checked = true;
+  toggle.dispatch("change");
+  await settle();
+  assert.deepEqual(calls.find(([n]) => n === "extension_toggle")?.[1], { id: "skill:claude/deploy", on: true });
+
+  await openSettingsPage(el, "plugins");
+  await settle();
+  const plugin = el("settings-body").querySelectorAll("div").find((d) => d.className === "card extension plugin");
+  assert.match(plugin.render(), /Skills 1 · command 1 · MCP docs/);
+  assert.match(plugin.render(), /Left out: hooks/);
+  const pluginToggle = plugin.querySelectorAll("input").find((i) => i.className === "extension-toggle");
+  pluginToggle.checked = false;
+  pluginToggle.dispatch("change");
+  await settle();
+  assert.deepEqual(calls.filter(([n]) => n === "extension_toggle").at(-1)[1], { id: "plugin:docs@market", on: false });
+  const machine = el("settings-body").querySelectorAll("label").find((l) => l.className === "card machine");
+  const off = machine.querySelectorAll("input")[0];
+  off.checked = false;
+  off.dispatch("change");
+  await settle();
+  assert.deepEqual(calls.find(([n]) => n === "extensions_machine")?.[1], { on: false });
+
+  // A marketplace asks which of its plugins.
+  el("settings-body").querySelectorAll("button").find((b) => b.className === "plugin-install").dispatch("click");
+  const form = el("settings-body").querySelectorAll("div").find((d) => d.className === "card plugin-form");
+  form.querySelectorAll("input").find((i) => i.className === "plugin-source").value = "owner/market";
+  form.querySelectorAll("button").find((b) => b.className === "primary plugin-go").dispatch("click");
+  await settle();
+  const offer = form.querySelectorAll("button").find((b) => b.className === "offer");
+  assert.equal(offer.dataset.name, "alpha");
+  offer.dispatch("click");
+  await settle();
+  assert.deepEqual(calls.filter(([n]) => n === "plugin_install").map(([, a]) => a), [
+    { source: "owner/market", plugin: null },
+    { source: "owner/market", plugin: "alpha" },
   ]);
 });
 

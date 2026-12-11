@@ -35,6 +35,7 @@ pub struct Config {
     pub routines: RoutinesConfig,
     pub residents: ResidentsConfig,
     pub notify: NotifyConfig,
+    pub extensions: ExtensionsConfig,
 }
 impl Default for Config {
     fn default() -> Self {
@@ -81,6 +82,42 @@ impl Default for Config {
             routines: RoutinesConfig::default(),
             residents: ResidentsConfig::default(),
             notify: NotifyConfig::default(),
+            extensions: ExtensionsConfig::default(),
+        }
+    }
+}
+
+/// Skills and plugins: Orochi's, and what the agent CLIs on this machine already have, given to
+/// every agent Orochi starts whichever CLI it is (`plugins.rs`, `skills.rs`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ExtensionsConfig {
+    /// Also use the skills and plugins installed for the CLIs here (`~/.claude`, `~/.codex`,
+    /// `~/.agents`), for every agent. On: the user's decision (2026-12-11), everything found is used.
+    pub machine: bool,
+    /// What is turned off, by id: `plugin:<id>` or `skill:<id>`.
+    pub disabled: Vec<String>,
+    /// How long the list of skills that opens a fresh session may be, in characters.
+    pub note_chars: usize,
+}
+impl Default for ExtensionsConfig {
+    fn default() -> Self {
+        Self {
+            machine: true,
+            disabled: vec![],
+            note_chars: 12_000,
+        }
+    }
+}
+impl ExtensionsConfig {
+    pub fn enabled(&self, id: &str) -> bool {
+        !self.disabled.iter().any(|d| d == id)
+    }
+    pub fn set(&mut self, id: &str, on: bool) {
+        self.disabled.retain(|d| d != id);
+        if !on {
+            self.disabled.push(id.to_owned());
+            self.disabled.sort();
         }
     }
 }
@@ -102,10 +139,15 @@ pub struct McpConfig {
     /// Keep remote servers' OAuth tokens in the macOS keychain, as Claude Code keeps its own.
     /// Off, or on any other system, they are a `0600` file beside Orochi's data.
     pub keychain: bool,
+    /// The servers enabled plugins bring, as (plugin id, server): read from the plugins at
+    /// start (`plugins::apply`), never written to the file.
+    #[serde(skip)]
+    pub plugins: Vec<(String, McpServerConfig)>,
 }
 impl Default for McpConfig {
     fn default() -> Self {
         Self {
+            plugins: vec![],
             servers: vec![],
             trust_repository: true,
             enable_all_repository_servers: false,

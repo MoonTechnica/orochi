@@ -132,6 +132,132 @@ async fn sandboxes(open: State<'_, Open>) -> Result<orochi_desktop::view::Sandbo
         .map_err(fail)
 }
 
+// Settings → MCP servers, Skills, Plugins: what every agent Orochi starts is given.
+use orochi_desktop::extensions as ext;
+
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> anyhow::Result<T> + Send + 'static,
+) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(work)
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(fail)
+}
+
+/// Every server, asking each remote one whether it is signed in, so off the connection.
+#[tauri::command]
+async fn mcp_list(open: State<'_, Open>, root: Option<String>) -> Result<ext::McpList, String> {
+    let (config, data) = open.0.lock().unwrap().paths();
+    ext::mcp_list(&config, &data, root.as_deref().map(std::path::Path::new))
+        .await
+        .map_err(fail)
+}
+
+#[tauri::command]
+fn mcp_get(open: State<'_, Open>, name: String) -> Result<ext::McpForm, String> {
+    let (config, _) = open.0.lock().unwrap().paths();
+    ext::mcp_get(&config, &name).map_err(fail)
+}
+
+#[tauri::command]
+fn mcp_save(
+    open: State<'_, Open>,
+    original: Option<String>,
+    server: ext::McpForm,
+) -> Result<(), String> {
+    let (config, _) = open.0.lock().unwrap().paths();
+    ext::mcp_save(&config, original.as_deref(), server).map_err(fail)
+}
+
+#[tauri::command]
+fn mcp_remove(open: State<'_, Open>, name: String) -> Result<(), String> {
+    let (config, data) = open.0.lock().unwrap().paths();
+    ext::mcp_remove(&config, &data, &name).map_err(fail)
+}
+
+/// Opens the browser and waits for it to come back: minutes, so never on the connection.
+#[tauri::command]
+async fn mcp_login(open: State<'_, Open>, name: String) -> Result<(), String> {
+    let (config, data) = open.0.lock().unwrap().paths();
+    ext::mcp_login(&config, &data, &name).await.map_err(fail)
+}
+
+#[tauri::command]
+fn mcp_logout(open: State<'_, Open>, name: String) -> Result<bool, String> {
+    let (config, data) = open.0.lock().unwrap().paths();
+    ext::mcp_logout(&config, &data, &name).map_err(fail)
+}
+
+#[tauri::command]
+fn mcp_decide(
+    open: State<'_, Open>,
+    root: String,
+    name: String,
+    digest: String,
+    allow: bool,
+) -> Result<(), String> {
+    let (_, data) = open.0.lock().unwrap().paths();
+    ext::mcp_decide(&data, std::path::Path::new(&root), &name, &digest, allow).map_err(fail)
+}
+
+#[tauri::command]
+async fn extensions(open: State<'_, Open>) -> Result<ext::Extensions, String> {
+    let (config, data) = open.0.lock().unwrap().paths();
+    blocking(move || Ok(ext::extensions(&config, &data))).await
+}
+
+#[tauri::command]
+fn extension_toggle(open: State<'_, Open>, id: String, on: bool) -> Result<(), String> {
+    let (config, _) = open.0.lock().unwrap().paths();
+    ext::toggle(&config, &id, on).map_err(fail)
+}
+
+#[tauri::command]
+fn extensions_machine(open: State<'_, Open>, on: bool) -> Result<(), String> {
+    let (config, _) = open.0.lock().unwrap().paths();
+    ext::set_machine(&config, on).map_err(fail)
+}
+
+#[tauri::command]
+fn skill_add(open: State<'_, Open>, path: String) -> Result<orochi::skills::Skill, String> {
+    let (_, data) = open.0.lock().unwrap().paths();
+    orochi::skills::add(&data, std::path::Path::new(&path)).map_err(fail)
+}
+
+#[tauri::command]
+fn skill_create(
+    open: State<'_, Open>,
+    name: String,
+    description: String,
+    body: String,
+) -> Result<orochi::skills::Skill, String> {
+    let (_, data) = open.0.lock().unwrap().paths();
+    orochi::skills::create(&data, &name, &description, &body).map_err(fail)
+}
+
+#[tauri::command]
+fn skill_remove(open: State<'_, Open>, name: String) -> Result<(), String> {
+    let (_, data) = open.0.lock().unwrap().paths();
+    orochi::skills::remove(&data, &name).map_err(fail)
+}
+
+/// Fetches from Git when given an address: off the connection.
+#[tauri::command]
+async fn plugin_install(
+    open: State<'_, Open>,
+    source: String,
+    plugin: Option<String>,
+) -> Result<orochi::plugins::Outcome, String> {
+    let (_, data) = open.0.lock().unwrap().paths();
+    blocking(move || orochi::plugins::install(&data, &source, plugin.as_deref())).await
+}
+
+#[tauri::command]
+fn plugin_remove(open: State<'_, Open>, name: String) -> Result<(), String> {
+    let (_, data) = open.0.lock().unwrap().paths();
+    orochi::plugins::remove(&data, &name).map_err(fail)
+}
+
 /// The Setup screen: what is installed and signed in, and what a window should offer first.
 #[tauri::command]
 async fn setup_status(open: State<'_, Open>) -> Result<orochi_desktop::view::Setup, String> {
@@ -1917,6 +2043,21 @@ fn main() {
             answer,
             send,
             keep_upload,
+            mcp_list,
+            mcp_get,
+            mcp_save,
+            mcp_remove,
+            mcp_login,
+            mcp_logout,
+            mcp_decide,
+            extensions,
+            extension_toggle,
+            extensions_machine,
+            skill_add,
+            skill_create,
+            skill_remove,
+            plugin_install,
+            plugin_remove,
             interrupt,
             seen,
             changed,

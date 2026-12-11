@@ -973,6 +973,14 @@ async fn run_recorded(
                         text = format!("{}\n\n{text}", parts.join("\n\n"));
                     }
                 }
+                // Skills reach every agent the same way, whichever CLI it is; a sandboxed one
+                // cannot read this machine's files, so it is not told of them.
+                if fresh
+                    && !clients[index].config.sandboxed
+                    && let Some(note) = crate::skills::note(store.data_dir(), &config.extensions)
+                {
+                    text = format!("{note}\n\n{text}");
+                }
                 clients[index]
                     .prompt_with(
                         text,

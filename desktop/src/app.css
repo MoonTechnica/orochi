@@ -2159,3 +2159,19 @@ button.link { background: none; border: 0; color: var(--accent, #3b82f6); cursor
 .brain-check-update p { margin: 4px 0 0; }
 .post[data-brain-voice="true"] .who > .brain-speaker { width: 28px; height: 28px; flex: none; }
 .resident-bar { flex-wrap: wrap; }
+
+/* Settings: MCP servers, Skills, Plugins. */
+#settings-body .card.extension .where { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+#settings-body .card.extension .path { font-family: var(--mono, ui-monospace, monospace); font-size: 12px; color: var(--muted); overflow-wrap: anywhere; margin-top: 4px; }
+#settings-body .card.extension .note { margin-top: 4px; }
+#settings-body .card.extension .actions, #settings-body > .actions { display: flex; gap: 8px; margin: 8px 0; flex-wrap: wrap; }
+#settings-body .card.extension .extension-remove { margin-top: 8px; }
+#settings-body .card.machine { display: flex; gap: 10px; align-items: flex-start; cursor: pointer; }
+#settings-body .badge.state-needs_sign_in, #settings-body .badge.state-stale, #settings-body .badge.state-unreachable, #settings-body .badge.approval-pending { color: var(--warn, #b45309); }
+#settings-body .badge.state-signed_in, #settings-body .badge.approval-approved { color: var(--ok, #15803d); }
+#settings-body .mcp-form .field, #settings-body .skill-form .field { display: flex; flex-direction: column; gap: 4px; margin-bottom: 8px; }
+#settings-body .mcp-form textarea, #settings-body .skill-form textarea { font-family: var(--mono, ui-monospace, monospace); font-size: 12px; }
+#settings-body .plugin-form .template { display: flex; gap: 8px; }
+#settings-body .plugin-form .plugin-source { flex: 1; }
+#settings-body .plugin-form .offers { display: flex; flex-direction: column; gap: 6px; margin: 8px 0; }
+#settings-body .plugin-form .offer { display: flex; flex-direction: column; align-items: flex-start; text-align: left; }

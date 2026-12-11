@@ -27,6 +27,7 @@ pub mod notify;
 pub mod org;
 pub mod pane;
 pub mod places;
+pub mod plugins;
 pub mod policy;
 #[cfg(unix)]
 pub mod process;
@@ -55,6 +56,7 @@ pub mod routines;
 pub mod sandbox;
 pub mod scheduler;
 pub mod setup;
+pub mod skills;
 pub mod storage;
 pub mod types;
 

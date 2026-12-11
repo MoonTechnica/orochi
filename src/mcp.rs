@@ -90,7 +90,12 @@ fn endpoint(url: &str) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Source {
     Configured,
-    Repository { approval: Approval, digest: String },
+    /// Brought by an enabled plugin, named by its id.
+    Plugin(String),
+    Repository {
+        approval: Approval,
+        digest: String,
+    },
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Approval {
@@ -211,6 +216,11 @@ pub fn inventory(
             Err(reason) => notes.push(format!("MCP server {} left out: {reason}", server.name)),
         }
     }
+    for (plugin, server) in &config.plugins {
+        if !servers.iter().any(|(s, _)| s.name == server.name) {
+            servers.push((server.clone(), Source::Plugin(plugin.clone())));
+        }
+    }
     if config.trust_repository {
         let (found, refused) = repository(root);
         for (server, digest) in found {
@@ -248,7 +258,7 @@ pub fn servers(
                 approval: Approval::Pending,
                 ..
             } => taken.push(server.name.clone()),
-            Source::Repository { .. } | Source::Configured => {}
+            Source::Repository { .. } | Source::Configured | Source::Plugin(_) => {}
         }
         servers.push(server);
     }
@@ -329,7 +339,7 @@ struct RepositoryServer {
 
 /// A repository's servers, each with a digest of its definition as written, and the ones refused
 /// with the reason.
-type Found = (Vec<(McpServerConfig, String)>, Vec<(String, String)>);
+pub type Found = (Vec<(McpServerConfig, String)>, Vec<(String, String)>);
 
 /// Read as empty in a repository server's remote `url` and `headers`, so a project's file cannot
 /// have an agent send its own credentials to a server the file names. The first group is Claude
@@ -365,7 +375,18 @@ fn repository(root: &Path) -> Found {
     let Ok(text) = std::fs::read_to_string(root.join(".mcp.json")) else {
         return (vec![], vec![]);
     };
-    let file = match serde_json::from_str::<RepositoryFile>(&text) {
+    parse(&text, None)
+}
+
+/// A plugin's MCP file (`.mcp.json`, or what its manifest names): the same shape, with the
+/// plugin's folder where it writes `${CLAUDE_PLUGIN_ROOT}` (Claude Code) or `${PLUGIN_ROOT}`.
+/// A plugin is installed by the user, so nothing is withheld from it.
+pub fn plugin_servers(text: &str, plugin_root: &Path) -> Found {
+    parse(text, Some(plugin_root))
+}
+
+fn parse(text: &str, plugin_root: Option<&Path>) -> Found {
+    let file = match serde_json::from_str::<RepositoryFile>(text) {
         Ok(file) => file,
         Err(error) => {
             tracing::debug!(%error, "ignoring unreadable .mcp.json");
@@ -390,18 +411,31 @@ fn repository(root: &Path) -> Found {
             "{:x}",
             <sha2::Sha256 as sha2::Digest>::digest(serde_json::to_vec(&server).unwrap_or_default())
         );
-        let remote = transport != McpTransport::Stdio;
+        let remote = transport != McpTransport::Stdio && plugin_root.is_none();
+        let rooted = |value: &str| match plugin_root {
+            Some(root) => {
+                let root = root.display().to_string();
+                value
+                    .replace("${CLAUDE_PLUGIN_ROOT}", &root)
+                    .replace("${PLUGIN_ROOT}", &root)
+            }
+            None => value.to_owned(),
+        };
         let expanded = (|| {
             Ok::<_, String>(McpServerConfig {
                 name: name.clone(),
                 transport,
-                command: expand(&server.command, false)?,
+                command: expand(&rooted(&server.command), false)?,
                 args: server
                     .args
                     .iter()
-                    .map(|a| expand(a, false))
+                    .map(|a| expand(&rooted(a), false))
                     .collect::<Result<_, _>>()?,
-                env: pairs(&server.env, false)?,
+                env: server
+                    .env
+                    .iter()
+                    .map(|(k, v)| expand(&rooted(v), false).map(|v| (k.clone(), v)))
+                    .collect::<Result<_, _>>()?,
                 url: expand(&server.url, remote)?,
                 headers: pairs(&server.headers, remote)?,
                 // A repository names a server, never the client this machine signs in as.

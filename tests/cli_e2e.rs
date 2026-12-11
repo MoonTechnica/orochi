@@ -47,6 +47,9 @@ impl Workspace {
         // Likewise the simulator wherever Xcode answers `simctl`; its tests are
         // `tests/simulator.rs`.
         config.simulator.enabled = false;
+        // The skills and plugins this machine's CLIs have would otherwise reach every test's
+        // agent; the tests of them are `tests/extensions.rs`.
+        config.extensions.machine = false;
         // Quota is read before each run by default; a test never starts a real CLI to read it.
         config.quota.refresh_before_run = false;
         config.decision.keychain = false;
@@ -5795,6 +5798,123 @@ fn continue_picks_up_the_thread_the_last_console_session_left() {
         .filter(|(method, ..)| method == "session/load")
         .count();
     assert_eq!(loads, 1, "the agent was asked to load what it already had");
+}
+
+/// What Orochi is given — its own skills, a plugin installed into it, and with
+/// `extensions.machine` the skills and plugins this machine's CLIs have — reaches whichever agent
+/// does the work: the skills as a list opening the fresh session, a plugin's MCP servers beside
+/// the configured ones. A turned-off plugin brings nothing.
+#[test]
+fn skills_and_plugins_reach_every_agent_whichever_cli_it_is() {
+    let mut w = Workspace::new();
+    let data = w.dir.path().join("data");
+    let home = w.dir.path().join("home");
+    let write = |path: &Path, text: &str| {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    write(
+        &data.join("skills/release/SKILL.md"),
+        "---\nname: release\ndescription: Cut a release\n---\nSteps.\n",
+    );
+    let kit = data.join("plugins/kit");
+    write(
+        &kit.join(".claude-plugin/plugin.json"),
+        r#"{"name": "kit"}"#,
+    );
+    write(
+        &kit.join("commands/check.md"),
+        "---\ndescription: Run the checks\n---\nRun them.\n",
+    );
+    write(
+        &kit.join(".mcp.json"),
+        r#"{"mcpServers": {"kit-tools": {"command": "python3", "args": ["${CLAUDE_PLUGIN_ROOT}/serve.py"]}}}"#,
+    );
+    // Claude Code's own, used where it is installed.
+    let cached = home.join(".claude/plugins/cache/docs");
+    write(&cached.join("plugin.json"), r#"{"name": "docs"}"#);
+    write(
+        &cached.join("skills/lookup/SKILL.md"),
+        "---\nname: lookup\ndescription: Look things up\n---\n",
+    );
+    write(
+        &cached.join(".mcp.json"),
+        r#"{"mcpServers": {"docs": {"command": "python3", "args": ["-c", "pass", "docs-server"]}}}"#,
+    );
+    write(
+        &home.join(".claude/plugins/installed_plugins.json"),
+        &json!({"version": 2, "plugins": {"docs@m": [{"scope": "user", "installPath": cached}]}})
+            .to_string(),
+    );
+    write(
+        &home.join(".codex/skills/poster/SKILL.md"),
+        "---\nname: poster\ndescription: Make a poster\n---\n",
+    );
+    w.config.extensions.machine = true;
+    let output = w
+        .command()
+        .env("HOME", &home)
+        .args(["Implement a small endpoint"])
+        .output()
+        .unwrap();
+    success(&output);
+    let log: Vec<serde_json::Value> = w
+        .log()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let executing = log
+        .iter()
+        .filter(|r| r["method"] == "session/new")
+        .nth(1)
+        .unwrap();
+    let names: Vec<&str> = executing["params"]["mcpServers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        ["orochi-mailbox", "kit-tools", "docs"],
+        "{executing}"
+    );
+    let kit_args = executing["params"]["mcpServers"][1]["args"][0]
+        .as_str()
+        .unwrap();
+    assert!(kit_args.ends_with("plugins/kit/serve.py"), "{kit_args}");
+    let prompt = log
+        .iter()
+        .find(|r| r["method"] == "session/prompt")
+        .unwrap()["params"]["prompt"]
+        .to_string();
+    for expected in [
+        "release: Cut a release",
+        "kit:check (command): Run the checks",
+        "lookup: Look things up",
+        "poster: Make a poster",
+        "SKILL.md",
+    ] {
+        assert!(
+            prompt.contains(expected),
+            "{expected} missing from {prompt}"
+        );
+    }
+
+    // Turned off, Claude Code's plugin brings neither its server nor its skill.
+    w.config.extensions.disabled = vec!["plugin:docs@m".into()];
+    std::fs::remove_file(w.dir.path().join("agent.jsonl")).unwrap();
+    success(
+        &w.command()
+            .env("HOME", &home)
+            .args(["Implement a small endpoint"])
+            .output()
+            .unwrap(),
+    );
+    let log = w.log();
+    assert!(!log.contains("docs-server"), "{log}");
+    assert!(!log.contains("Look things up"));
+    assert!(log.contains("Make a poster"));
 }
 
 /// The tools a user configured are the user's, whichever agent Orochi picks; they arrive after

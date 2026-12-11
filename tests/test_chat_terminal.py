@@ -44,6 +44,9 @@ def config(
 auto_add = false
 [evaluator]
 auto = false
+[extensions]
+machine = false
+
 [decision]
 backend = "off"
 [classifier]
@@ -223,6 +226,9 @@ auto = false
 name = "integrated"
 command = "python3"
 args = ["-c", "from pathlib import Path; assert Path('completed.txt').read_text() == 'integrated'"]
+[extensions]
+machine = false
+
 [decision]
 backend = "off"
 [classifier]
@@ -369,7 +375,7 @@ MOCK_MODELS = "sol-test,astra-test"
 MOCK_LOG = "{self.backup_log}"
 """ if backup else "")
         # A decision model that answers from `decision_endpoint` (a fake System One server), or none.
-        decision_block = (f'[decision]\nbackend = "local"\nmodel = "lev"\nendpoint = {json.dumps(decision_endpoint)}\n'
+        decision_block = '[extensions]\nmachine = false\n\n' + (f'[decision]\nbackend = "local"\nmodel = "lev"\nendpoint = {json.dumps(decision_endpoint)}\n'
                           if decision_endpoint else '[decision]\nbackend = "off"\n')
         extra = "\n".join(f"{key} = {json.dumps(value)}" for key, value in (env or {}).items())
         path = self.dir / "config.toml"
@@ -530,6 +536,9 @@ class HeldRequest(unittest.TestCase):
 auto_add = false
 [evaluator]
 auto = false
+[extensions]
+machine = false
+
 [decision]
 backend = "off"
 [classifier]
@@ -614,6 +623,9 @@ MOCK_RESET_IN = "{reset}"
 auto_add = false
 [evaluator]
 auto = false
+[extensions]
+machine = false
+
 [decision]
 backend = "off"
 [classifier]
@@ -684,6 +696,9 @@ MOCK_RESET_IN = "{reset}"
 auto_add = false
 [evaluator]
 auto = false
+[extensions]
+machine = false
+
 [decision]
 backend = "off"
 [classifier]
@@ -748,6 +763,9 @@ class HeldRequestPersists(unittest.TestCase):
 auto_add = false
 [evaluator]
 auto = false
+[extensions]
+machine = false
+
 [decision]
 backend = "off"
 [classifier]
@@ -833,6 +851,9 @@ class LimitTextSaysWhenItLifts(unittest.TestCase):
 auto_add = false
 [evaluator]
 auto = false
+[extensions]
+machine = false
+
 [decision]
 backend = "off"
 [classifier]
