@@ -334,6 +334,8 @@ const WORDS = {
     "Not chosen: a phone cannot clone a repository.": "未選択です。スマートフォンからはリポジトリをクローンできません。",
     "Allow a phone to connect over Tailscale": "Tailscale 経由でスマートフォンからの接続を許可する",
     "Start mobile server at login": "ログイン時にモバイルサーバーを起動",
+    "Let a paired phone open a terminal": "ペアリングしたスマホからターミナルを開けるようにする",
+    "A phone's terminal is a shell on this Mac in the conversation's folder, as the window's terminal tab is. Turning this off ends any a phone has open.": "スマホのターミナルは、ウィンドウのターミナルタブと同じく、この Mac の会話のフォルダで動くシェルです。オフにすると、スマホで開いているものも終わります。",
     "After you log in to this Mac, paired phones can connect over Tailscale while the Orochi window is closed.": "この Mac にログインすると、Orochi のウィンドウを閉じていても、ペアリング済みのスマートフォンから Tailscale 経由で接続できます。",
     "Listening on": "待ち受け中",
     "Not running.": "起動していません。",
@@ -7163,6 +7165,20 @@ async function drawMobile(host) {
     card.append(loginLabel);
     card.append(text("p", "note", t("After you log in to this Mac, paired phones can connect over Tailscale while the Orochi window is closed.")));
   }
+  const shell = document.createElement("input");
+  shell.type = "checkbox";
+  shell.checked = status.terminal_enabled !== false;
+  shell.addEventListener("change", async () => {
+    shell.disabled = true;
+    await call("remote_set_terminal", { enabled: shell.checked });
+    await drawScreen();
+  });
+  const shellLabel = document.createElement("label");
+  shellLabel.className = "row";
+  shellLabel.dataset.name = "mobile-terminal";
+  shellLabel.append(shell, text("span", null, t("Let a paired phone open a terminal")));
+  card.append(shellLabel);
+  card.append(text("p", "note", t("A phone's terminal is a shell on this Mac in the conversation's folder, as the window's terminal tab is. Turning this off ends any a phone has open.")));
   card.append(
     text(
       "div",

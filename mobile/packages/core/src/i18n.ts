@@ -389,6 +389,21 @@ const ja: Record<string, string> = {
   Filters: '絞り込み',
   'Switch desktops from the name above.': '上の名前からデスクトップを切り替えられます。',
   'Clear search': '検索をクリア',
+  Terminal: 'ターミナル',
+  'A shell on the desktop, in this conversation’s folder':
+    'デスクトップのシェル（この会話のフォルダ）',
+  'Connecting…': '接続しています…',
+  'The terminal could not be opened.': 'ターミナルを開けませんでした。',
+  'The shell has ended.': 'シェルが終了しました。',
+  'Check that the desktop app is up to date and that terminals are on in its Settings → Mobile.':
+    'デスクトップアプリが最新か、設定 → モバイルでターミナルがオンになっているか確認してください。',
+  'Open a new shell': '新しいシェルを開く',
+  'Arrow up': '上矢印',
+  'Arrow down': '下矢印',
+  'Arrow left': '左矢印',
+  'Arrow right': '右矢印',
+  'Smaller text': '文字を小さく',
+  'Larger text': '文字を大きく',
   'Search by title, or by what was said in a conversation.':
     '会話のタイトルや、会話の中で話した内容で探せます。',
   'No matching conversations.': '一致する会話がありません。',

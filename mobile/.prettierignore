@@ -4,3 +4,4 @@ dist
 package-lock.json
 apps/app/ios
 apps/app/android
+apps/app/src/lib/xterm.generated.ts

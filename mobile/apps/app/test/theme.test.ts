@@ -120,6 +120,8 @@ describe('one meaning for red', () => {
   it('colour literals (hex or hsl) exist only in the theme and the illustration palette', () => {
     const literal = files
       .filter((f) => !f.endsWith('src/ui/theme.ts'))
+      // xterm.js's own stylesheet and default palette, copied byte for byte from the desktop's.
+      .filter((f) => !f.endsWith('src/lib/xterm.generated.ts'))
       .filter((f) => /#[0-9a-fA-F]{6}\b|hsla?\(/.test(readFileSync(f, 'utf8')))
       .map(rel);
     expect(literal).toEqual([ILLUSTRATION]);

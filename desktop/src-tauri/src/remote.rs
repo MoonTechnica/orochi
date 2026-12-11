@@ -37,8 +37,8 @@ const CODE_TTL_MS: i64 = 5 * 60 * 1000;
 const CODE_FAILURES: u32 = 5;
 const FILE_LIMIT: u64 = crate::files::MEDIA_LIMIT;
 
-/// Read commands, then write commands: the only names `/rpc/<command>` answers. Never here:
-/// terminals, settings, sandboxes, setup, keys, the browser, opening local programs, places,
+/// Read commands, then write commands: the only names `/rpc/<command>` answers. A terminal is
+/// its own socket (`/term`), which Settings → Mobile can turn off. Never here: settings, sandboxes, setup, keys, the browser, opening local programs, places,
 /// the roster and memory writers, deleting a project, notifications and the dock badge.
 const READS: &[&str] = &[
     "sidebar",
@@ -478,6 +478,8 @@ pub struct Status {
     pub clone_dir: Option<String>,
     pub login_supported: bool,
     pub login_enabled: bool,
+    /// Whether a paired phone may open a shell in a conversation's folder.
+    pub terminal_enabled: bool,
 }
 
 // ---- the server --------------------------------------------------------------------------
@@ -491,6 +493,8 @@ struct Shared {
     devices: Mutex<Devices>,
     pairing: Mutex<Option<Code>>,
     events: broadcast::Sender<String>,
+    /// Shells the phones opened; the window's own are not these.
+    terminals: crate::term::Terminals,
 }
 
 #[derive(Clone)]
@@ -518,6 +522,15 @@ fn enabled_file(data: &Path) -> PathBuf {
     folder(data).join("enabled")
 }
 
+/// Present when the user turned phone terminals off; they are on otherwise.
+fn no_terminal_file(data: &Path) -> PathBuf {
+    folder(data).join("no-terminal")
+}
+
+fn terminal_allowed(data: &Path) -> bool {
+    !no_terminal_file(data).exists()
+}
+
 impl Remote {
     pub(crate) fn data(&self) -> &Path {
         &self.shared.data
@@ -541,6 +554,7 @@ impl Remote {
                 devices: Mutex::new(Devices::load(data)),
                 pairing: Mutex::new(None),
                 events: broadcast::channel(256).0,
+                terminals: crate::term::Terminals::default(),
             }),
             running: Mutex::new(None),
             error: Mutex::new(None),
@@ -583,6 +597,21 @@ impl Remote {
 
     pub fn enabled(&self) -> bool {
         enabled_file(&self.shared.data).is_file()
+    }
+
+    /// Settings → Mobile's terminal switch. Turning it off also ends every shell a phone has open.
+    pub fn set_terminal(&self, on: bool) -> Result<Status> {
+        let path = no_terminal_file(&self.shared.data);
+        if on {
+            match std::fs::remove_file(&path) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+                _ => {}
+            }
+        } else {
+            write_private(&path, b"1\n")?;
+            self.shared.terminals.close_all();
+        }
+        Ok(self.status())
     }
 
     pub(crate) fn set_enabled(&self, on: bool) -> Result<()> {
@@ -654,6 +683,7 @@ impl Remote {
                 post(rpc).layer(axum::extract::DefaultBodyLimit::max(12 * 1024 * 1024)),
             )
             .route("/events", get(events))
+            .route("/term", get(terminal))
             .route("/media/{thread}/{sha}", get(media))
             .route("/file", get(file))
             .with_state(app);
@@ -713,6 +743,7 @@ impl Remote {
             clone_dir: clone_dir(&self.shared.data).map(|p| p.display().to_string()),
             login_supported: cfg!(target_os = "macos"),
             login_enabled: crate::remote_login::installed(self.data()),
+            terminal_enabled: terminal_allowed(&self.shared.data),
         }
     }
 
@@ -1842,6 +1873,131 @@ async fn events(
         None => return unauthorized(),
     };
     upgrade.on_upgrade(move |socket| push(app, device.id, socket))
+}
+
+/// A shell in a conversation's folder, as the window's terminal tab is: the phone's keys go in
+/// as text frames (`{"type":"input","data"}`, `{"type":"resize","cols","rows"}`), what the shell
+/// prints comes back as binary frames, and `{"type":"exit","code"}` ends it. Closing the socket
+/// ends the shell and everything it started.
+async fn terminal(
+    State(app): State<App>,
+    Query(query): Query<HashMap<String, String>>,
+    headers: HeaderMap,
+    upgrade: WebSocketUpgrade,
+) -> Response {
+    let Some(device) = authenticate(&app, &headers, Some(&query)) else {
+        return unauthorized();
+    };
+    if !terminal_allowed(&app.shared.data) {
+        return failure(
+            StatusCode::FORBIDDEN,
+            "Terminals from a phone are turned off in Settings → Mobile on this Mac",
+        );
+    }
+    let Some(thread) = query.get("thread").cloned() else {
+        return failure(StatusCode::BAD_REQUEST, "`thread` is needed");
+    };
+    let size = |key: &str, default: u16| {
+        query
+            .get(key)
+            .and_then(|v| v.parse::<u16>().ok())
+            .map_or(default, |v| v.clamp(2, 500))
+    };
+    let (cols, rows) = (size("cols", 80), size("rows", 24));
+    let shared = app.shared.clone();
+    let cwd = match blocking(move || locked(&shared.client).cwd(&thread)).await {
+        Ok(Ok(cwd)) => cwd,
+        Ok(Err(error)) => return failure(StatusCode::BAD_REQUEST, &format!("{error:#}")),
+        Err(_) => return failure(StatusCode::INTERNAL_SERVER_ERROR, "no reply"),
+    };
+    let (output, printed) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+    let (ended, exited) = tokio::sync::oneshot::channel::<Option<i32>>();
+    let opened = app.shared.terminals.open(
+        &cwd,
+        None,
+        (cols, rows),
+        move |bytes| {
+            let _ = output.send(bytes);
+        },
+        move |_, code| {
+            let _ = ended.send(code);
+        },
+    );
+    let opened = match opened {
+        Ok(opened) => opened,
+        Err(error) => return failure(StatusCode::CONFLICT, &format!("{error:#}")),
+    };
+    upgrade.on_upgrade(move |socket| shell(app, device.id, opened.id, socket, printed, exited))
+}
+
+async fn shell(
+    app: App,
+    device: String,
+    id: String,
+    mut socket: WebSocket,
+    mut printed: tokio::sync::mpsc::UnboundedReceiver<Vec<u8>>,
+    mut exited: tokio::sync::oneshot::Receiver<Option<i32>>,
+) {
+    let mut stop = app.stop.clone();
+    let mut check = tokio::time::interval(Duration::from_secs(5));
+    let terminals = &app.shared.terminals;
+    loop {
+        tokio::select! {
+            bytes = printed.recv() => match bytes {
+                Some(bytes) => {
+                    if socket.send(Message::Binary(bytes.into())).await.is_err() {
+                        break;
+                    }
+                }
+                // The reader is done; what is left is the exit code.
+                None => {
+                    let code = (&mut exited).await.ok().flatten();
+                    let line = json!({"type": "exit", "code": code}).to_string();
+                    let _ = socket.send(Message::Text(line.into())).await;
+                    let _ = socket.send(Message::Close(None)).await;
+                    return;
+                }
+            },
+            incoming = socket.recv() => match incoming {
+                Some(Ok(Message::Text(line))) => {
+                    let Ok(said) = serde_json::from_str::<Value>(&line) else { continue };
+                    match said["type"].as_str() {
+                        Some("input") => {
+                            if let Some(data) = said["data"].as_str()
+                                && terminals.write(&id, data.as_bytes()).is_err()
+                            {
+                                break;
+                            }
+                        }
+                        Some("resize") => {
+                            let side = |key: &str| {
+                                said[key].as_u64().map(|v| v.clamp(2, 500) as u16)
+                            };
+                            if let (Some(cols), Some(rows)) = (side("cols"), side("rows")) {
+                                let _ = terminals.resize(&id, cols, rows);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
+                Some(Ok(_)) => {}
+            },
+            _ = check.tick() => {
+                // A revoked phone, or terminals turned off, ends the shell.
+                if !terminal_allowed(&app.shared.data) {
+                    break;
+                }
+                let mut devices = locked(&app.shared.devices);
+                devices.refresh();
+                if !devices.list.iter().any(|d| d.id == device) {
+                    break;
+                }
+            }
+            _ = stop.changed() => break,
+        }
+    }
+    let _ = terminals.close(&id);
 }
 
 async fn push(app: App, device: String, mut socket: WebSocket) {

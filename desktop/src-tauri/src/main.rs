@@ -1657,6 +1657,15 @@ async fn remote_set_login(
 }
 
 #[tauri::command]
+async fn remote_set_terminal(
+    mobile: State<'_, Mobile>,
+    enabled: bool,
+) -> Result<serde_json::Value, String> {
+    let status = mobile.remote.set_terminal(enabled).map_err(fail)?;
+    serde_json::to_value(status).map_err(|error| error.to_string())
+}
+
+#[tauri::command]
 async fn remote_pair(mobile: State<'_, Mobile>) -> Result<serde_json::Value, String> {
     mobile.command(MobileCommand::Pair).await
 }
@@ -2083,6 +2092,7 @@ fn main() {
             remote_enable,
             remote_disable,
             remote_set_login,
+            remote_set_terminal,
             remote_pair,
             remote_set_name,
             remote_set_clone_dir,

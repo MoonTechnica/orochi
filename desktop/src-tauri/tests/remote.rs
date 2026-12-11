@@ -1517,3 +1517,105 @@ async fn a_phone_sees_what_agents_drive_through_the_windows_own_settings() {
         );
     }
 }
+
+async fn terminal_socket(
+    door: &Door,
+    token: &str,
+) -> Result<
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
+    tokio_tungstenite::tungstenite::Error,
+> {
+    let url = format!(
+        "ws://{}/term?thread={}&cols=100&rows=30&token={token}",
+        door.addr, door.thread
+    );
+    tokio_tungstenite::connect_async(url).await.map(|(s, _)| s)
+}
+
+/// Reads what the shell prints until `wanted` has appeared, or fails after ten seconds.
+async fn printed_until(
+    socket: &mut tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >,
+    wanted: &str,
+) -> String {
+    use tokio_tungstenite::tungstenite::Message as M;
+    let mut seen = String::new();
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while !seen.contains(wanted) {
+            match socket.next().await {
+                Some(Ok(M::Binary(bytes))) => seen.push_str(&String::from_utf8_lossy(&bytes)),
+                Some(Ok(_)) => {}
+                other => panic!("the terminal ended early: {other:?}\n{seen}"),
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{wanted:?} never came:\n{seen}"));
+    seen
+}
+
+#[tokio::test]
+async fn a_phone_opens_a_shell_in_the_conversations_folder_and_settings_can_turn_that_off() {
+    use futures_util::SinkExt;
+    use tokio_tungstenite::tungstenite::Message as M;
+    let door = door().await;
+    assert!(
+        tokio_tungstenite::connect_async(format!("ws://{}/term?thread={}", door.addr, door.thread))
+            .await
+            .is_err(),
+        "no token, no shell"
+    );
+    let token = paired(&door).await;
+    assert!(
+        door.remote.status().terminal_enabled,
+        "on unless turned off"
+    );
+
+    let mut socket = terminal_socket(&door, &token).await.unwrap();
+    let input = |text: &str| M::Text(json!({"type": "input", "data": text}).to_string().into());
+    socket
+        .send(M::Text(
+            json!({"type": "resize", "cols": 120, "rows": 40})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+    // Printed from arithmetic, so the echo of the typed line is not mistaken for the answer.
+    socket
+        .send(input("echo \"$PWD|$((6*7))\"\r"))
+        .await
+        .unwrap();
+    let repo = std::fs::canonicalize(&door.repo).unwrap();
+    let seen = printed_until(&mut socket, "|42").await;
+    assert!(
+        seen.contains(&format!("{}|42", repo.display()))
+            || seen.contains(&format!("{}|42", door.repo.display())),
+        "{seen}"
+    );
+    socket.send(input("exit\r")).await.unwrap();
+    let ended = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            match socket.next().await {
+                Some(Ok(M::Text(line))) => break serde_json::from_str::<Value>(&line).unwrap(),
+                Some(Ok(_)) => {}
+                other => panic!("closed without saying how it ended: {other:?}"),
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(ended["type"], "exit");
+
+    door.remote.set_terminal(false).unwrap();
+    assert!(!door.remote.status().terminal_enabled);
+    assert!(
+        terminal_socket(&door, &token).await.is_err(),
+        "turned off in Settings → Mobile"
+    );
+    door.remote.set_terminal(true).unwrap();
+    let mut again = terminal_socket(&door, &token).await.unwrap();
+    again.send(input("echo $((2+3))x\r")).await.unwrap();
+    printed_until(&mut again, "5x").await;
+}

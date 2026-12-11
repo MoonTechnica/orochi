@@ -571,6 +571,10 @@ function ConversationBody({
               label: t('Simulator'),
               onPress: () => router.push({ pathname: '/viewer/simulator', params: { thread: id } }),
             },
+            {
+              label: t('Terminal'),
+              onPress: () => router.push({ pathname: '/viewer/terminal', params: { thread: id } }),
+            },
             ...(assistant
               ? [
                   ...(check

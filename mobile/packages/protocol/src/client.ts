@@ -169,6 +169,13 @@ export class RemoteClient {
     );
   }
 
+  /** A shell in the conversation's folder on the desktop (`/term`). */
+  terminalUrl(thread: string, cols: number, rows: number) {
+    return this.withToken(
+      `${this.base.replace(/^http/, 'ws')}/term?thread=${encodeURIComponent(thread)}&cols=${cols}&rows=${rows}`,
+    );
+  }
+
   eventsUrl() {
     return this.withToken(`${this.base.replace(/^http/, 'ws')}/events`);
   }
