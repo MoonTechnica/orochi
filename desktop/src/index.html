@@ -50,8 +50,10 @@
       <div id="timeline" role="log" aria-live="polite"></div>
       <form id="composer" autocomplete="off">
         <div id="mention-list" class="mention-list" role="listbox" hidden></div>
+        <div id="composer-files" hidden></div>
         <textarea id="message" rows="1" placeholder="Message…" aria-label="Message"></textarea>
         <div id="composer-row">
+          <button type="button" id="attach" aria-label="Attach files" title="Attach files"></button>
           <div id="folder-picker">
             <button type="button" id="folder" aria-haspopup="menu" aria-expanded="false">
               <span id="folder-name">No folder</span>

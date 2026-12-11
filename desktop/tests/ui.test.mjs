@@ -73,7 +73,14 @@ async function open(answers = {}, { prompt, pick, language, stored = {}, setup }
     navigator: { language: language || "en-US" },
     innerWidth: 1400,
     listeners: new Map(),
-    addEventListener(name, handler) { this.listeners.set(name, handler); },
+    addEventListener(name, handler) {
+      this.listeners.set(name, handler);
+      (this.all[name] ||= []).push(handler);
+    },
+    removeEventListener(name, handler) { this.all[name] = (this.all[name] || []).filter((h) => h !== handler); },
+    // An event the window hears: a drag's moves arrive here, wherever the pointer is.
+    fire(name, props = {}) { for (const handler of [...(this.all[name] || [])]) handler({ preventDefault() {}, ...props }); },
+    all: {},
     __TAURI__: {
       // The system's own folder picker, which the window never replaces with a typed path.
       dialog: { open: async (options) => (pick ? pick(options) : null) },
@@ -340,6 +347,33 @@ test("choosing a thread and sending a message queues a turn in it", async () => 
   assert.equal(sent[1].text, "and one more thing");
   assert.equal(sent[1].thread, recorded.thread.thread.id);
   assert.equal(el("message").value, "", "the box is empty, as a sent message leaves it");
+});
+
+test("a message can carry files: chosen ones show above the box, can be taken back, and go with it", async () => {
+  const { el, calls } = await open({}, { pick: () => ["/Users/me/Desktop/shot.png", "/Users/me/notes.md"] });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(el("composer-files").hidden, true, "nothing is shown before a file is chosen");
+  el("attach").dispatch("click");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const chips = () => el("composer-files").querySelectorAll(".outgoing-file");
+  assert.deepEqual(chips().map((c) => c.querySelectorAll(".name")[0].textContent), ["shot.png", "notes.md"]);
+  assert.equal(el("composer-files").hidden, false);
+  // Choosing the same file again does not attach it twice.
+  el("attach").dispatch("click");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(chips().length, 2);
+  chips()[1].querySelectorAll(".remove")[0].dispatch("click");
+  assert.deepEqual(chips().map((c) => c.title), ["/Users/me/Desktop/shot.png"]);
+
+  // A message may be only a file.
+  el("message").value = "";
+  el("composer").dispatch("submit");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const sent = calls.find(([name]) => name === "send");
+  assert.equal(sent[1].text, "");
+  assert.deepEqual(sent[1].files, ["/Users/me/Desktop/shot.png"]);
+  assert.equal(chips().length, 0, "the files went with the message");
+  assert.equal(el("composer-files").hidden, true);
 });
 
 test("the changes pane lists what the turn changed with its stats", async () => {
@@ -2667,8 +2701,8 @@ test("each panel's inner edge drags to a width this window remembers, and never 
   const drag = (handle, from, to) => {
     el(handle).dispatch("pointerdown", { button: 0, clientX: from, pointerId: 1 });
     assert.ok(document.body.classList.contains("resizing"));
-    el(handle).dispatch("pointermove", { clientX: to });
-    el(handle).dispatch("pointerup", {});
+    window.fire("pointermove", { clientX: to, buttons: 1 });
+    window.fire("pointerup");
     assert.ok(!document.body.classList.contains("resizing"));
   };
   drag("sidebar-resizer", 300, 360);
@@ -3601,8 +3635,8 @@ test("the thread column's left edge drags, steps with the arrows, resets on a do
     handle.dispatch("pointerdown", { button: 0, clientX: right - 420, pointerId: 1 });
     assert.ok(document.body.classList.contains("resizing"));
     assert.ok(handle.classList.contains("active"), "the edge is lit while it is held");
-    handle.dispatch("pointermove", { clientX: to });
-    handle.dispatch("pointerup", {});
+    window.fire("pointermove", { clientX: to, buttons: 1 });
+    window.fire("pointerup");
     assert.ok(!document.body.classList.contains("resizing"));
   };
   drag(right - 440);
@@ -5223,6 +5257,34 @@ test("closing the last tab of a side, or joining the sides, leaves one side with
   await closeBrowsers(el);
 });
 
+test("the edge between the sides drags with the pointer over whatever pane it crosses", async () => {
+  const { el, window, localStorage } = await open(offBrowser);
+  await newBrowser(el);
+  splitButton(el, 0).dispatch("click");
+  const handle = el("pane-handle");
+  el("stage").getBoundingClientRect = () => ({ left: 100, width: 1000 });
+  handle.dispatch("pointerdown", { button: 0, clientX: 600, pointerId: 1 });
+  // Nothing under the pointer — the browser's canvas, the simulator's stream — may take it.
+  assert.equal(document.body.querySelectorAll(".drag-shield").length, 1);
+  // The moves are heard on the window, wherever the pointer is: over the right side's canvas.
+  window.fire("pointermove", { clientX: 800, buttons: 1 });
+  assert.equal(el("group-0").style.flex, "0 0 70%");
+  window.fire("pointermove", { clientX: 300, buttons: 1 });
+  assert.equal(el("group-0").style.flex, "0 0 20%");
+  window.fire("pointerup");
+  assert.equal(document.body.querySelectorAll(".drag-shield").length, 0);
+  assert.ok(!document.body.classList.contains("resizing"));
+  assert.equal(JSON.parse(localStorage.getItem(`tabs:${thread_id}`)).ratio, 0.2);
+  // A button let go outside the window sends no up; the next move without it ends the drag.
+  handle.dispatch("pointerdown", { button: 0, clientX: 300, pointerId: 1 });
+  window.fire("pointermove", { clientX: 600, buttons: 0 });
+  assert.equal(el("group-0").style.flex, "0 0 20%");
+  assert.equal(document.body.querySelectorAll(".drag-shield").length, 0);
+  window.fire("pointermove", { clientX: 900, buttons: 1 });
+  assert.equal(el("group-0").style.flex, "0 0 20%", "a drag that ended does not follow the pointer");
+  await closeBrowsers(el);
+});
+
 test("the edge between the sides moves with the arrows, never past a fifth, and the sides are remembered", async () => {
   const { el, localStorage } = await open(offBrowser);
   await newBrowser(el);
@@ -5269,6 +5331,31 @@ test("the sides come back as they were, and with nothing to put on a second side
 });
 
 // Watching an agent's page --------------------------------------------------------------------
+test("an agent's page in a sandbox reads as its port, and a conversation's own session is not a name", async () => {
+  const agents = [
+    { scope: "t-42cad5-f040-1a2b3c4d", label: "t-42cad5-f040", title: "", url: "http://11434-be45aace321b7bd9e97fc654d405f5c261621adc539f8b3a84157273.localhost:1355/api?x=1", tabs: 1 },
+    { scope: "reviewer-5e6f7a8b", label: "reviewer", title: "Docs", url: "http://localhost:4000/", tabs: 1 },
+  ];
+  const { el } = await open({
+    browser_status: { enabled: true, servo: "orochi-servo" },
+    browser_call: ({ tool }) => {
+      if (tool === "view_agents") return { agents };
+      if (tool === "view_frame") return { url: agents[0].url, frame: { seq: 1, jpeg: "QQ==", width: 10, height: 10 } };
+      return {};
+    },
+  }, { setup: () => { globalThis.Image = class { set src(value) { void value; } }; } });
+  await newIn(el, 0, "agents");
+  await settle(1800);
+  const bar = el("doc-body").querySelectorAll(".browser-bar")[0].render();
+  assert.match(bar, /localhost:11434\/api\?x=1/, "the port the server listens on");
+  assert.doesNotMatch(bar, /be45aace/, "not the sandbox's hash");
+  assert.doesNotMatch(el("doc-tabs").render(), /t-42cad5/, "the thread's session names nobody");
+  assert.match(el("doc-tabs").render(), /localhost:11434/);
+  const options = el("doc-body").querySelectorAll("option").map((o) => o.textContent);
+  assert.deepEqual(options, ["localhost:11434/api?x=1", "reviewer — Docs"], "two pages: a choice, by name where there is one");
+  await closeBrowsers(el, "w");
+});
+
 test("the agents' browser lists the agents that have a page, shows the chosen one's frames, and sends nothing to it", async () => {
   const agent = { scope: "implementer-1a2b3c4d", label: "implementer", title: "Dev server", url: "http://localhost:3000/", tabs: 1 };
   let agents = [];
@@ -5289,8 +5376,15 @@ test("the agents' browser lists the agents that have a page, shows the chosen on
 
   agents = [agent];
   await settle(1800);
-  assert.match(el("doc-body").render(), /implementer — Dev server/, "the agent is offered by name and page");
-  assert.match(el("doc-tabs").render(), /implementer/, "the tab takes the agent's name");
+  assert.match(el("doc-tabs").render(), /Dev server/, "the tab is named by its page, as a browser's are");
+  assert.equal(el("doc-tabs").querySelectorAll(".favicon").length, 0, "no icon until the page has one");
+  agent.favicon = "data:image/png;base64,QQ==";
+  await settle(1800);
+  const icons = el("doc-tabs").querySelectorAll(".favicon");
+  assert.equal(icons.length, 1, "the page's icon in place of the globe, as a browser's tab");
+  assert.equal(icons[0].src, agent.favicon);
+  assert.match(el("doc-body").render(), /localhost:3000/, "the bar is the page's address");
+  assert.equal(el("doc-body").querySelectorAll(".browser-address")[0].hidden, true, "one page: nothing to choose");
   const frames = viewTools(calls).filter((c) => c.tool === "view_frame");
   assert.ok(frames.length > 0 && frames.every((f) => f.args.watch === agent.scope), "frames of that agent's page");
   assert.ok(painted.length > 0);

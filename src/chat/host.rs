@@ -235,7 +235,7 @@ async fn feed(
             .expect("activity store")
             .next_queued(&thread);
         match queued {
-            Ok(Some((turn, text))) => {
+            Ok(Some((turn, text, files))) => {
                 let claimed = activity
                     .lock()
                     .expect("activity store")
@@ -257,7 +257,15 @@ async fn feed(
                     Some("greeting") => Some("greeting"),
                     _ => None,
                 };
-                if keys.send(Key::Queued { turn, text, origin }).is_err() {
+                if keys
+                    .send(Key::Queued {
+                        turn,
+                        text,
+                        files,
+                        origin,
+                    })
+                    .is_err()
+                {
                     return;
                 }
                 last = Instant::now();

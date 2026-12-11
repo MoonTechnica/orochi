@@ -28,6 +28,8 @@ pub enum Key {
     Queued {
         turn: String,
         text: String,
+        /// Files the message was sent with, by path; attached as a pasted path is.
+        files: Vec<std::path::PathBuf>,
         /// Recognized sources that need different handling from a user's message.
         origin: Option<&'static str>,
     },

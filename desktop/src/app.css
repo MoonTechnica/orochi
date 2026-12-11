@@ -95,6 +95,8 @@ button.primary { background: var(--brand); border-color: var(--brand); color: va
 }
 .resizer:focus-visible { outline: none; }
 body.resizing { cursor: col-resize; user-select: none; -webkit-user-select: none; }
+/* While an edge is dragged nothing under the pointer may take it. */
+.drag-shield { position: fixed; inset: 0; z-index: 10000; cursor: col-resize; background: transparent; }
 
 /* Sidebar ---------------------------------------------------------------- */
 #sidebar {
@@ -239,6 +241,17 @@ body.resizing { cursor: col-resize; user-select: none; -webkit-user-select: none
   max-height: 40vh;
 }
 #composer-row { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+#attach { border: 0; background: none; color: var(--muted); padding: 4px; border-radius: 6px; display: inline-flex; cursor: pointer; flex: none; }
+#attach:hover { color: var(--text); background: var(--raised); }
+#attach .icon { width: 16px; height: 16px; }
+/* What the message will carry, above where it is written, as a chat app shows it. */
+#composer-files { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.outgoing-file { display: inline-flex; align-items: center; gap: 6px; max-width: 240px; padding: 4px 6px 4px 4px; border: 1px solid var(--line); border-radius: 8px; background: var(--raised); font-size: 12px; }
+.outgoing-file img { width: 36px; height: 36px; object-fit: cover; border-radius: 5px; flex: none; }
+.outgoing-file .icon { width: 16px; height: 16px; margin: 0 4px; flex: none; color: var(--muted); }
+.outgoing-file .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.outgoing-file .remove { border: 0; background: none; color: var(--muted); font-size: 14px; line-height: 1; padding: 0 2px; border-radius: 4px; cursor: pointer; flex: none; }
+.outgoing-file .remove:hover { color: var(--text); background: var(--line); }
 #composer-hint { color: var(--muted); font-size: 12px; }
 #send, #interrupt { margin-left: auto; }
 #send { background: var(--brand); border-color: var(--brand); color: var(--on-brand); }
@@ -1801,11 +1814,30 @@ button:disabled { opacity: .5; cursor: default; }
 .desk:hover .avatar { border-color: var(--text); }
 
 /* Conversation tabs: Chat first, then whatever was opened beside it. */
-#doc-tabs, .group-tabs { display: flex; align-items: stretch; gap: 1px; padding: 0 8px; border-bottom: 1px solid var(--line); overflow-x: auto; flex: none; }
+#doc-tabs, .group-tabs { display: flex; align-items: stretch; gap: 1px; padding: 0 8px; border-bottom: 1px solid var(--line); overflow-x: auto; flex: none; min-width: 0; }
+/* As a browser's tabs: each takes up to 220px and they share what there is, down to an icon.
+   Narrow, a tab keeps its icon and title and drops its buttons but the open tab's close;
+   narrower still, the title goes, and the open tab keeps its close. Chat never shrinks. */
 .doc-tab {
-  display: flex; align-items: center; gap: 6px; flex: none; max-width: 220px; padding: 6px 10px; font-size: 12px;
+  display: flex; align-items: center; gap: 6px; flex: 0 1 220px; min-width: 36px; max-width: 220px; padding: 6px 10px; font-size: 12px;
   color: var(--muted); cursor: pointer; border-radius: 6px 6px 0 0; user-select: none;
+  container: tab / inline-size; overflow: hidden;
 }
+.doc-tab[data-fixed="true"] { flex: none; max-width: none; container-type: normal; }
+.doc-tab .doc-name { flex: 1; min-width: 0; }
+.doc-tab .favicon { border-radius: 2px; object-fit: contain; }
+@container tab (max-width: 120px) {
+  .doc-move { display: none; }
+  .doc-tab:not([aria-selected="true"]) .doc-close { display: none; }
+}
+@container tab (max-width: 64px) {
+  .doc-name { display: none; }
+}
+@container tab (max-width: 30px) {
+  .doc-tab[aria-selected="true"] .icon { display: none; }
+}
+/* The move button takes room only while it can be used; a title is not cut short for it. */
+.doc-tab:not(:hover):not(:focus-within) .doc-move { display: none; }
 .doc-tab:hover { color: var(--text); background: var(--raised); }
 .doc-tab[aria-selected="true"] { color: var(--text); box-shadow: inset 0 -2px 0 var(--brand); }
 .doc-tab[data-preview="true"] .doc-name { font-style: italic; }

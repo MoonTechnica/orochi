@@ -206,6 +206,57 @@ fn answering_a_question_is_a_row_and_only_the_first_answer_counts() {
 }
 
 #[test]
+fn a_message_carries_the_files_sent_with_it_and_a_pasted_image_is_kept_beside_the_conversation() {
+    let dir = tempfile::tempdir().unwrap();
+    let (thread, _) = fixture(dir.path());
+    let client = Client::open(dir.path()).unwrap();
+    let notes = dir.path().join("notes.txt");
+    std::fs::write(&notes, "the plan").unwrap();
+    // A screenshot pasted into the composer has no file: its bytes are kept as one.
+    let png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\x06\0\0\0";
+    let kept = client.keep_upload(&thread, "Screenshot.png", png).unwrap();
+    assert!(kept.starts_with(dir.path().join("activity-media").join(&thread)));
+    assert_eq!(
+        kept.extension().unwrap(),
+        "png",
+        "the type is read from the bytes"
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(&kept).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+    assert_eq!(
+        client.keep_upload(&thread, "again.png", png).unwrap(),
+        kept,
+        "the same bytes are one file"
+    );
+    assert!(client.keep_upload("no-such-thread", "x.png", png).is_err());
+
+    client
+        .send_with(&thread, "look at these", &[notes.clone(), kept.clone()])
+        .unwrap();
+    let (_, text, files) = Activity::attach(dir.path(), 30)
+        .unwrap()
+        .next_queued(&thread)
+        .unwrap()
+        .expect("the message waits for a host");
+    assert_eq!(text, "look at these");
+    assert_eq!(
+        files,
+        vec![notes, kept],
+        "the host is given the files to attach"
+    );
+
+    // A file that is not there is refused before anything is queued.
+    let missing = dir.path().join("gone.png");
+    assert!(client.send_with(&thread, "and this", &[missing]).is_err());
+}
+
+#[test]
 fn sending_a_message_queues_a_turn_for_whoever_is_hosting_the_thread() {
     let dir = tempfile::tempdir().unwrap();
     let (thread, _) = fixture(dir.path());
@@ -217,7 +268,7 @@ fn sending_a_message_queues_a_turn_for_whoever_is_hosting_the_thread() {
         .next_queued(&thread)
         .unwrap();
     assert_eq!(
-        queued.map(|(_, text)| text).as_deref(),
+        queued.map(|(_, text, _)| text).as_deref(),
         Some("and add a test for it"),
         "the message is waiting where a host will find it"
     );
@@ -2001,7 +2052,7 @@ fn turning_on_an_assistant_queues_its_greeting() {
     let made = client.resident_add("assistant", "", Some("ja-JP")).unwrap();
     let thread = made["thread"].as_str().unwrap().to_owned();
     let activity = Activity::attach(dir.path(), 30).unwrap();
-    let (turn, text) = activity
+    let (turn, text, _) = activity
         .next_queued(&thread)
         .unwrap()
         .expect("a greeting waits");

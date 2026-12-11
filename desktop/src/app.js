@@ -225,6 +225,8 @@ const WORDS = {
     "Message the team…": "チームにメモ…",
     "Delivered when the agent next checks.": "エージェントが次に確認したときに届きます。",
     "Starting the agent…": "エージェントを起動しています…",
+    "Attach files": "ファイルを添付",
+    "A message carries up to 10 files.": "1 つのメッセージに添付できるのは 10 個までです。",
     "Starting the sandbox VM…": "サンドボックスの VM を起動しています…",
     "choosing an agent…": "エージェントを選んでいます…",
     "starting up…": "起動しています…",
@@ -2757,6 +2759,8 @@ const ICONS = {
   "log-out": ["M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4", "m16 17 5-5-5-5", "M21 12H9"],
   activity: ["M22 12h-4l-3 9L9 3l-3 9H2"],
   file: ["M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z", "M14 2v4a2 2 0 0 0 2 2h4"],
+  paperclip: ["m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"],
+  image: ["rect:3,3,18,18", "circle:9,9,2", "m21 15-3.09-3.09a2 2 0 0 0-2.82 0L6 21"],
   link: ["M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71", "M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"],
   refresh: ["M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8", "M21 3v5h-5", "M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16", "M8 16H3v5"],
   "arrow-left": ["m12 19-7-7 7-7", "M19 12H5"],
@@ -7993,6 +7997,40 @@ async function openChangesAt(path) {
 }
 
 // Layout --------------------------------------------------------------------
+/// Drags an edge. The move is followed on the window, not on the handle alone, and a shield
+/// covers the window while it lasts: a pane under the pointer — the browser's canvas, the
+/// simulator's stream, a file's preview frame — would otherwise take the pointer from the
+/// handle, and in the window's WebKit that left the edge where it was.
+function dragEdge(handle, event, onMove, onEnd) {
+  if (event.button !== 0) return;
+  event.preventDefault();
+  try {
+    handle.setPointerCapture?.(event.pointerId);
+  } catch {}
+  handle.classList?.add("active");
+  document.body.classList?.add("resizing");
+  const shield = document.createElement("div");
+  shield.className = "drag-shield";
+  document.body.append(shield);
+  let done = false;
+  // A button let go outside the window sends no up: the next move without it ends the drag.
+  const move = (moved) => (moved.buttons === 0 ? end() : onMove(moved));
+  const end = () => {
+    if (done) return;
+    done = true;
+    for (const [type, fn] of listeners) window.removeEventListener(type, fn, true);
+    shield.remove();
+    handle.classList?.remove("active");
+    document.body.classList?.remove("resizing");
+    onEnd?.();
+  };
+  const listeners = [
+    ["pointermove", move], ["mousemove", move],
+    ["pointerup", end], ["mouseup", end], ["pointercancel", end], ["blur", end],
+  ];
+  for (const [type, fn] of listeners) window.addEventListener(type, fn, true);
+}
+
 // Both panels are as wide as they were last dragged, in this window only. Neither may squeeze
 // the conversation below a readable column, whichever one is dragged.
 const WIDTHS = {
@@ -8049,31 +8087,13 @@ for (const which of Object.keys(WIDTHS)) {
   handle.setAttribute("aria-valuemin", String(WIDTHS[which].min));
   handle.setAttribute("aria-valuemax", String(WIDTHS[which].max));
   applyWidth(which);
-  handle.addEventListener("pointerdown", (event) => {
-    if (event.button !== 0) return;
-    event.preventDefault();
-    handle.setPointerCapture?.(event.pointerId);
-    handle.classList?.add("active");
-    document.body.classList?.add("resizing");
-    const move = (moved) => {
-      const px = which === "left" ? moved.clientX
-        : which === "right" ? window.innerWidth - moved.clientX
-        : window.innerWidth - widthOf("right") - moved.clientX;
-      widths[which] = clampWidth(which, px);
-      applyWidth(which);
-    };
-    const end = () => {
-      handle.removeEventListener("pointermove", move);
-      handle.removeEventListener("pointerup", end);
-      handle.removeEventListener("pointercancel", end);
-      handle.classList?.remove("active");
-      document.body.classList?.remove("resizing");
-      remember("widths", widths);
-    };
-    handle.addEventListener("pointermove", move);
-    handle.addEventListener("pointerup", end);
-    handle.addEventListener("pointercancel", end);
-  });
+  handle.addEventListener("pointerdown", (event) => dragEdge(handle, event, (moved) => {
+    const px = which === "left" ? moved.clientX
+      : which === "right" ? window.innerWidth - moved.clientX
+      : window.innerWidth - widthOf("right") - moved.clientX;
+    widths[which] = clampWidth(which, px);
+    applyWidth(which);
+  }, () => remember("widths", widths)));
   handle.addEventListener("dblclick", () => setWidth(which, null));
   // The arrow keys move the edge the way it looks: Left narrows the sidebar and widens the pane.
   handle.addEventListener("keydown", (event) => {
@@ -8920,6 +8940,7 @@ async function startBrowser(id, panel) {
       tab.title = got.title;
       drawTabs();
     }
+    setFavicon(id, got.favicon);
     dialogs(got.dialog || null);
     await new Promise((resolve) => setTimeout(resolve, 70));
   }
@@ -9027,6 +9048,28 @@ setInterval(async () => {
   }
 }, 2000);
 
+/// An address as a person reads it. A sandbox's gateway address (`<port>-<sandbox>.localhost`)
+/// is the port the server listens on, which is what the agent was told to start; the rest of
+/// it is a hash nobody needs to read.
+function readableUrl(url) {
+  if (!url) return "";
+  try {
+    const parsed = new URL(url);
+    const gateway = parsed.hostname.match(/^(\d+)-[a-z0-9-]+\.localhost$/);
+    const host = gateway ? `localhost:${gateway[1]}` : parsed.host;
+    const path = parsed.pathname === "/" ? "" : parsed.pathname;
+    return `${host}${path}${parsed.search}` || url;
+  } catch {
+    return url;
+  }
+}
+
+/// An agent's browser label is its session's name with the hash gone; a conversation's own
+/// session is named after the thread (`t-42cad5-f040`), which names nobody.
+function agentName(label) {
+  return label && !/^t-[0-9a-f]+(-[0-9a-f]+)?$/.test(label) ? label : null;
+}
+
 async function startWatch(id, panel) {
   const thread = tabs.thread;
   const tab = tabs.tabs[id];
@@ -9041,12 +9084,13 @@ async function startWatch(id, panel) {
   const send = (tool, args) => viewCall(thread, id, tool, args);
   const bar = text("div", "browser-bar");
   bar.append(text("span", "watch-label", t("Watching")));
+  // The page's address is the bar; which agent's page it is is a choice only when there are two.
+  const address = text("span", "watch-url");
   const choose = document.createElement("select");
   choose.className = "browser-address";
   choose.setAttribute("aria-label", t("An agent's page"));
-  bar.append(choose);
-  const address = text("span", "watch-url");
-  bar.append(address);
+  choose.hidden = true;
+  bar.append(address, choose);
   const view = text("div", "browser-view");
   const canvas = document.createElement("canvas");
   canvas.className = "browser-canvas";
@@ -9116,9 +9160,12 @@ async function startWatch(id, panel) {
       for (const agent of agents) {
         const option = document.createElement("option");
         option.value = agent.scope;
-        option.textContent = `${agent.label} — ${agent.title || agent.url || t("a blank page")}`;
+        const page = agent.title || readableUrl(agent.url) || t("a blank page");
+        const name = agentName(agent.label);
+        option.textContent = name ? `${name} — ${page}` : page;
         choose.append(option);
       }
+      choose.hidden = agents.length < 2;
       if (!agents.some((agent) => agent.scope === tab.agent)) {
         if (entry.watching) stopWatching();
         tab.agent = agents[0]?.scope || null;
@@ -9126,8 +9173,11 @@ async function startWatch(id, panel) {
       choose.value = tab.agent || "";
       note.hidden = agents.length > 0;
       const here = agents.find((agent) => agent.scope === tab.agent);
-      address.textContent = here?.url || "";
-      const named = here ? here.label : t("Agents' browser");
+      address.textContent = readableUrl(here?.url);
+      address.title = here?.url || "";
+      // A tab is named by its page, as a browser's are.
+      const named = here ? here.title || readableUrl(here.url) || agentName(here.label) || t("Agents' browser") : t("Agents' browser");
+      setFavicon(id, here?.favicon);
       if (named !== tab.title) {
         tab.title = named;
         drawTabs();
@@ -9270,6 +9320,17 @@ function drawTabs() {
   drawStrip(1);
 }
 
+// A browser tab's page icon, as a `data:` address the engine read from the page. Kept out of
+// the stored tabs: it is the page's, and it is sent again by the time the tab draws.
+const favicons = new Map();
+function setFavicon(id, icon) {
+  const key = `${tabs.thread}:${id}`;
+  if ((favicons.get(key) || "") === (icon || "")) return;
+  if (icon) favicons.set(key, icon);
+  else favicons.delete(key);
+  drawTabs();
+}
+
 function drawStrip(g) {
   const strip = stripOf(g);
   const group = tabs.groups[g];
@@ -9287,8 +9348,18 @@ function drawStrip(g) {
     if (tabs.groups.length === 2 && id === group.active) button.dataset.pane = g === tabs.focus ? "focus" : "shown";
     if (tab?.preview) button.dataset.preview = "true";
     if (tab && tab.kind !== "terminal") button.title = tab.kind === "media" ? tab.name : tab.kind === "browser" ? tab.url || tab.title : tab.kind === "simulator" ? tab.title : tab.path;
-    const icon = id === "chat" ? (inWorkspace() ? "terminal" : "message") : { media: "eye", terminal: "terminal", browser: "globe", simulator: "phone" }[tab.kind] || "file";
-    button.append(drawn(icon));
+    const favicon = tab?.kind === "browser" ? favicons.get(`${tabs.thread}:${id}`) : null;
+    if (favicon) {
+      const image = document.createElement("img");
+      image.className = "icon favicon";
+      image.alt = "";
+      image.src = favicon;
+      button.append(image);
+    } else {
+      const icon = id === "chat" ? (inWorkspace() ? "terminal" : "message") : { media: "eye", terminal: "terminal", browser: "globe", simulator: "phone" }[tab.kind] || "file";
+      button.append(drawn(icon));
+    }
+    if (id === "chat") button.dataset.fixed = "true";
     button.append(text("span", "doc-name", tabTitle(id)));
     button.addEventListener("click", () => showTab(id));
     menuOn(button, () => tabMenu(id, g));
@@ -9889,28 +9960,10 @@ for (const g of [0, 1]) {
     tabs.ratio = clampRatio(r);
     layoutGroups();
   };
-  handle.addEventListener("pointerdown", (event) => {
-    if (event.button !== 0) return;
-    event.preventDefault();
-    handle.setPointerCapture?.(event.pointerId);
-    handle.classList?.add("active");
-    document.body.classList?.add("resizing");
-    const move = (moved) => {
-      const box = handle.parentNode?.getBoundingClientRect?.();
-      if (box?.width) setRatio((moved.clientX - box.left) / box.width);
-    };
-    const end = () => {
-      handle.removeEventListener("pointermove", move);
-      handle.removeEventListener("pointerup", end);
-      handle.removeEventListener("pointercancel", end);
-      handle.classList?.remove("active");
-      document.body.classList?.remove("resizing");
-      persistTabs();
-    };
-    handle.addEventListener("pointermove", move);
-    handle.addEventListener("pointerup", end);
-    handle.addEventListener("pointercancel", end);
-  });
+  handle.addEventListener("pointerdown", (event) => dragEdge(handle, event, (moved) => {
+    const box = handle.parentNode?.getBoundingClientRect?.();
+    if (box?.width) setRatio((moved.clientX - box.left) / box.width);
+  }, persistTabs));
   handle.addEventListener("dblclick", () => {
     setRatio(0.5);
     persistTabs();
@@ -11327,13 +11380,91 @@ async function refresh(full) {
   if (!state.office) await call("seen", { thread: state.thread });
 }
 
+// Files the next message carries: chosen, dropped or pasted. A chosen or dropped file goes as
+// the path it already has; pasted bytes (a screenshot) are kept beside the conversation first.
+const outgoing = { files: [] };
+function drawOutgoing() {
+  const host = el("composer-files");
+  host.replaceChildren();
+  host.hidden = outgoing.files.length === 0;
+  for (const [index, file] of outgoing.files.entries()) {
+    const chip = text("span", "outgoing-file");
+    chip.title = file.path;
+    if (file.preview) {
+      const image = document.createElement("img");
+      image.src = file.preview;
+      image.alt = "";
+      chip.append(image);
+    } else {
+      chip.append(drawn(file.image ? "image" : "file"));
+    }
+    chip.append(text("span", "name", file.name));
+    const remove = text("button", "remove", "×");
+    remove.type = "button";
+    remove.setAttribute("aria-label", `${t("Remove")} ${file.name}`);
+    remove.addEventListener("click", () => {
+      outgoing.files.splice(index, 1);
+      drawOutgoing();
+    });
+    chip.append(remove);
+    host.append(chip);
+  }
+}
+const IMAGE_NAME = /\.(png|jpe?g|gif|webp|bmp)$/i;
+function addOutgoing(path, preview) {
+  if (!path || outgoing.files.some((f) => f.path === path)) return;
+  if (outgoing.files.length >= 10) {
+    report(t("A message carries up to 10 files."));
+    return;
+  }
+  const name = String(path).split(/[\\/]/).pop();
+  outgoing.files.push({ path, name, image: IMAGE_NAME.test(name), preview: preview || null });
+  drawOutgoing();
+}
+drawOutgoing();
+el("attach").append(drawn("paperclip"));
+el("attach").addEventListener("click", async () => {
+  if (!state.thread) return;
+  const picked = await window.__TAURI__?.dialog?.open({ multiple: true, directory: false, title: t("Attach files") });
+  for (const path of [].concat(picked || [])) addOutgoing(path);
+});
+// A screenshot or a copied image has no file: its bytes are kept and the kept file is sent.
+el("message").addEventListener("paste", async (event) => {
+  const items = [...(event.clipboardData?.items || [])].filter((item) => item.kind === "file");
+  if (!items.length || !state.thread) return;
+  event.preventDefault();
+  for (const item of items) {
+    const blob = item.getAsFile();
+    if (!blob) continue;
+    const data = await new Promise((resolve) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ""));
+      reader.onerror = () => resolve("");
+      reader.readAsDataURL(blob);
+    });
+    const base64 = data.slice(data.indexOf(",") + 1);
+    if (!base64) continue;
+    const path = await call("keep_upload", { thread: state.thread, name: blob.name || "pasted", data: base64 });
+    if (path) addOutgoing(path, blob.type?.startsWith("image/") ? data : null);
+  }
+});
+// Files dropped on the window go with the message being written, as they would onto a chat.
+window.__TAURI__?.event?.listen?.("tauri://drag-drop", (event) => {
+  if (!state.thread || el("composer").hidden) return;
+  for (const path of event.payload?.paths || []) addOutgoing(path);
+  el("message").focus?.();
+});
+
 el("composer").addEventListener("submit", async (event) => {
   event.preventDefault();
   const box = el("message");
   const value = box.value.trim();
-  if (!value || !state.thread) return;
+  const files = outgoing.files.map((f) => f.path);
+  if ((!value && !files.length) || !state.thread) return;
   box.value = "";
   box.style.height = "auto";
+  outgoing.files = [];
+  drawOutgoing();
   closeMentions();
   // Writing is reading everything above it: the "New" line goes, and the view goes down to
   // what was just sent, as a chat does.
@@ -11342,8 +11473,8 @@ el("composer").addEventListener("submit", async (event) => {
   // A post naming a member reaches that member directly; it is a turn for the lead only when
   // it names no one, the lead, or everyone.
   const named_ = mentionedIn(value);
-  if (named_.members.length) await call("say", { thread: state.thread, to: null, text: value, member: null });
-  if (!named_.members.length || named_.lead) await call("send", { thread: state.thread, text: value });
+  if (named_.members.length) await call("say", { thread: state.thread, to: null, text: value, member: null, files });
+  if (!named_.members.length || named_.lead) await call("send", { thread: state.thread, text: value, files });
   // A message is only a row until something runs it.
   await call("ensure_host", { thread: state.thread });
   await refresh(true);

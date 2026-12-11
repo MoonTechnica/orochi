@@ -168,6 +168,12 @@ impl WebViewDelegate for Delegate {
     fn notify_page_title_changed(&self, _: WebView, title: Option<String>) {
         out::event(json!({"event": "title", "title": title.unwrap_or_default()}));
     }
+    fn notify_favicon_changed(&self, webview: WebView) {
+        // A tab strip draws it at 16 px; 32 keeps it sharp on a Retina screen and small on the
+        // pipe. Anything Servo hands over that cannot be read is no icon, not an error.
+        let png = webview.favicon().and_then(|icon| favicon_png(&icon));
+        out::blob("favicon", 0, png.as_deref().unwrap_or_default());
+    }
     fn notify_history_changed(&self, _: WebView, entries: Vec<url::Url>, current: usize) {
         out::event(json!({"event": "history", "back": current > 0,
                           "forward": current + 1 < entries.len()}));
@@ -542,4 +548,45 @@ fn main() {
     drop(webview);
     drop(servo);
     std::process::exit(0);
+}
+
+/// The page's icon as a PNG of at most 32 × 32, from the first frame Servo decoded.
+fn favicon_png(icon: &servo::Image) -> Option<Vec<u8>> {
+    use servo::PixelFormat;
+    let (width, height) = (icon.width, icon.height);
+    let pixels = (width as usize).checked_mul(height as usize)?;
+    if pixels == 0 || pixels > 1024 * 1024 {
+        return None;
+    }
+    let data = icon.data();
+    let rgba: Vec<u8> = match icon.format {
+        PixelFormat::RGBA8 => data.get(..pixels * 4)?.to_vec(),
+        PixelFormat::BGRA8 => data
+            .get(..pixels * 4)?
+            .chunks_exact(4)
+            .flat_map(|p| [p[2], p[1], p[0], p[3]])
+            .collect(),
+        PixelFormat::RGB8 => data
+            .get(..pixels * 3)?
+            .chunks_exact(3)
+            .flat_map(|p| [p[0], p[1], p[2], 255])
+            .collect(),
+        PixelFormat::K8 => data
+            .get(..pixels)?
+            .iter()
+            .flat_map(|&k| [k, k, k, 255])
+            .collect(),
+        PixelFormat::KA8 => data
+            .get(..pixels * 2)?
+            .chunks_exact(2)
+            .flat_map(|p| [p[0], p[0], p[0], p[1]])
+            .collect(),
+    };
+    let mut image = image::RgbaImage::from_raw(width, height, rgba)?;
+    if width > 32 || height > 32 {
+        image = image::imageops::resize(&image, 32, 32, image::imageops::FilterType::Triangle);
+    }
+    let mut png = std::io::Cursor::new(Vec::new());
+    image.write_to(&mut png, image::ImageFormat::Png).ok()?;
+    Some(png.into_inner())
 }

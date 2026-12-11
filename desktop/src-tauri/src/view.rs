@@ -1467,13 +1467,35 @@ impl Client {
         text: &str,
         member: Option<&str>,
     ) -> Result<()> {
+        self.say_with(thread, to, text, member, &[])
+    }
+
+    /// A post with files. A post is text an agent reads, so the files go in it as the paths
+    /// they are, one a line, which every agent can open with its own tools.
+    pub fn say_with(
+        &self,
+        thread: &str,
+        to: Option<&str>,
+        text: &str,
+        member: Option<&str>,
+        files: &[std::path::PathBuf],
+    ) -> Result<()> {
         let project: String = self.activity.connection().query_row(
             "SELECT project_id FROM threads WHERE id=?1",
             [thread],
             |r| r.get(0),
         )?;
+        let mut text = text.to_owned();
+        for file in files {
+            let attachment = orochi::chat::file_attachment(file)?;
+            text.push_str(&format!(
+                "\n[{}: {}]",
+                if attachment.image { "image" } else { "file" },
+                attachment.path.display()
+            ));
+        }
         let mailbox = orochi::mailbox::Mailbox::open(self.store.data_dir(), &self.mailbox)?;
-        mailbox.speak_in(&project, to, text, Some(thread), member)?;
+        mailbox.speak_in(&project, to, &text, Some(thread), member)?;
         Ok(())
     }
 
@@ -1983,8 +2005,74 @@ impl Client {
 
     /// Sends a message: a queued turn, which the thread's host takes next.
     pub fn send(&self, thread: &str, text: &str) -> Result<String> {
+        self.send_with(thread, text, &[])
+    }
+
+    /// A message with files: each is attached as a path pasted into the console would be, so
+    /// an image reaches the agent as an image and anything else as a file it can read.
+    pub fn send_with(
+        &self,
+        thread: &str,
+        text: &str,
+        files: &[std::path::PathBuf],
+    ) -> Result<String> {
+        let attachments = files
+            .iter()
+            .map(|path| orochi::chat::file_attachment(path))
+            .collect::<Result<Vec<_>>>()?;
         self.activity
-            .queue_turn(thread, text, &[], "auto", "desktop")
+            .queue_turn(thread, text, &attachments, "auto", "desktop")
+    }
+
+    /// Bytes the person pasted (a screenshot has no file of its own) kept as a file the message
+    /// can carry: beside the conversation's media, `0600`, named by their hash, and gone with
+    /// the conversation.
+    pub fn keep_upload(
+        &self,
+        thread: &str,
+        name: &str,
+        bytes: &[u8],
+    ) -> Result<std::path::PathBuf> {
+        use sha2::Digest;
+        anyhow::ensure!(!bytes.is_empty(), "nothing was pasted");
+        anyhow::ensure!(
+            bytes.len() as u64 <= 8 * 1024 * 1024,
+            "a pasted file is kept up to 8 MB"
+        );
+        let exists: bool = self.activity.connection().query_row(
+            "SELECT EXISTS(SELECT 1 FROM threads WHERE id=?1)",
+            [thread],
+            |r| r.get(0),
+        )?;
+        anyhow::ensure!(exists, "no such conversation");
+        // The type is read from the bytes, as media's is; a name says nothing it can be trusted for.
+        let extension = orochi::media::sniff(bytes)
+            .map(|s| s.ext)
+            .unwrap_or_else(|| {
+                std::path::Path::new(name)
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .filter(|e| e.len() <= 8 && e.chars().all(|c| c.is_ascii_alphanumeric()))
+                    .unwrap_or("bin")
+            });
+        let dir = orochi::media::thread_dir(&self.data, thread).join("uploads");
+        std::fs::create_dir_all(&dir)?;
+        let digest = sha2::Sha256::digest(bytes);
+        let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+        let path = dir.join(format!("{hex}.{extension}"));
+        if !path.exists() {
+            let partial = dir.join(format!(".{hex}.partial"));
+            {
+                use std::io::Write;
+                let mut options = std::fs::OpenOptions::new();
+                options.write(true).create(true).truncate(true);
+                #[cfg(unix)]
+                std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+                options.open(&partial)?.write_all(bytes)?;
+            }
+            std::fs::rename(&partial, &path)?;
+        }
+        Ok(path)
     }
 
     /// Whether this thread has no living owner. A message to a thread a terminal is holding

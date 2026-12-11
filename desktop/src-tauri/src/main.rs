@@ -482,11 +482,18 @@ fn say(
     to: Option<String>,
     text: String,
     member: Option<String>,
+    files: Option<Vec<std::path::PathBuf>>,
 ) -> Result<(), String> {
     open.0
         .lock()
         .unwrap()
-        .say_in(&thread, to.as_deref(), &text, member.as_deref())
+        .say_with(
+            &thread,
+            to.as_deref(),
+            &text,
+            member.as_deref(),
+            &files.unwrap_or_default(),
+        )
         .map_err(fail)
 }
 
@@ -1172,8 +1179,33 @@ fn answer(open: State<'_, Open>, prompt: String, option: Option<String>) -> Resu
 }
 
 #[tauri::command]
-fn send(open: State<'_, Open>, thread: String, text: String) -> Result<String, String> {
-    open.0.lock().unwrap().send(&thread, &text).map_err(fail)
+fn send(
+    open: State<'_, Open>,
+    thread: String,
+    text: String,
+    files: Option<Vec<std::path::PathBuf>>,
+) -> Result<String, String> {
+    open.0
+        .lock()
+        .unwrap()
+        .send_with(&thread, &text, &files.unwrap_or_default())
+        .map_err(fail)
+}
+
+/// Bytes pasted into the composer (a screenshot), kept as a file the message can carry.
+#[tauri::command]
+fn keep_upload(
+    open: State<'_, Open>,
+    thread: String,
+    name: String,
+    data: String,
+) -> Result<std::path::PathBuf, String> {
+    let bytes = orochi::media::decode_base64(&data).ok_or("the pasted data could not be read")?;
+    open.0
+        .lock()
+        .unwrap()
+        .keep_upload(&thread, &name, &bytes)
+        .map_err(fail)
 }
 
 #[tauri::command]
@@ -1884,6 +1916,7 @@ fn main() {
             open_prompts,
             answer,
             send,
+            keep_upload,
             interrupt,
             seen,
             changed,

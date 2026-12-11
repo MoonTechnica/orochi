@@ -2381,12 +2381,26 @@ fn press(term: &mut Term, key: Key, root: &Path) -> Action {
     let picking = !term.suggestions.is_empty();
     let navigating = picking && matches!(key, Key::Up | Key::Down);
     match key {
-        Key::Queued { turn, text, origin } => {
+        Key::Queued {
+            turn,
+            text,
+            files,
+            origin,
+        } => {
             // A message written elsewhere (the window, `orochi threads send`) names files the
-            // way a typed one does, so its `@path`s are attached the way a typed one's are.
+            // way a typed one does, so its `@path`s are attached the way a typed one's are, and
+            // the files it was sent with as pasted paths are.
             let mut prompt = Prompt::default();
             prompt.insert(&text);
             resolve_references(&mut prompt, root);
+            for file in &files {
+                if let Some(path) = file.to_str() {
+                    prompt.insert(" ");
+                    if attach(&mut prompt, path, root).is_none() {
+                        prompt.backspace();
+                    }
+                }
+            }
             let (text, attachments) = prompt.take();
             return Action::Send(Message {
                 queued: Some(turn),
@@ -2557,6 +2571,34 @@ fn attach(prompt: &mut Prompt, path: &str, root: &Path) -> Option<()> {
         path: full,
     });
     Some(())
+}
+
+/// A file sent from somewhere other than this terminal (the window), as the attachment a pasted
+/// path would have made, or why it cannot be one. Its tag is written by `attach` when the
+/// console takes the message.
+pub fn file_attachment(path: &Path) -> anyhow::Result<Attachment> {
+    let metadata = std::fs::metadata(path)
+        .map_err(|error| anyhow::anyhow!("{} cannot be read: {error}", path.display()))?;
+    anyhow::ensure!(metadata.is_file(), "{} is not a file", path.display());
+    anyhow::ensure!(
+        metadata.len() <= MAX_ATTACHMENT_BYTES,
+        "{} is larger than {} MB",
+        path.display(),
+        MAX_ATTACHMENT_BYTES / (1024 * 1024)
+    );
+    Ok(Attachment {
+        tag: String::new(),
+        name: path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        bytes: metadata.len(),
+        image: IMAGE_TYPES.iter().any(|(extension, _)| {
+            path.extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case(extension))
+        }),
+        path: path.to_path_buf(),
+    })
 }
 
 /// Turns every `@path` that names a readable file into an attachment tag.

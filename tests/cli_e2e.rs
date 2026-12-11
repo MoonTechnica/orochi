@@ -5674,6 +5674,82 @@ fn a_queued_message_attaches_the_files_it_names() {
     );
 }
 
+/// A message sent from the window with files — chosen, dropped or a pasted screenshot — carries
+/// them as rows, not as words in the text, and the host attaches each as a pasted path is: an
+/// image reaches the agent as an image, anything else as a file it can read.
+#[test]
+fn a_message_sent_with_files_reaches_the_agent_with_them() {
+    let mut workspace = Workspace::new();
+    workspace.config.activity.host_idle_secs = 60;
+    let outside = workspace.dir.path().join("elsewhere");
+    std::fs::create_dir_all(&outside).unwrap();
+    let notes = outside.join("plan.md");
+    std::fs::write(&notes, "the plan, attached\n").unwrap();
+    let shot = outside.join("Screenshot 2026-12-11.png");
+    std::fs::write(&shot, b"\x89PNG\r\n\x1a\nfake").unwrap();
+    let data = workspace.dir.path().join("data");
+    let new = workspace.run(&["threads", "new", "--json"]);
+    success(&new);
+    let thread = serde_json::from_slice::<serde_json::Value>(&new.stdout).unwrap()["thread"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let files = [
+        orochi::chat::file_attachment(&notes).unwrap(),
+        orochi::chat::file_attachment(&shot).unwrap(),
+    ];
+    orochi::activity::Activity::attach(&data, 30)
+        .unwrap()
+        .queue_turn(&thread, "Look at these", &files, "auto", "desktop")
+        .unwrap();
+    let mut host = workspace
+        .command()
+        .args(["host", "--thread", &thread])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        assert!(std::time::Instant::now() < deadline, "the turn never ended");
+        let state: String = orochi::activity::Activity::attach(&data, 30)
+            .unwrap()
+            .connection()
+            .query_row("SELECT state FROM turns", [], |r| r.get(0))
+            .unwrap();
+        if state != "running" && state != "queued" {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    success(&workspace.run(&["threads", "stop", &thread]));
+    let _ = host.wait();
+
+    let prompt = workspace
+        .log()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .find(|request| {
+            request["method"] == "session/prompt"
+                && request["params"]["prompt"]
+                    .to_string()
+                    .contains("Look at these")
+        })
+        .expect("the message reached the agent");
+    let blocks = prompt["params"]["prompt"].as_array().unwrap();
+    let kinds: Vec<_> = blocks.iter().map(|b| b["type"].as_str().unwrap()).collect();
+    assert_eq!(kinds, ["text", "resource", "image"], "{prompt}");
+    let text = blocks[0]["text"].as_str().unwrap();
+    assert!(text.contains("Look at these"), "{text}");
+    assert!(
+        !text.contains(&outside.display().to_string()),
+        "the files go as attachments, not as paths in the text: {text}"
+    );
+    assert_eq!(blocks[1]["resource"]["text"], "the plan, attached\n");
+    assert_eq!(blocks[2]["mimeType"], "image/png");
+    assert_eq!(blocks[2]["data"], "iVBORw0KGgpmYWtl");
+}
+
 /// A conversation outlives the process that held it. Before the store, quitting the console
 /// threw away `Conversation::turns`; now `--continue` picks the thread back up, with what was
 /// said in it, so the next message is a reply rather than a fresh start.

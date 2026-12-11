@@ -19,7 +19,10 @@ pub mod routines;
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
-use std::{path::Path, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 /// A change an older reader cannot survive moves this; additive ones do not (§5.3 of
 /// `docs/desktop-app-design.md`).
@@ -3021,19 +3024,33 @@ impl Activity {
             .optional()?)
     }
 
-    /// The next turn waiting to run in a thread, oldest first.
-    pub fn next_queued(&self, thread: &str) -> Result<Option<(String, String)>> {
-        Ok(self
+    /// The next turn waiting to run in a thread, oldest first: its id, its text and the paths of
+    /// the files it was sent with.
+    pub fn next_queued(&self, thread: &str) -> Result<Option<(String, String, Vec<PathBuf>)>> {
+        let row: Option<(String, String, Option<String>)> = self
             .connection
             .query_row(
-                "SELECT t.id, COALESCE((SELECT i.text FROM items i WHERE i.turn_id=t.id
-                    AND i.kind='user_message' ORDER BY i.id LIMIT 1), '')
+                "SELECT t.id,
+                    COALESCE((SELECT i.text FROM items i WHERE i.turn_id=t.id
+                        AND i.kind='user_message' ORDER BY i.id LIMIT 1), ''),
+                    (SELECT i.data FROM items i WHERE i.turn_id=t.id
+                        AND i.kind='user_message' ORDER BY i.id LIMIT 1)
                  FROM turns t WHERE t.thread_id=?1 AND t.state='queued'
                  ORDER BY t.ordinal LIMIT 1",
                 [thread],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
-            .optional()?)
+            .optional()?;
+        Ok(row.map(|(id, text, data)| {
+            let files = data
+                .and_then(|data| serde_json::from_str::<serde_json::Value>(&data).ok())
+                .and_then(|data| data["attachments"].as_array().cloned())
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|file| file["path"].as_str().map(PathBuf::from))
+                .collect();
+            (id, text, files)
+        }))
     }
 
     /// What a thread was left routed to, for a turn that continues it.

@@ -32,6 +32,8 @@ const LOG_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_TABS: usize = 12;
 /// One frame may not be larger than this; a bigger length is a broken engine, not a picture.
 const MAX_FRAME: usize = 16 * 1024 * 1024;
+/// A 32 × 32 PNG is a few kilobytes; anything near this is not an icon.
+const MAX_FAVICON: usize = 256 * 1024;
 const CONSOLE_LINES: usize = 200;
 const TEXT_LIMIT: usize = 20_000;
 
@@ -61,6 +63,8 @@ struct Frame {
 struct State {
     url: String,
     title: String,
+    /// The page's icon as a `data:` address, empty while it has none.
+    favicon: String,
     back: bool,
     forward: bool,
     loading: bool,
@@ -224,7 +228,7 @@ impl Engines {
                 let state = tab.state.lock().unwrap();
                 (!state.ended).then(|| {
                     json!({"scope": scope, "title": state.title, "url": state.url,
-                           "engine": "servo"})
+                           "favicon": state.favicon, "engine": "servo"})
                 })
             })
             .collect()
@@ -419,7 +423,8 @@ impl Engines {
             agents.push(json!({
                 "scope": scope,
                 "label": scope.rsplit_once('-').map_or(scope.as_str(), |(label, _)| label),
-                "title": state.title, "url": state.url, "tabs": 1, "engine": "servo",
+                "title": state.title, "url": state.url, "favicon": state.favicon,
+                "tabs": 1, "engine": "servo",
                 "shown": state.shown,
                 "handoff": state.handoff.as_ref().map(|(reason, _)| reason),
             }));
@@ -523,6 +528,7 @@ impl Engines {
 
 fn frame_reply(state: &State, since: u64) -> Value {
     let mut reply = json!({"url": state.url, "title": state.title,
+                           "favicon": state.favicon,
                            "engine": "servo", "loading": state.loading,
                            "back": state.back, "forward": state.forward});
     if !state.cursor.is_empty() {
@@ -759,6 +765,25 @@ async fn read_events(stdout: tokio::process::ChildStdout, state: Arc<Mutex<State
             });
             continue;
         }
+        if event["event"] == "favicon" {
+            let len = event["len"].as_u64().unwrap_or(0) as usize;
+            if len > MAX_FAVICON {
+                break;
+            }
+            let mut bytes = vec![0u8; len];
+            if len > 0 && reader.read_exact(&mut bytes).await.is_err() {
+                break;
+            }
+            state.lock().unwrap().favicon = if bytes.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    "data:image/png;base64,{}",
+                    base64::engine::general_purpose::STANDARD.encode(&bytes)
+                )
+            };
+            continue;
+        }
         if event["event"] == "screenshot" {
             let len = event["len"].as_u64().unwrap_or(0) as usize;
             if len > MAX_FRAME {
@@ -793,7 +818,14 @@ async fn read_events(stdout: tokio::process::ChildStdout, state: Arc<Mutex<State
                 }
             }
             "ready" => state.ready = true,
-            "url" => state.url = text_of(&event["url"]),
+            "url" => {
+                let url = text_of(&event["url"]);
+                // Another site's page has another icon, which it will send; until then, none.
+                if origin_of(&url) != origin_of(&state.url) {
+                    state.favicon.clear();
+                }
+                state.url = url;
+            }
             "title" => state.title = text_of(&event["title"]),
             "history" => {
                 state.back = event["back"].as_bool().unwrap_or(false);
@@ -830,4 +862,12 @@ pub fn agents_home(data: &Path) -> PathBuf {
 }
 pub fn sweep_agents(data: &Path) {
     let _ = std::fs::remove_dir_all(agents_home(data));
+}
+
+/// `scheme://host:port` of an address, which is all a site's icon depends on.
+fn origin_of(url: &str) -> &str {
+    let start = url.find("://").map_or(0, |i| i + 3);
+    url[start..]
+        .find('/')
+        .map_or(url, |end| &url[..start + end])
 }
