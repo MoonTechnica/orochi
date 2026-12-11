@@ -35,6 +35,7 @@ import { useSession } from '../state/session';
 import { useThreadData, type ThreadData } from '../state/thread';
 import { BRAIN, BrainPortrait, brainSpeakerPortrait, isBrain } from './BrainPortrait';
 import { Composer } from './Composer';
+import { bytesOf } from '../lib/attach';
 import {
   AskCard,
   AsideView,
@@ -513,11 +514,16 @@ function ConversationBody({
         working={working}
         candidates={(q) => mentionCandidates(q, members, thread)}
         onInterrupt={() => api?.interrupt(id)}
-        onSend={async (text) => {
+        attach
+        onSend={async (text, files) => {
+          // Each file goes to the desktop first; the message then names what it kept.
+          const kept: string[] = [];
+          for (const file of files)
+            kept.push(await api!.keepUpload(id, file.name, await bytesOf(file)));
           // Writing reads everything above it: the line goes, and the view goes to the bottom.
           setSince(null);
           toLatest();
-          await api!.send(id, text);
+          await api!.send(id, text, kept);
           await Promise.all([api!.ensureHost(id).catch(() => {}), data.reload()]);
         }}
       />

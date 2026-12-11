@@ -20,3 +20,4 @@ export * from './officeScale';
 export * from './threads';
 export * from './routines';
 export * from './chat';
+export * from './outgoing';

@@ -1,7 +1,16 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Platform, Pressable, Text, TextInput, View } from 'react-native';
+import { Alert, Image, Platform, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { applyMention, mentionQuery, type Candidate } from '@orochi/core';
+import {
+  addOutgoing,
+  applyMention,
+  mentionQuery,
+  MAX_OUTGOING_FILES,
+  type Candidate,
+  type Outgoing,
+} from '@orochi/core';
+import { pickFiles, pickPhotos, takePhoto } from '../lib/attach';
+import { Sheet } from './Sheet';
 import { getDraft, setDraft } from '../state/drafts';
 import { usePrefs } from '../state/prefs';
 import { usePeople } from './people/People';
@@ -19,12 +28,13 @@ export function Composer({
   focus,
   initial,
   draftKey,
+  attach = false,
 }: {
   placeholder: string;
   safeArea?: boolean;
   working?: boolean;
   candidates: (query: string) => Candidate[];
-  onSend: (text: string) => Promise<void> | void;
+  onSend: (text: string, files: Outgoing[]) => Promise<void> | void;
   onInterrupt?: () => void;
   also?: { label: string; value: boolean; onChange: (v: boolean) => void };
   /** Focus the input once it is mounted (a reply to a mention) and start it with `initial`. */
@@ -32,6 +42,8 @@ export function Composer({
   initial?: string;
   /** Keeps the unsent text under this key while the app runs (one composer per thread). */
   draftKey?: string;
+  /** Offer photos and files to send with the message. */
+  attach?: boolean;
 }) {
   const { colors, t } = usePrefs();
   const people = usePeople();
@@ -40,6 +52,31 @@ export function Composer({
   const [caret, setCaret] = useState(() => getDraft(draftKey).length);
   useEffect(() => setDraft(draftKey, value), [draftKey, value]);
   const [busy, setBusy] = useState(false);
+  const [files, setFiles] = useState<Outgoing[]>([]);
+  const [choosing, setChoosing] = useState(false);
+  const add = (picked: Outgoing[] | 'denied') => {
+    if (picked === 'denied') {
+      Alert.alert(t('Orochi cannot reach your photos'), t('Allow it in Settings to send them.'));
+      return;
+    }
+    setFiles((current) => {
+      const next = addOutgoing(current, picked);
+      if (next.tooLarge.length) {
+        Alert.alert(t('Too large to send'), `${next.tooLarge.join(', ')} (8 MB)`);
+      } else if (next.tooMany) {
+        Alert.alert(t('A message carries up to 10 files.'));
+      }
+      return next.files;
+    });
+  };
+  const choose = (from: () => Promise<Outgoing[] | 'denied'>) => {
+    setChoosing(false);
+    // The sheet must be gone before iOS presents the picker over it.
+    setTimeout(() => {
+      from().then(add, (e) => Alert.alert(t('Could not attach'), String(e?.message ?? e)));
+    }, 400);
+  };
+  const ready = Boolean(value.trim() || files.length);
   const input = useRef<React.ElementRef<typeof TextInput>>(null);
   useEffect(() => {
     if (!focus) return;
@@ -59,12 +96,15 @@ export function Composer({
 
   const send = async () => {
     const text = value.trim();
-    if (!text || busy) return;
+    if ((!text && !files.length) || busy) return;
     setBusy(true);
     try {
-      await onSend(text);
+      await onSend(text, files);
       setValue('');
       setCaret(0);
+      setFiles([]);
+    } catch (e) {
+      Alert.alert(t('Could not send'), String((e as Error)?.message ?? e));
     } finally {
       setBusy(false);
     }
@@ -128,6 +168,57 @@ export function Composer({
           ))}
         </View>
       ) : null}
+      {files.length > 0 ? (
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={{ gap: 8, paddingHorizontal: 8, paddingTop: 8 }}
+          testID="composer-files"
+        >
+          {files.map((file) => (
+            <View
+              key={file.uri}
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: 6,
+                maxWidth: 200,
+                padding: 4,
+                paddingRight: 2,
+                borderRadius: 10,
+                borderWidth: 1,
+                borderColor: colors.line,
+                backgroundColor: colors.bg,
+              }}
+            >
+              {file.image ? (
+                <Image
+                  source={{ uri: file.uri }}
+                  style={{ width: 40, height: 40, borderRadius: 6 }}
+                />
+              ) : (
+                <View
+                  style={{ width: 40, height: 40, alignItems: 'center', justifyContent: 'center' }}
+                >
+                  <Icon name="document-outline" size={22} color={colors.sub} />
+                </View>
+              )}
+              <Text style={{ color: colors.text, fontSize: 12, flexShrink: 1 }} numberOfLines={1}>
+                {file.name}
+              </Text>
+              <Pressable
+                onPress={() => setFiles((current) => current.filter((f) => f.uri !== file.uri))}
+                accessibilityRole="button"
+                accessibilityLabel={`${t('Remove')} ${file.name}`}
+                hitSlop={8}
+                style={{ width: 28, height: 28, alignItems: 'center', justifyContent: 'center' }}
+              >
+                <Icon name="close" size={16} color={colors.sub} />
+              </Pressable>
+            </View>
+          ))}
+        </ScrollView>
+      ) : null}
       <View
         style={{
           flexDirection: 'row',
@@ -137,6 +228,24 @@ export function Composer({
           paddingBottom: also ? 0 : 8,
         }}
       >
+        {attach ? (
+          <Pressable
+            onPress={() => setChoosing(true)}
+            disabled={busy || files.length >= MAX_OUTGOING_FILES}
+            accessibilityRole="button"
+            accessibilityLabel={t('Attach')}
+            testID="composer-attach"
+            style={{
+              width: 44,
+              height: 44,
+              borderRadius: 12,
+              alignItems: 'center',
+              justifyContent: 'center',
+            }}
+          >
+            <Icon name="add-circle-outline" size={28} color={colors.sub} />
+          </Pressable>
+        ) : null}
         <TextInput
           ref={input}
           value={value}
@@ -183,7 +292,7 @@ export function Composer({
         ) : null}
         <Pressable
           onPress={send}
-          disabled={!value.trim() || busy}
+          disabled={!ready || busy}
           accessibilityRole="button"
           accessibilityLabel={working ? t('Queue') : t('Send')}
           style={{
@@ -192,13 +301,13 @@ export function Composer({
             borderRadius: 12,
             alignItems: 'center',
             justifyContent: 'center',
-            backgroundColor: value.trim() ? colors.primary : colors.raised,
+            backgroundColor: ready ? colors.primary : colors.raised,
           }}
         >
           <Icon
             name={working ? 'time' : 'arrow-up'}
             size={22}
-            color={value.trim() ? colors.onPrimary : colors.sub}
+            color={ready ? colors.onPrimary : colors.sub}
           />
         </Pressable>
       </View>
@@ -224,6 +333,21 @@ export function Composer({
           />
           <Text style={{ color: colors.text, fontSize: 14 }}>{also.label}</Text>
         </Pressable>
+      ) : null}
+      {attach ? (
+        <Sheet
+          visible={choosing}
+          title={t('Attach')}
+          onClose={() => setChoosing(false)}
+          actions={[
+            {
+              label: t('Photo library'),
+              onPress: () => choose(() => pickPhotos(MAX_OUTGOING_FILES - files.length)),
+            },
+            { label: t('Take photo'), onPress: () => choose(takePhoto) },
+            { label: t('Files'), onPress: () => choose(pickFiles) },
+          ]}
+        />
       ) : null}
     </View>
   );

@@ -83,9 +83,23 @@ export const api = (c: RemoteClient) => ({
   board: (thread: string) => c.rpc<BoardPart[]>('board', { thread }),
   comment: (thread: string, comments: [string, number, string][]) =>
     c.rpc<string>('comment', { thread, comments }),
-  send: (thread: string, text: string) => c.rpc<string>('send', { thread, text }),
-  say: (thread: string, text: string, to: string | null = null, member: string | null = null) =>
-    c.rpc<null>('say', { thread, to, text, member }),
+  /** `files` are paths `keepUpload` returned for this conversation; nothing else is accepted. */
+  send: (thread: string, text: string, files: string[] = []) =>
+    c.rpc<string>('send', files.length ? { thread, text, files } : { thread, text }),
+  say: (
+    thread: string,
+    text: string,
+    to: string | null = null,
+    member: string | null = null,
+    files: string[] = [],
+  ) =>
+    c.rpc<null>(
+      'say',
+      files.length ? { thread, to, text, member, files } : { thread, to, text, member },
+    ),
+  /** Sends a file's bytes to the desktop, which keeps it beside the conversation; its path there. */
+  keepUpload: (thread: string, name: string, data: string) =>
+    c.rpc<string>('keep_upload', { thread, name, data }, 120_000),
   answer: async (prompt: string, option: string | null, thread?: string) => {
     const saved = await c.rpc<boolean>('answer', { prompt, option });
     if (saved && thread && (option === 'create' || option === 'brain_apply')) {

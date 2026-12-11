@@ -628,7 +628,12 @@ const rpc = {
   tree_list: () => files.root,
   agent_icons: () => ({}),
   watch: () => ({ lost: false, queued: false }),
-  send: ({ thread, text }) => {
+  keep_upload: ({ thread, name, data }) => {
+    if (!threads.get(thread)) throw new Error('no such thread');
+    if (!data) throw new Error('nothing was sent');
+    return `/mock/uploads/${thread}/${name}`;
+  },
+  send: ({ thread, text, files }) => {
     const th = threads.get(thread);
     if (!th) throw new Error('no such thread');
     const turn = `t-${Date.now()}`;
@@ -644,7 +649,11 @@ const rpc = {
       kind: 'user_message',
       status: null,
       text,
-      data: null,
+      data: files?.length
+        ? JSON.stringify({
+            attachments: files.map((path) => ({ name: path.split('/').pop(), path })),
+          })
+        : null,
       truncated: false,
       patches: 0,
       at: Date.now(),

@@ -79,6 +79,7 @@ const READS: &[&str] = &[
 ];
 const WRITES: &[&str] = &[
     "send",
+    "keep_upload",
     "say",
     "answer",
     "interrupt",
@@ -641,7 +642,11 @@ impl Remote {
             .route("/pair", post(pair))
             .route("/me", get(me))
             .route("/push", post(register_push))
-            .route("/rpc/{command}", post(rpc))
+            // A photo from the phone travels in the body, as base64: 8 MB of file is about 11.
+            .route(
+                "/rpc/{command}",
+                post(rpc).layer(axum::extract::DefaultBodyLimit::max(12 * 1024 * 1024)),
+            )
             .route("/events", get(events))
             .route("/media/{thread}/{sha}", get(media))
             .route("/file", get(file))
@@ -1092,6 +1097,30 @@ fn number(args: &Value, name: &str) -> Result<i64, Failure> {
         .ok_or_else(|| Failure::bad(format!("`{name}` is needed")))
 }
 
+/// The files a phone's message carries. A phone has no files on this machine, so it can name
+/// only what it uploaded to this conversation; any other path is refused, never attached.
+fn uploads(client: &Client, thread: &str, args: &Value) -> Result<Vec<PathBuf>, Failure> {
+    let Some(files) = args["files"].as_array() else {
+        return Ok(Vec::new());
+    };
+    files
+        .iter()
+        .map(|file| {
+            let path = PathBuf::from(
+                file.as_str()
+                    .ok_or_else(|| Failure::bad("`files` are paths"))?,
+            );
+            if client.is_upload(thread, &path) {
+                Ok(path)
+            } else {
+                Err(Failure::bad(
+                    "only a file uploaded to this conversation can be attached",
+                ))
+            }
+        })
+        .collect()
+}
+
 fn value<T: Serialize>(result: Result<T>) -> Result<Value, Failure> {
     Ok(serde_json::to_value(result?).map_err(|e| anyhow!(e))?)
 }
@@ -1189,13 +1218,27 @@ fn call(
             let _ = std::fs::create_dir_all(&scratch);
             Ok(serde_json::to_value(crate::view::agent_icons(&scratch)).unwrap_or(Value::Null))
         }
-        "send" => value(client.send(&thread()?, &text(args, "text")?)),
-        "say" => value(client.say_in(
-            &thread()?,
-            maybe(args, "to").as_deref(),
-            &text(args, "text")?,
-            maybe(args, "member").as_deref(),
-        )),
+        "send" => {
+            let thread = thread()?;
+            let files = uploads(client, &thread, args)?;
+            value(client.send_with(&thread, &text(args, "text")?, &files))
+        }
+        "say" => {
+            let thread = thread()?;
+            let files = uploads(client, &thread, args)?;
+            value(client.say_with(
+                &thread,
+                maybe(args, "to").as_deref(),
+                &text(args, "text")?,
+                maybe(args, "member").as_deref(),
+                &files,
+            ))
+        }
+        "keep_upload" => {
+            let bytes = orochi::media::decode_base64(&text(args, "data")?)
+                .ok_or_else(|| Failure::bad("the file could not be read"))?;
+            value(client.keep_upload(&thread()?, &text(args, "name")?, &bytes))
+        }
         "answer" => value(client.answer(&text(args, "prompt")?, maybe(args, "option").as_deref())),
         "interrupt" => value(client.interrupt(&thread()?)),
         "stop_seat" => value(client.stop_seat(&thread()?, maybe(args, "seat").as_deref())),

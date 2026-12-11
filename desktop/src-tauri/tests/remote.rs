@@ -24,6 +24,24 @@ struct Door {
     addr: SocketAddr,
 }
 
+fn base64(bytes: &[u8]) -> String {
+    const ABC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let n = (chunk[0] as u32) << 16
+            | (*chunk.get(1).unwrap_or(&0) as u32) << 8
+            | *chunk.get(2).unwrap_or(&0) as u32;
+        for i in 0..4 {
+            if i <= chunk.len() {
+                out.push(ABC[(n >> (18 - 6 * i) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
 async fn door() -> Door {
     // Every test binds the same way, so setting it once for the process is safe.
     static ONCE: std::sync::Once = std::sync::Once::new();
@@ -397,6 +415,60 @@ async fn rpc_answers_with_the_views_the_window_reads_and_writes_what_it_writes()
     )
     .await;
     assert_ne!(unmade.status, 200);
+}
+
+#[tokio::test]
+async fn a_phone_attaches_photos_it_uploads_and_nothing_else_on_this_machine() {
+    let door = door().await;
+    let token = paired(&door).await;
+    // A photo several megabytes long travels in one request.
+    let mut photo = PNG.to_vec();
+    photo.resize(5 * 1024 * 1024, 7);
+    let encoded = base64(&photo);
+    let kept = rpc(
+        &door,
+        &token,
+        "keep_upload",
+        json!({"thread": door.thread, "name": "IMG_0001.png", "data": encoded}),
+    )
+    .await;
+    assert_eq!(kept.status, 200, "{:?}", kept.json());
+    let path = kept.json().as_str().unwrap().to_owned();
+    assert!(path.ends_with(".png"), "{path}");
+    assert_eq!(std::fs::read(&path).unwrap(), photo);
+
+    // A path the phone did not upload — anything on this machine — is refused.
+    let secret = door.repo.parent().unwrap().join("secret.txt");
+    for files in [
+        json!([secret.display().to_string()]),
+        json!([door.repo.join("note.txt").display().to_string()]),
+    ] {
+        let refused = rpc(
+            &door,
+            &token,
+            "send",
+            json!({"thread": door.thread, "text": "look", "files": files}),
+        )
+        .await;
+        assert_eq!(refused.status, 400);
+    }
+    let activity = orochi::activity::Activity::attach(&door.data, 30).unwrap();
+    assert!(
+        activity.next_queued(&door.thread).unwrap().is_none(),
+        "nothing was queued"
+    );
+
+    let sent = rpc(
+        &door,
+        &token,
+        "send",
+        json!({"thread": door.thread, "text": "what is this?", "files": [path]}),
+    )
+    .await;
+    assert_eq!(sent.status, 200);
+    let (_, text, files) = activity.next_queued(&door.thread).unwrap().unwrap();
+    assert_eq!(text, "what is this?");
+    assert_eq!(files, vec![PathBuf::from(&path)]);
 }
 
 #[tokio::test]

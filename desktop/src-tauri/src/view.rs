@@ -2024,6 +2024,15 @@ impl Client {
             .queue_turn(thread, text, &attachments, "auto", "desktop")
     }
 
+    /// Whether a path is a file `keep_upload` kept for this conversation.
+    pub fn is_upload(&self, thread: &str, path: &std::path::Path) -> bool {
+        let dir = orochi::media::thread_dir(&self.data, thread).join("uploads");
+        match (dir.canonicalize(), path.canonicalize()) {
+            (Ok(dir), Ok(path)) => path.parent() == Some(dir.as_path()) && path.is_file(),
+            _ => false,
+        }
+    }
+
     /// Bytes the person pasted (a screenshot has no file of its own) kept as a file the message
     /// can carry: beside the conversation's media, `0600`, named by their hash, and gone with
     /// the conversation.

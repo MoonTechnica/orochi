@@ -79,13 +79,21 @@
       [
         "expo-camera",
         {
-          "cameraPermission": "Orochi scans the pairing QR code shown on your desktop."
+          "cameraPermission": "Orochi scans the pairing QR code shown on your desktop, and takes photos you send to a conversation."
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Orochi sends the photos you choose to a conversation, and saves images and videos from one to your library.",
+          "cameraPermission": "Orochi scans the pairing QR code shown on your desktop, and takes photos you send to a conversation.",
+          "microphonePermission": false
         }
       ],
       [
         "expo-media-library",
         {
-          "photosPermission": "Orochi can save images and videos from a conversation to your library.",
+          "photosPermission": "Orochi sends the photos you choose to a conversation, and saves images and videos from one to your library.",
           "savePhotosPermission": "Orochi saves images and videos you choose to your library.",
           "isAccessMediaLocationEnabled": false
         }
