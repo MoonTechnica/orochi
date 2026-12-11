@@ -561,6 +561,10 @@ function ConversationBody({
               badge: unread ? '•' : undefined,
               onPress: () => router.push({ pathname: '/thread/[id]/threads', params: { id } }),
             },
+            {
+              label: t("Agents' screens"),
+              onPress: () => router.push('/viewer/agents'),
+            },
             ...(assistant
               ? [
                   ...(check

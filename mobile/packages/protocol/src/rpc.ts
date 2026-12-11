@@ -100,6 +100,15 @@ export const api = (c: RemoteClient) => ({
   /** Sends a file's bytes to the desktop, which keeps it beside the conversation; its path there. */
   keepUpload: (thread: string, name: string, data: string) =>
     c.rpc<string>('keep_upload', { thread, name, data }, 120_000),
+  /** The pages agents' browsers are on (the window's Agents' browser tab). Looking only. */
+  agentPages: () => c.rpc<AgentPages>('agent_pages', {}),
+  agentFrame: (agent: string, since: number | null, width: number, height: number) =>
+    c.rpc<AgentFrame>('agent_frame', { agent, since, width, height }, 30_000),
+  agentUnwatch: (agent: string) => c.rpc<unknown>('agent_unwatch', { agent }),
+  /** This Mac's iOS simulators, and a screenshot of a booted one. */
+  simulators: () => c.rpc<Simulator[]>('simulators', {}),
+  simulatorFrame: (device: string) =>
+    c.rpc<{ image: string }>('simulator_frame', { device }, 30_000),
   answer: async (prompt: string, option: string | null, thread?: string) => {
     const saved = await c.rpc<boolean>('answer', { prompt, option });
     if (saved && thread && (option === 'create' || option === 'brain_apply')) {
@@ -138,3 +147,26 @@ export const api = (c: RemoteClient) => ({
 });
 
 export type Api = ReturnType<typeof api>;
+
+export interface AgentPage {
+  scope: string;
+  label?: string;
+  url?: string;
+  title?: string;
+  favicon?: string | null;
+}
+export interface AgentPages {
+  agents: AgentPage[];
+  /** The browser is off in the desktop's settings. */
+  off?: boolean;
+}
+export interface AgentFrame {
+  frame?: { seq: number; jpeg: string; width?: number; height?: number } | null;
+  handoff?: { reason?: string } | null;
+}
+export interface Simulator {
+  udid: string;
+  name: string;
+  state: string;
+  runtime?: string;
+}

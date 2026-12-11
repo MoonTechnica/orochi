@@ -628,6 +628,13 @@ const rpc = {
   tree_list: () => files.root,
   agent_icons: () => ({}),
   watch: () => ({ lost: false, queued: false }),
+  agent_pages: () => ({
+    agents: [{ scope: 'lead-1a2b3c4d', label: 'lead', url: 'http://localhost:5173/', title: 'Dev server' }],
+  }),
+  agent_frame: () => ({ frame: null }),
+  agent_unwatch: () => null,
+  simulators: () => [{ udid: 'SIM-1', name: 'iPhone 17', state: 'Booted', runtime: 'iOS 27.0' }],
+  simulator_frame: () => ({ image: null }),
   keep_upload: ({ thread, name, data }) => {
     if (!threads.get(thread)) throw new Error('no such thread');
     if (!data) throw new Error('nothing was sent');

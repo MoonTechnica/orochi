@@ -76,6 +76,12 @@ const READS: &[&str] = &[
     "routine_firings",
     "notices",
     "keeper",
+    // Looking at what agents drive: their browser pages and this Mac's simulators. Never input.
+    "agent_pages",
+    "agent_frame",
+    "agent_unwatch",
+    "simulators",
+    "simulator_frame",
 ];
 const WRITES: &[&str] = &[
     "send",
@@ -1357,6 +1363,17 @@ async fn call_rpc(shared: Arc<Shared>, name: &str, args: Value) -> Result<Value,
             let id = locked(&shared.client).add_project(&root)?;
             Ok(json!({ "id": id, "root": root, "name": name }))
         }
+        "agent_pages" | "agent_frame" | "agent_unwatch" | "simulators" | "simulator_frame" => {
+            let name = name.to_owned();
+            tokio::task::spawn_blocking(move || watching(&shared, &name, &args))
+                .await
+                .map_err(|_| {
+                    Failure(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "the command failed".into(),
+                    )
+                })?
+        }
         name => {
             let name = name.to_owned();
             tokio::task::spawn_blocking(move || {
@@ -1376,6 +1393,74 @@ async fn call_rpc(shared: Arc<Shared>, name: &str, args: Value) -> Result<Value,
         }
     }
 }
+// ---- what agents drive, seen from the phone --------------------------------------------------
+// The window's Agents' browser and Simulator tabs, for the phone: the pages agents' browsers
+// are on and frames of them, and screenshots of this Mac's simulators. Looking only: nothing
+// here types, clicks or touches.
+
+/// The phone's own scope at the broker, beside the window's `user:<thread>:<tab>` ones.
+const PHONE_SCOPE: &str = "user:phone:watch";
+
+fn watching(shared: &Shared, name: &str, args: &Value) -> Result<Value, Failure> {
+    let config_path = locked(&shared.client).paths().0;
+    let config = orochi::config::Config::load(&config_path).unwrap_or_default();
+    match name {
+        "simulators" => {
+            crate::view::simulators(&config_path).map_err(|e| Failure::bad(format!("{e:#}")))
+        }
+        "simulator_frame" => {
+            let device = text(args, "device")?;
+            let image = crate::view::simulator_screenshot(&config_path, &device)
+                .map_err(|e| Failure::bad(format!("{e:#}")))?;
+            Ok(json!({ "image": image }))
+        }
+        tool => {
+            #[cfg(unix)]
+            {
+                if !config.browser.enabled {
+                    return Ok(json!({ "agents": [], "off": true }));
+                }
+                let (tool, args) = match tool {
+                    "agent_pages" => ("view_agents", json!({})),
+                    "agent_frame" => (
+                        "view_frame",
+                        json!({
+                            "watch": text(args, "agent")?,
+                            "since": args.get("since").cloned().unwrap_or(Value::Null),
+                            "width": args.get("width").and_then(Value::as_u64).unwrap_or(390).clamp(200, 2000),
+                            "height": args.get("height").and_then(Value::as_u64).unwrap_or(700).clamp(200, 3000),
+                        }),
+                    ),
+                    _ => ("view_unwatch", json!({ "watch": text(args, "agent")? })),
+                };
+                orochi::browser::register(&shared.data, shared.binary.clone(), &config.browser)
+                    .map_err(|e| Failure::bad(format!("{e:#}")))?;
+                let mut client = orochi::browser::Client::open(&shared.binary, &shared.data)
+                    .map_err(|e| Failure::bad(format!("{e:#}")))?;
+                let reply = client
+                    .call(&orochi::browser::broker::Request {
+                        scope: PHONE_SCOPE.into(),
+                        tool: tool.into(),
+                        args,
+                        read_only: false,
+                        cwd: None,
+                    })
+                    .map_err(|e| Failure::bad(format!("{e:#}")))?;
+                let said = reply["content"][0]["text"].as_str().unwrap_or("");
+                if reply["isError"] == true {
+                    return Err(Failure::bad(said.to_owned()));
+                }
+                serde_json::from_str(said).map_err(|e| Failure::bad(e.to_string()))
+            }
+            #[cfg(not(unix))]
+            {
+                let _ = (tool, config, args);
+                Ok(json!({ "agents": [], "off": true }))
+            }
+        }
+    }
+}
+
 // ---- projects started from the phone -------------------------------------------------------
 // A phone may add a folder it can see from the places below, or clone into the folder chosen in
 // Settings; it can never name another place for a project to live.

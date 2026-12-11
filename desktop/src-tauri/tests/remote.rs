@@ -1450,3 +1450,59 @@ async fn a_phone_can_read_routines_answer_proposals_and_make_or_pause_a_resident
         "and an unknown routine is an error, not silence"
     );
 }
+
+/// The phone's view of what agents drive: the pages of the agents' browsers and this Mac's
+/// simulators, read through the window's own settings and never through a live browser here.
+#[tokio::test]
+async fn a_phone_sees_what_agents_drive_through_the_windows_own_settings() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| unsafe { std::env::set_var("OROCHI_REMOTE_BIND", "127.0.0.1:0") });
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let config = dir.path().join("config.toml");
+    let mut settings = orochi::config::Config::default();
+    settings.browser.enabled = false;
+    settings.simulator.xcrun = Some(dir.path().join("no-xcrun"));
+    settings.save(&config).unwrap();
+    let client = Client::open(&data).unwrap().with_config(&config);
+    let remote = Remote::new(&data, Arc::new(Mutex::new(client)), "orochi".into());
+    remote.enable().await.unwrap();
+    let door = Door {
+        addr: remote.address().unwrap(),
+        thread: String::new(),
+        repo: dir.path().to_path_buf(),
+        data: data.clone(),
+        remote,
+        _dir: dir,
+    };
+    let token = paired(&door).await;
+
+    let pages = rpc(&door, &token, "agent_pages", json!({})).await;
+    assert_eq!(pages.status, 200);
+    assert_eq!(
+        pages.json(),
+        json!({"agents": [], "off": true}),
+        "a browser turned off is said to be"
+    );
+    let frame = rpc(&door, &token, "agent_frame", json!({"agent": "a"})).await;
+    assert_eq!(frame.json()["off"], true);
+
+    // A Mac whose simulator tools cannot be run says so, rather than failing the door.
+    let devices = rpc(&door, &token, "simulators", json!({})).await;
+    assert_eq!(devices.status, 400);
+    let shot = rpc(&door, &token, "simulator_frame", json!({"device": "X"})).await;
+    assert_eq!(shot.status, 400);
+    // And nothing here gives the phone a way to drive them.
+    for command in [
+        "view_input",
+        "view_navigate",
+        "browser_call",
+        "simulator_tap",
+    ] {
+        assert_eq!(
+            rpc(&door, &token, command, json!({})).await.status,
+            404,
+            "{command}"
+        );
+    }
+}
