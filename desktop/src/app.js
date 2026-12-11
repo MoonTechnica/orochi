@@ -143,6 +143,7 @@ const LABELS = {
   "assistant-btn": "Orochi Brain",
   activity: "Activity",
   "new-thread": "New thread",
+  "settings-btn": "Settings",
   "projects-label": "Projects",
   "composer-hint": "Cmd-Enter to send · Enter for a new line",
   send: "Send",
@@ -273,6 +274,7 @@ const WORDS = {
     "New thread in a worktree": "worktree で新しいスレッド",
     "New conversation": "新しい会話",
     Projects: "プロジェクト",
+    Settings: "設定",
     "Add a project": "プロジェクトを追加",
     "Cmd-Enter to send · Enter for a new line": "⌘Enter で送信 · Enter で改行",
     Send: "送信",
@@ -2840,6 +2842,7 @@ const ICONS = {
   // The sidebar's own pages.
   sparkles: ["M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z", "M20 3v4", "M22 5h-4", "M4 17v2", "M5 18H3"],
   building: ["M6 22V4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v18Z", "M6 12H4a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h2", "M18 9h2a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-2", "M10 6h4", "M10 10h4", "M10 14h4", "M10 18h4"],
+  settings: ["M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z", "circle:12,12,3"],
   "square-pen": ["M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7", "M18.375 2.625a1 1 0 0 1 3 3l-9.013 9.014a2 2 0 0 1-.853.505l-2.873.84a.5.5 0 0 1-.62-.62l.84-2.873a2 2 0 0 1 .506-.852z"],
 };
 
@@ -7801,44 +7804,9 @@ async function drawSettingsPage(page, host) {
   }
 }
 
-// Everything that is not a conversation lives behind the row at the foot of the sidebar,
-// rather than as a row of buttons competing with the threads for attention.
-// Everything is a page of Settings now, Setup among them, so the menu is one row.
-const PANELS = [["settings", "Settings"]];
-
-function closeAccount() {
-  el("account-menu").hidden = true;
-  el("account").setAttribute("aria-expanded", "false");
-}
-
-function openAccount() {
-  const menu = el("account-menu");
-  menu.replaceChildren();
-  for (const [panel, label] of PANELS) {
-    if (panel === "sep") {
-      menu.append(text("div", "sep"));
-      continue;
-    }
-    const row = document.createElement("button");
-    row.type = "button";
-    row.dataset.screen = panel;
-    row.append(text("span", "name", label));
-    row.addEventListener("click", () => {
-      closeAccount();
-      openPanel(panel);
-    });
-    menu.append(row);
-  }
-  menu.hidden = false;
-  el("account").setAttribute("aria-expanded", "true");
-}
-
-el("account").addEventListener("click", () => {
-  el("account-menu").hidden ? openAccount() : closeAccount();
-});
-document.addEventListener("click", (event) => {
-  if (!el("sidebar-foot").contains?.(event.target)) closeAccount();
-});
+// Everything that is not a conversation is a page of Settings, Setup among them, so the foot of
+// the sidebar is one button that opens it.
+el("settings-btn").addEventListener("click", () => openPanel("settings"));
 
 function showPane(pane, { draw = true } = {}) {
   for (const other of document.querySelectorAll(".tab")) {
@@ -10494,12 +10462,13 @@ const ROOM_ORDER = { needs_you: 0, working: 1, queued: 2, background: 3, held: 4
 /// Which of the sidebar's pages is open, including the assistant's own conversation.
 function markPages() {
   const assistant = state.residents.some((resident) => resident.thread_id === state.thread);
-  const open = state.settings || state.panel === "issues" ? null
+  const open = state.settings ? "settings-btn"
+    : state.panel === "issues" ? null
     : state.panel === "activity" ? "activity"
     : state.panel === "assistant" ? "assistant-btn"
     : state.office ? "office-btn"
     : assistant ? "assistant-btn" : null;
-  for (const id of ["assistant-btn", "office-btn", "activity"]) {
+  for (const id of ["assistant-btn", "office-btn", "activity", "settings-btn"]) {
     const row = el(id);
     row.setAttribute("aria-current", id === open ? "page" : "false");
   }
@@ -12141,6 +12110,7 @@ for (const [id, icon] of Object.entries({
   "office-btn": "building",
   activity: "activity",
   "new-thread": "square-pen",
+  "settings-btn": "settings",
 })) {
   el(id).prepend(drawn(icon, "icon nav-icon"));
 }

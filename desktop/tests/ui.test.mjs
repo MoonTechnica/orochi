@@ -26,13 +26,10 @@ const markup = readFileSync(join(here, "../src/index.html"), "utf8");
 const css = readFileSync(join(here, "../src/app.css"), "utf8");
 
 /// Loads the app with the recorded answers in place of a core, and returns what it drew.
-/// The one way to a settings page: the row at the foot, then its nav. Setup is a dialog the
+/// The one way to a settings page: the gear at the foot, then its nav. Setup is a dialog the
 /// nav opens.
 async function openSettingsPage(el, page) {
-  if (el("account-menu").hidden) el("account").dispatch("click");
-  el("account-menu").querySelectorAll("button")
-    .find((b) => b.dataset.screen === "settings")
-    .dispatch("click");
+  el("settings-btn").dispatch("click");
   await new Promise((resolve) => setTimeout(resolve, 20));
   el("settings-nav").querySelectorAll("button").find((b) => b.dataset.page === page).dispatch("click");
   await new Promise((resolve) => setTimeout(resolve, 20));
@@ -50,7 +47,7 @@ async function open(answers = {}, { prompt, pick, language, stored = {}, setup }
     "tabs", "pane-team", "pane-work", "work", "pane-changes", "pane-plan", "pane-git",
     "roster", "room", "say-form", "say", "say-hint",
     "scopes", "files", "review-form", "review-list", "review-send",
-    "notice", "account", "account-mark", "account-name", "account-chevron", "account-menu",
+    "notice", "settings-btn", "brand", "brand-mark", "brand-name",
     "panel", "panel-head", "panel-title", "panel-close", "panel-body", "activity-page", "activity-page-title", "activity-page-close", "activity-page-body", "issues-page",
     "settings", "settings-nav", "settings-main", "settings-head", "settings-title", "settings-close", "settings-body",
     "setup", "setup-head", "setup-title", "setup-close", "setup-body", "setup-foot", "setup-details", "setup-cancel", "setup-later", "setup-go",
@@ -1638,22 +1635,18 @@ test("a thread that appears while the window is open is drawn, not just listed",
   );
 });
 
-test("everything that is not a conversation lives behind the row at the foot", async () => {
-  const { el } = await open();
-  assert.equal(el("account-menu").hidden, true, "it is a menu, not a row of buttons");
-  assert.equal(el("settings").hidden, true, "and nothing is in the conversation's place");
+test("the sidebar is headed by the product's name and everything that is not a conversation is behind the gear at its foot", async () => {
+  const { el } = await open({}, { language: "ja-JP" });
+  assert.match(markup, /<header>\s*<div id="brand"><img id="brand-mark" src="orochi-icon.png"[^>]*><span id="brand-name">Orochi<\/span><\/div>\s*<button type="button" id="assistant-btn"/,
+    "the logo and the name head the sidebar, above Orochi Brain");
+  assert.doesNotMatch(markup, /id="account"/, "no menu of one row at the foot");
+  assert.equal(el("settings").hidden, true, "nothing is in the conversation's place");
+  assert.match(markup, /<button type="button" id="settings-btn"[^>]*><span class="label">Settings<\/span><\/button>/);
+  assert.match(el("settings-btn").render(), /svg\n\s+path\n\s+circle/, "a gear beside the word");
 
-  el("account").dispatch("click");
-  const items = el("account-menu")
-    .querySelectorAll("button")
-    .map((b) => b.textContent.replace("✓", ""));
-  assert.deepEqual(items, ["Settings"], "one row: everything else is a page of it");
-
-  el("account-menu").querySelectorAll("button")
-    .find((b) => b.dataset.screen === "settings")
-    .dispatch("click");
+  el("settings-btn").dispatch("click");
   await new Promise((resolve) => setTimeout(resolve, 20));
-  assert.equal(el("account-menu").hidden, true, "choosing it closes the menu");
+  assert.equal(el("settings-btn").getAttribute("aria-current"), "page", "the gear says it is open");
   assert.equal(el("settings").hidden, false, "and opens the settings page");
   assert.equal(el("settings-title").textContent, "Agents and models", "on its first page");
   assert.equal(el("thread").hidden, true, "a page takes the conversation's place");
@@ -3005,7 +2998,6 @@ test("a window with a usable agent is not asked to set up, and Setup stays in th
     sandbox: { ...SETUP.sandbox, vm: "Stopped", ready: true } };
   const { el } = await open({ setup_status: ready });
   assert.equal(el("setup").open, false);
-  el("account").dispatch("click");
   await openSettingsPage(el, "setup");
   await settle();
   assert.equal(el("setup").open, true);

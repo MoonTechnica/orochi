@@ -109,6 +109,11 @@ body.resizing { cursor: col-resize; user-select: none; -webkit-user-select: none
 }
 #sidebar header, #sidebar-foot { padding: 10px var(--gutter); }
 #sidebar-foot { border-top: 1px solid var(--line); color: var(--muted); font-size: 12px; }
+/* The product's name heads the sidebar; settings sit at its foot, one button. */
+#brand { display: flex; align-items: center; gap: 8px; padding: 2px 8px 10px; font-weight: 600; font-size: 14px; color: var(--text); }
+#brand-mark { flex: none; border-radius: 5px; }
+#settings-btn { display: flex; align-items: center; gap: 8px; width: 100%; border: 0; border-radius: 6px; padding: 6px 8px; text-align: left; color: var(--text); font-size: 13px; }
+#settings-btn:hover, #settings-btn[aria-current="page"] { background: var(--line); }
 #projects { flex: 1; overflow: auto; padding-bottom: 8px; }
 
 .project > summary {
@@ -351,44 +356,6 @@ body.resizing { cursor: col-resize; user-select: none; -webkit-user-select: none
 #sidebar-foot { position: relative; padding: 8px 10px; border-top: 1px solid var(--line); }
 #notice { color: var(--muted); font-size: 12px; padding: 0 6px 6px; }
 #notice:empty { display: none; }
-#account {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  border: 0;
-  border-radius: 6px;
-  padding: 6px 8px;
-  text-align: left;
-}
-#account:hover { background: var(--line); }
-#account-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#account-chevron { margin-left: auto; color: var(--muted); font-size: 11px; }
-#account-menu {
-  position: absolute;
-  bottom: calc(100% - 4px);
-  left: 8px;
-  right: 8px;
-  background: var(--panel);
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  padding: 4px;
-  box-shadow: 0 8px 24px rgb(0 0 0 / .35);
-  z-index: 20;
-}
-#account-menu button {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  width: 100%;
-  border: 0;
-  border-radius: 6px;
-  padding: 6px 8px;
-  text-align: left;
-}
-#account-menu button:hover { background: var(--line); }
-#account-menu .tick { margin-left: auto; color: var(--brand); }
-#account-menu .sep { border-top: 1px solid var(--line); margin: 4px 0; }
 /* Search is asked for and dismissed, so it is a dialog over the conversation. Activity is a page like Settings.
    Settings is a place the window goes: a page with a nav of its own, in the conversation's
    place until it is closed. */
@@ -569,45 +536,6 @@ body.resizing { cursor: col-resize; user-select: none; -webkit-user-select: none
 #sidebar-foot { position: relative; padding: 8px 10px; border-top: 1px solid var(--line); }
 #notice { color: var(--muted); font-size: 12px; padding: 0 6px 6px; }
 #notice:empty { display: none; }
-#account {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  border: 0;
-  border-radius: 6px;
-  padding: 6px 8px;
-  text-align: left;
-}
-#account:hover { background: var(--line); }
-#account-mark { flex: none; }
-#account-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#account-chevron { margin-left: auto; color: var(--muted); font-size: 11px; }
-#account-menu {
-  position: absolute;
-  bottom: calc(100% - 4px);
-  left: 8px;
-  right: 8px;
-  background: var(--panel);
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  padding: 4px;
-  box-shadow: 0 8px 24px rgb(0 0 0 / .35);
-  z-index: 20;
-}
-#account-menu button {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  width: 100%;
-  border: 0;
-  border-radius: 6px;
-  padding: 6px 8px;
-  text-align: left;
-}
-#account-menu button:hover { background: var(--line); }
-#account-menu .tick { margin-left: auto; color: var(--brand); }
-#account-menu .sep { border-top: 1px solid var(--line); margin: 4px 0; }
 /* Search is asked for and dismissed, so it is a dialog over the conversation. Activity is a page like Settings.
    Settings is a place the window goes: a page with a nav of its own, in the conversation's
    place until it is closed. */
@@ -703,7 +631,7 @@ summary { display: flex; align-items: center; gap: 6px; }
 details[open] > summary .icon { transform: rotate(90deg); }
 .checks .pass, .checks .fail { display: flex; align-items: center; gap: 6px; }
 .route .chip { display: inline-flex; align-items: center; gap: 6px; }
-#new-thread, #account { display: flex; align-items: center; gap: 6px; }
+#new-thread { display: flex; align-items: center; gap: 6px; }
 #folder { display: inline-flex; align-items: center; gap: 6px; }
 /* A line that wraps hangs under the first one, so the icon keeps the left edge to itself and
    stays beside the line it marks rather than floating between two. */
