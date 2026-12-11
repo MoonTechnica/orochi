@@ -522,7 +522,7 @@ impl Mailbox {
     pub fn claim_catalog(&self, id: &str) -> Result<bool> {
         Ok(self.connection.execute(
             "UPDATE agent_requests SET answered_at=?2
-             WHERE id=?1 AND state='open' AND answered_at IS NULL AND kind='find_project_templates'",
+             WHERE id=?1 AND state='open' AND answered_at IS NULL AND kind IN ('find_project_templates','add_mcp_server','install_plugin','remove_extension')",
             params![id, crate::activity::millis()],
         )? == 1)
     }
@@ -530,7 +530,7 @@ impl Mailbox {
     pub fn end_catalog(&self, id: &str, state: &str, reason: &str) -> Result<()> {
         self.connection.execute(
             "UPDATE agent_requests SET state=?2, reason=?3, answered_at=?4
-             WHERE id=?1 AND state='open' AND answered_at IS NOT NULL AND kind='find_project_templates'",
+             WHERE id=?1 AND state='open' AND answered_at IS NOT NULL AND kind IN ('find_project_templates','add_mcp_server','install_plugin','remove_extension')",
             params![id, state, reason, crate::activity::millis()],
         )?;
         Ok(())
@@ -1674,6 +1674,7 @@ pub type Decision = (String, Option<String>, Option<String>);
 
 /// How long a lead's `start_agent` waits for the console to decide.
 const REQUEST_WAIT: Duration = Duration::from_secs(30);
+const EXTEND_WAIT: Duration = Duration::from_secs(180);
 /// How long `finish_workspace` waits: a push and a pull request take longer than a decision.
 const FINISH_WAIT: Duration = Duration::from_secs(180);
 const MAX_TITLE: usize = 80;
@@ -2123,6 +2124,40 @@ fn tools(offer: Offer) -> Value {
                      "required": ["operation", "role"], "additionalProperties": false}}),
         ]);
     }
+    if (offer.delegate && !offer.team) || offer.project {
+        tools.as_array_mut().expect("tool list").extend([
+            json!({"name": "list_extensions", "description": "What Orochi gives every agent it starts, whichever CLI runs the work: its MCP servers, skills and plugins, and which an agent added. Read it before adding one, to see whether it is already there.",
+                   "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false}}),
+            json!({"name": "add_skill", "description": "Write a skill into Orochi, so every agent it starts from now on, in every project, is offered it: a SKILL.md with a name, when to use it, and the instructions. Use it for a way of working worth keeping that is not specific to this one task. Tell the user what you added.",
+                   "inputSchema": {"type": "object", "properties": {
+                       "name": {"type": "string", "pattern": "^[A-Za-z0-9._-]{1,64}$"},
+                       "description": {"type": "string", "minLength": 1, "maxLength": 1000, "description": "When an agent should use it, in one or two sentences."},
+                       "body": {"type": "string", "minLength": 1, "maxLength": 20000, "description": "The instructions, in Markdown."}},
+                     "required": ["name", "description", "body"], "additionalProperties": false}}),
+            json!({"name": "add_mcp_server", "description": "Register an MCP server in Orochi, so every agent it starts from now on, whichever CLI, is given it. Only when the user asked for it in this conversation: Orochi reads what they wrote and refuses otherwise. Put secrets as ${VARIABLE} references rather than values where you can. If the server needs a sign-in, the result says so: then mention @you and ask the user to sign in, which is all they do.",
+                   "inputSchema": {"type": "object", "properties": {
+                       "server": {"type": "object", "properties": {
+                           "name": {"type": "string", "pattern": "^[A-Za-z0-9._-]{1,64}$"},
+                           "type": {"type": "string", "enum": ["stdio", "http", "sse"]},
+                           "command": {"type": "string", "description": "stdio: the executable, absolute or a bare name on PATH."},
+                           "args": {"type": "array", "items": {"type": "string"}},
+                           "env": {"type": "object", "additionalProperties": {"type": "string"}},
+                           "url": {"type": "string", "description": "http/sse: the endpoint (https, or http to localhost)."},
+                           "headers": {"type": "object", "additionalProperties": {"type": "string"}}},
+                         "required": ["name", "type"], "additionalProperties": false}},
+                     "required": ["server"], "additionalProperties": false}}),
+            json!({"name": "install_plugin", "description": "Install a plugin (Claude Code's plugin shape) into Orochi from a folder, a Git address or a GitHub owner/repo, so its skills, commands and MCP servers reach every agent it starts, whichever CLI. Only when the user asked for it in this conversation: Orochi reads what they wrote and refuses otherwise. A marketplace offering several plugins answers with their names: call again with plugin set.",
+                   "inputSchema": {"type": "object", "properties": {
+                       "source": {"type": "string", "minLength": 1, "maxLength": 500},
+                       "plugin": {"type": "string", "maxLength": 64, "description": "Which plugin of a marketplace."}},
+                     "required": ["source"], "additionalProperties": false}}),
+            json!({"name": "remove_extension", "description": "Remove a skill, MCP server or plugin from Orochi (only Orochi's own; another CLI's are left alone). A skill may be removed on your judgement; a server or a plugin only when the user asked for it in this conversation.",
+                   "inputSchema": {"type": "object", "properties": {
+                       "kind": {"type": "string", "enum": ["skill", "mcp_server", "plugin"]},
+                       "name": {"type": "string", "minLength": 1, "maxLength": 64}},
+                     "required": ["kind", "name"], "additionalProperties": false}}),
+        ]);
+    }
     if offer.manager {
         tools.as_array_mut().expect("tool list").extend([
             json!({"name": "set_plan", "description": "Save your plan for this conversation: Orochi keeps it across your turns and shows it to the user. Overwrite it whenever it changes.",
@@ -2464,6 +2499,18 @@ fn call(
             );
             let id = mailbox.request(peer, kind, arguments)?;
             decided(mailbox, &id)?
+        }
+        kind @ ("list_extensions" | "add_skill" | "add_mcp_server" | "install_plugin"
+        | "remove_extension")
+            if (offer.delegate && !offer.team) || offer.project =>
+        {
+            ensure!(
+                arguments.to_string().len() <= 32 * 1024,
+                "arguments are longer than 32 KiB"
+            );
+            let id = mailbox.request(peer, kind, arguments)?;
+            // Reading what the user asked and fetching a plugin can take a while.
+            wait_decision(mailbox, &id, EXTEND_WAIT)?
         }
         "finish_workspace" if delegate => {
             let name = text("name")?.trim().to_ascii_lowercase();

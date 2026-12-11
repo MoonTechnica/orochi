@@ -31,6 +31,8 @@ pub struct McpRow {
     /// an approval is for.
     pub approval: Option<String>,
     pub digest: Option<String>,
+    /// An agent added it in a conversation (`orochi::extend`).
+    pub by_agent: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -90,6 +92,8 @@ pub async fn mcp_list(config: &Path, data: &Path, root: Option<&Path>) -> Result
                 Some(digest),
             ),
         };
+        let by_agent = from == "config"
+            && orochi::extend::by_agent(data, orochi::extend::Kind::McpServer, &server.name);
         servers.push(McpRow {
             name: server.name,
             from: from.to_owned(),
@@ -104,6 +108,7 @@ pub async fn mcp_list(config: &Path, data: &Path, root: Option<&Path>) -> Result
             detail,
             approval,
             digest,
+            by_agent,
         });
     }
     Ok(McpList { servers, notes })
@@ -276,6 +281,8 @@ pub struct Extensions {
     pub machine: bool,
     pub skills: Vec<orochi::skills::Skill>,
     pub plugins: Vec<orochi::plugins::Plugin>,
+    /// What agents added, by `skill:<name>` / `plugin:<name>`.
+    pub by_agent: Vec<String>,
 }
 
 pub fn extensions(config: &Path, data: &Path) -> Extensions {
@@ -284,6 +291,14 @@ pub fn extensions(config: &Path, data: &Path) -> Extensions {
         machine: loaded.extensions.machine,
         skills: orochi::skills::all(data, &loaded.extensions),
         plugins: orochi::plugins::all(data, &loaded.extensions),
+        by_agent: orochi::extend::added(data)
+            .into_iter()
+            .filter_map(|a| match a.kind {
+                orochi::extend::Kind::Skill => Some(format!("skill:{}", a.name)),
+                orochi::extend::Kind::Plugin => Some(format!("plugin:{}", a.name)),
+                orochi::extend::Kind::McpServer => None,
+            })
+            .collect(),
     }
 }
 

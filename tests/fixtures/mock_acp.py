@@ -48,6 +48,13 @@ def mailbox_tools():
     rpc("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "mock", "version": "1"}})
     proc.stdin.write(json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n")
     names = [t["name"] for t in rpc("tools/list", {})["result"]["tools"]]
+    offered.extend(names)
+    # What a lead may add to Orochi itself comes as one run, after the lead's own tools.
+    extend = ["list_extensions", "add_skill", "add_mcp_server", "install_plugin", "remove_extension"]
+    if extend[0] in names:
+        at = names.index(extend[0])
+        assert names[at:at + len(extend)] == extend, names
+        names = names[:at] + names[at + len(extend):]
     # `start_agent` is offered to the lead of a console turn, and to nobody else; the manager's
     # tools only beside it.
     assert names[:4] == ["list_peers", "send_message", "read_messages", "set_status"] or names == ["orochi_workspace", "orochi_conversation"], names
@@ -65,7 +72,6 @@ def mailbox_tools():
     ranks += [[*r, *workspace, *writes] for r in ranks
               for writes in ([], ["orochi_action", "find_project_templates", "start_project"])]
     assert names[8:] in [*ranks, *[[*r, *link] for r in ranks]], names
-    offered.extend(names)
 
     def tool(tool_name, **arguments):
         reply = rpc("tools/call", {"name": tool_name, "arguments": arguments})["result"]
@@ -303,6 +309,17 @@ def delegate(request):
     with open(root / "offered.txt", "a") as out:
         out.write(",".join(offered) + "\n")
     if "start_agent" not in offered:
+        proc.terminate()
+        return
+    if os.environ.get("MOCK_EXTEND"):
+        result = {"before": tool("list_extensions")}
+        result["skill"] = tool("add_skill", name="release-notes",
+                               description="When writing release notes.",
+                               body="Say what changed for the person, newest first.")
+        result["server"] = tool("add_mcp_server", server={
+            "name": "docs", "type": "stdio", "command": "python3", "args": ["-c", "pass"]})
+        result["after"] = tool("list_extensions")
+        (root / "extend-result.json").write_text(json.dumps(result))
         proc.terminate()
         return
     if os.environ.get("MOCK_AUTO_ROLE"):
@@ -798,6 +815,15 @@ for line in sys.stdin:
                     said = f.read()
             send({"method": "session/update", "params": {"sessionId": session, "update": {
                 "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": said}}}})
+            result(request, {"stopReason": "end_turn", "usage": {"totalTokens": 20, "inputTokens": 15, "outputTokens": 5}})
+        elif os.environ.get("MOCK_ASKED") and "one change an agent now wants to make" in request["params"]["prompt"][0]["text"]:
+            # The agent asked whether the person asked for a change to Orochi itself.
+            # It runs in an empty folder of its own, so the test names where to note the question.
+            if os.environ.get("MOCK_ASKED_LOG"):
+                with open(os.environ["MOCK_ASKED_LOG"], "a") as out:
+                    out.write(request["params"]["prompt"][0]["text"] + "\n---\n")
+            send({"method": "session/update", "params": {"sessionId": session, "update": {
+                "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": os.environ["MOCK_ASKED"]}}}})
             result(request, {"stopReason": "end_turn", "usage": {"totalTokens": 20, "inputTokens": 15, "outputTokens": 5}})
         elif os.environ.get("MOCK_SUGGESTION") and "You are choosing which models" in request["params"]["prompt"][0]["text"]:
             send({"method": "session/update", "params": {"sessionId": session, "update": {

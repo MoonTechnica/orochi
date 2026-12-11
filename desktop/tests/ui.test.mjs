@@ -3251,7 +3251,7 @@ test("the MCP page lists every server every agent gets, signs in a remote one an
   const listing = {
     notes: [],
     servers: [
-      { name: "notes", from: "config", owner: null, type: "stdio", command: "/usr/bin/notes", args: ["--serve"], url: "", env: ["TOKEN"], headers: [], state: "stdio", detail: null, approval: null, digest: null },
+      { name: "notes", from: "config", owner: null, type: "stdio", command: "/usr/bin/notes", args: ["--serve"], url: "", env: ["TOKEN"], headers: [], state: "stdio", detail: null, approval: null, digest: null, by_agent: true },
       { name: "docs", from: "plugin", owner: "docs@market", type: "http", command: "", args: [], url: "https://docs.example/mcp", env: [], headers: [], state: "needs_sign_in", detail: null, approval: null, digest: null },
       { name: "db", from: "repository", owner: "/repo", type: "stdio", command: "/usr/bin/db", args: [], url: "", env: [], headers: [], state: "stdio", detail: null, approval: "pending", digest: "abc" },
     ],
@@ -3262,6 +3262,8 @@ test("the MCP page lists every server every agent gets, signs in a remote one an
   const cards = el("settings-body").querySelectorAll("div").filter((d) => d.className === "card extension mcp-server");
   assert.deepEqual(cards.map((c) => c.dataset.name), ["notes", "docs", "db"]);
   assert.match(cards[1].render(), /From plugin docs@market[\s\S]*Needs sign-in/);
+  assert.match(cards[0].render(), /Added by an agent/, "an agent added it in a conversation");
+  assert.doesNotMatch(cards[1].render(), /Added by an agent/);
   assert.match(cards[2].render(), /Not decided/);
   cards[1].querySelectorAll("button").find((b) => b.textContent === "Sign in").dispatch("click");
   await settle();
@@ -3297,6 +3299,7 @@ test("the skills and plugins pages turn each one on or off, and use this machine
       { id: "docs@market", name: "docs", description: "Docs", version: "1.0", root: "/h/cache/docs", origin: "claude",
         skills: [{ kind: "skill" }, { kind: "command" }], servers: [{ name: "docs" }], refused: [], left_out: ["hooks"], enabled: true },
     ],
+    by_agent: ["skill:release"],
   };
   const { el, calls } = await open({ extensions: found, extension_toggle: null, extensions_machine: null, plugin_install: { kind: "choose", offers: [{ name: "alpha", description: "First" }] } });
   await openSettingsPage(el, "skills");
@@ -3306,6 +3309,8 @@ test("the skills and plugins pages turn each one on or off, and use this machine
   assert.deepEqual(skills.map((c) => c.dataset.id), ["skill:orochi/release", "skill:claude/deploy"]);
   assert.equal(skills[0].querySelectorAll("button").some((b) => b.className === "extension-remove"), true);
   assert.equal(skills[1].querySelectorAll("button").some((b) => b.className === "extension-remove"), false, "another CLI's is turned off, never deleted");
+  assert.match(skills[0].render(), /Added by an agent/);
+  assert.doesNotMatch(skills[1].render(), /Added by an agent/);
   const toggle = skills[1].querySelectorAll("input").find((i) => i.className === "extension-toggle");
   toggle.checked = true;
   toggle.dispatch("change");

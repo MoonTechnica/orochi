@@ -6818,6 +6818,85 @@ fn the_lead_creates_and_updates_a_role_then_hires_it_in_the_same_turn() {
 }
 
 #[test]
+fn the_lead_adds_a_skill_on_its_own_word_and_a_server_only_when_the_person_asked_for_it() {
+    for (asked, said) in [
+        (
+            true,
+            "Connect the docs MCP server so every agent can read the docs\n",
+        ),
+        (false, "Review the security of the authentication flow\n"),
+    ] {
+        let mut w = Workspace::new();
+        w.config.mailbox.enabled = true;
+        w.config.manager.drive = "lead".into();
+        w.config.org.cost_gate = false;
+        let log = w.dir.path().join("asked.txt");
+        for (key, value) in [
+            ("MOCK_BEHAVIOR", "delegate".to_owned()),
+            ("MOCK_EXTEND", "1".to_owned()),
+            ("MOCK_ASKED", format!("{{\"asked\": {asked}}}")),
+            ("MOCK_ASKED_LOG", log.display().to_string()),
+        ] {
+            w.config.agents[0].env.insert(key.into(), value);
+        }
+        w.config.scheduler.prompt_timeout_secs = 60;
+        success(&chat(&w, said));
+        let root = w.dir.path().join("repo");
+        let result: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(root.join("extend-result.json")).unwrap())
+                .unwrap();
+        let data = w.dir.path().join("data");
+
+        // A skill is text: it is written whoever asked, and every agent is offered it.
+        assert_eq!(
+            result["skill"]["added"]["skill"], "release-notes",
+            "{result}"
+        );
+        assert!(data.join("skills/release-notes/SKILL.md").is_file());
+        let skill = &result["after"]["skills"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["name"] == "release-notes")
+            .cloned()
+            .unwrap();
+        assert_eq!(skill["added_by_agent"], true, "{result}");
+
+        // A server runs programs here: an agent read the person's own words first.
+        let question = std::fs::read_to_string(&log).unwrap();
+        assert!(question.contains(said.trim()), "{question}");
+        assert!(
+            question.contains("add the MCP server \"docs\" (python3 -c pass)"),
+            "{question}"
+        );
+        let config = Config::load(&w.dir.path().join("config.toml")).unwrap();
+        let configured = config.mcp.servers.iter().any(|s| s.name == "docs");
+        assert_eq!(configured, asked, "{result}");
+        if asked {
+            assert_eq!(result["server"]["added"], "docs", "{result}");
+            assert!(
+                result["after"]["mcp_servers"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|s| s["name"] == "docs" && s["added_by_agent"] == true),
+                "{result}"
+            );
+        } else {
+            assert!(
+                result["server"]["refused"]
+                    .as_str()
+                    .unwrap()
+                    .contains("does not ask for this"),
+                "{result}"
+            );
+        }
+        let ledger = std::fs::read_to_string(data.join("extensions/added.json")).unwrap();
+        assert_eq!(ledger.contains("\"docs\""), asked, "{ledger}");
+    }
+}
+
+#[test]
 fn a_member_writes_down_what_it_learned_and_the_next_member_in_that_role_reads_it() {
     let mut w = Workspace::new();
     w.config.mailbox.enabled = true;

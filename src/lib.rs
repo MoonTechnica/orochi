@@ -15,6 +15,7 @@ pub mod effort;
 #[cfg(unix)]
 pub mod emulator;
 pub mod evaluator;
+pub mod extend;
 pub mod gateway;
 pub mod github;
 pub mod interrupt;

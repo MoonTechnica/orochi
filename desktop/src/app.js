@@ -275,6 +275,7 @@ const WORDS = {
     "New conversation": "新しい会話",
     Projects: "プロジェクト",
     Settings: "設定",
+    "Added by an agent": "エージェントが追加",
     "Add a project": "プロジェクトを追加",
     "Cmd-Enter to send · Enter for a new line": "⌘Enter で送信 · Enter で改行",
     Send: "送信",
@@ -6730,6 +6731,7 @@ async function drawMcp(host) {
       : server.from === "plugin" ? `${t("From plugin")} ${server.owner}`
       : t("From this project's .mcp.json");
     head.append(text("span", "badge muted", from));
+    if (server.by_agent) head.append(text("span", "badge by-agent", t("Added by an agent")));
     head.append(text("span", `badge state-${server.state}`, t(MCP_STATE[server.state] || server.state)));
     if (server.approval) head.append(text("span", `badge approval-${server.approval}`, t(APPROVAL[server.approval])));
     card.append(head);
@@ -6929,6 +6931,9 @@ async function drawExtensions(host, page) {
     if (item.kind === "command") head.append(text("span", "badge muted", t("command")));
     if (item.version) head.append(text("span", "badge muted", item.version));
     head.append(text("span", "badge muted", item.origin));
+    if (item.origin === "orochi" && found.by_agent?.includes(`${page === "skills" ? "skill" : "plugin"}:${item.name}`)) {
+      head.append(text("span", "badge by-agent", t("Added by an agent")));
+    }
     card.append(head);
     if (item.description) card.append(text("div", "note", item.description));
     if (page === "plugins") {

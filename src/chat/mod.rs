@@ -1559,6 +1559,7 @@ impl<'a> Session<'a> {
             headless: self.headless,
             lead: self.lead_name.clone().unwrap_or_default(),
             by_person: false,
+            said: String::new(),
             unattended: false,
             lead_reads_project_mail: false,
         };
@@ -1853,6 +1854,7 @@ impl<'a> Session<'a> {
             headless: self.headless,
             lead: self.lead_name.clone().unwrap_or_default(),
             by_person: false,
+            said: String::new(),
             unattended: false,
             lead_reads_project_mail: false,
         };
@@ -2940,14 +2942,26 @@ impl Session<'_> {
     async fn run_turn(&mut self, mut message: Message) -> Result<()> {
         // Settings edited in the window take effect for the next turn, without restarting
         // a conversation or changing the rules of helpers already running.
+        // So do the MCP servers, skills and plugins every agent is given, whether the window
+        // or an agent of this conversation (`extend`) changed them.
         if let Some(path) = &self.options.config_path
             && path.is_file()
-            && let Ok(updated) = Config::load(path)
-            && updated.org != self.config.org
+            && let Ok(mut updated) = Config::load(path)
         {
-            let mut fresh = self.config.clone();
-            fresh.org = updated.org;
-            self.config = Box::leak(Box::new(fresh));
+            crate::plugins::apply(&mut updated, self.data);
+            if updated.org != self.config.org
+                || updated.mcp.servers != self.config.mcp.servers
+                || updated.mcp.plugins != self.config.mcp.plugins
+                || updated.extensions.disabled != self.config.extensions.disabled
+                || updated.extensions.machine != self.config.extensions.machine
+            {
+                let mut fresh = self.config.clone();
+                fresh.org = updated.org;
+                fresh.mcp.servers = updated.mcp.servers;
+                fresh.mcp.plugins = updated.mcp.plugins;
+                fresh.extensions = updated.extensions;
+                self.config = Box::leak(Box::new(fresh));
+            }
         }
         if message.origin != Some("resume") {
             self.release_hold();
@@ -4951,6 +4965,11 @@ impl Session<'_> {
         // routine's turn is offered, since it reads only and runs no helpers.
         let routine_turn = message.origin == Some("routine");
         let by_person = message.origin.is_none();
+        let said = if by_person {
+            message.text.clone()
+        } else {
+            String::new()
+        };
         let resident = self.is_resident();
         let project_tools = phase.is_none() && resident && !routine_turn;
         let brain_check = routine_turn && is_brain_check(self.recorded.as_ref());
@@ -5214,7 +5233,7 @@ impl Session<'_> {
                             Some(&descriptor),
                             beside.len(),
                             lead_read_only,
-                            Decide { manager, asks, tty, headless: is_headless, lead: lead_name.clone(), by_person, unattended: routine_turn, lead_reads_project_mail },
+                            Decide { manager, asks, tty, headless: is_headless, lead: lead_name.clone(), by_person, said: said.clone(), unattended: routine_turn, lead_reads_project_mail },
                         );
                         if !started.is_empty() {
                             helpers.launched(started);
@@ -5950,6 +5969,9 @@ struct Decide<'d, 'a> {
     lead: String,
     /// The running turn is a message the person sent, so the agent acts on their word.
     by_person: bool,
+    /// What the person wrote in that message, read when an agent asks to change what Orochi
+    /// gives every agent; empty when the turn is not theirs.
+    said: String,
     /// The running turn is a routine's: nobody is at the keyboard, so a helper it starts only
     /// reads, and the turn's report waits for what the helper says.
     unattended: bool,
@@ -6020,6 +6042,7 @@ fn grant<'a>(
         headless,
         lead,
         by_person,
+        said,
         unattended,
         lead_reads_project_mail,
     } = decide;
@@ -6059,7 +6082,7 @@ fn grant<'a>(
         if request.kind != "start" {
             decide_request(
                 &request, refuse, answer, manager, background, &env, recorded, feed, asks, tty,
-                headless, by_person,
+                headless, by_person, &said,
             );
             continue;
         }
@@ -6523,6 +6546,71 @@ fn resume_lead<'a>(
 
 /// Decides one of the manager's requests: a plan, a listing, a stop, a merge trial or an
 /// apply. Each refusal is a sentence the lead can repeat; an answer is JSON it reads.
+/// A change to what Orochi gives every agent that waits on whether the person asked for it.
+struct Extending {
+    id: String,
+    kind: String,
+    payload: Value,
+    said: String,
+    what: String,
+    thread: Option<String>,
+    config: Config,
+    config_path: std::path::PathBuf,
+    data: std::path::PathBuf,
+    root: std::path::PathBuf,
+}
+
+impl Extending {
+    fn run(self) {
+        let outcome = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(anyhow::Error::from)
+            .and_then(|runtime| runtime.block_on(self.decide()));
+        let Ok(mailbox) = crate::mailbox::Mailbox::open(&self.data, &self.config.mailbox) else {
+            return;
+        };
+        let _ = match outcome {
+            Ok(value) => mailbox.end_catalog(&self.id, "started", &value.to_string()),
+            Err(error) => mailbox.end_catalog(&self.id, "refused", &format!("{error:#}")),
+        };
+    }
+
+    async fn decide(&self) -> Result<Value> {
+        let policies = Registry::load(&self.data)?;
+        let store = Store::open(&self.data)?;
+        let asked = crate::decision::asked_for(
+            &self.config,
+            &policies,
+            &store,
+            &self.root,
+            &self.data,
+            &self.said,
+            &self.what,
+        )
+        .await
+        .map_err(|error| anyhow::anyhow!("Orochi could not confirm that the user asked for this ({error:#}); ask the user to say it plainly and call this again"))?;
+        anyhow::ensure!(
+            asked,
+            "The user's message does not ask for this, so Orochi did not do it. If it would help, tell the user what you would add and why; once they ask, call this again."
+        );
+        let thread = self.thread.as_deref();
+        match self.kind.as_str() {
+            "add_mcp_server" => {
+                let server = crate::extend::add_server(
+                    &self.config_path,
+                    &self.data,
+                    &self.payload,
+                    thread,
+                )?;
+                Ok(crate::extend::after_adding(&self.config, &self.data, &server).await)
+            }
+            "install_plugin" => crate::extend::install_plugin(&self.data, &self.payload, thread),
+            _ => crate::extend::remove(&self.config_path, &self.config, &self.data, &self.payload),
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn decide_request<'a>(
     request: &crate::mailbox::AgentRequest,
@@ -6537,6 +6625,7 @@ fn decide_request<'a>(
     tty: bool,
     headless: bool,
     by_person: bool,
+    said: &str,
 ) {
     let thread = recorded.and_then(|r| r.thread.clone());
     // A lead below the top asks about, and stops, only its own team.
@@ -6677,6 +6766,71 @@ fn decide_request<'a>(
                 None => env.config.clone(),
             };
             answer(json!({"roles": crate::org::roles(&config.org)}));
+        }
+        "list_extensions" => {
+            // What is in the file now, which this turn's own additions have already changed.
+            let mut current = env
+                .config_path
+                .as_deref()
+                .filter(|p| p.is_file())
+                .and_then(|p| Config::load(p).ok())
+                .unwrap_or_else(|| env.config.clone());
+            crate::plugins::apply(&mut current, env.data);
+            answer(crate::extend::list(&current, env.data));
+        }
+        "add_skill" | "add_mcp_server" | "install_plugin" | "remove_extension" => {
+            if sub.is_some() {
+                refuse("only the conversation's lead can change what Orochi gives every agent");
+                return;
+            }
+            let Some(path) = env.config_path.clone() else {
+                refuse("there is no user configuration in this conversation");
+                return;
+            };
+            let kind = request.kind.as_str();
+            let payload = &request.payload;
+            if !crate::extend::needs_asking(kind, payload) {
+                let result = if kind == "add_skill" {
+                    crate::extend::add_skill(env.data, payload, thread.as_deref())
+                } else {
+                    crate::extend::remove(&path, env.config, env.data, payload)
+                };
+                match result {
+                    Ok(value) => answer(value),
+                    Err(error) => refuse(&format!("{error:#}")),
+                }
+                return;
+            }
+            if !by_person || said.trim().is_empty() {
+                refuse(
+                    "Orochi adds or removes an MCP server or a plugin only when the user asks for it in their message. If it would help, tell the user what you would add and why; once they ask, call this again.",
+                );
+                return;
+            }
+            match feed.mailbox.claim_catalog(&request.id) {
+                Ok(true) => {}
+                Ok(false) => return,
+                Err(error) => {
+                    refuse(&format!("{error:#}"));
+                    return;
+                }
+            }
+            let what = crate::extend::describe(kind, payload);
+            let job = Extending {
+                id: request.id.clone(),
+                kind: kind.to_owned(),
+                payload: payload.clone(),
+                said: said.to_owned(),
+                what,
+                thread,
+                config: env.config.clone(),
+                config_path: path,
+                data: env.data.to_owned(),
+                root: env.root.to_owned(),
+            };
+            // Asking an agent takes seconds and the turn must keep going meanwhile; the agent's
+            // tool call waits for the answer.
+            std::thread::spawn(move || job.run());
         }
         "save_role" => {
             if !by_person || sub.is_some() {

@@ -172,7 +172,9 @@ fn mcp_save(
 #[tauri::command]
 fn mcp_remove(open: State<'_, Open>, name: String) -> Result<(), String> {
     let (config, data) = open.0.lock().unwrap().paths();
-    ext::mcp_remove(&config, &data, &name).map_err(fail)
+    ext::mcp_remove(&config, &data, &name).map_err(fail)?;
+    orochi::extend::forget(&data, orochi::extend::Kind::McpServer, &name);
+    Ok(())
 }
 
 /// Opens the browser and waits for it to come back: minutes, so never on the connection.
@@ -238,7 +240,9 @@ fn skill_create(
 #[tauri::command]
 fn skill_remove(open: State<'_, Open>, name: String) -> Result<(), String> {
     let (_, data) = open.0.lock().unwrap().paths();
-    orochi::skills::remove(&data, &name).map_err(fail)
+    orochi::skills::remove(&data, &name).map_err(fail)?;
+    orochi::extend::forget(&data, orochi::extend::Kind::Skill, &name);
+    Ok(())
 }
 
 /// Fetches from Git when given an address: off the connection.
@@ -255,7 +259,9 @@ async fn plugin_install(
 #[tauri::command]
 fn plugin_remove(open: State<'_, Open>, name: String) -> Result<(), String> {
     let (_, data) = open.0.lock().unwrap().paths();
-    orochi::plugins::remove(&data, &name).map_err(fail)
+    orochi::plugins::remove(&data, &name).map_err(fail)?;
+    orochi::extend::forget(&data, orochi::extend::Kind::Plugin, &name);
+    Ok(())
 }
 
 /// The Setup screen: what is installed and signed in, and what a window should offer first.
@@ -1470,7 +1476,11 @@ async fn look<'a>(
         Ok(found) => found,
         Err(error) => {
             eprintln!("update check failed: {error}");
-            return if usable { Ok(held) } else { Err(error.to_string()) };
+            return if usable {
+                Ok(held)
+            } else {
+                Err(error.to_string())
+            };
         }
     };
     if let Ok(mut at) = waiting.1.lock() {
@@ -1480,7 +1490,11 @@ async fn look<'a>(
         *held = None;
         return Ok(held);
     };
-    if usable && held.as_ref().is_some_and(|p| p.update.version == update.version) {
+    if usable
+        && held
+            .as_ref()
+            .is_some_and(|p| p.update.version == update.version)
+    {
         return Ok(held);
     }
     let generation = held.as_ref().map_or(0, |pending| pending.generation + 1);
