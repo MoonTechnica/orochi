@@ -8,7 +8,7 @@ exclude = ["desktop/src-tauri"]
 
 [package]
 name = "orochi"
-version = "0.1.20"
+version = "0.1.21"
 edition = "2024"
 rust-version = "1.96"
 description = "Adaptive agent and model scheduler for ACP coding agents"
