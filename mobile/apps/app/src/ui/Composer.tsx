@@ -54,6 +54,7 @@ export function Composer({
   const [busy, setBusy] = useState(false);
   const [files, setFiles] = useState<Outgoing[]>([]);
   const [choosing, setChoosing] = useState(false);
+  const [focused, setFocused] = useState(false);
   const add = (picked: Outgoing[] | 'denied') => {
     if (picked === 'denied') {
       Alert.alert(t('Orochi cannot reach your photos'), t('Allow it in Settings to send them.'));
@@ -110,12 +111,58 @@ export function Composer({
     }
   };
 
+  // Like the composers people already know: a pill until there is something to write, then a
+  // card with what is attached above the text and the actions below it.
+  const open = focused || value.length > 0 || files.length > 0;
+  const round = (size: number) => ({
+    width: size,
+    height: size,
+    borderRadius: size / 2,
+    alignItems: 'center' as const,
+    justifyContent: 'center' as const,
+  });
+  const plus = attach ? (
+    <Pressable
+      onPress={() => setChoosing(true)}
+      disabled={busy || files.length >= MAX_OUTGOING_FILES}
+      accessibilityRole="button"
+      accessibilityLabel={t('Attach')}
+      testID="composer-attach"
+      style={{ ...round(40), backgroundColor: colors.raised }}
+    >
+      <Icon name="add" size={24} color={colors.text} />
+    </Pressable>
+  ) : null;
+  const stop =
+    working && onInterrupt ? (
+      <Pressable
+        onPress={onInterrupt}
+        accessibilityRole="button"
+        accessibilityLabel={t('Stop')}
+        style={{ ...round(40), backgroundColor: colors.danger }}
+      >
+        <Icon name="stop" size={18} color={colors.onDanger} />
+      </Pressable>
+    ) : null;
+  const sendButton = (
+    <Pressable
+      onPress={send}
+      disabled={!ready || busy}
+      accessibilityRole="button"
+      accessibilityLabel={working ? t('Queue') : t('Send')}
+      style={{ ...round(40), backgroundColor: ready ? colors.primary : colors.raised }}
+    >
+      <Icon
+        name={working ? 'time' : 'arrow-up'}
+        size={22}
+        color={ready ? colors.onPrimary : colors.sub}
+      />
+    </Pressable>
+  );
+
   return (
     <View
       style={{
-        borderTopWidth: 1,
-        borderTopColor: colors.line,
-        backgroundColor: colors.card,
         paddingBottom: safeArea ? Math.max(insets.bottom, 8) : 8,
       }}
     >
@@ -168,84 +215,82 @@ export function Composer({
           ))}
         </View>
       ) : null}
-      {files.length > 0 ? (
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={{ gap: 8, paddingHorizontal: 8, paddingTop: 8 }}
-          testID="composer-files"
-        >
-          {files.map((file) => (
-            <View
-              key={file.uri}
-              style={{
-                flexDirection: 'row',
-                alignItems: 'center',
-                gap: 6,
-                maxWidth: 200,
-                padding: 4,
-                paddingRight: 2,
-                borderRadius: 10,
-                borderWidth: 1,
-                borderColor: colors.line,
-                backgroundColor: colors.bg,
-              }}
-            >
-              {file.image ? (
-                <Image
-                  source={{ uri: file.uri }}
-                  style={{ width: 40, height: 40, borderRadius: 6 }}
-                />
-              ) : (
-                <View
-                  style={{ width: 40, height: 40, alignItems: 'center', justifyContent: 'center' }}
-                >
-                  <Icon name="document-outline" size={22} color={colors.sub} />
-                </View>
-              )}
-              <Text style={{ color: colors.text, fontSize: 12, flexShrink: 1 }} numberOfLines={1}>
-                {file.name}
-              </Text>
-              <Pressable
-                onPress={() => setFiles((current) => current.filter((f) => f.uri !== file.uri))}
-                accessibilityRole="button"
-                accessibilityLabel={`${t('Remove')} ${file.name}`}
-                hitSlop={8}
-                style={{ width: 28, height: 28, alignItems: 'center', justifyContent: 'center' }}
-              >
-                <Icon name="close" size={16} color={colors.sub} />
-              </Pressable>
-            </View>
-          ))}
-        </ScrollView>
-      ) : null}
       <View
+        testID="composer-card"
         style={{
-          flexDirection: 'row',
-          alignItems: 'flex-end',
-          gap: 8,
-          padding: 8,
-          paddingBottom: also ? 0 : 8,
+          marginHorizontal: 12,
+          marginTop: 6,
+          borderRadius: open ? 26 : 999,
+          borderWidth: 1,
+          borderColor: colors.line,
+          backgroundColor: colors.card,
+          padding: open ? 10 : 4,
+          paddingLeft: open ? 10 : 4,
+          flexDirection: open ? 'column' : 'row',
+          alignItems: open ? 'stretch' : 'center',
+          gap: open ? 6 : 4,
         }}
       >
-        {attach ? (
-          <Pressable
-            onPress={() => setChoosing(true)}
-            disabled={busy || files.length >= MAX_OUTGOING_FILES}
-            accessibilityRole="button"
-            accessibilityLabel={t('Attach')}
-            testID="composer-attach"
-            style={{
-              width: 44,
-              height: 44,
-              borderRadius: 12,
-              alignItems: 'center',
-              justifyContent: 'center',
-            }}
+        {files.length > 0 ? (
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={{ gap: 10, paddingTop: 6, paddingRight: 6 }}
+            testID="composer-files"
           >
-            <Icon name="add-circle-outline" size={28} color={colors.sub} />
-          </Pressable>
+            {files.map((file) => (
+              <View key={file.uri} style={{ width: 64 }}>
+                <View
+                  style={{
+                    width: 64,
+                    height: 64,
+                    borderRadius: 14,
+                    overflow: 'hidden',
+                    backgroundColor: colors.raised,
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                  }}
+                >
+                  {file.image ? (
+                    <Image source={{ uri: file.uri }} style={{ width: 64, height: 64 }} />
+                  ) : (
+                    <>
+                      <Icon name="document-outline" size={22} color={colors.sub} />
+                      <Text
+                        style={{ color: colors.sub, fontSize: 10, marginTop: 2, maxWidth: 56 }}
+                        numberOfLines={1}
+                      >
+                        {file.name}
+                      </Text>
+                    </>
+                  )}
+                </View>
+                <Pressable
+                  onPress={() => setFiles((current) => current.filter((f) => f.uri !== file.uri))}
+                  accessibilityRole="button"
+                  accessibilityLabel={`${t('Remove')} ${file.name}`}
+                  hitSlop={10}
+                  style={{
+                    position: 'absolute',
+                    top: -6,
+                    right: -6,
+                    width: 22,
+                    height: 22,
+                    borderRadius: 11,
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    backgroundColor: colors.card,
+                    borderWidth: 1,
+                    borderColor: colors.line,
+                  }}
+                >
+                  <Icon name="close" size={13} color={colors.text} />
+                </Pressable>
+              </View>
+            ))}
+          </ScrollView>
         ) : null}
+        {!open ? plus : null}
         <TextInput
           ref={input}
           value={value}
@@ -254,62 +299,33 @@ export function Composer({
             setCaret(text.length);
           }}
           onSelectionChange={(e) => setCaret(e.nativeEvent.selection.start)}
+          onFocus={() => setFocused(true)}
+          onBlur={() => setFocused(false)}
           placeholder={placeholder}
           placeholderTextColor={colors.sub}
           testID="composer-input"
           multiline
           style={{
-            flex: 1,
-            minHeight: 44,
-            maxHeight: 140,
-            borderRadius: 12,
-            borderWidth: 1,
-            borderColor: colors.line,
-            paddingHorizontal: 12,
+            flex: open ? undefined : 1,
+            minHeight: open ? 40 : 40,
+            maxHeight: 160,
+            paddingHorizontal: open ? 6 : 8,
             paddingTop: 10,
             paddingBottom: 10,
             color: colors.text,
             fontSize: 16,
-            backgroundColor: colors.bg,
           }}
         />
-        {working && onInterrupt ? (
-          <Pressable
-            onPress={onInterrupt}
-            accessibilityRole="button"
-            accessibilityLabel={t('Stop')}
-            style={{
-              width: 44,
-              height: 44,
-              borderRadius: 12,
-              alignItems: 'center',
-              justifyContent: 'center',
-              backgroundColor: colors.danger,
-            }}
-          >
-            <Icon name="stop" size={20} color={colors.onDanger} />
-          </Pressable>
-        ) : null}
-        <Pressable
-          onPress={send}
-          disabled={!ready || busy}
-          accessibilityRole="button"
-          accessibilityLabel={working ? t('Queue') : t('Send')}
-          style={{
-            width: 44,
-            height: 44,
-            borderRadius: 12,
-            alignItems: 'center',
-            justifyContent: 'center',
-            backgroundColor: ready ? colors.primary : colors.raised,
-          }}
-        >
-          <Icon
-            name={working ? 'time' : 'arrow-up'}
-            size={22}
-            color={ready ? colors.onPrimary : colors.sub}
-          />
-        </Pressable>
+        {open ? (
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+            {plus}
+            <View style={{ flex: 1 }} />
+            {stop}
+            {sendButton}
+          </View>
+        ) : (
+          stop
+        )}
       </View>
       {also ? (
         <Pressable
