@@ -10,6 +10,7 @@ import {
   type Outgoing,
 } from '@orochi/core';
 import { pickFiles, pickPhotos, takePhoto } from '../lib/attach';
+import { useDictation } from '../lib/dictation';
 import { Sheet } from './Sheet';
 import { getDraft, setDraft } from '../state/drafts';
 import { usePrefs } from '../state/prefs';
@@ -45,7 +46,7 @@ export function Composer({
   /** Offer photos and files to send with the message. */
   attach?: boolean;
 }) {
-  const { colors, t } = usePrefs();
+  const { colors, t, lang } = usePrefs();
   const people = usePeople();
   const insets = useSafeAreaInsets();
   const [value, setValue] = useState(() => getDraft(draftKey));
@@ -55,6 +56,15 @@ export function Composer({
   const [files, setFiles] = useState<Outgoing[]>([]);
   const [choosing, setChoosing] = useState(false);
   const [focused, setFocused] = useState(false);
+  const dictation = useDictation({
+    lang,
+    value,
+    t,
+    onText: (text) => {
+      setValue(text);
+      setCaret(text.length);
+    },
+  });
   const add = (picked: Outgoing[] | 'denied') => {
     if (picked === 'denied') {
       Alert.alert(t('Orochi cannot reach your photos'), t('Allow it in Settings to send them.'));
@@ -98,6 +108,7 @@ export function Composer({
   const send = async () => {
     const text = value.trim();
     if ((!text && !files.length) || busy) return;
+    dictation.stop();
     setBusy(true);
     try {
       await onSend(text, files);
@@ -113,7 +124,7 @@ export function Composer({
 
   // Like the composers people already know: a pill until there is something to write, then a
   // card with what is attached above the text and the actions below it.
-  const open = focused || value.length > 0 || files.length > 0;
+  const open = focused || value.length > 0 || files.length > 0 || dictation.listening;
   const round = (size: number) => ({
     width: size,
     height: size,
@@ -144,6 +155,26 @@ export function Composer({
         <Icon name="stop" size={18} color={colors.onDanger} />
       </Pressable>
     ) : null;
+  const mic = dictation.available ? (
+    <Pressable
+      onPress={dictation.toggle}
+      disabled={busy}
+      accessibilityRole="button"
+      accessibilityLabel={dictation.listening ? t('Stop voice input') : t('Voice input')}
+      accessibilityState={{ selected: dictation.listening }}
+      testID="composer-mic"
+      style={{
+        ...round(40),
+        backgroundColor: dictation.listening ? colors.danger : 'transparent',
+      }}
+    >
+      <Icon
+        name={dictation.listening ? 'mic' : 'mic-outline'}
+        size={22}
+        color={dictation.listening ? colors.onDanger : colors.sub}
+      />
+    </Pressable>
+  ) : null;
   const sendButton = (
     <Pressable
       onPress={send}
@@ -321,10 +352,14 @@ export function Composer({
             {plus}
             <View style={{ flex: 1 }} />
             {stop}
+            {mic}
             {sendButton}
           </View>
         ) : (
-          stop
+          <>
+            {mic}
+            {stop}
+          </>
         )}
       </View>
       {also ? (

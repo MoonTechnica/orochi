@@ -72,6 +72,12 @@ const ja: Record<string, string> = {
   'Copy text': 'テキストをコピー',
   // files a message carries
   Attach: '添付',
+  'Voice input': '音声入力',
+  'Stop voice input': '音声入力を止める',
+  'Voice input stopped': '音声入力が止まりました',
+  'Orochi cannot hear you': 'Orochi がマイクを使えません',
+  'Allow the microphone and speech recognition in Settings to speak a message.': '話してメッセージを入力するには、設定でマイクと音声認識を許可してください。',
+  'Voice input is not available on this phone': 'この iPhone では音声入力を使えません',
   'Photo library': '写真ライブラリ',
   'Take photo': '写真を撮る',
   'Orochi cannot reach your photos': '写真にアクセスできません',

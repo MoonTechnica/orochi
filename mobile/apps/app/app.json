@@ -105,6 +105,13 @@
             "usesCleartextTraffic": true
           }
         }
+      ],
+      [
+        "expo-speech-recognition",
+        {
+          "microphonePermission": "Orochi listens while voice input is on, to type what you say into a message.",
+          "speechRecognitionPermission": "Orochi turns what you say into text on this iPhone, to type it into a message."
+        }
       ]
     ],
     "experiments": {
