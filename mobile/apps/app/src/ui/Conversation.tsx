@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   FlatList,
   Image,
-  KeyboardAvoidingView,
   Platform,
   Pressable,
   Text,
@@ -59,6 +58,7 @@ import { useNow } from '../state/now';
 import { useThreadSeen } from '../state/threadSeen';
 import { ToolsDrawer } from './ToolsDrawer';
 import { ProposalCard } from './assistant/Bubbles';
+import { AvoidKeyboard } from './keyboard';
 
 /**
  * One conversation, as the phone draws it: the channel, its members and their threads. An
@@ -391,11 +391,7 @@ function ConversationBody({
   };
 
   return (
-    <KeyboardAvoidingView
-      style={{ flex: 1, backgroundColor: colors.bg }}
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-      keyboardVerticalOffset={0}
-    >
+    <AvoidKeyboard style={{ flex: 1, backgroundColor: colors.bg }}>
       <Header
         safeArea={!switchable}
         back={!switchable}
@@ -629,6 +625,6 @@ function ConversationBody({
             : undefined
         }
       />
-    </KeyboardAvoidingView>
+    </AvoidKeyboard>
   );
 }

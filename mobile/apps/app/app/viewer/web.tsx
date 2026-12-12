@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ActivityIndicator,
   Image,
-  KeyboardAvoidingView,
   PanResponder,
   Platform,
   Pressable,
@@ -18,7 +17,7 @@ import { readableUrl } from '../../src/lib/live';
 import { usePrefs } from '../../src/state/prefs';
 import { useSession } from '../../src/state/session';
 import { Icon, type IconName } from '../../src/ui/Icon';
-import { KeepKeyboard } from '../../src/ui/keyboard';
+import { AvoidKeyboard, KeepKeyboard } from '../../src/ui/keyboard';
 import { Empty, Header, HeaderButton } from '../../src/ui/Screen';
 
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -263,11 +262,7 @@ export default function WebViewer() {
       {state?.off ? (
         <Empty text={t('The browser is off in the desktop settings.')} />
       ) : (
-        <KeyboardAvoidingView
-          style={{ flex: 1 }}
-          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-          keyboardVerticalOffset={Platform.OS === 'ios' ? 100 : 0}
-        >
+        <AvoidKeyboard style={{ flex: 1 }}>
           <KeepKeyboard
             style={{
               flexDirection: 'row',
@@ -402,7 +397,7 @@ export default function WebViewer() {
               </React.Fragment>
             ))}
           </KeepKeyboard>
-        </KeyboardAvoidingView>
+        </AvoidKeyboard>
       )}
     </View>
   );

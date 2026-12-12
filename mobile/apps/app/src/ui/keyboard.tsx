@@ -1,6 +1,8 @@
-import type { ReactNode } from 'react';
+import React, { useRef, useState, type ReactNode } from 'react';
 import {
   Keyboard,
+  KeyboardAvoidingView,
+  Platform,
   TextInput,
   View,
   type GestureResponderEvent,
@@ -59,5 +61,37 @@ export function KeepKeyboard({ onTouchStart, ...rest }: ViewProps & { children?:
         onTouchStart?.(event);
       }}
     />
+  );
+}
+
+// KeyboardAvoidingView takes its overlap with the keyboard from its own frame, which is
+// relative to its parent: under a header or a tab bar's screen that frame starts below the top
+// of the window, the overlap came out short by that much, and the field stayed under the
+// keyboard (Orochi Brain's tab). Where the view starts in the window is the offset it needs.
+export function AvoidKeyboard({
+  style,
+  children,
+}: {
+  style?: ViewProps['style'];
+  children: ReactNode;
+}) {
+  const frame = useRef<React.ComponentRef<typeof View>>(null);
+  const [top, setTop] = useState(0);
+  return (
+    <View
+      ref={frame}
+      style={{ flex: 1 }}
+      onLayout={() =>
+        frame.current?.measureInWindow((_x: number, y: number) => setTop(Math.max(0, y)))
+      }
+    >
+      <KeyboardAvoidingView
+        style={style}
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        keyboardVerticalOffset={top}
+      >
+        {children}
+      </KeyboardAvoidingView>
+    </View>
   );
 }

@@ -10,6 +10,7 @@ import { bytesToBase64, terminalPage } from '../../src/lib/terminalPage';
 import { usePrefs } from '../../src/state/prefs';
 import { useSession } from '../../src/state/session';
 import { Header } from '../../src/ui/Screen';
+import { AvoidKeyboard } from '../../src/ui/keyboard';
 
 /** The keys a phone's keyboard lacks, as the bytes a terminal reads for them. */
 const KEYS: { label: string; send?: string; ctrl?: true; a11y?: string }[] = [
@@ -167,10 +168,7 @@ export default function TerminalViewer() {
           : null;
 
   return (
-    <KeyboardAvoidingView
-      style={{ flex: 1, backgroundColor: colors.bg }}
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-    >
+    <AvoidKeyboard style={{ flex: 1, backgroundColor: colors.bg }}>
       <Header
         title={t('Terminal')}
         subtitle={t('A shell on the desktop, in this conversation’s folder')}
@@ -312,6 +310,6 @@ export default function TerminalViewer() {
           ))}
         </ScrollView>
       </View>
-    </KeyboardAvoidingView>
+    </AvoidKeyboard>
   );
 }

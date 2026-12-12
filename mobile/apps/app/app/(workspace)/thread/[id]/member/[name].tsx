@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Alert,
   FlatList,
-  KeyboardAvoidingView,
   Platform,
   Pressable,
   Text,
@@ -35,6 +34,7 @@ import { LiveFace } from '../../../../../src/ui/people/LiveFace';
 import { PeopleProvider, usePeople } from '../../../../../src/ui/people/People';
 import { Empty, Header, HeaderButton } from '../../../../../src/ui/Screen';
 import { Sheet, TextPrompt } from '../../../../../src/ui/Sheet';
+import { AvoidKeyboard } from '../../../../../src/ui/keyboard';
 
 export default function MemberThread() {
   const { id } = useLocalSearchParams<{ id: string }>();
@@ -214,10 +214,7 @@ function MemberBody({ data }: { data: ThreadData }) {
 
   const needs = built?.head.needs;
   return (
-    <KeyboardAvoidingView
-      style={{ flex: 1, backgroundColor: colors.bg }}
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-    >
+    <AvoidKeyboard style={{ flex: 1, backgroundColor: colors.bg }}>
       <Header
         title={member?.display_name || name}
         subtitle={[member?.org_role || member?.role, thread?.thread.title || t('New conversation')]
@@ -348,7 +345,7 @@ function MemberBody({ data }: { data: ThreadData }) {
             : []
         }
       />
-    </KeyboardAvoidingView>
+    </AvoidKeyboard>
   );
 }
 
