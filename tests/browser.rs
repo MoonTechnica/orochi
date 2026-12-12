@@ -1093,3 +1093,138 @@ fn the_default_broker_starts_no_chrome_and_says_what_servo_lacks() {
     drop(input);
     let _ = mcp.wait();
 }
+
+/// An update replaces the program under a broker that is never idle long enough to stop, which
+/// then ran the old code for days. It ends once no agent holds a page, never before.
+#[test]
+fn a_broker_whose_program_was_replaced_ends_once_no_agent_holds_a_page() {
+    let data = tempfile::tempdir().unwrap();
+    let data_path = std::fs::canonicalize(data.path()).unwrap();
+    std::fs::create_dir_all(data_path.join("browser")).unwrap();
+    std::fs::write(
+        data_path.join("browser/config.json"),
+        serde_json::to_vec(&config()).unwrap(),
+    )
+    .unwrap();
+    // A copy of its own, so the test can "update" it without touching the build.
+    let bin = tempfile::tempdir().unwrap();
+    let program = bin.path().join("orochi");
+    std::fs::copy(env!("CARGO_BIN_EXE_orochi"), &program).unwrap();
+    let mut client = orochi::browser::Client::open(&program, &data_path).unwrap();
+    let agent = |tool: &str, args: Value| Request {
+        scope: "implementer-1a2b3c4d".into(),
+        tool: tool.into(),
+        args,
+        read_only: false,
+        cwd: Some(data_path.clone()),
+    };
+    let opened = client
+        .call(&agent(
+            "browser_navigate",
+            json!({"url": "http://localhost:3000/"}),
+        ))
+        .unwrap();
+    assert_ne!(opened["isError"], true, "{opened}");
+    let socket = orochi::browser::socket_path(&data_path);
+    // The broker is this test's child, so once it ends it is a zombie `kill(pid, 0)` still
+    // finds: what it said on the way out is read instead.
+    let log = data_path.join("browser/broker.log");
+    let ended = || {
+        std::fs::read_to_string(&log)
+            .unwrap_or_default()
+            .contains("the program was updated")
+    };
+
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+    std::fs::File::options()
+        .write(true)
+        .open(&program)
+        .unwrap()
+        .set_modified(later)
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(7));
+    assert!(
+        !ended() && socket.exists(),
+        "an agent's page keeps the old broker"
+    );
+
+    client.call(&agent("__end", Value::Null)).unwrap();
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    while !ended() || socket.exists() {
+        assert!(
+            std::time::Instant::now() < end,
+            "the replaced broker stayed"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert!(
+        !socket.exists(),
+        "the socket goes with it, so the next caller starts the new one"
+    );
+}
+
+/// A session killed before it could say `__end` only closes its connection: its page goes with
+/// it, as an ended session's does, and the person's own tabs are never taken that way.
+#[test]
+fn an_agents_page_goes_when_its_session_vanishes_without_saying_so() {
+    let data = tempfile::tempdir().unwrap();
+    let data_path = std::fs::canonicalize(data.path()).unwrap();
+    std::fs::create_dir_all(data_path.join("browser")).unwrap();
+    std::fs::write(
+        data_path.join("browser/config.json"),
+        serde_json::to_vec(&config()).unwrap(),
+    )
+    .unwrap();
+    let program = PathBuf::from(env!("CARGO_BIN_EXE_orochi"));
+    let ask = |client: &mut orochi::browser::Client, scope: &str, tool: &str, args: Value| {
+        client
+            .call(&Request {
+                scope: scope.into(),
+                tool: tool.into(),
+                args,
+                read_only: false,
+                cwd: Some(data_path.clone()),
+            })
+            .unwrap()
+    };
+    let pages = |client: &mut orochi::browser::Client| -> usize {
+        let listed = ask(client, "user:t:watch", "view_agents", json!({}));
+        let text: Value =
+            serde_json::from_str(listed["content"][0]["text"].as_str().unwrap()).unwrap();
+        text["agents"].as_array().unwrap().len()
+    };
+    let mut window = orochi::browser::Client::open(&program, &data_path).unwrap();
+    let opened = ask(
+        &mut window,
+        "user:t:b1",
+        "view_open",
+        json!({"url": "http://localhost:3000/"}),
+    );
+    assert_ne!(opened["isError"], true, "{opened}");
+
+    let mut session = orochi::browser::Client::open(&program, &data_path).unwrap();
+    let went = ask(
+        &mut session,
+        "implementer-1a2b3c4d",
+        "browser_navigate",
+        json!({"url": "http://localhost:3000/"}),
+    );
+    assert_ne!(went["isError"], true, "{went}");
+    assert_eq!(pages(&mut window), 1);
+    drop(session);
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while pages(&mut window) > 0 {
+        assert!(
+            std::time::Instant::now() < end,
+            "the vanished session's page stayed"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+
+    // The window's connection closing is not the person closing their tab.
+    drop(window);
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let mut again = orochi::browser::Client::open(&program, &data_path).unwrap();
+    let tabs = ask(&mut again, "user:t:b1", "view_list", json!({}));
+    assert!(tabs.to_string().contains("user:t:b1"), "{tabs}");
+}

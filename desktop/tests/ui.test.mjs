@@ -910,8 +910,25 @@ test("a message that has been sent says so, from the moment it is sent", async (
   ];
   const second = await open({ thread, room: [] });
   const live = second.el("timeline").render();
-  assert.match(live, /implementer/, "who is at work");
+  assert.match(live, /span\.name lead/, "who is at work, by the name the conversation calls the lead, whatever its phase");
   assert.match(live, /reading tests\/mailbox\.rs/, "and what they are doing");
+
+  // The line moves: how long the turn has run and how long since the agent last showed
+  // anything, which turns into a warning when nothing is under way and nothing has come for long.
+  const ago = (ms) => Date.now() - ms;
+  const timed = structuredClone(thread);
+  timed.items = [
+    { ...thread.items[0], at: ago(10 * 60 * 1000) },
+    { seq: 2, turn: "t1", turn_ordinal: 1, lane: 0, role: null, agent: null, model: null, kind: "agent_message", status: null, text: "on it", data: null, truncated: false, patches: 0, at: ago(5 * 60 * 1000) },
+  ];
+  timed.seats = [{ ...thread.seats[0], doing: null, peer_status: "building the web app" }];
+  const stalled = (await open({ thread: timed, room: [] })).el("timeline").querySelectorAll(".clock")[0];
+  assert.match(stalled.textContent, /^10m \d+s · no output for 5m \d+s$/, stalled.textContent);
+  assert.equal(stalled.dataset.quiet, "true");
+  timed.seats = [{ ...thread.seats[0], doing: "Bash: devenv up", peer_status: "building the web app" }];
+  const busy = (await open({ thread: timed, room: [] })).el("timeline");
+  assert.equal(busy.querySelectorAll(".clock")[0].dataset.quiet, "false", "a call under way is not silence");
+  assert.match(busy.render(), /now: Bash: devenv up/, "the call shows beside the seat's own account of its work");
 
   // A team at work is one line above the composer, the lead's; the rest are in the team pane.
   thread.seats = [
@@ -5720,6 +5737,42 @@ test("while a conversation works, the window opens the tab of an agent that show
   tabButton(el, "chat").dispatch("click");
   await fire();
   assert.equal(tabButton(el, "chat").dataset.pane, "focus", "the same ask does not pull the person back to it again");
+  await closeBrowsers(el, "w");
+});
+
+test("an agent that only holds a page opens the agents' tab once, and a closed one stays closed until another agent's page", async () => {
+  const sidebar = structuredClone(recorded.sidebar);
+  for (const project of sidebar) for (const thread of project.threads) thread.status = "working";
+  const lead = { scope: "lead-1a2b3c4d", label: "lead", title: "", url: "http://localhost:11434/", tabs: 1 };
+  const other = { scope: "tester-5e6f7a8b", label: "tester", title: "App", url: "http://localhost:3000/", tabs: 1 };
+  let agents = [lead];
+  const { el, intervals } = await open({
+    sidebar,
+    thread: { ...recorded.thread, thread: { ...recorded.thread.thread, id: sidebar[0].threads[0].id } },
+    browser_status: { enabled: true, servo: "orochi-servo" },
+    browser_call: ({ tool }) => {
+      if (tool === "view_agents") return { agents };
+      if (tool === "view_frame") return { url: agents[0].url, frame: { seq: 1, jpeg: "QQ==", width: 200, height: 100 } };
+      return {};
+    },
+  }, { setup: () => { globalThis.Image = class { set src(value) { void value; } }; } });
+  const fire = async () => { for (const { fn } of intervals.filter((i) => i.ms === 2000)) await fn(); await settle(40); };
+  const watching = () => tabIds(el).filter((id) => id.startsWith("w")).length;
+  await fire();
+  assert.equal(watching(), 1, "a page an agent holds opens the tab");
+  await closeBrowsers(el, "w");
+  await fire();
+  await fire();
+  assert.equal(watching(), 0, "the same page does not bring a closed tab back");
+
+  agents = [lead, other];
+  await fire();
+  assert.equal(watching(), 1, "another agent's page does");
+  await closeBrowsers(el, "w");
+
+  agents = [{ ...lead, shown: true }, other];
+  await fire();
+  assert.equal(watching(), 1, "an agent that shows its page is brought up even after a close");
   await closeBrowsers(el, "w");
 });
 

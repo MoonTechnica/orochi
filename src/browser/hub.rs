@@ -88,6 +88,11 @@ impl Hub {
         self.engines.shutdown_all().await;
     }
 
+    /// How many agent sessions hold a page on either engine: while any does, the broker stays.
+    pub fn agent_pages(&self) -> usize {
+        self.engines.agent_pages() + self.browser.as_ref().map_or(0, |b| b.agent_pages())
+    }
+
     pub fn stop_remote(&self) {
         if let Some(remote) = self.remote.lock().unwrap().take() {
             remote.stop();

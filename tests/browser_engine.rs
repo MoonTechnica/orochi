@@ -538,6 +538,7 @@ async fn an_agents_session_runs_on_its_own_engine_with_no_profile_and_acts_by_re
     )
     .unwrap();
     assert!(!argv.contains(&"--profile".to_owned()), "{argv:?}");
+    assert_eq!(hub.agent_pages(), 1, "what keeps a replaced broker running");
     assert!(argv.windows(2).any(|w| w == ["--frames", "0"]), "{argv:?}");
 
     let snapshot = said(&call("browser_snapshot", json!({})).await);

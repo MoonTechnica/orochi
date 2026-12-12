@@ -329,6 +329,68 @@ fn a_thread_is_interrupted_when_the_host_running_it_is_gone() {
 }
 
 #[test]
+fn a_seat_left_open_by_a_process_that_is_gone_is_not_working_under_the_next_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let activity = Activity::open(dir.path(), 30).unwrap();
+    let (thread, old_turn, _) = thread_with_a_turn(&activity);
+    let old_host = activity.register_host(Some(&thread), "headless").unwrap();
+    assert!(activity.claim_turn(&old_turn, &old_host).unwrap());
+    let stale = activity
+        .create_seat(&old_turn, 0, "design", true, false, None, None)
+        .unwrap();
+    let finished = activity
+        .create_seat(&old_turn, 1, "reviewer", false, true, None, None)
+        .unwrap();
+    activity
+        .connection()
+        .execute("UPDATE seats SET state='done' WHERE id=?1", [&finished])
+        .unwrap();
+    // The process died without closing anything, as a killed console does.
+    activity
+        .connection()
+        .execute(
+            "UPDATE hosts SET pid=?2, start=1 WHERE id=?1",
+            params![&old_host, i64::from(i32::MAX)],
+        )
+        .unwrap();
+    let host = activity.register_host(Some(&thread), "headless").unwrap();
+    let turn = activity
+        .queue_turn(&thread, "Again", &[], "auto", "terminal")
+        .unwrap();
+    assert!(activity.claim_turn(&turn, &host).unwrap());
+    let working = activity
+        .create_seat(&turn, 0, "implementer", true, false, None, None)
+        .unwrap();
+    activity.reap_hosts().unwrap();
+    let seat = |id: &str| -> (String, Option<i64>) {
+        activity
+            .connection()
+            .query_row("SELECT state, ended_at FROM seats WHERE id=?1", [id], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap()
+    };
+    assert_eq!(seat(&stale).0, "cancelled");
+    assert!(seat(&stale).1.is_some(), "ended, so no view counts it live");
+    assert_eq!(
+        seat(&finished).0,
+        "done",
+        "a seat that finished keeps how it finished"
+    );
+    assert_eq!(
+        seat(&working),
+        ("choosing".into(), None),
+        "the live process's seat is left alone"
+    );
+
+    activity.unregister_host(&host).unwrap();
+    assert!(
+        seat(&working).1.is_some(),
+        "a host that leaves closes what it left open"
+    );
+}
+
+#[test]
 fn unregistering_a_host_interrupts_its_unfinished_turn() {
     let dir = tempfile::tempdir().unwrap();
     let activity = Activity::open(dir.path(), 30).unwrap();

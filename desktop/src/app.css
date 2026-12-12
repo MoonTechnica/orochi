@@ -643,6 +643,9 @@ details[open] > summary .icon { transform: rotate(90deg); }
 .at-work { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
 .at-work .name { color: var(--text); font-weight: 600; font-size: 13px; }
 .at-work .what { font-style: italic; }
+.at-work .clock { margin-left: auto; font-variant-numeric: tabular-nums; font-size: 12px; white-space: nowrap; }
+.at-work .clock[data-quiet="true"] { color: var(--warn, #d29922); }
+.live-turn .now { margin: 2px 0 0 46px; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .live-turn .state svg, .at-work .mark svg { animation: none; }
 @keyframes turning { to { transform: rotate(360deg); } }
 .live-turn .state[data-icon="loader"] svg { animation: turning 1.4s linear infinite; }

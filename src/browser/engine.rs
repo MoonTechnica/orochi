@@ -404,6 +404,16 @@ impl Engines {
         Ok(json!({"url": state.url, "title": state.title, "engine": "servo"}))
     }
 
+    /// How many agent sessions have an engine here, started or starting.
+    pub fn agent_pages(&self) -> usize {
+        self.tabs
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(scope, tab)| !scope.starts_with("user:") && !tab.state.lock().unwrap().ended)
+            .count()
+    }
+
     /// The agents that have a page here, for the window to offer: what a tab strip shows, and
     /// whether the agent asked to be seen or to hand the page over.
     pub async fn agents(&self) -> Vec<Value> {

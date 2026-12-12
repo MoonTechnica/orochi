@@ -3255,6 +3255,7 @@ impl Activity {
             params![host, millis()],
         )?;
         tx.execute("DELETE FROM hosts WHERE id=?1", [host])?;
+        close_orphan_seats(&tx)?;
         tx.commit()?;
         Ok(())
     }
@@ -3293,8 +3294,24 @@ impl Activity {
                AND NOT EXISTS(SELECT 1 FROM hosts WHERE id=turns.host_id)",
             [millis()],
         )?;
+        close_orphan_seats(&self.connection)?;
         Ok(())
     }
+}
+
+/// A seat runs inside the process that claimed its turn, helpers included, so one whose
+/// process is gone is over whatever its row says. Left open, it read as working as soon as
+/// a later process took the thread up again (seen: 32-day-old seats counted beside the live one).
+fn close_orphan_seats(connection: &Connection) -> Result<()> {
+    connection.execute(
+        "UPDATE seats SET ended_at=?1,
+                state=CASE WHEN state IN ('done','failed','cancelled') THEN state ELSE 'cancelled' END
+         WHERE ended_at IS NULL
+           AND NOT EXISTS (SELECT 1 FROM turns t JOIN hosts h ON h.id=t.host_id
+                            WHERE t.id=seats.turn_id)",
+        [millis()],
+    )?;
+    Ok(())
 }
 
 /// The schema. Split from `open` so a reader (the desktop app) can be told exactly what it is

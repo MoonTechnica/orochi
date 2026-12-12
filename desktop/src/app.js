@@ -290,6 +290,9 @@ const WORDS = {
     "choosing an agent…": "エージェントを選んでいます…",
     "starting up…": "起動しています…",
     "working…": "作業しています…",
+    "no output for": "出力なし",
+    "last output": "最後の出力",
+    "ago": "前",
     "waiting for your answer": "あなたの返答を待っています",
     done: "完了",
     "Open the question": "質問を開く",
@@ -2721,14 +2724,29 @@ function drawTimeline(thread, said = []) {
       live.append(drawn("loader", "state"));
       live.append(text("span", null, t(vm ? "Starting the sandbox VM…" : "Starting the agent…")));
     } else {
+      // Whether anything is happening is the question this line answers, so it moves: a
+      // spinner, how long the turn has run, the call being made now, and how long since the
+      // agent last said or did anything — which turns into a warning when that is long.
+      const said = thread.items.filter((i) => i.turn === running && i.at);
+      const first = said[0]?.at;
+      const last = said.at(-1)?.at;
       for (const seat of seats) {
         const row = text("div", "at-work");
+        row.append(drawn("loader", "state"));
         row.append(mark(seat.role));
-        row.append(text("span", "name", memberLabel(seat.member || seat.role)));
+        row.append(text("span", "name", memberLabel(seat.member || (seat.lead ? "lead" : seat.role))));
+        const doing = seat.doing?.split("\n")[0];
         row.append(
-          text("span", "what", seat.peer_status || seat.doing?.split("\n")[0] || t(AT[seat.state] || seat.state)),
+          text("span", "what", seat.peer_status || doing || t(AT[seat.state] || seat.state)),
         );
+        const clock = text("span", "clock");
+        if (first) clock.dataset.since = String(first);
+        if (last) clock.dataset.last = String(last);
+        clock.dataset.busy = String(Boolean(doing));
+        liveClock(clock);
+        row.append(clock);
         live.append(row);
+        if (doing && seat.peer_status) live.append(text("div", "now", `${t("now")}: ${doing}`));
       }
     }
     if (!turn) {
@@ -2783,6 +2801,25 @@ function drawTimeline(thread, said = []) {
     host.append(askCard(prompt));
   }
   follow(host, stick, newLine, opened);
+}
+
+/// Past this long without a word or a call from the agent, and with no call under way, the
+/// live line says so: a turn that is stuck and one that is thinking look the same otherwise.
+const QUIET_MS = 2 * 60 * 1000;
+
+/// The live line's clock, from the times it carries: how long the turn has run and how long
+/// since the agent last showed anything. Touched every second, without redrawing the turn.
+function liveClock(node) {
+  const now = Date.now();
+  const parts = [];
+  if (node.dataset.since) parts.push(span(now - Number(node.dataset.since)));
+  const quiet = node.dataset.last ? now - Number(node.dataset.last) : 0;
+  const stale = node.dataset.busy !== "true" && quiet >= QUIET_MS;
+  if (node.dataset.last) {
+    parts.push(stale ? `${t("no output for")} ${span(quiet)}` : `${t("last output")} ${span(quiet)} ${t("ago")}`);
+  }
+  node.dataset.quiet = String(stale);
+  node.textContent = parts.join(" · ");
 }
 
 /// Lucide, inlined: a window that runs offline fetches nothing, and a face would be a lie —
@@ -9414,8 +9451,12 @@ function openAgentBrowserTab(agent = null) {
 
 /// While a conversation works, ask now and then whether an agent wants to be seen or has
 /// handed its page over, and bring that page up. Asking costs a call only while something is
-/// working, so a window with no agent at work never starts the browser.
+/// working, so a window with no agent at work never starts the browser. An agent merely
+/// holding a page opens the tab once: closing it sets aside every page listed then, as a
+/// closed Simulator tab is, and only another agent's page, a show or a handover opens it again.
 const announced = new Set();
+const listedAgents = new Set();
+const dismissedAgents = new Set();
 let watchingAgents = false;
 setInterval(async () => {
   if (watchingAgents || !state.thread || tabs.thread !== state.thread) return;
@@ -9426,7 +9467,11 @@ setInterval(async () => {
     const status = await call("browser_status");
     if (!status?.enabled || (!status.chrome && !status.servo)) return;
     const listed = await viewCall(state.thread, "agents", "view_agents");
-    if ((listed.ok?.agents || []).length && !tabs.order.some((id) => tabs.tabs[id]?.watch)) {
+    const scopes = (listed.ok?.agents || []).map((agent) => agent.scope);
+    listedAgents.clear();
+    for (const scope of scopes) listedAgents.add(scope);
+    for (const scope of [...dismissedAgents]) if (!listedAgents.has(scope)) dismissedAgents.delete(scope);
+    if (scopes.some((scope) => !dismissedAgents.has(scope)) && !tabs.order.some((id) => tabs.tabs[id]?.watch)) {
       addTabQuietly("w", { kind: "browser", watch: true, title: t("Agents' browser"), url: "", agent: null });
     }
     for (const agent of listed.ok?.agents || []) {
@@ -9956,6 +10001,7 @@ function closeTab(id) {
   if (at < 1) return;
   if (tabs.tabs[id]?.kind === "terminal") stopTerminal(id);
   if (tabs.tabs[id]?.kind === "browser") stopBrowser(id);
+  if (tabs.tabs[id]?.watch) for (const scope of listedAgents) dismissedAgents.add(scope);
   tabs.panels.get(id)?.remove();
   tabs.panels.delete(id);
   tabs.order.splice(at, 1);
@@ -11088,6 +11134,7 @@ function drawOffice() {
 
 // Seconds pass without a change in the data, so only the clocks are touched.
 setInterval(() => {
+  for (const node of document.querySelectorAll?.("#timeline .live-turn .clock") || []) liveClock(node);
   if (!state.office) return;
   // A leaving agent or a room wrapping up has a time of its own; the office is drawn again then.
   if (state.officeUntil && Date.now() >= state.officeUntil) {

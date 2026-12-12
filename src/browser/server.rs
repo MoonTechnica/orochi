@@ -283,6 +283,7 @@ async fn broker_main(data: &Path) -> Result<()> {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))?;
     }
+    let built = build_stamp();
     let idle = config.idle_secs as i64;
     let mut tick = tokio::time::interval(Duration::from_secs(5));
     // Ending on a signal lets `Browser` drop, which is what stops Chrome with it.
@@ -307,14 +308,25 @@ async fn broker_main(data: &Path) -> Result<()> {
                 tokio::spawn(async move {
                     let (read, mut write) = stream.into_split();
                     let mut lines = BufReader::new(read).lines();
+                    // An agent's session speaks over one connection for its whole life and says
+                    // `__end` when it is over. One killed before it could say so only closes the
+                    // connection; left alone its page stayed for good, and with it a replaced
+                    // broker that waits for agents' pages to be gone.
+                    let mut agents = std::collections::HashSet::new();
                     while let Ok(Some(line)) = lines.next_line().await {
                         last.store(now(), Ordering::SeqCst);
                         let reply = match serde_json::from_str::<broker::Request>(&line) {
                             Ok(request) if request.tool == "__end" => {
+                                agents.remove(&request.scope);
                                 hub.forget(&request.scope).await;
                                 broker::text("bye")
                             }
-                            Ok(request) => hub.call(request).await,
+                            Ok(request) => {
+                                if !request.scope.starts_with("user:") && request.scope != "admin" {
+                                    agents.insert(request.scope.clone());
+                                }
+                                hub.call(request).await
+                            }
                             Err(error) => json!({"content": [{"type": "text", "text": format!("not a request: {error}")}], "isError": true}),
                         };
                         let mut bytes = reply.to_string().into_bytes();
@@ -324,12 +336,26 @@ async fn broker_main(data: &Path) -> Result<()> {
                         }
                         last.store(now(), Ordering::SeqCst);
                     }
+                    for scope in agents {
+                        hub.forget(&scope).await;
+                    }
                     open.fetch_sub(1, Ordering::SeqCst);
                 });
             }
             _ = tick.tick() => {
                 if hub.browser.as_ref().is_some_and(|b| b.is_closed()) {
                     bail!("the browser ended");
+                }
+                // An update replaces the program under a broker that, kept busy, would never go
+                // idle: it ran the old code for days (the phone saw no pages, since the old one
+                // did not say where they were). It goes once no agent holds a page, so nobody's
+                // work is cut, and whoever asks next starts the new one.
+                let now_built = build_stamp();
+                if built.is_some() && now_built.is_some() && now_built != built && hub.agent_pages() == 0 {
+                    eprintln!("orochi: browser: the program was updated; ending so the new one starts");
+                    let _ = std::fs::remove_file(&socket);
+                    hub.shutdown().await;
+                    return Ok(());
                 }
                 if open.load(Ordering::SeqCst) == 0 && now() - last.load(Ordering::SeqCst) > idle {
                     let _ = std::fs::remove_file(&socket);
@@ -339,6 +365,12 @@ async fn broker_main(data: &Path) -> Result<()> {
             }
         }
     }
+}
+
+/// What tells this program's file from the one an update puts in its place.
+fn build_stamp() -> Option<(std::time::SystemTime, u64)> {
+    let meta = std::fs::metadata(std::env::current_exe().ok()?).ok()?;
+    Some((meta.modified().ok()?, meta.len()))
 }
 
 // -- the client -----------------------------------------------------------------------

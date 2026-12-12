@@ -362,6 +362,16 @@ impl Browser {
     // opened, as for everyone. Frames are Chrome's screencast, kept as the newest one for a
     // window that asks for what changed since the last it drew.
 
+    /// How many agent sessions have a page here.
+    pub fn agent_pages(&self) -> usize {
+        let state = self.state.lock().unwrap();
+        state
+            .scopes
+            .keys()
+            .filter(|name| !name.starts_with("user:"))
+            .count()
+    }
+
     /// The agents that have a page open, for the window to offer. Nothing about the page but
     /// what the tab strip of any browser shows.
     fn agents(&self) -> Vec<Value> {
