@@ -17,6 +17,7 @@ import { usePrefs } from '../state/prefs';
 import { usePeople } from './people/People';
 import { WhoFace } from './people/WhoFace';
 import { Icon } from './Icon';
+import { KeepKeyboard } from './keyboard';
 
 export function Composer({
   placeholder,
@@ -192,7 +193,7 @@ export function Composer({
   );
 
   return (
-    <View
+    <KeepKeyboard
       style={{
         paddingBottom: safeArea ? Math.max(insets.bottom, 8) : 8,
       }}
@@ -400,6 +401,6 @@ export function Composer({
           ]}
         />
       ) : null}
-    </View>
+    </KeepKeyboard>
   );
 }

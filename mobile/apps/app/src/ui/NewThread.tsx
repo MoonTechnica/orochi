@@ -27,6 +27,7 @@ import { useAttention } from '../state/attention';
 import { useOpenThread } from '../state/open';
 import { useSession } from '../state/session';
 import { Icon, type IconName } from './Icon';
+import { DismissKeyboardOnTap, KeepKeyboard } from './keyboard';
 
 export const FAB = 56;
 
@@ -329,348 +330,352 @@ export function NewThreadSheet({ visible, onClose }: { visible: boolean; onClose
 
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={close}>
-      <KeyboardAvoidingView
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-        style={{ flex: 1, backgroundColor: '#0006', justifyContent: 'flex-end' }}
-      >
-        <Pressable
-          style={{ position: 'absolute', top: 0, bottom: 0, left: 0, right: 0 }}
-          onPress={close}
-          accessibilityRole="button"
-          accessibilityLabel={t('Close menu')}
-        />
-        <View
-          accessibilityViewIsModal
-          testID="new-thread-sheet"
-          style={{
-            backgroundColor: colors.bg,
-            borderTopLeftRadius: 20,
-            borderTopRightRadius: 20,
-            paddingBottom: insets.bottom + 12,
-            maxHeight: '90%',
-          }}
+      <DismissKeyboardOnTap>
+        <KeyboardAvoidingView
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          style={{ flex: 1, backgroundColor: '#0006', justifyContent: 'flex-end' }}
         >
-          <View
-            style={{
-              alignSelf: 'center',
-              width: 36,
-              height: 5,
-              borderRadius: 3,
-              backgroundColor: colors.line,
-              marginTop: 8,
-            }}
+          <Pressable
+            style={{ position: 'absolute', top: 0, bottom: 0, left: 0, right: 0 }}
+            onPress={close}
+            accessibilityRole="button"
+            accessibilityLabel={t('Close menu')}
           />
           <View
+            accessibilityViewIsModal
+            testID="new-thread-sheet"
             style={{
-              flexDirection: 'row',
-              alignItems: 'center',
-              paddingHorizontal: 8,
-              minHeight: 52,
+              backgroundColor: colors.bg,
+              borderTopLeftRadius: 20,
+              borderTopRightRadius: 20,
+              paddingBottom: insets.bottom + 12,
+              maxHeight: '90%',
             }}
           >
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={
-                page.kind === 'form' || (page.kind === 'template' && !!clonedRoot)
-                  ? t('Cancel')
-                  : t('Back')
-              }
-              disabled={!!busy}
-              onPress={page.kind === 'form' ? close : back}
-              hitSlop={6}
+            <View
               style={{
-                minWidth: 88,
-                minHeight: 44,
-                paddingHorizontal: 8,
+                alignSelf: 'center',
+                width: 36,
+                height: 5,
+                borderRadius: 3,
+                backgroundColor: colors.line,
+                marginTop: 8,
+              }}
+            />
+            <View
+              style={{
                 flexDirection: 'row',
                 alignItems: 'center',
+                paddingHorizontal: 8,
+                minHeight: 52,
               }}
             >
-              {page.kind === 'form' || (page.kind === 'template' && !!clonedRoot) ? (
-                <Text style={{ color: colors.text, fontSize: 16 }}>{t('Cancel')}</Text>
-              ) : (
-                <>
-                  <Icon name="chevron-back" size={22} color={colors.text} />
-                  <Text style={{ color: colors.text, fontSize: 16 }}>{t('Back')}</Text>
-                </>
-              )}
-            </Pressable>
-            <Text
-              accessibilityRole="header"
-              numberOfLines={1}
-              style={{
-                flex: 1,
-                textAlign: 'center',
-                color: colors.text,
-                fontSize: 17,
-                fontWeight: '700',
-              }}
-            >
-              {title}
-            </Text>
-            <View style={{ minWidth: 88 }} />
-          </View>
-
-          {!machine ? (
-            <Text style={{ color: colors.sub, padding: 20 }}>
-              {t('This desktop does not answer.')}
-            </Text>
-          ) : page.kind === 'form' ? (
-            <ScrollView contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: 8 }}>
-              <Label text={t('Where')} />
-              <Group>
-                <Row
-                  testID="new-thread-project"
-                  icon="folder-outline"
-                  label={t('Project')}
-                  value={chosen?.name ?? t('Choose a project')}
-                  muted={!chosen}
-                  onPress={() => setPage({ kind: 'projects' })}
-                />
-                <Row
-                  testID="new-thread-place"
-                  icon={place && place !== 'host' ? 'cube-outline' : 'desktop-outline'}
-                  label={t('Environment')}
-                  value={placeLabel(place ?? 'host', t)}
-                  onPress={placement ? () => setPage({ kind: 'place' }) : undefined}
-                  divided
-                />
-              </Group>
-              <Label text={t('Work in')} />
-              <Group>
-                <Choice
-                  testID="new-thread-in-place"
-                  icon="folder-open-outline"
-                  label={t('The project folder')}
-                  detail={t('Works on the checkout as it is.')}
-                  selected={!worktree}
-                  onPress={() => setWorktree(false)}
-                />
-                <Choice
-                  testID="new-thread-worktree"
-                  icon="git-branch-outline"
-                  label={t('A new worktree')}
-                  detail={t('A branch of its own, removed with the conversation.')}
-                  selected={worktree}
-                  onPress={() => setWorktree(true)}
-                  divided
-                />
-              </Group>
-              <Label text={t('New project')} />
-              <Group>
-                <Row
-                  testID="new-project-from-template"
-                  icon="git-branch-outline"
-                  label={t('From GitHub template')}
-                  disabled={!!busy}
-                  onPress={() => setPage({ kind: 'templates' })}
-                />
-              </Group>
-              {error ? <ErrorText text={error} /> : null}
-              <PrimaryButton
-                testID="new-thread-start"
-                label={busy === 'start' ? t('Starting…') : t('Start conversation')}
-                busy={busy === 'start'}
-                disabled={!chosen || !!busy}
-                onPress={start}
-              />
-            </ScrollView>
-          ) : page.kind === 'projects' ? (
-            <ScrollView contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: 8 }}>
-              {projects.length > 0 ? (
-                <Group>
-                  {projects.map((p, i) => (
-                    <Choice
-                      key={p.id}
-                      icon="folder-outline"
-                      label={p.name}
-                      detail={p.root}
-                      selected={chosen?.root === p.root}
-                      divided={i > 0}
-                      onPress={() => {
-                        setChosen({ name: p.name, root: p.root });
-                        setPage({ kind: 'form' });
-                      }}
-                    />
-                  ))}
-                </Group>
-              ) : null}
-              <Label text={t('Add a project')} />
-              <Group>
-                <Row
-                  icon="git-branch-outline"
-                  label={t('From GitHub template')}
-                  disabled={!!busy}
-                  onPress={() => setPage({ kind: 'templates' })}
-                />
-                <Row
-                  icon="add-circle-outline"
-                  label={t('Add a folder…')}
-                  disabled={!!busy}
-                  divided
-                  onPress={() => browse(null)}
-                />
-                <Row
-                  icon="cloud-download-outline"
-                  label={t('Clone a repository…')}
-                  disabled={!!busy}
-                  divided
-                  onPress={() => {
-                    setError(null);
-                    setPage({ kind: 'clone' });
-                  }}
-                />
-              </Group>
-              {error ? <ErrorText text={error} /> : null}
-            </ScrollView>
-          ) : page.kind === 'place' && placement ? (
-            <ScrollView contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: 8 }}>
-              <Group>
-                {placement.options.map((key, i) => {
-                  const ready = placement.ready.includes(key);
-                  return (
-                    <Choice
-                      key={key}
-                      testID={`new-thread-place-${key}`}
-                      icon={key === 'host' ? 'desktop-outline' : 'cube-outline'}
-                      label={placeLabel(key, t)}
-                      detail={ready ? placeDetail(key, t) : t('Create it on the desktop first')}
-                      selected={place === key}
-                      disabled={!ready}
-                      divided={i > 0}
-                      onPress={() => {
-                        setPlace(key);
-                        setPage({ kind: 'form' });
-                      }}
-                    />
-                  );
-                })}
-              </Group>
-            </ScrollView>
-          ) : inTemplateFlow && desktop ? (
-            <>
-              <View style={page.kind === 'templates' ? { flexShrink: 1 } : { display: 'none' }}>
-                <TemplatePicker
-                  desktop={desktop}
-                  selected={template?.full_name}
-                  onSelect={chooseTemplate}
-                />
-              </View>
-              {page.kind === 'template-folder' ? (
-                <FolderPage
-                  listing={page.listing}
-                  busy={!!busy}
-                  error={error}
-                  onOpen={browseTemplateFolder}
-                  onUse={(parent) => {
-                    setTemplateParent(parent);
-                    setPage({ kind: 'template' });
-                  }}
-                />
-              ) : page.kind === 'template' && template ? (
-                <ScrollView
-                  keyboardShouldPersistTaps="handled"
-                  contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: 8 }}
-                >
-                  <Label text={t('GitHub template')} />
-                  <Text style={{ color: colors.text, fontSize: 16, paddingHorizontal: 4 }}>
-                    {template.full_name}
-                  </Text>
-                  <Label text={t('Save in')} />
-                  <Group>
-                    <Row
-                      testID="template-save-in"
-                      icon="folder-outline"
-                      label={templateParent || t('Choose a folder')}
-                      disabled={!!busy || !!clonedRoot}
-                      onPress={() => browseTemplateFolder(templateParent || null)}
-                    />
-                  </Group>
-                  <Label text={t('Folder name')} />
-                  <TemplateInput
-                    label={t('Folder name')}
-                    value={templateName}
-                    onChangeText={setTemplateName}
-                    editable={!busy && !clonedRoot}
-                    maxLength={100}
-                  />
-                  <Label text={t('What do you want to build?')} />
-                  <TemplateInput
-                    label={t('What do you want to build?')}
-                    testID="template-prompt"
-                    placeholder={t('Build an app to keep track of books I’ve read.')}
-                    value={templatePrompt}
-                    onChangeText={setTemplatePrompt}
-                    editable={!busy && !promptQueued}
-                    multiline
-                  />
-                  <Text style={{ color: colors.sub, fontSize: 13, margin: 4, marginTop: 12 }}>
-                    {t('The files and conversation are on the connected desktop.')}
-                  </Text>
-                  {error ? <ErrorText text={error} /> : null}
-                  <PrimaryButton
-                    testID="template-create"
-                    label={
-                      busy === 'start'
-                        ? t(clonedRoot ? 'Starting…' : 'Cloning…')
-                        : t('Create and start')
-                    }
-                    busy={busy === 'start'}
-                    disabled={
-                      !!busy || !templateParent || !templateName.trim() || !templatePrompt.trim()
-                    }
-                    onPress={startTemplate}
-                  />
-                </ScrollView>
-              ) : null}
-            </>
-          ) : page.kind === 'folder' ? (
-            <FolderPage
-              listing={page.listing}
-              busy={!!busy}
-              error={error}
-              onOpen={browse}
-              onUse={(root) => adopt((c) => c.addProject(root))}
-            />
-          ) : (
-            <ScrollView
-              keyboardShouldPersistTaps="handled"
-              contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: 8 }}
-            >
-              <Label text={t('Repository address')} />
-              <TextInput
-                value={address}
-                onChangeText={setAddress}
-                autoCapitalize="none"
-                autoCorrect={false}
-                autoFocus
-                keyboardType="url"
-                placeholder="https://github.com/owner/repo.git"
-                placeholderTextColor={colors.sub}
-                accessibilityLabel={t('Repository address')}
-                editable={!busy}
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={
+                  page.kind === 'form' || (page.kind === 'template' && !!clonedRoot)
+                    ? t('Cancel')
+                    : t('Back')
+                }
+                disabled={!!busy}
+                onPress={page.kind === 'form' ? close : back}
+                hitSlop={6}
                 style={{
-                  color: colors.text,
-                  backgroundColor: colors.card,
-                  minHeight: 52,
-                  borderWidth: 1,
-                  borderColor: colors.line,
-                  borderRadius: 14,
-                  paddingHorizontal: 14,
-                  fontSize: 16,
+                  minWidth: 88,
+                  minHeight: 44,
+                  paddingHorizontal: 8,
+                  flexDirection: 'row',
+                  alignItems: 'center',
                 }}
+              >
+                {page.kind === 'form' || (page.kind === 'template' && !!clonedRoot) ? (
+                  <Text style={{ color: colors.text, fontSize: 16 }}>{t('Cancel')}</Text>
+                ) : (
+                  <>
+                    <Icon name="chevron-back" size={22} color={colors.text} />
+                    <Text style={{ color: colors.text, fontSize: 16 }}>{t('Back')}</Text>
+                  </>
+                )}
+              </Pressable>
+              <Text
+                accessibilityRole="header"
+                numberOfLines={1}
+                style={{
+                  flex: 1,
+                  textAlign: 'center',
+                  color: colors.text,
+                  fontSize: 17,
+                  fontWeight: '700',
+                }}
+              >
+                {title}
+              </Text>
+              <View style={{ minWidth: 88 }} />
+            </View>
+
+            {!machine ? (
+              <Text style={{ color: colors.sub, padding: 20 }}>
+                {t('This desktop does not answer.')}
+              </Text>
+            ) : page.kind === 'form' ? (
+              <ScrollView contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: 8 }}>
+                <Label text={t('Where')} />
+                <Group>
+                  <Row
+                    testID="new-thread-project"
+                    icon="folder-outline"
+                    label={t('Project')}
+                    value={chosen?.name ?? t('Choose a project')}
+                    muted={!chosen}
+                    onPress={() => setPage({ kind: 'projects' })}
+                  />
+                  <Row
+                    testID="new-thread-place"
+                    icon={place && place !== 'host' ? 'cube-outline' : 'desktop-outline'}
+                    label={t('Environment')}
+                    value={placeLabel(place ?? 'host', t)}
+                    onPress={placement ? () => setPage({ kind: 'place' }) : undefined}
+                    divided
+                  />
+                </Group>
+                <Label text={t('Work in')} />
+                <Group>
+                  <Choice
+                    testID="new-thread-in-place"
+                    icon="folder-open-outline"
+                    label={t('The project folder')}
+                    detail={t('Works on the checkout as it is.')}
+                    selected={!worktree}
+                    onPress={() => setWorktree(false)}
+                  />
+                  <Choice
+                    testID="new-thread-worktree"
+                    icon="git-branch-outline"
+                    label={t('A new worktree')}
+                    detail={t('A branch of its own, removed with the conversation.')}
+                    selected={worktree}
+                    onPress={() => setWorktree(true)}
+                    divided
+                  />
+                </Group>
+                <Label text={t('New project')} />
+                <Group>
+                  <Row
+                    testID="new-project-from-template"
+                    icon="git-branch-outline"
+                    label={t('From GitHub template')}
+                    disabled={!!busy}
+                    onPress={() => setPage({ kind: 'templates' })}
+                  />
+                </Group>
+                {error ? <ErrorText text={error} /> : null}
+                <PrimaryButton
+                  testID="new-thread-start"
+                  label={busy === 'start' ? t('Starting…') : t('Start conversation')}
+                  busy={busy === 'start'}
+                  disabled={!chosen || !!busy}
+                  onPress={start}
+                />
+              </ScrollView>
+            ) : page.kind === 'projects' ? (
+              <ScrollView contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: 8 }}>
+                {projects.length > 0 ? (
+                  <Group>
+                    {projects.map((p, i) => (
+                      <Choice
+                        key={p.id}
+                        icon="folder-outline"
+                        label={p.name}
+                        detail={p.root}
+                        selected={chosen?.root === p.root}
+                        divided={i > 0}
+                        onPress={() => {
+                          setChosen({ name: p.name, root: p.root });
+                          setPage({ kind: 'form' });
+                        }}
+                      />
+                    ))}
+                  </Group>
+                ) : null}
+                <Label text={t('Add a project')} />
+                <Group>
+                  <Row
+                    icon="git-branch-outline"
+                    label={t('From GitHub template')}
+                    disabled={!!busy}
+                    onPress={() => setPage({ kind: 'templates' })}
+                  />
+                  <Row
+                    icon="add-circle-outline"
+                    label={t('Add a folder…')}
+                    disabled={!!busy}
+                    divided
+                    onPress={() => browse(null)}
+                  />
+                  <Row
+                    icon="cloud-download-outline"
+                    label={t('Clone a repository…')}
+                    disabled={!!busy}
+                    divided
+                    onPress={() => {
+                      setError(null);
+                      setPage({ kind: 'clone' });
+                    }}
+                  />
+                </Group>
+                {error ? <ErrorText text={error} /> : null}
+              </ScrollView>
+            ) : page.kind === 'place' && placement ? (
+              <ScrollView contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: 8 }}>
+                <Group>
+                  {placement.options.map((key, i) => {
+                    const ready = placement.ready.includes(key);
+                    return (
+                      <Choice
+                        key={key}
+                        testID={`new-thread-place-${key}`}
+                        icon={key === 'host' ? 'desktop-outline' : 'cube-outline'}
+                        label={placeLabel(key, t)}
+                        detail={ready ? placeDetail(key, t) : t('Create it on the desktop first')}
+                        selected={place === key}
+                        disabled={!ready}
+                        divided={i > 0}
+                        onPress={() => {
+                          setPlace(key);
+                          setPage({ kind: 'form' });
+                        }}
+                      />
+                    );
+                  })}
+                </Group>
+              </ScrollView>
+            ) : inTemplateFlow && desktop ? (
+              <>
+                <View style={page.kind === 'templates' ? { flexShrink: 1 } : { display: 'none' }}>
+                  <TemplatePicker
+                    desktop={desktop}
+                    selected={template?.full_name}
+                    onSelect={chooseTemplate}
+                  />
+                </View>
+                {page.kind === 'template-folder' ? (
+                  <FolderPage
+                    listing={page.listing}
+                    busy={!!busy}
+                    error={error}
+                    onOpen={browseTemplateFolder}
+                    onUse={(parent) => {
+                      setTemplateParent(parent);
+                      setPage({ kind: 'template' });
+                    }}
+                  />
+                ) : page.kind === 'template' && template ? (
+                  <ScrollView
+                    keyboardShouldPersistTaps="handled"
+                    contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: 8 }}
+                  >
+                    <Label text={t('GitHub template')} />
+                    <Text style={{ color: colors.text, fontSize: 16, paddingHorizontal: 4 }}>
+                      {template.full_name}
+                    </Text>
+                    <Label text={t('Save in')} />
+                    <Group>
+                      <Row
+                        testID="template-save-in"
+                        icon="folder-outline"
+                        label={templateParent || t('Choose a folder')}
+                        disabled={!!busy || !!clonedRoot}
+                        onPress={() => browseTemplateFolder(templateParent || null)}
+                      />
+                    </Group>
+                    <Label text={t('Folder name')} />
+                    <TemplateInput
+                      label={t('Folder name')}
+                      value={templateName}
+                      onChangeText={setTemplateName}
+                      editable={!busy && !clonedRoot}
+                      maxLength={100}
+                    />
+                    <Label text={t('What do you want to build?')} />
+                    <TemplateInput
+                      label={t('What do you want to build?')}
+                      testID="template-prompt"
+                      placeholder={t('Build an app to keep track of books I’ve read.')}
+                      value={templatePrompt}
+                      onChangeText={setTemplatePrompt}
+                      editable={!busy && !promptQueued}
+                      multiline
+                    />
+                    <Text style={{ color: colors.sub, fontSize: 13, margin: 4, marginTop: 12 }}>
+                      {t('The files and conversation are on the connected desktop.')}
+                    </Text>
+                    {error ? <ErrorText text={error} /> : null}
+                    <PrimaryButton
+                      testID="template-create"
+                      label={
+                        busy === 'start'
+                          ? t(clonedRoot ? 'Starting…' : 'Cloning…')
+                          : t('Create and start')
+                      }
+                      busy={busy === 'start'}
+                      disabled={
+                        !!busy || !templateParent || !templateName.trim() || !templatePrompt.trim()
+                      }
+                      onPress={startTemplate}
+                    />
+                  </ScrollView>
+                ) : null}
+              </>
+            ) : page.kind === 'folder' ? (
+              <FolderPage
+                listing={page.listing}
+                busy={!!busy}
+                error={error}
+                onOpen={browse}
+                onUse={(root) => adopt((c) => c.addProject(root))}
               />
-              {error ? <ErrorText text={error} /> : null}
-              <PrimaryButton
-                label={busy === 'adopt' ? t('Cloning…') : t('Clone')}
-                busy={busy === 'adopt'}
-                disabled={!!busy || address.trim() === ''}
-                onPress={() => adopt((c) => c.cloneProject(address.trim()))}
-              />
-            </ScrollView>
-          )}
-        </View>
-      </KeyboardAvoidingView>
+            ) : (
+              <ScrollView
+                keyboardShouldPersistTaps="handled"
+                contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: 8 }}
+              >
+                <Label text={t('Repository address')} />
+                <KeepKeyboard>
+                  <TextInput
+                    value={address}
+                    onChangeText={setAddress}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    autoFocus
+                    keyboardType="url"
+                    placeholder="https://github.com/owner/repo.git"
+                    placeholderTextColor={colors.sub}
+                    accessibilityLabel={t('Repository address')}
+                    editable={!busy}
+                    style={{
+                      color: colors.text,
+                      backgroundColor: colors.card,
+                      minHeight: 52,
+                      borderWidth: 1,
+                      borderColor: colors.line,
+                      borderRadius: 14,
+                      paddingHorizontal: 14,
+                      fontSize: 16,
+                    }}
+                  />
+                </KeepKeyboard>
+                {error ? <ErrorText text={error} /> : null}
+                <PrimaryButton
+                  label={busy === 'adopt' ? t('Cloning…') : t('Clone')}
+                  busy={busy === 'adopt'}
+                  disabled={!!busy || address.trim() === ''}
+                  onPress={() => adopt((c) => c.cloneProject(address.trim()))}
+                />
+              </ScrollView>
+            )}
+          </View>
+        </KeyboardAvoidingView>
+      </DismissKeyboardOnTap>
     </Modal>
   );
 }
@@ -904,27 +909,29 @@ function TemplateInput({
 }: { label: string } & React.ComponentProps<typeof TextInput>) {
   const { colors } = usePrefs();
   return (
-    <TextInput
-      accessibilityLabel={label}
-      placeholder={label}
-      placeholderTextColor={colors.sub}
-      autoCapitalize={props.multiline ? 'sentences' : 'none'}
-      autoCorrect={!!props.multiline}
-      returnKeyType={props.onSubmitEditing ? 'search' : undefined}
-      {...props}
-      style={{
-        color: colors.text,
-        backgroundColor: colors.card,
-        borderWidth: 1,
-        borderColor: colors.line,
-        borderRadius: 12,
-        minHeight: props.multiline ? 106 : 48,
-        paddingHorizontal: 14,
-        paddingVertical: 12,
-        fontSize: 16,
-        textAlignVertical: props.multiline ? 'top' : 'center',
-      }}
-    />
+    <KeepKeyboard>
+      <TextInput
+        accessibilityLabel={label}
+        placeholder={label}
+        placeholderTextColor={colors.sub}
+        autoCapitalize={props.multiline ? 'sentences' : 'none'}
+        autoCorrect={!!props.multiline}
+        returnKeyType={props.onSubmitEditing ? 'search' : undefined}
+        {...props}
+        style={{
+          color: colors.text,
+          backgroundColor: colors.card,
+          borderWidth: 1,
+          borderColor: colors.line,
+          borderRadius: 12,
+          minHeight: props.multiline ? 106 : 48,
+          paddingHorizontal: 14,
+          paddingVertical: 12,
+          fontSize: 16,
+          textAlignVertical: props.multiline ? 'top' : 'center',
+        }}
+      />
+    </KeepKeyboard>
   );
 }
 

@@ -33,6 +33,7 @@ import { radius, toneInk } from '../../../src/ui/theme';
 import { Empty } from '../../../src/ui/Screen';
 import { ThreadMenu } from '../../../src/ui/ThreadMenu';
 import { FAB, NewThreadButton, SearchButton } from '../../../src/ui/NewThread';
+import { KeepKeyboard } from '../../../src/ui/keyboard';
 
 type Filter = 'all' | 'needs' | 'unread' | 'archived';
 
@@ -187,7 +188,7 @@ export default function Conversations() {
             }}
           >
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-              <View
+              <KeepKeyboard
                 style={{
                   flex: 1,
                   flexDirection: 'row',
@@ -242,7 +243,7 @@ export default function Conversations() {
                     <Icon name="close-circle" size={20} color={colors.sub} />
                   </Pressable>
                 ) : null}
-              </View>
+              </KeepKeyboard>
               <Pressable
                 testID="search-cancel"
                 accessibilityRole="button"

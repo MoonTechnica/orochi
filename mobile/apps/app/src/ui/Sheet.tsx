@@ -10,6 +10,7 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { usePrefs } from '../state/prefs';
+import { DismissKeyboardOnTap, KeepKeyboard } from './keyboard';
 
 export interface SheetAction {
   label: string;
@@ -137,7 +138,7 @@ export function TextPrompt({
     if (visible) setValue(initial ?? '');
   }, [visible, initial]);
   const card = (
-    <View style={{ backgroundColor: colors.card, borderRadius: 12, padding: 16, gap: 12 }}>
+    <KeepKeyboard style={{ backgroundColor: colors.card, borderRadius: 12, padding: 16, gap: 12 }}>
       <Text style={{ color: colors.text, fontSize: 17, fontWeight: '700' }}>{title}</Text>
       <TextInput
         value={value}
@@ -179,17 +180,19 @@ export function TextPrompt({
           <Text style={{ color: colors.text, fontSize: 16, fontWeight: '700' }}>{confirm}</Text>
         </Pressable>
       </View>
-    </View>
+    </KeepKeyboard>
   );
   if (inline) return visible ? card : null;
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
-      <KeyboardAvoidingView
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-        style={{ flex: 1, backgroundColor: '#0006', justifyContent: 'center', padding: 24 }}
-      >
-        {card}
-      </KeyboardAvoidingView>
+      <DismissKeyboardOnTap>
+        <KeyboardAvoidingView
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          style={{ flex: 1, backgroundColor: '#0006', justifyContent: 'center', padding: 24 }}
+        >
+          {card}
+        </KeyboardAvoidingView>
+      </DismissKeyboardOnTap>
     </Modal>
   );
 }

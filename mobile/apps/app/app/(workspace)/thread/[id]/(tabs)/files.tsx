@@ -9,6 +9,7 @@ import { useSession } from '../../../../../src/state/session';
 import { useData } from '../../../../../src/state/data';
 import { Icon } from '../../../../../src/ui/Icon';
 import { Empty, Header } from '../../../../../src/ui/Screen';
+import { KeepKeyboard } from '../../../../../src/ui/keyboard';
 
 type Mode = 'browse' | 'changed';
 const SCOPES: DiffScope[] = ['unstaged', 'staged', 'branch'];
@@ -105,25 +106,27 @@ export default function Files() {
       </View>
       {mode === 'browse' ? (
         <View style={{ paddingHorizontal: 10, gap: 8 }}>
-          <TextInput
-            value={query}
-            onChangeText={setQuery}
-            placeholder={t('Find files…')}
-            placeholderTextColor={colors.sub}
-            autoCapitalize="none"
-            autoCorrect={false}
-            accessibilityLabel={t('Find files…')}
-            style={{
-              minHeight: 44,
-              borderRadius: 10,
-              borderWidth: 1,
-              borderColor: colors.line,
-              paddingHorizontal: 12,
-              color: colors.text,
-              backgroundColor: colors.card,
-              fontSize: 16,
-            }}
-          />
+          <KeepKeyboard>
+            <TextInput
+              value={query}
+              onChangeText={setQuery}
+              placeholder={t('Find files…')}
+              placeholderTextColor={colors.sub}
+              autoCapitalize="none"
+              autoCorrect={false}
+              accessibilityLabel={t('Find files…')}
+              style={{
+                minHeight: 44,
+                borderRadius: 10,
+                borderWidth: 1,
+                borderColor: colors.line,
+                paddingHorizontal: 12,
+                color: colors.text,
+                backgroundColor: colors.card,
+                fontSize: 16,
+              }}
+            />
+          </KeepKeyboard>
           {query.trim().length >= 2 ? (
             <View style={{ flexDirection: 'row', gap: 8 }}>
               {chip(t('Names'), by === 'name', () => setBy('name'))}

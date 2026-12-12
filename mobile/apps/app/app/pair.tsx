@@ -17,6 +17,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { RemoteClient, baseUrl, parsePairingLink } from '@orochi/protocol';
 import { usePrefs } from '../src/state/prefs';
 import { deviceName, installId, useSession } from '../src/state/session';
+import { KeepKeyboard } from '../src/ui/keyboard';
 
 export default function Pair() {
   const { colors, t } = usePrefs();
@@ -104,25 +105,27 @@ export default function Pair() {
   const field = (label: string, value: string, set: (v: string) => void, extra: object = {}) => (
     <View style={{ gap: 4 }}>
       <Text style={{ color: colors.sub, fontSize: 13 }}>{label}</Text>
-      <TextInput
-        value={value}
-        onChangeText={set}
-        accessibilityLabel={label}
-        placeholderTextColor={colors.sub}
-        autoCapitalize="none"
-        autoCorrect={false}
-        style={{
-          minHeight: 48,
-          borderRadius: 12,
-          borderWidth: 1,
-          borderColor: colors.line,
-          paddingHorizontal: 12,
-          color: colors.text,
-          backgroundColor: colors.card,
-          fontSize: 16,
-        }}
-        {...extra}
-      />
+      <KeepKeyboard>
+        <TextInput
+          value={value}
+          onChangeText={set}
+          accessibilityLabel={label}
+          placeholderTextColor={colors.sub}
+          autoCapitalize="none"
+          autoCorrect={false}
+          style={{
+            minHeight: 48,
+            borderRadius: 12,
+            borderWidth: 1,
+            borderColor: colors.line,
+            paddingHorizontal: 12,
+            color: colors.text,
+            backgroundColor: colors.card,
+            fontSize: 16,
+          }}
+          {...extra}
+        />
+      </KeepKeyboard>
     </View>
   );
 
@@ -246,24 +249,26 @@ export default function Pair() {
         <Text style={{ color: colors.sub, fontSize: 13, fontWeight: '700', marginTop: 8 }}>
           {t('Paste the pairing link')}
         </Text>
-        <TextInput
-          value={link}
-          onChangeText={setLink}
-          placeholder="orochi://pair?host=…&port=…&code=…"
-          placeholderTextColor={colors.sub}
-          autoCapitalize="none"
-          autoCorrect={false}
-          style={{
-            minHeight: 50,
-            borderRadius: 12,
-            borderWidth: 1,
-            borderColor: colors.line,
-            paddingHorizontal: 12,
-            color: colors.text,
-            backgroundColor: colors.card,
-            fontSize: 15,
-          }}
-        />
+        <KeepKeyboard>
+          <TextInput
+            value={link}
+            onChangeText={setLink}
+            placeholder="orochi://pair?host=…&port=…&code=…"
+            placeholderTextColor={colors.sub}
+            autoCapitalize="none"
+            autoCorrect={false}
+            style={{
+              minHeight: 50,
+              borderRadius: 12,
+              borderWidth: 1,
+              borderColor: colors.line,
+              paddingHorizontal: 12,
+              color: colors.text,
+              backgroundColor: colors.card,
+              fontSize: 15,
+            }}
+          />
+        </KeepKeyboard>
         {button(t('Pair'), () => go(link), false)}
         <Disclosure
           title={t('Or enter the details')}

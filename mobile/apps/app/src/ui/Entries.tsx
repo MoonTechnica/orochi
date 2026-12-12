@@ -24,6 +24,7 @@ import { Icon } from './Icon';
 import { Markdown, type MdContext } from './Markdown';
 import { MediaCard } from './MediaThumb';
 import { mono, toneInk } from './theme';
+import { tapClosedKeyboard } from './keyboard';
 
 /** Text-safe colour for a tone (the plain tokens are for fills and marks). */
 export const toneColor = toneInk;
@@ -61,7 +62,7 @@ export function PostView({
   const alsoSent = inThread && voice.broadcast;
   return (
     <Pressable
-      onPress={() => setTimed(!timed)}
+      onPress={() => !tapClosedKeyboard() && setTimed(!timed)}
       onLongPress={onLongPress ? () => onLongPress(voice) : undefined}
       delayLongPress={350}
       accessibilityLabel={`${replied ? `${t('Replied to a thread')}, ` : ''}${name}: ${voice.text}`}

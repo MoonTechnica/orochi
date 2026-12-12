@@ -10,6 +10,7 @@ import { AttentionProvider } from '../src/state/attention';
 import { DataProvider } from '../src/state/data';
 import { NotifyProvider } from '../src/state/notify';
 import { PushProvider } from '../src/state/push';
+import { DismissKeyboardOnTap } from '../src/ui/keyboard';
 
 // A native-driven Animated value that has no listener yet; React Native warns and it is harmless.
 LogBox.ignoreLogs(['Sending `onAnimatedValueUpdate` with no listeners registered.']);
@@ -36,7 +37,7 @@ function Gate({ children }: { children: React.ReactNode }) {
 function Shell() {
   const { colors, dark } = usePrefs();
   return (
-    <View style={{ flex: 1, backgroundColor: colors.bg }}>
+    <DismissKeyboardOnTap style={{ backgroundColor: colors.bg }}>
       <StatusBar style={dark ? 'light' : 'dark'} />
       <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: colors.bg } }}>
         <Stack.Screen
@@ -44,7 +45,7 @@ function Shell() {
           options={{ presentation: 'fullScreenModal', animation: 'fade' }}
         />
       </Stack>
-    </View>
+    </DismissKeyboardOnTap>
   );
 }
 
