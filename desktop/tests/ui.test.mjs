@@ -5541,6 +5541,15 @@ test("an agent's page takes the person's input only while the agent has handed i
   const input = viewTools(calls).filter((c) => c.tool === "view_input");
   assert.ok(input.length > 0 && input.every((c) => c.args.watch === agent.scope), "input goes to that page");
 
+  // The page keeps its shape in a pane of another shape, so a point is read within the frame as
+  // drawn: a 200×100 page in a 400×800 pane is drawn at twice its size, 300 down from the top.
+  canvas.getBoundingClientRect = () => ({ left: 0, top: 0, width: 400, height: 800 });
+  const before = viewTools(calls).filter((c) => c.tool === "view_input").length;
+  canvas.dispatch("mousedown", { clientX: 200, clientY: 400, button: 0, buttons: 1, detail: 1 });
+  await settle(30);
+  const placed = viewTools(calls).filter((c) => c.tool === "view_input").slice(before)[0];
+  assert.deepEqual([placed.args.x, placed.args.y], [100, 50], "the middle of the drawn page is the middle of the page");
+
   el("doc-body").querySelectorAll("button").find((b) => b.textContent === "Done").dispatch("click");
   await settle(30);
   assert.ok(viewTools(calls).some((c) => c.tool === "view_handoff_done" && c.args.watch === agent.scope));

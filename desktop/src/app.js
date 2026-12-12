@@ -9148,13 +9148,19 @@ function openBrowserTab(url = "", preview = null) {
 /// anywhere now (an agent's page takes it only while the agent has handed the page over).
 function wireInput(canvas, typing, typed, view, allowed = () => true) {
   const BUTTONS = ["left", "middle", "right"];
+  // The frame is drawn whole inside the canvas's box, keeping its shape (`object-fit: contain`):
+  // an agent's page is the size the agent's browser is, not the size of this pane, and stretched
+  // to the pane it read as a distorted page. So a point is placed within the frame as drawn.
   const place = (event) => {
     const box = canvas.getBoundingClientRect?.() || {};
     const w = box.width || view().w;
     const h = box.height || view().h;
+    const scale = Math.min(w / view().w, h / view().h);
+    const left = (box.left || 0) + (w - view().w * scale) / 2;
+    const top = (box.top || 0) + (h - view().h * scale) / 2;
     return {
-      x: ((event.clientX - (box.left || 0)) * view().w) / w,
-      y: ((event.clientY - (box.top || 0)) * view().h) / h,
+      x: (event.clientX - left) / scale,
+      y: (event.clientY - top) / scale,
     };
   };
   let moved = 0;

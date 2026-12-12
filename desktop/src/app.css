@@ -1838,7 +1838,7 @@ table.data .n { color: var(--muted); text-align: right; cursor: default; }
 .browser-button { font: inherit; background: transparent; color: inherit; border: 1px solid var(--line, #8884); border-radius: 4px; padding: 0 8px; cursor: pointer; }
 .browser-address { flex: 1; font: inherit; padding: 3px 8px; border-radius: 4px; border: 1px solid var(--line, #8884); background: transparent; color: inherit; }
 .browser-view { position: relative; flex: 1; min-height: 0; background: #fff; }
-.browser-canvas { display: block; width: 100%; height: 100%; outline: none; }
+.browser-canvas { display: block; width: 100%; height: 100%; outline: none; object-fit: contain; }
 .simulator-view { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; overflow: hidden; }
 /* The device around the simulator's screen, drawn in CSS from the screen's own size (--unit is
    the screen's short side): a dark bezel with a lighter edge, the side buttons, and the
