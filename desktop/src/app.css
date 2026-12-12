@@ -1909,7 +1909,8 @@ table.data .n { color: var(--muted); text-align: right; cursor: default; }
 
 .browser-canvas.handoff { outline: 2px solid var(--accent, #39f); outline-offset: -2px; cursor: pointer; }
 .watch-label { color: var(--muted); font-size: 11px; flex: none; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--line, #8884); }
-.watch-url { font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; text-align: center; }
+.watch-url { flex: 1; min-width: 0; font: inherit; font-size: 14px; padding: 0; border: 0; outline: none; background: transparent; color: inherit; text-align: center; text-overflow: ellipsis; }
+.watch-url:focus { text-align: left; }
 .browser-bar select.browser-address { flex: 0 1 220px; height: 30px; padding: 0 10px; border-radius: 999px; border: 1px solid var(--line, #8884); text-align: left; }
 
 .org-title { color: var(--muted); font-size: 11px; margin: 12px 0 4px; text-transform: uppercase; letter-spacing: .04em; }

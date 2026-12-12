@@ -9569,11 +9569,32 @@ async function startWatch(id, panel) {
     return;
   }
   const send = (tool, args) => viewCall(thread, id, tool, args);
-  // The same bar as a browser's, with nothing that moves the page: it is the agent's. Its
-  // address opens in a tab of the person's own, where it can be gone on from.
-  const chrome = browserChrome({ back: null, forward: null, reload: null });
+  // A browser's bar on the agent's page: the person moves it as they would their own page (the
+  // user's choice, 2026-12-12), where the agent itself may go; only typing into the page waits
+  // for a handover. Its address also opens in a tab of the person's own.
+  const moving = (tool) => () => tab.agent && send(tool, { watch: tab.agent }).then((r) => r.error && report(r.error));
+  const chrome = browserChrome({ back: moving("view_back"), forward: moving("view_forward"), reload: moving("view_reload") });
   const bar = chrome.bar;
-  const address = text("span", "watch-url");
+  const address = document.createElement("input");
+  address.className = "watch-url";
+  address.setAttribute("aria-label", t("An agent's page"));
+  address.setAttribute("spellcheck", "false");
+  address.setAttribute("autocomplete", "off");
+  address.addEventListener("focus", () => address.select?.());
+  address.addEventListener("keydown", (event) => {
+    event.stopPropagation();
+    if (event.isComposing) return;
+    if (event.key === "Escape") {
+      address.value = readableUrl(address.title) || address.title;
+      return;
+    }
+    if (event.key !== "Enter" || !tab.agent) return;
+    const url = addressOf(address.value);
+    if (!url) return;
+    address.title = url;
+    address.blur?.();
+    send("view_navigate", { watch: tab.agent, url }).then((r) => r.error && report(r.error));
+  });
   chrome.omnibox.append(address, text("span", "watch-label", t("Watching")));
   const mine = document.createElement("button");
   mine.type = "button";
@@ -9673,8 +9694,10 @@ async function startWatch(id, panel) {
       choose.value = tab.agent || "";
       note.hidden = agents.length > 0;
       const here = agents.find((agent) => agent.scope === tab.agent);
-      address.textContent = readableUrl(here?.url);
-      address.title = here?.url || "";
+      if (document.activeElement !== address) {
+        address.value = readableUrl(here?.url);
+        address.title = here?.url || "";
+      }
       // A tab is named by its page, as a browser's are.
       const named = here ? here.title || readableUrl(here.url) || agentName(here.label) || t("Agents' browser") : t("Agents' browser");
       setFavicon(id, here?.favicon);
@@ -9705,6 +9728,9 @@ async function startWatch(id, panel) {
       entry.page = { w: r.ok.frame.width || entry.page.w, h: r.ok.frame.height || entry.page.h };
       paint(r.ok.frame);
     }
+    if (r.ok && "back" in r.ok) chrome.back.disabled = !r.ok.back;
+    if (r.ok && "forward" in r.ok) chrome.forward.disabled = !r.ok.forward;
+    chrome.progress.dataset.loading = String(Boolean(r.ok?.loading));
     showHandoff(r.ok?.handoff || null);
     await pause(100);
   }

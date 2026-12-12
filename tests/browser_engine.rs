@@ -738,6 +738,28 @@ async fn the_window_sees_an_agents_page_and_drives_it_only_while_the_agent_has_h
     );
     assert!(refused.contains("watched, not driven"), "{refused}");
 
+    // The address bar moves it, where the agent itself may go and nowhere else.
+    answer(
+        &window(
+            "view_navigate",
+            json!({"watch": AGENT, "url": "http://localhost:3000/next"}),
+        )
+        .await,
+    );
+    logged(dir.path(), |c| {
+        c["cmd"] == "navigate" && c["url"] == "http://localhost:3000/next"
+    })
+    .await;
+    let elsewhere = error(
+        &window(
+            "view_navigate",
+            json!({"watch": AGENT, "url": "https://example.com/"}),
+        )
+        .await,
+    );
+    assert!(elsewhere.contains("browser.allow"), "{elsewhere}");
+    answer(&window("view_back", json!({"watch": AGENT})).await);
+
     said(&agent("browser_show", json!({})).await);
     let listed = answer(&window("view_agents", json!({})).await);
     assert_eq!(listed["agents"][0]["shown"], true, "{listed}");

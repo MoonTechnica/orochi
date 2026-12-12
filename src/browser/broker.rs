@@ -408,8 +408,8 @@ impl Browser {
         if tool == "view_agents" {
             return Ok(json!({"agents": self.agents()}));
         }
-        // An agent's page is watched, not driven: frames only, and never a page of the
-        // person's own.
+        // An agent's page is watched and moved, never typed into: frames, and the address bar's
+        // own calls, which go only where the agent itself may go. Never a page of the person's own.
         let watching = args["watch"].as_str();
         if let Some(agent) = watching {
             anyhow::ensure!(
@@ -417,9 +417,26 @@ impl Browser {
                 "only an agent's page can be watched"
             );
             anyhow::ensure!(
-                matches!(tool, "view_frame" | "view_unwatch"),
+                matches!(
+                    tool,
+                    "view_frame"
+                        | "view_unwatch"
+                        | "view_navigate"
+                        | "view_back"
+                        | "view_forward"
+                        | "view_reload"
+                ),
                 "that is the agent's page: it is watched, not driven"
             );
+            if tool == "view_navigate"
+                && let Some(url) = args["url"].as_str().filter(|u| !u.is_empty())
+            {
+                self.policy.check(url).map_err(|r| {
+                    anyhow::anyhow!(
+                        "{r}: the agents' browser goes only where `browser.allow` lets it"
+                    )
+                })?;
+            }
         }
         let session = match watching {
             Some(agent) => self.peek(agent)?,

@@ -996,14 +996,32 @@ async fn the_person_can_watch_an_agents_page_but_not_drive_it_and_watching_opens
         "nothing is run in a page that is watched"
     );
 
-    // Watched, not driven: no input, no navigation, no dialog answers, and not the person's own.
-    for tool in [
-        "view_input",
-        "view_navigate",
-        "view_dialog",
-        "view_resize",
-        "view_close",
-    ] {
+    // The address bar moves it, only where the agent itself may go (the user's choice,
+    // 2026-12-12): a loopback address is opened, another host is refused by the agent's policy.
+    let before = of(&asked(dir.path()), "Page.navigate").len();
+    viewed(
+        &browser
+            .call(me(
+                "view_navigate",
+                json!({"watch": "implementer-1a2b3c4d", "url": "http://localhost:3000/next"}),
+            ))
+            .await,
+    );
+    assert_eq!(of(&asked(dir.path()), "Page.navigate").len(), before + 1);
+    let elsewhere = browser
+        .call(me(
+            "view_navigate",
+            json!({"watch": "implementer-1a2b3c4d", "url": "https://example.com/"}),
+        ))
+        .await;
+    assert!(failed(&elsewhere), "{elsewhere}");
+    assert!(
+        elsewhere.to_string().contains("browser.allow"),
+        "{elsewhere}"
+    );
+
+    // Watched, not typed into: no input, no dialog answers, and not the person's own.
+    for tool in ["view_input", "view_dialog", "view_resize", "view_close"] {
         let refused = browser
             .call(me(
                 tool,

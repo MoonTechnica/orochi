@@ -5520,6 +5520,17 @@ test("the agents' browser lists the agents that have a page, shows the chosen on
   await settle(30);
   assert.equal(viewTools(calls).some((c) => c.tool === "view_input"), false);
 
+  // Its address bar moves it, as a browser's does; the broker holds it to where the agent may go.
+  const bar = el("doc-body").querySelectorAll(".watch-url")[0];
+  assert.equal(bar.value, "localhost:3000", "the page's address, as a browser shows it");
+  bar.value = "localhost:3000/next";
+  bar.dispatch("keydown", { key: "Enter" });
+  el("doc-body").querySelectorAll(".browser-button")[0].dispatch("click");
+  await settle(30);
+  const moved = viewTools(calls).filter((c) => ["view_navigate", "view_back"].includes(c.tool));
+  assert.deepEqual(moved.map((c) => [c.tool, c.args.watch, c.args.url]),
+    [["view_navigate", agent.scope, "http://localhost:3000/next"], ["view_back", agent.scope, undefined]]);
+
   await closeBrowsers(el, "w");
   const last = viewTools(calls).map((c) => c.tool);
   assert.ok(last.includes("view_unwatch"), "closing the tab stops the stream");

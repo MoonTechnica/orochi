@@ -497,6 +497,32 @@ impl Engines {
                 }
                 Ok(json!({"ok": true}))
             }
+            // The person may move an agent's page as they would their own (the user's choice,
+            // 2026-12-12), only where the agent itself may go: the agent's own policy, not the
+            // person's tab's, or the agent's next call would find its page sent to a blank one.
+            "view_navigate" => {
+                let url = args["url"]
+                    .as_str()
+                    .filter(|u| !u.is_empty())
+                    .context("an address is needed")?;
+                self.policy.check(url).map_err(|r| {
+                    anyhow::anyhow!(
+                        "{r}: the agents' browser goes only where `browser.allow` lets it"
+                    )
+                })?;
+                {
+                    let mut state = tab.state.lock().unwrap();
+                    state.refused = None;
+                    state.loading = true;
+                }
+                tab.send(&json!({"cmd": "navigate", "url": url})).await?;
+                Ok(json!({"ok": true}))
+            }
+            "view_back" | "view_forward" | "view_reload" => {
+                tab.send(&json!({ "cmd": tool.trim_start_matches("view_") }))
+                    .await?;
+                Ok(json!({"ok": true}))
+            }
             "view_handoff_done" => {
                 // What the person signed in with is kept before the agent goes on.
                 tab.save_logins().await;
