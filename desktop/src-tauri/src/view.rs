@@ -875,9 +875,14 @@ impl Client {
             store: Store::open(data)?,
             cursor: 0,
             mailbox: orochi::config::MailboxConfig::default(),
-            config: orochi::config::Paths::resolve(None, Some(data.to_path_buf()))
-                .map(|paths| paths.config)
-                .unwrap_or_else(|_| data.join("config.toml")),
+            // `OROCHI_CONFIG`, as the CLI reads it, so a window started beside a terminal
+            // (or by `scripts/dev-mobile.sh`) reads the same file.
+            config: orochi::config::Paths::resolve(
+                std::env::var_os("OROCHI_CONFIG").map(std::path::PathBuf::from),
+                Some(data.to_path_buf()),
+            )
+            .map(|paths| paths.config)
+            .unwrap_or_else(|_| data.join("config.toml")),
             data: data.to_path_buf(),
             trees: Default::default(),
         })

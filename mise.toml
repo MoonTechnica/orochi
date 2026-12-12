@@ -81,6 +81,10 @@ run = ["npm run typecheck", "npm test"]
 description = "Everything CI checks, plus the desktop crate"
 depends = ["fmt", "lint", "test", "desktop:lint", "desktop:test"]
 
+[tasks."dev:mobile"]
+description = "The window and the phone app together on this Mac: a debug window with demo data, the app in an iOS simulator, paired over loopback"
+run = "scripts/dev-mobile.sh"
+
 [tasks.demo]
 description = "End-to-end smoke without any account"
 depends = ["build"]

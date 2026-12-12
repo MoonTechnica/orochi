@@ -37,6 +37,22 @@ On the pairing screen paste the printed `orochi://pair?...` link. The mock sends
 so the web build can be tried in a browser; the real server does not need them on a phone.
 For a phone, start the mock with `--host <your LAN or tailnet address>`.
 
+## The window and the app together on this Mac
+
+```sh
+mise run dev:mobile          # or scripts/dev-mobile.sh [--fresh] [--data DIR] [--sim UDID] [--rebuild-app] [--no-window]
+```
+
+No Tailscale and no phone: a debug build of the window with a data directory and configuration
+of its own (`.orochi/dev/`, the demo conversations seeded the first time, so the installed Orochi
+is never touched), its phone server on `127.0.0.1:47830`, and the app's development build in an
+iOS simulator (built again by itself when its native packages change), its JavaScript from Metro
+on `localhost:8081`. The window writes a pairing link at start (`OROCHI_DEV_PAIRING`) and the
+script opens it in the simulator, so the app comes up paired. Real agents work in the dev window
+(they are signed in as on this Mac); the browser is off in its configuration, since it runs on
+`orochi-servo`. The app's JavaScript reloads by itself; the window's HTML/JS/CSS are built into
+the binary, so stop (Ctrl-C) and run again. Logs: `.orochi/dev/logs/`.
+
 ## Run on a phone
 
 1. On the desktop: Settings → Orochi mobile app → enable, then "Pair a phone" shows a QR code (valid 5 min,

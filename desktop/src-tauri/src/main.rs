@@ -1752,6 +1752,31 @@ async fn remote_revoke(mobile: State<'_, Mobile>, id: String) -> Result<serde_js
     mobile.command(MobileCommand::Revoke(id)).await
 }
 
+/// `scripts/dev-mobile.sh` pairs the simulator with this window without anyone at it:
+/// `OROCHI_DEV_PAIRING` names a file the first pairing link is written to (0600, as the
+/// data directory is), once the phone server is up. Unset, nothing happens.
+fn dev_pairing(remote: &orochi_desktop::remote::Remote) {
+    let Some(path) = std::env::var_os("OROCHI_DEV_PAIRING") else {
+        return;
+    };
+    let written = remote.pair().and_then(|pairing| {
+        let mut file = std::fs::OpenOptions::new();
+        file.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut file, 0o600);
+        std::io::Write::write_all(
+            &mut file.open(&path)?,
+            serde_json::json!({ "url": pairing.url, "expires_at": pairing.expires_at })
+                .to_string()
+                .as_bytes(),
+        )?;
+        Ok(())
+    });
+    if let Err(error) = written {
+        eprintln!("orochi: OROCHI_DEV_PAIRING: {error:#}");
+    }
+}
+
 /// Where the core keeps its data, by the same rule the CLI uses, so the window and the
 /// terminal are looking at one store.
 fn data_dir() -> anyhow::Result<std::path::PathBuf> {
@@ -1993,6 +2018,7 @@ fn main() {
                 if !remote_login::installed(&data) {
                     mobile.remote.resume().await;
                 }
+                dev_pairing(&mobile.remote);
             });
             app.manage(Shells(orochi_desktop::term::Terminals::default()));
             app.manage(Views::default());
