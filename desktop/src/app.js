@@ -715,6 +715,8 @@ const WORDS = {
     "Type a web address": "ウェブのアドレスを入力",
     "Search or type a web address": "検索するか、アドレスを入力",
     "Open in a tab of your own": "自分のタブで開く",
+    "Open in a browser tab": "ブラウザタブで開く",
+    "Open a conversation to browse": "ブラウザで開くには会話を開いてください",
     "That is not a web address.": "ウェブのアドレスではありません。",
     "too large to preview": "プレビューするには大きすぎます",
     "viewer did not load": "ビューアを読み込めませんでした",
@@ -1876,7 +1878,27 @@ function linkMenu(target, file, thread) {
       open: () => state.thread === thread && showFiles(file.path, file.line),
     });
   }
-  return [{ key: "copy-link", label: "Copy link", icon: "link", run: () => copyText(target) }];
+  return [
+    ...(/^https?:\/\//i.test(target) && tabs.thread
+      ? [{ key: "browse", label: "Open in a browser tab", icon: "globe", run: () => openWebLink(target) }]
+      : []),
+    { key: "copy-link", label: "Copy link", icon: "link", run: () => copyText(target) },
+  ];
+}
+
+/// A web link clicked anywhere in a conversation: a browser tab of its own, on the side the
+/// person is not reading, so the message stays in view.
+function openWebLink(url) {
+  if (!tabs.thread) {
+    report(t("Open a conversation to browse"));
+    return;
+  }
+  const mine = tabs.order.filter((id) => tabs.tabs[id]?.kind === "browser" && !tabs.tabs[id]?.watch).length;
+  if (mine >= BROWSERS_PER_THREAD) {
+    report(`${t("Only this many browser tabs per conversation")} (${BROWSERS_PER_THREAD})`);
+    return;
+  }
+  addTabQuietly("b", { kind: "browser", title: readableUrl(url) || t("Browser"), url, preview: null });
 }
 
 /// A file or a folder of the conversation's tree, wherever it is named: the Files pane, the
@@ -4914,6 +4936,15 @@ function link(label, target, imageSyntax = false) {
       if (state.thread === thread) showFiles(file.path, file.line);
     });
     host.append(button);
+  } else if (!kind && /^https?:\/\//i.test(target)) {
+    // A web address opens in the conversation's own browser, beside it, not in another app.
+    const open = text("a", "web-link", label || target);
+    open.setAttribute("href", target);
+    open.addEventListener("click", (event) => {
+      event.preventDefault?.();
+      openWebLink(target);
+    });
+    host.append(open);
   } else {
     host.append(text("span", null, label || target));
   }

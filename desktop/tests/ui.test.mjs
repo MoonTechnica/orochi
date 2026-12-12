@@ -6665,3 +6665,21 @@ test("Brain shows a project check report with a conversation link and its own pa
   await new Promise((resolve) => setTimeout(resolve, 20));
   assert.ok(calls.some(([name, args]) => name === "thread" && args.id === "recipe-thread"));
 });
+
+test("a web link in a message opens in the conversation's own browser tab, beside the message", async () => {
+  const thread = structuredClone(recorded.thread);
+  thread.items = [
+    { seq: 1, turn: "t1", turn_ordinal: 1, lane: 0, role: null, agent: null, model: null, kind: "agent_message", status: null,
+      text: "The docs are at [the guide](https://example.com/guide) and http://localhost:3000/.", data: null, truncated: false, patches: 0, at: 1000 },
+  ];
+  const { el, calls } = await open({ thread, room: [], browser_status: { enabled: true, servo: "orochi-servo" }, browser_call: {} },
+    { setup: () => { globalThis.Image = class { set src(value) { void value; } }; } });
+  const links = el("timeline").querySelectorAll(".web-link");
+  assert.deepEqual(links.map((a) => a.textContent), ["the guide", "http://localhost:3000/"]);
+  links[0].dispatch("click");
+  await settle(80);
+  assert.deepEqual(tabIds(el), ["chat", "b1"], "a browser tab, not another app");
+  assert.deepEqual(viewTools(calls).filter((c) => c.tool === "view_open").map((c) => c.args.url), ["https://example.com/guide"]);
+  assert.deepEqual(calls.filter(([name]) => name === "open_docs"), [], "nothing is handed to the system's browser");
+  await closeBrowsers(el);
+});
