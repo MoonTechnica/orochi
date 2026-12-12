@@ -117,6 +117,17 @@
     "experiments": {
       "typedRoutes": false
     },
-    "icon": "./assets/icon/icon-light.png"
+    "icon": "./assets/icon/icon-light.png",
+    "runtimeVersion": {
+      "policy": "fingerprint"
+    },
+    "updates": {
+      "enabled": true,
+      "checkAutomatically": "ON_LOAD",
+      "fallbackToCacheTimeout": 0,
+      "requestHeaders": {
+        "expo-channel-name": "production"
+      }
+    }
   }
 }

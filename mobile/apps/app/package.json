@@ -37,6 +37,7 @@
     "expo-speech-recognition": "~58.2.0",
     "expo-splash-screen": "~58.0.14",
     "expo-status-bar": "~58.0.5",
+    "expo-updates": "~58.0.22",
     "expo-video": "~58.0.14",
     "onesignal-expo-plugin": "^2.8.1",
     "react": "19.3.0",

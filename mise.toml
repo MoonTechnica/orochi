@@ -77,6 +77,14 @@ description = "The mobile app: typecheck and the pure-logic tests (needs `npm in
 dir = "{{config_root}}/mobile"
 run = ["npm run typecheck", "npm test"]
 
+[tasks."mobile:install"]
+description = "The phone app, release build, onto the connected iPhone (APPLE_TEAM_ID signs it); needed again only after a native change"
+run = "scripts/mobile-install.sh"
+
+[tasks."mobile:update"]
+description = "Publish the phone app's JavaScript over the air (EAS Update, channel production); installed builds take it on their next launch"
+run = "scripts/mobile-update.sh"
+
 [tasks.check]
 description = "Everything CI checks, plus the desktop crate"
 depends = ["fmt", "lint", "test", "desktop:lint", "desktop:test"]

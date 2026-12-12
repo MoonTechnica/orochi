@@ -53,6 +53,22 @@ script opens it in the simulator, so the app comes up paired. Real agents work i
 `orochi-servo`. The app's JavaScript reloads by itself; the window's HTML/JS/CSS are built into
 the binary, so stop (Ctrl-C) and run again. Logs: `.orochi/dev/logs/`.
 
+## Release builds and over-the-air updates
+
+```sh
+APPLE_TEAM_ID=XXXXXXXXXX mise run mobile:install   # a release build onto the connected iPhone
+mise run mobile:update                              # publish the JavaScript (EAS Update)
+```
+
+The app carries `expo-updates`: a release build checks the `production` channel at launch and
+applies what it finds at the launch after. An update holds JavaScript and assets only, and
+reaches only builds with the same native side (`runtimeVersion` is the native project's
+fingerprint), so a new native module, a native setting in `app.json` or an Expo SDK upgrade
+needs `mobile:install` again; anything else is `mobile:update`. Once, before either: sign in
+with `npx eas-cli login` and link the project with `npx eas-cli init` in `apps/app` (it writes
+the project id into `app.json`; `mobile:update` then adds `updates.url`, and the next build
+carries it). Debug builds load from Metro and ignore updates.
+
 ## Run on a phone
 
 1. On the desktop: Settings → Orochi mobile app → enable, then "Pair a phone" shows a QR code (valid 5 min,
