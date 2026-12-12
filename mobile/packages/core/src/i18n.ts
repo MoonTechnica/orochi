@@ -41,6 +41,18 @@ const ja: Record<string, string> = {
     'デスクトップの設定でブラウザがオフになっています。',
   'No agent in this conversation has a page open now.':
     'この会話のエージェントは、今ページを開いていません。',
+  'My browser': '自分のブラウザ',
+  'Open a browser': 'ブラウザを開く',
+  'Close the tab': 'タブを閉じる',
+  Forward: '進む',
+  Reload: '再読み込み',
+  Address: 'アドレス',
+  'Search or type a web address': '検索するか、Web アドレスを入力',
+  'Type into the page': 'ページに入力',
+  Delete: '削除',
+  Tab: 'Tab',
+  Enter: 'Enter',
+  OK: 'OK',
   'No agent in this conversation is driving a simulator or an Android emulator now.':
     'この会話のエージェントは、今シミュレーターも Android エミュレーターも動かしていません。',
   'Android emulator': 'Android エミュレーター',
@@ -76,7 +88,8 @@ const ja: Record<string, string> = {
   'Stop voice input': '音声入力を止める',
   'Voice input stopped': '音声入力が止まりました',
   'Orochi cannot hear you': 'Orochi がマイクを使えません',
-  'Allow the microphone and speech recognition in Settings to speak a message.': '話してメッセージを入力するには、設定でマイクと音声認識を許可してください。',
+  'Allow the microphone and speech recognition in Settings to speak a message.':
+    '話してメッセージを入力するには、設定でマイクと音声認識を許可してください。',
   'Voice input is not available on this phone': 'この iPhone では音声入力を使えません',
   'Photo library': '写真ライブラリ',
   'Take photo': '写真を撮る',

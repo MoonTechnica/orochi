@@ -38,7 +38,7 @@ const CODE_FAILURES: u32 = 5;
 const FILE_LIMIT: u64 = crate::files::MEDIA_LIMIT;
 
 /// Read commands, then write commands: the only names `/rpc/<command>` answers. A terminal is
-/// its own socket (`/term`), which Settings → Mobile can turn off. Never here: settings, sandboxes, setup, keys, the browser, opening local programs, places,
+/// its own socket (`/term`), which Settings → Mobile can turn off. Never here: settings, sandboxes, setup, keys, the agents' browser tools, opening local programs, places,
 /// the roster and memory writers, deleting a project, notifications and the dock badge.
 const READS: &[&str] = &[
     "sidebar",
@@ -107,6 +107,8 @@ const WRITES: &[&str] = &[
     "read_notices",
     "resident_add",
     "resident_action",
+    // The person's own browser tab, opened from the phone (`own_tab`): never an agent's page.
+    "browser",
 ];
 
 fn known_folder(client: &Client, root: &str) -> Result<Folder, Failure> {
@@ -1394,6 +1396,14 @@ async fn call_rpc(shared: Arc<Shared>, name: &str, args: Value) -> Result<Value,
             let id = locked(&shared.client).add_project(&root)?;
             Ok(json!({ "id": id, "root": root, "name": name }))
         }
+        "browser" => tokio::task::spawn_blocking(move || own_tab(&shared, &args))
+            .await
+            .map_err(|_| {
+                Failure(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "the command failed".into(),
+                )
+            })?,
         "agent_pages" | "agent_frame" | "agent_unwatch" | "simulators" | "simulator_frame" => {
             let name = name.to_owned();
             tokio::task::spawn_blocking(move || watching(&shared, &name, &args))
@@ -1532,6 +1542,81 @@ fn watching(shared: &Shared, name: &str, args: &Value) -> Result<Value, Failure>
                 Ok(json!({ "agents": [], "off": true }))
             }
         }
+    }
+}
+
+/// What the phone's own tab may be asked: the window tab's calls, less a preview (which serves a
+/// folder of this Mac) and watching an agent (which `agent_frame` does, looking only).
+const OWN_TAB: &[&str] = &[
+    "view_open",
+    "view_navigate",
+    "view_back",
+    "view_forward",
+    "view_reload",
+    "view_resize",
+    "view_frame",
+    "view_input",
+    "view_dialog",
+    "view_unwatch",
+    "view_close",
+];
+
+/// The person's own browser tab, opened from the phone: one per conversation, scope
+/// `user:<thread>:phone` beside the window's `user:<thread>:<tab>`, so it has its own context and
+/// is the person's as the window's tab is — any web address, input, dialogs.
+fn own_tab(shared: &Shared, args: &Value) -> Result<Value, Failure> {
+    let tool = text(args, "tool")?;
+    if !OWN_TAB.contains(&tool.as_str()) || args.get("watch").is_some() {
+        return Err(Failure::bad(format!(
+            "{tool} is not something the phone's tab does"
+        )));
+    }
+    let thread = text(args, "thread")?;
+    let config_path = {
+        let client = locked(&shared.client);
+        client
+            .cwd(&thread)
+            .map_err(|e| Failure::bad(format!("{e:#}")))?;
+        client.paths().0
+    };
+    let config = orochi::config::Config::load(&config_path).unwrap_or_default();
+    #[cfg(unix)]
+    {
+        if !config.browser.enabled {
+            return Ok(json!({ "off": true }));
+        }
+        let mut given = args.get("args").cloned().unwrap_or_else(|| json!({}));
+        if !given.is_object() {
+            return Err(Failure::bad("`args` must be an object"));
+        }
+        if let Some(given) = given.as_object_mut() {
+            for key in ["watch", "root", "path"] {
+                given.remove(key);
+            }
+        }
+        orochi::browser::register(&shared.data, shared.binary.clone(), &config.browser)
+            .map_err(|e| Failure::bad(format!("{e:#}")))?;
+        let mut client = orochi::browser::Client::open(&shared.binary, &shared.data)
+            .map_err(|e| Failure::bad(format!("{e:#}")))?;
+        let reply = client
+            .call(&orochi::browser::broker::Request {
+                scope: format!("user:{thread}:phone"),
+                tool,
+                args: given,
+                read_only: false,
+                cwd: None,
+            })
+            .map_err(|e| Failure::bad(format!("{e:#}")))?;
+        let said = reply["content"][0]["text"].as_str().unwrap_or("");
+        if reply["isError"] == true {
+            return Err(Failure::bad(said.to_owned()));
+        }
+        serde_json::from_str(said).map_err(|e| Failure::bad(e.to_string()))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = config;
+        Ok(json!({ "off": true }))
     }
 }
 

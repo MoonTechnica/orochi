@@ -21,3 +21,4 @@ export * from './threads';
 export * from './routines';
 export * from './chat';
 export * from './outgoing';
+export * from './address';

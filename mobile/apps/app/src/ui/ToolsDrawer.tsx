@@ -29,7 +29,12 @@ export function ToolsDrawer({
   onClose: () => void;
   thread: string;
   look: Tool[];
-  running: { browser: () => void; simulator: () => void; terminal: () => void };
+  running: {
+    browser: () => void;
+    web: () => void;
+    simulator: () => void;
+    terminal: () => void;
+  };
   more?: { title: string; tools: Tool[] };
 }) {
   const { t, colors } = usePrefs();
@@ -76,7 +81,12 @@ function Running({
   onClose,
 }: {
   thread: string;
-  running: { browser: () => void; simulator: () => void; terminal: () => void };
+  running: {
+    browser: () => void;
+    web: () => void;
+    simulator: () => void;
+    terminal: () => void;
+  };
   onClose: () => void;
 }) {
   const { t } = usePrefs();
@@ -95,6 +105,7 @@ function Running({
           detail: page ? readableUrl(page.url) || pageName(page) : undefined,
           onPress: running.browser,
         },
+        { label: t('My browser'), icon: 'compass-outline', onPress: running.web },
         {
           label: t('Simulator'),
           icon: 'phone-portrait-outline',

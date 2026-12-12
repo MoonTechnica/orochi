@@ -32,6 +32,13 @@ it is tested without a webview) and calls the same `view::Client` the Tauri comm
 - `/rpc/<command>` is a **whitelist**, not a mirror of the Tauri commands. Never exposed: terminal
   (`term_*`), `settings`/`save_settings`, `sandbox*`, `setup*`, `decision_key`, `browser_*`,
   `open_*`, `places`/`set_place`, roster/memory writers, `delete_project`, `notify`, `badge`.
+  The one way to the browser is `browser` `{thread, tool, args}`: the person's **own** tab for
+  that conversation (broker scope `user:<thread>:phone`, beside the window's `user:<thread>:<tab>`),
+  limited to `view_open`/`navigate`/`back`/`forward`/`reload`/`resize`/`frame`/`input`/`dialog`/
+  `unwatch`/`close` — never `view_preview` (it serves a folder of the Mac) and never `watch` (an
+  agent's page stays look-only, through `agent_frame`). The app's **My browser** (the tools drawer,
+  or *Open a browser* where no agent has a page) draws it: address bar, a tap clicks, a drag
+  scrolls, a field types. Leaving the screen stops the picture and keeps the page; × closes it.
   Files are read through the same bounded, traversal-checked code as the window (`files.rs`).
 
 ## Protocol

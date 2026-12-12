@@ -1467,11 +1467,14 @@ async fn a_phone_sees_what_agents_drive_through_the_windows_own_settings() {
     settings.android.enabled = false;
     settings.save(&config).unwrap();
     let client = Client::open(&data).unwrap().with_config(&config);
+    let repo = dir.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    let thread = client.new_thread(&repo, false, None).unwrap();
     let remote = Remote::new(&data, Arc::new(Mutex::new(client)), "orochi".into());
     remote.enable().await.unwrap();
     let door = Door {
         addr: remote.address().unwrap(),
-        thread: String::new(),
+        thread: thread.clone(),
         repo: dir.path().to_path_buf(),
         data: data.clone(),
         remote,
@@ -1505,7 +1508,45 @@ async fn a_phone_sees_what_agents_drive_through_the_windows_own_settings() {
     assert_eq!(devices.status, 400);
     let shot = rpc(&door, &token, "simulator_frame", json!({"device": "X"})).await;
     assert_eq!(shot.status, 400);
-    // And nothing here gives the phone a way to drive them.
+    // The person's own tab is the phone's to open, in a conversation that exists, and only
+    // with the tab's own calls.
+    let off = rpc(
+        &door,
+        &token,
+        "browser",
+        json!({"thread": "no-such-thread", "tool": "view_open"}),
+    )
+    .await;
+    assert_eq!(
+        off.status, 400,
+        "a tab belongs to a conversation that exists"
+    );
+    let mine = rpc(
+        &door,
+        &token,
+        "browser",
+        json!({"thread": thread, "tool": "view_open", "args": {"url": "https://example.com"}}),
+    )
+    .await;
+    assert_eq!(mine.status, 200);
+    assert_eq!(
+        mine.json(),
+        json!({"off": true}),
+        "a browser turned off is said to be"
+    );
+    for refused in [
+        json!({"thread": thread, "tool": "view_preview", "args": {"path": "/"}}),
+        json!({"thread": thread, "tool": "view_agents"}),
+        json!({"thread": thread, "tool": "browser_click"}),
+        json!({"thread": thread, "tool": "view_frame", "watch": "a"}),
+    ] {
+        assert_eq!(
+            rpc(&door, &token, "browser", refused.clone()).await.status,
+            400,
+            "{refused}"
+        );
+    }
+    // And nothing here gives the phone a way to drive what agents drive.
     for command in [
         "view_input",
         "view_navigate",

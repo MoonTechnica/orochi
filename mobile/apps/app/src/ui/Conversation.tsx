@@ -560,6 +560,7 @@ function ConversationBody({
         thread={id}
         running={{
           browser: () => router.push({ pathname: '/viewer/browser', params: { thread: id } }),
+          web: () => router.push({ pathname: '/viewer/web', params: { thread: id } }),
           simulator: () => router.push({ pathname: '/viewer/simulator', params: { thread: id } }),
           terminal: () => router.push({ pathname: '/viewer/terminal', params: { thread: id } }),
         }}

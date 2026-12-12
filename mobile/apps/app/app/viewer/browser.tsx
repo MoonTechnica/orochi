@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Pressable, ScrollView, Text, useWindowDimensions, View } from 'react-native';
-import { useLocalSearchParams } from 'expo-router';
+import { useLocalSearchParams, useRouter } from 'expo-router';
 import { pageName, readableUrl, useBrowserFrame, usePages } from '../../src/lib/live';
 import { usePrefs } from '../../src/state/prefs';
 import { Empty, Header } from '../../src/ui/Screen';
@@ -10,6 +10,7 @@ import { ZoomableImage } from '../../src/ui/Zoomable';
 export default function BrowserViewer() {
   const { thread, agent } = useLocalSearchParams<{ thread: string; agent?: string }>();
   const { t, colors } = usePrefs();
+  const router = useRouter();
   const { width, height } = useWindowDimensions();
   const { pages, off } = usePages(thread);
   const [chosen, setChosen] = useState<string | null>(agent ?? null);
@@ -23,7 +24,23 @@ export default function BrowserViewer() {
   ) : !pages ? (
     <Empty text={t('Loading…')} />
   ) : !pages.length ? (
-    <Empty text={t('No agent in this conversation has a page open now.')} />
+    <View style={{ flex: 1 }}>
+      <Empty text={t('No agent in this conversation has a page open now.')} />
+      <Pressable
+        accessibilityRole="button"
+        onPress={() => router.replace({ pathname: '/viewer/web', params: { thread } })}
+        style={{
+          alignSelf: 'center',
+          marginBottom: 40,
+          paddingVertical: 10,
+          paddingHorizontal: 18,
+          borderRadius: 10,
+          backgroundColor: colors.primary,
+        }}
+      >
+        <Text style={{ color: colors.onPrimary, fontWeight: '700' }}>{t('Open a browser')}</Text>
+      </Pressable>
+    </View>
   ) : (
     <View style={{ flex: 1 }}>
       {pages.length > 1 ? (

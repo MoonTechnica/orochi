@@ -105,6 +105,14 @@ export const api = (c: RemoteClient) => ({
   agentFrame: (agent: string, since: number | null, width: number, height: number) =>
     c.rpc<AgentFrame>('agent_frame', { agent, since, width, height }, 30_000),
   agentUnwatch: (agent: string) => c.rpc<unknown>('agent_unwatch', { agent }),
+  /** The person's own browser tab for this conversation, on the desktop: one `view_*` call of
+   *  it (open, navigate, back, forward, reload, resize, frame, input, dialog, unwatch, close). */
+  browser: (
+    thread: string,
+    tool: OwnTabTool,
+    args: Record<string, unknown> = {},
+    timeout?: number,
+  ) => c.rpc<OwnTab>('browser', { thread, tool, args }, timeout ?? 30_000),
   /** This Mac's iOS simulators, and a screenshot of a booted one. */
   simulators: (thread?: string) => c.rpc<Simulator[]>('simulators', thread ? { thread } : {}),
   simulatorFrame: (device: string) =>
@@ -163,6 +171,30 @@ export interface AgentPages {
 export interface AgentFrame {
   frame?: { seq: number; jpeg: string; width?: number; height?: number } | null;
   handoff?: { reason?: string } | null;
+}
+export type OwnTabTool =
+  | 'view_open'
+  | 'view_navigate'
+  | 'view_back'
+  | 'view_forward'
+  | 'view_reload'
+  | 'view_resize'
+  | 'view_frame'
+  | 'view_input'
+  | 'view_dialog'
+  | 'view_unwatch'
+  | 'view_close';
+/** What the person's tab says: its newest frame (after `since`) and where it is. */
+export interface OwnTab {
+  /** The browser is off in the desktop's settings. */
+  off?: boolean;
+  frame?: { seq: number; jpeg: string; width?: number; height?: number } | null;
+  url?: string;
+  title?: string;
+  back?: boolean;
+  forward?: boolean;
+  loading?: boolean;
+  dialog?: { type: 'alert' | 'confirm' | 'prompt' | string; message: string } | null;
 }
 export interface Simulator {
   udid: string;

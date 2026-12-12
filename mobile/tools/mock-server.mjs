@@ -521,6 +521,7 @@ const shifted = (row) => ({
   started_at: row.started_at + officeShift,
 });
 
+const mockTabs = {};
 const rpc = {
   sidebar: () => projects,
   thread: ({ id }) => threads.get(id) ?? null,
@@ -629,10 +630,22 @@ const rpc = {
   agent_icons: () => ({}),
   watch: () => ({ lost: false, queued: false }),
   agent_pages: () => ({
-    agents: [{ scope: 'lead-1a2b3c4d', label: 'lead', url: 'http://localhost:5173/', title: 'Dev server' }],
+    agents: [
+      { scope: 'lead-1a2b3c4d', label: 'lead', url: 'http://localhost:5173/', title: 'Dev server' },
+    ],
   }),
   agent_frame: () => ({ frame: null }),
   agent_unwatch: () => null,
+  browser: ({ thread, tool, args }) => {
+    if (!threads.get(thread)) throw new Error('no such thread');
+    const tab = (mockTabs[thread] ??= { url: 'about:blank', title: '' });
+    if ((tool === 'view_open' || tool === 'view_navigate') && args?.url) {
+      tab.url = args.url;
+      tab.title = new URL(args.url).host;
+    }
+    if (tool === 'view_close') delete mockTabs[thread];
+    return { frame: null, url: tab.url, title: tab.title, back: false, forward: false };
+  },
   simulators: () => [{ udid: 'SIM-1', name: 'iPhone 17', state: 'Booted', runtime: 'iOS 27.0' }],
   simulator_frame: () => ({ image: null }),
   keep_upload: ({ thread, name, data }) => {

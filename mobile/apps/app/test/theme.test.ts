@@ -90,6 +90,7 @@ describe('one meaning for red', () => {
   const DANGER = [
     'app/(workspace)/(sections)/assistant.tsx',
     'app/pair.tsx',
+    'app/viewer/web.tsx',
     'app/(workspace)/thread/[id]/(tabs)/files.tsx',
     'app/(workspace)/thread/[id]/(tabs)/work.tsx',
     'src/ui/Composer.tsx',
