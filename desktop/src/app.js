@@ -713,6 +713,8 @@ const WORDS = {
     "Refresh account usage": "アカウントの使用量を更新",
     "Refreshing account usage…": "アカウントの使用量を更新中…",
     "Type a web address": "ウェブのアドレスを入力",
+    "Search or type a web address": "検索するか、アドレスを入力",
+    "Open in a tab of your own": "自分のタブで開く",
     "That is not a web address.": "ウェブのアドレスではありません。",
     "too large to preview": "プレビューするには大きすぎます",
     "viewer did not load": "ビューアを読み込めませんでした",
@@ -2862,6 +2864,8 @@ const ICONS = {
   link: ["M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71", "M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"],
   refresh: ["M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8", "M21 3v5h-5", "M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16", "M8 16H3v5"],
   "arrow-left": ["m12 19-7-7 7-7", "M19 12H5"],
+  "arrow-right": ["M5 12h14", "m12 5 7 7-7 7"],
+  "external-link": ["M15 3h6v6", "M10 14 21 3", "M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"],
   maximize: ["M15 3h6v6", "M9 21H3v-6", "M21 3l-7 7", "M3 21l7-7"],
   ban: ["circle:12,12,10", "m4.9 4.9 14.2 14.2"],
   hexagon: ["M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"],
@@ -9119,7 +9123,36 @@ function addressOf(typed) {
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(value)) return value;
   if (/^(localhost|127\.|\[::1\]|\d+\.\d+\.\d+\.\d+)/i.test(value)) return `http://${value}`;
   if (/^[^\s/]+\.[a-z]{2,}([/:?#].*)?$/i.test(value)) return `https://${value}`;
-  return null;
+  // Anything else is what a browser's bar takes it for: words to search for.
+  return `https://www.google.com/search?q=${encodeURIComponent(value)}`;
+}
+
+/// A browser's bar: back, forward and reload as icons, then the address in a pill. `nav` is
+/// `{ back, forward, reload }`, each a function, or null where the page is not this tab's to move.
+function browserChrome(nav) {
+  const bar = text("div", "browser-bar");
+  const group = text("div", "browser-nav");
+  const button = (icon, title, run) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "browser-button";
+    b.title = title;
+    b.setAttribute("aria-label", title);
+    b.append(drawn(icon));
+    if (run) b.addEventListener("click", run);
+    else b.disabled = true;
+    group.append(b);
+    return b;
+  };
+  const back = button("arrow-left", t("Back"), nav.back);
+  const forward = button("arrow-right", t("Forward"), nav.forward);
+  const reload = button("refresh", t("Reload"), nav.reload);
+  const omnibox = text("div", "browser-omnibox");
+  omnibox.append(drawn("globe"));
+  const progress = text("div", "browser-progress");
+  progress.dataset.loading = "false";
+  bar.append(group, omnibox);
+  return { bar, back, forward, reload, omnibox, progress };
 }
 
 function modifiersOf(event) {
@@ -9243,15 +9276,6 @@ async function startBrowser(id, panel) {
     panel.append(text("p", "empty", t("The browser engine (orochi-servo) is not installed. Run setup (`orochi setup`) to download it, or build it with `mise run servo`.")));
     return;
   }
-  const bar = text("div", "browser-bar");
-  const button = (label, title, run) => {
-    const b = text("button", "browser-button", label);
-    b.type = "button";
-    b.title = title;
-    b.addEventListener("click", run);
-    bar.append(b);
-    return b;
-  };
   const field = document.createElement("input");
   const view = text("div", "browser-view");
   const canvas = document.createElement("canvas");
@@ -9268,29 +9292,43 @@ async function startBrowser(id, panel) {
   // nor a key-up its key-down (see sendTyped).
   let tail = Promise.resolve();
   const typed = (args) => (tail = tail.then(() => send("view_input", args)));
-  button("‹", t("Back"), () => send("view_back"));
-  button("›", t("Forward"), () => send("view_forward"));
-  button("↻", t("Reload"), () => send("view_reload"));
+  const chrome = browserChrome({
+    back: () => send("view_back"),
+    forward: () => send("view_forward"),
+    reload: () => send("view_reload"),
+  });
   field.className = "browser-address";
-  field.setAttribute("placeholder", t("Type a web address"));
+  field.setAttribute("placeholder", t("Search or type a web address"));
   field.setAttribute("spellcheck", "false");
+  field.setAttribute("autocomplete", "off");
   field.value = tab.url || "";
+  // As in any browser: a click takes the whole address, Esc puts the page's back, ⌘L comes here.
+  field.addEventListener("focus", () => field.select?.());
   field.addEventListener("keydown", (event) => {
     event.stopPropagation();
-    if (event.key !== "Enter" || event.isComposing) return;
-    const address = addressOf(field.value);
-    if (!address) {
-      report(t("That is not a web address."));
+    if (event.isComposing) return;
+    if (event.key === "Escape") {
+      field.value = tab.url || "";
+      typing.focus?.();
       return;
     }
+    if (event.key !== "Enter") return;
+    const address = addressOf(field.value);
+    if (!address) return;
     tab.url = address;
     persistTabs();
     send("view_navigate", { url: address }).then((r) => r.error && report(r.error));
     typing.focus?.();
   });
-  bar.append(field);
+  panel.addEventListener("keydown", (event) => {
+    if ((event.metaKey || event.ctrlKey) && event.key === "l") {
+      event.preventDefault?.();
+      field.focus?.();
+    }
+  });
+  chrome.omnibox.append(field);
   view.append(canvas, typing, notice);
-  panel.append(bar, view);
+  panel.append(chrome.bar, chrome.progress, view);
 
   const size = () => {
     const w = Math.round(view.clientWidth || 0) || 1024;
@@ -9374,6 +9412,9 @@ async function startBrowser(id, panel) {
       field.value = got.url;
       tab.url = got.url;
     }
+    if ("back" in got) chrome.back.disabled = !got.back;
+    if ("forward" in got) chrome.forward.disabled = !got.forward;
+    chrome.progress.dataset.loading = String(Boolean(got.loading));
     if (got.title && got.title !== tab.title) {
       tab.title = got.title;
       drawTabs();
@@ -9528,15 +9569,28 @@ async function startWatch(id, panel) {
     return;
   }
   const send = (tool, args) => viewCall(thread, id, tool, args);
-  const bar = text("div", "browser-bar");
-  bar.append(text("span", "watch-label", t("Watching")));
-  // The page's address is the bar; which agent's page it is is a choice only when there are two.
+  // The same bar as a browser's, with nothing that moves the page: it is the agent's. Its
+  // address opens in a tab of the person's own, where it can be gone on from.
+  const chrome = browserChrome({ back: null, forward: null, reload: null });
+  const bar = chrome.bar;
   const address = text("span", "watch-url");
+  chrome.omnibox.append(address, text("span", "watch-label", t("Watching")));
+  const mine = document.createElement("button");
+  mine.type = "button";
+  mine.className = "browser-button";
+  mine.title = t("Open in a tab of your own");
+  mine.setAttribute("aria-label", mine.title);
+  mine.append(drawn("external-link"));
+  mine.addEventListener("click", () => {
+    const here = address.title;
+    if (here) openBrowserTab(here);
+  });
+  // Which agent's page it is is a choice only when there are two.
   const choose = document.createElement("select");
   choose.className = "browser-address";
   choose.setAttribute("aria-label", t("An agent's page"));
   choose.hidden = true;
-  bar.append(address, choose);
+  bar.append(mine, choose);
   const view = text("div", "browser-view");
   const canvas = document.createElement("canvas");
   canvas.className = "browser-canvas";
@@ -9547,7 +9601,7 @@ async function startWatch(id, panel) {
   const banner = text("div", "browser-dialog");
   banner.hidden = true;
   view.append(canvas, typing, note, banner);
-  panel.append(bar, view);
+  panel.append(bar, chrome.progress, view);
   const entry = { id, thread, alive: true, since: 0, watching: null, handoff: null, page: { w: 1024, h: 768 } };
   let tail = Promise.resolve();
   const typed = (args) => (tail = tail.then(() => send("view_input", { ...args, watch: entry.watching })));

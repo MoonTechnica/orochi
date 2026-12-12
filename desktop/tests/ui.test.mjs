@@ -5167,8 +5167,19 @@ test("the address bar opens a web address, adds a scheme where one is missing, a
     await settle(10);
   }
   const went = viewTools(calls).filter((c) => c.tool === "view_navigate").map((c) => c.args.url);
-  assert.deepEqual(went, ["http://localhost:3000/x", "https://example.com/a", "file:///etc/passwd"],
-    "the window sends what has a scheme and the broker refuses the rest; words and nothing go nowhere");
+  assert.deepEqual(went, ["http://localhost:3000/x", "https://example.com/a", "file:///etc/passwd", "https://www.google.com/search?q=two%20words"],
+    "the window sends what has a scheme and the broker refuses the rest; words are searched for, as a browser's bar does, and nothing goes nowhere");
+
+  // Esc puts the page's address back; back and forward are offered only where the page has history.
+  address.value = "half typed";
+  address.dispatch("keydown", { key: "Escape" });
+  assert.equal(address.value, "https://www.google.com/search?q=two%20words", "the last page asked for");
+  const [back, forward] = el("doc-body").querySelectorAll(".browser-button");
+  back.dispatch("click");
+  forward.dispatch("click");
+  await settle(10);
+  assert.deepEqual(viewTools(calls).filter((c) => ["view_back", "view_forward"].includes(c.tool)).map((c) => c.tool),
+    ["view_back", "view_forward"]);
   await closeBrowsers(el);
 });
 
