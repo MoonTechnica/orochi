@@ -9966,7 +9966,7 @@ function drawStrip(g) {
   add.addEventListener("click", (event) => {
     event.stopPropagation();
     tabs.target = { g, at: Date.now() };
-    openNewMenu();
+    openNewMenu(add);
   });
   strip.append(add);
   if (g === tabs.groups.length - 1) {
@@ -10457,12 +10457,27 @@ function closeQuickOpen() {
   el("doc-menu").hidden = true;
 }
 
+/// The menu opens under the `+` it belongs to, as a browser's does: the one pressed, or for ⌘T
+/// the one of the side the keys are on. It stays inside the window.
+function placeTabMenu(menu, anchor = null) {
+  const side = tabs.target?.g ?? tabs.focus ?? 0;
+  const button = anchor || el(side === 0 ? "doc-tabs" : "doc-tabs-2")?.querySelectorAll?.(".doc-new")?.[0];
+  const box = button?.getBoundingClientRect?.();
+  if (!box || !box.width) return;
+  const width = menu.offsetWidth || 260;
+  const room = window.innerWidth || Infinity;
+  const left = Math.max(8, Math.min(box.left, room - width - 8));
+  menu.style.left = `${Math.round(left)}px`;
+  menu.style.top = `${Math.round(box.bottom + 4)}px`;
+}
+
 /// What a new tab can be: the `+` button and ⌘T.
-function openNewMenu() {
+function openNewMenu(anchor = null) {
   if (!tabs.thread) return;
   quick.open = true;
   const menu = el("doc-menu");
   menu.hidden = false;
+  menu.dataset.kind = "new";
   menu.replaceChildren();
   for (const [what, label, run] of [
     ["terminal", t("Terminal"), () => { closeQuickOpen(); openTerminalTab(); }],
@@ -10480,6 +10495,7 @@ function openNewMenu() {
     });
     menu.append(row);
   }
+  placeTabMenu(menu, anchor);
 }
 
 function openQuickOpen() {
@@ -10489,6 +10505,7 @@ function openQuickOpen() {
   quick.at = 0;
   const menu = el("doc-menu");
   menu.hidden = false;
+  menu.dataset.kind = "find";
   menu.replaceChildren();
   const input = text("input", "doc-find");
   input.type = "search";
@@ -10511,6 +10528,7 @@ function openQuickOpen() {
     drawQuick();
   });
   menu.append(input, text("div", "doc-hits"));
+  placeTabMenu(menu);
   input.focus?.();
 }
 

@@ -1781,10 +1781,11 @@ button:disabled { opacity: .5; cursor: default; }
 .doc-new { border: 0; background: none; color: var(--muted); font-size: 16px; padding: 0 10px; flex: none; }
 .doc-new:hover { color: var(--text); }
 #doc-menu {
-  position: absolute; z-index: 9; top: 74px; left: 12px; width: min(520px, 92%); max-height: 60%; overflow: auto;
+  position: fixed; z-index: 30; top: 74px; left: 12px; width: min(520px, 92vw); max-height: 60vh; overflow: auto;
   background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 6px;
   box-shadow: 0 12px 32px rgba(0,0,0,.35);
 }
+#doc-menu[data-kind="new"] { width: 240px; }
 .doc-find { width: 100%; box-sizing: border-box; margin-bottom: 4px; }
 .doc-hit { padding: 5px 8px; border-radius: 4px; font-size: 12px; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .doc-hit[aria-selected="true"], .doc-hit:hover { background: var(--line); }

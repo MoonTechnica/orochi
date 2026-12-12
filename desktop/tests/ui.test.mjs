@@ -6683,3 +6683,19 @@ test("a web link in a message opens in the conversation's own browser tab, besid
   assert.deepEqual(calls.filter(([name]) => name === "open_docs"), [], "nothing is handed to the system's browser");
   await closeBrowsers(el);
 });
+
+test("the new-tab menu opens under the + that was pressed, inside the window", async () => {
+  const { el, window } = await open();
+  window.innerWidth = 1800;
+  const strip = el("doc-tabs");
+  const add = strip.querySelectorAll(".doc-new")[0];
+  add.getBoundingClientRect = () => ({ left: 1590, top: 52, bottom: 76, width: 24, height: 24 });
+  add.dispatch("click");
+  const menu = el("doc-menu");
+  assert.equal(menu.hidden, false);
+  assert.equal(menu.style.top, "80px", "just under the button");
+  assert.equal(menu.style.left, `${1800 - 260 - 8}px`, "pulled in from the window's edge, never past it");
+  add.getBoundingClientRect = () => ({ left: 400, top: 52, bottom: 76, width: 24, height: 24 });
+  add.dispatch("click");
+  assert.equal(menu.style.left, "400px", "where there is room, at the button");
+});
