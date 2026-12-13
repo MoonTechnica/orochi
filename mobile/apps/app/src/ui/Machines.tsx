@@ -7,7 +7,9 @@ import { usePrefs } from '../state/prefs';
 import { useSession } from '../state/session';
 import { Drawer } from './Drawer';
 import { Icon, type IconName } from './Icon';
+import { ICON_INSET, IconTile, INSET, Separator } from './Grouped';
 import { Sheet, TextPrompt } from './Sheet';
+import { radius } from './theme';
 
 export function useStateColor() {
   const { colors } = usePrefs();
@@ -101,9 +103,16 @@ export function Dot({ state }: { state: MachineState }) {
 
 /**
  * Every paired desktop with its state; tapping one makes it the active machine. The same list
- * is in the workspace drawer and Settings → Desktops.
+ * is in the workspace drawer and Settings → Desktops; `grouped` draws it as the rows of a
+ * settings card (a leading tile, inset separators, no outer rules).
  */
-export function MachineList({ onPicked }: { onPicked?: () => void }) {
+export function MachineList({
+  onPicked,
+  grouped = false,
+}: {
+  onPicked?: () => void;
+  grouped?: boolean;
+}) {
   const { colors, t } = usePrefs();
   const { machines, active, switchTo, rename, remove, titleOf } = useSession();
   const { states, waiting } = useAttention();
@@ -137,99 +146,135 @@ export function MachineList({ onPicked }: { onPicked?: () => void }) {
         onClose={() => setRenaming(null)}
         onSubmit={(text) => renaming && rename(renaming.key, text === renaming.name ? '' : text)}
       />
-      {machines.map((m) => {
+      {machines.map((m, i) => {
         const count = waiting.filter((w) => w.machineKey === m.key).length;
         const selected = m.key === active?.key;
         return (
-          <View
-            key={m.key}
-            style={{
-              flexDirection: 'row',
-              alignItems: 'center',
-              minHeight: 60,
-              borderTopWidth: 1,
-              borderTopColor: colors.line,
-            }}
-          >
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={`${titleIn(store, m)}, ${label(states[m.key] ?? 'connecting')}`}
-              accessibilityState={{ selected }}
-              onPress={async () => {
-                await switchTo(m.key);
-                if (!selected) router.replace('/conversations');
-                onPicked?.();
-              }}
+          <React.Fragment key={m.key}>
+            {grouped && i > 0 ? <Separator inset={ICON_INSET} /> : null}
+            <View
               style={{
-                flex: 1,
                 flexDirection: 'row',
                 alignItems: 'center',
-                gap: 12,
-                paddingVertical: 10,
+                minHeight: 60,
+                ...(grouped
+                  ? { paddingLeft: INSET, paddingRight: 4 }
+                  : { borderTopWidth: 1, borderTopColor: colors.line }),
               }}
             >
-              <View style={{ flex: 1 }}>
-                <Text
-                  numberOfLines={1}
-                  style={{
-                    color: colors.text,
-                    fontSize: 16,
-                    fontWeight: selected ? '700' : '500',
-                  }}
-                >
-                  {displayName(m)}
-                  {selected ? '  ✓' : ''}
-                </Text>
-                <View
-                  style={{
-                    flexDirection: 'row',
-                    flexWrap: 'wrap',
-                    gap: 6,
-                    alignItems: 'center',
-                    marginTop: 4,
-                  }}
-                >
-                  <ConnectionBadge state={states[m.key] ?? 'connecting'} />
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={`${titleIn(store, m)}, ${label(states[m.key] ?? 'connecting')}`}
+                accessibilityState={{ selected }}
+                onPress={async () => {
+                  await switchTo(m.key);
+                  if (!selected) router.replace('/conversations');
+                  onPicked?.();
+                }}
+                style={{
+                  flex: 1,
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: 12,
+                  paddingVertical: 10,
+                }}
+              >
+                {grouped ? <IconTile name="desktop-outline" /> : null}
+                <View style={{ flex: 1 }}>
                   <Text
                     numberOfLines={1}
-                    style={{ color: colors.sub, fontSize: 12, flexShrink: 1 }}
+                    style={{
+                      color: colors.text,
+                      fontSize: 16,
+                      fontWeight: selected ? '700' : '500',
+                    }}
                   >
-                    {m.host}:{m.port}
+                    {displayName(m)}
+                    {selected && !grouped ? '  ✓' : ''}
                   </Text>
+                  <View
+                    style={{
+                      flexDirection: 'row',
+                      flexWrap: 'wrap',
+                      gap: 6,
+                      alignItems: 'center',
+                      marginTop: 4,
+                    }}
+                  >
+                    <ConnectionBadge state={states[m.key] ?? 'connecting'} />
+                    <Text
+                      numberOfLines={1}
+                      style={{ color: colors.sub, fontSize: 12, flexShrink: 1 }}
+                    >
+                      {m.host}:{m.port}
+                    </Text>
+                  </View>
                 </View>
-              </View>
-              {count > 0 ? (
-                <Text style={{ color: colors.text, fontWeight: '700' }}>
-                  {count} {t('waiting')}
-                </Text>
-              ) : null}
-            </Pressable>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={`${t('More')}: ${titleOf(m)}`}
-              onPress={() => setMenu(m)}
-              style={{ width: 44, height: 44, alignItems: 'center', justifyContent: 'center' }}
-            >
-              <Icon name="ellipsis-horizontal" size={20} color={colors.sub} />
-            </Pressable>
-          </View>
+                {count > 0 && grouped ? (
+                  <View
+                    style={{
+                      borderRadius: radius.pill,
+                      paddingHorizontal: 8,
+                      paddingVertical: 3,
+                      backgroundColor: colors.attention,
+                    }}
+                  >
+                    <Text style={{ color: colors.onPrimary, fontSize: 12, fontWeight: '700' }}>
+                      {count} {t('waiting')}
+                    </Text>
+                  </View>
+                ) : count > 0 ? (
+                  <Text style={{ color: colors.text, fontWeight: '700' }}>
+                    {count} {t('waiting')}
+                  </Text>
+                ) : null}
+                {selected && grouped ? (
+                  <View aria-hidden>
+                    <Icon name="checkmark" size={20} color={colors.text} />
+                  </View>
+                ) : null}
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={`${t('More')}: ${titleOf(m)}`}
+                onPress={() => setMenu(m)}
+                style={{ width: 44, height: 44, alignItems: 'center', justifyContent: 'center' }}
+              >
+                <Icon name="ellipsis-horizontal" size={20} color={colors.sub} />
+              </Pressable>
+            </View>
+          </React.Fragment>
         );
       })}
+      {grouped && machines.length > 0 ? <Separator inset={ICON_INSET} /> : null}
       <Pressable
         accessibilityRole="button"
+        accessibilityLabel={grouped ? t('Add a desktop') : undefined}
         onPress={() => {
           onPicked?.();
           router.push({ pathname: '/pair', params: { add: '1' } });
         }}
-        style={{
-          minHeight: 52,
-          justifyContent: 'center',
-          borderTopWidth: 1,
-          borderTopColor: colors.line,
-        }}
+        style={({ pressed }) =>
+          grouped
+            ? {
+                minHeight: 52,
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: 12,
+                paddingHorizontal: INSET,
+                backgroundColor: pressed ? colors.raised : 'transparent',
+              }
+            : {
+                minHeight: 52,
+                justifyContent: 'center',
+                borderTopWidth: 1,
+                borderTopColor: colors.line,
+              }
+        }
       >
-        <Text style={{ color: colors.text, fontSize: 16, fontWeight: '600' }}>
-          + {t('Add a desktop')}
+        {grouped ? <IconTile name="add" /> : null}
+        <Text style={{ color: colors.text, fontSize: 16, fontWeight: grouped ? '400' : '600' }}>
+          {grouped ? t('Add a desktop') : `+ ${t('Add a desktop')}`}
         </Text>
       </Pressable>
       <Sheet

@@ -12,8 +12,6 @@ appId: dev.orochi.mobile
     optional: true
 - tapOn:
     id: open-settings
-- tapOn:
-    id: settings-desktops
 - waitForAnimationToEnd
 - tapOn: 'More: Work Mac'
 - extendedWaitUntil:

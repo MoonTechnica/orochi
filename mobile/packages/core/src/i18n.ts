@@ -452,6 +452,7 @@ const ja: Record<string, string> = {
   'See all': 'すべて見る',
   'Pair a desktop': 'デスクトップを連携',
   'Add a desktop': 'デスクトップを追加',
+  'Tap a desktop to switch to it.': 'タップすると、そのデスクトップに切り替わります。',
   'Pair again': '再ペアリング',
   'Pairing again with': '再ペアリング中',
   Added: '追加しました',

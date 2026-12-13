@@ -28,7 +28,6 @@ appId: dev.orochi.mobile
 - waitForAnimationToEnd
 - takeScreenshot: ios-44-settings
 - takeScreenshot: ios-home6-05-settings-light
-- tapOn: 'Notifications'
 - tapOn:
     id: notifications-switch
 - waitForAnimationToEnd
