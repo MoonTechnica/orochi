@@ -225,13 +225,11 @@ is sent as `Authorization: Bearer` on `/me` and `/rpc/<command>`, and as `?token
   double tap to zoom in on the tapped point and again to fit (maths in `packages/core/src/zoom.ts`,
   tested), save to library, share,
   video (`expo-video`), audio (`expo-audio`), gallery grid.
-- Notifications (Settings toggle): local notifications raised by the app itself from what it reads
-  over the tailnet: a new question waiting, an `@you` mention, a turn that stopped running; badge =
-  questions + mentions. No push service (APNs/FCM/Expo push) is used, so no content leaves the
-  tailnet. **Limit, stated plainly:** iOS suspends a backgrounded app within seconds and drops the
-  WebSocket, and nothing runs when the app was killed, so nothing is delivered then. Real
-  background delivery would need a push service (content through Apple) or a background-fetch
-  task (iOS decides when, roughly every 15 minutes or never); neither is built.
+- Notifications (Settings): OneSignal push for requests that need an answer and completed work
+  from a configured desktop, including while the phone app is closed. The push opens the matching
+  paired desktop and conversation. Settings also shows recent notifications. The app keeps the
+  local Expo notification and badge path for connected desktops without push. See the
+  [notification setup](../docs/notification-design.md#配信を有効にする).
 - Not remote, on purpose: memory settings, terminal, settings, sandbox, anything off the server
   whitelist.
 
@@ -443,7 +441,7 @@ not measured (see "Verified here, and not").
 - Other desktops are polled, not subscribed; the combined view can lag by up to 20 s and is paused
   in the background.
 
-- No offline cache; no background delivery (see Notifications); no project-level actions.
+- No offline conversation cache or project-level actions.
 - Dev dependencies include `react-native-gesture-handler`/`reanimated`/`worklets` only because the
   router stack expects them; the app's own gestures use the core PanResponder.
 

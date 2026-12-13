@@ -35,7 +35,7 @@ tauri = { version = "2", features = [] }
 libc = "0.2"
 portable-pty = "0.9"
 tauri-plugin-dialog = "2"
-tauri-plugin-notification = "2"
+tauri-plugin-notification = "=2.6.0"
 tauri-plugin-updater = "2"
 axum = { version = "0.8", features = ["ws"] }
 tokio = { version = "1", features = ["full"] }

@@ -126,7 +126,7 @@ export const api = (c: RemoteClient) => ({
   },
   interrupt: (thread: string) => c.rpc<null>('interrupt', { thread }),
   stopSeat: (thread: string, seat: string | null) => c.rpc<null>('stop_seat', { thread, seat }),
-  seen: (thread: string) => c.rpc<null>('seen', { thread }),
+  seen: (thread: string, notifications?: boolean) => c.rpc<null>('seen', { thread, notifications }),
   seeMentions: (thread: string) => c.rpc<null>('see_mentions', { thread }),
   /** A sandbox the folder does not have yet is made at the window, never from here. */
   newThread: (root: string, worktree = false, sandbox: string | null = null) =>

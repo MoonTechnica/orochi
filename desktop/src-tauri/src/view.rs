@@ -62,6 +62,7 @@ pub struct Prompt {
     pub detail: Option<String>,
     pub options: Vec<(String, String)>,
     pub created_at: i64,
+    pub work_notification: bool,
     /// Asked by a seat that is not the lead, which reads only: the card says so, because what
     /// it wants to run can still write.
     pub read_only: bool,
@@ -1960,8 +1961,9 @@ impl Client {
         let connection = self.activity.connection();
         let mut statement = connection.prepare(
             "SELECT id, thread_id, thread_title, project, kind, request, agent, model, role,
-                    created_at, read_only, lead
-             FROM v_open_prompts ORDER BY created_at",
+                    created_at, read_only, lead,
+                    EXISTS (SELECT 1 FROM work_notices w WHERE w.kind='action' AND w.target=p.id)
+             FROM v_open_prompts p ORDER BY created_at",
         )?;
         let rows = statement.query_map([], |r| {
             let request: String = r.get(5)?;
@@ -1984,6 +1986,7 @@ impl Client {
                 thread_id: r.get(1)?,
                 thread_title: r.get(2)?,
                 project: r.get(3)?,
+                work_notification: r.get(12)?,
                 kind,
                 agent: r.get(6)?,
                 model: r.get(7)?,
@@ -2197,14 +2200,25 @@ impl Client {
     }
 
     /// Marks a thread read up to its last item, for the sidebar's unread mark.
-    pub fn seen(&self, thread: &str) -> Result<()> {
-        self.activity.connection().execute(
+    pub fn seen(&self, thread: &str, notifications: bool) -> Result<()> {
+        let tx = self.activity.connection().unchecked_transaction()?;
+        let now = orochi::activity::millis();
+        tx.execute(
             "INSERT INTO ui_state (thread_id, last_seen_item, seen_at)
              VALUES (?1, COALESCE((SELECT max(id) FROM items WHERE thread_id=?1), 0), ?2)
              ON CONFLICT(thread_id) DO UPDATE SET last_seen_item=excluded.last_seen_item,
                  seen_at=excluded.seen_at",
-            rusqlite::params![thread, orochi::activity::millis()],
+            rusqlite::params![thread, now],
         )?;
+        if notifications {
+            tx.execute(
+                "UPDATE notices SET read_at=?2 WHERE thread_id=?1 AND read_at IS NULL
+                   AND (mac='sent' OR phone='accepted')
+                   AND EXISTS (SELECT 1 FROM work_notices WHERE notice_id=notices.id)",
+                rusqlite::params![thread, now],
+            )?;
+        }
+        tx.commit()?;
         Ok(())
     }
 }

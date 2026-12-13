@@ -2728,11 +2728,25 @@ fn brain_checks_changed_projects_and_reports_a_milestone_once() {
     };
     assert_eq!(notices(), 1);
 
+    let work_notices = || {
+        db.work_notices()
+            .unwrap()
+            .into_iter()
+            .filter(|n| n.thread == brain)
+            .collect::<Vec<_>>()
+    };
+    let work = work_notices();
+    assert_eq!(work.len(), 1);
+    assert_eq!(work[0].kind, "brain");
+    assert_eq!(work[0].target, items[0].turn);
+    assert_eq!(db.work_notice(work[0].id).unwrap().unwrap().thread, brain);
+
     record("Ready to release", at + 1);
     jump(&mut at, 1800);
     wait_for("The repeated milestone was not checked", &|| settled(2));
     assert_eq!(reports().len(), 1);
     assert_eq!(notices(), 1);
+    assert_eq!(work_notices().len(), 1);
 
     record("Ordinary progress", at + 1);
     jump(&mut at, 1800);

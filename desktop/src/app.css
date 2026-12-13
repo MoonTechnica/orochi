@@ -1477,6 +1477,9 @@ details[open] > summary .icon { transform: rotate(90deg); }
 .mention-chip { color: var(--brand); background: color-mix(in srgb, var(--brand) 14%, transparent); border-radius: 4px; padding: 0 3px; }
 .post[data-mentions-you="true"] { box-shadow: -3px 0 0 var(--brand); padding-left: 6px; }
 .at-mark { color: var(--brand); font-weight: 700; font-size: 12px; margin-right: 2px; }
+.thread .notification-bell { color: var(--brand); width: 13px; height: 13px; flex: none; }
+.thread .notification-bell svg { display: block; width: 100%; height: 100%; }
+.brain-notification-count { color: var(--brand); font-size: 11px; font-weight: 700; margin-inline-start: auto; }
 
 #thread-head { position: relative; }
 #threads-ctl { font-size: 12px; padding: 1px 8px; color: var(--muted); }

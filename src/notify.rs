@@ -6,6 +6,7 @@
 //! the user has been away, or when a question is waiting. A third party only ever sees what
 //! the user configured it to, and nothing without a key the user gave.
 pub mod key;
+pub mod work;
 
 use crate::{
     activity::{Activity, residents::Notice},
@@ -259,20 +260,22 @@ pub async fn push(
 ) -> Result<String> {
     let notify = &config.notify;
     let ids: Vec<String> = phones(data).into_iter().map(|p| p.id).collect();
-    if ids.is_empty() {
+    let subscriptions: Vec<_> = work::subscriptions(data, &notify.onesignal.app_id)
+        .into_iter()
+        .map(|subscription| subscription.id)
+        .collect();
+    if ids.is_empty() && subscriptions.is_empty() {
         return Ok("no_phones".into());
     }
     let Some(secret) = key::get(data, notify) else {
         return Ok("no_key".into());
     };
-    let body = serde_json::json!({
+    let payload = serde_json::json!({
         "app_id": notify.onesignal.app_id,
-        "target_channel": "push",
-        "include_aliases": { "external_id": ids },
         "headings": { "en": heading },
         "contents": { "en": text },
         "data": {
-            "machine": crate::notify::machine_id(data),
+            "machine": machine_id(data),
             "thread": notice.thread_id,
             "notice": notice.id,
             "kind": notice.kind,
@@ -280,15 +283,37 @@ pub async fn push(
     });
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(15))
+        .redirect(reqwest::redirect::Policy::none())
         .build()?;
+    let direct = if subscriptions.is_empty() {
+        None
+    } else {
+        let mut body = payload.clone();
+        body["include_subscription_ids"] = serde_json::json!(subscriptions);
+        Some(work::send(&client, &notify.onesignal.url, &secret, body).await)
+    };
+    if ids.is_empty() {
+        return Ok(match direct {
+            Some(work::SendResult::Done("accepted")) => "sent",
+            Some(work::SendResult::Done("not_registered")) => "not_registered",
+            _ => "failed",
+        }
+        .into());
+    }
+    let mut body = payload;
+    body["target_channel"] = serde_json::json!("push");
+    body["include_aliases"] = serde_json::json!({ "external_id": ids });
     let response = client
         .post(&notify.onesignal.url)
         .header("Authorization", format!("Key {secret}"))
         .header("Content-Type", "application/json")
         .body(body.to_string())
         .send()
-        .await
-        .context("the push could not be sent")?;
+        .await;
+    if matches!(direct, Some(work::SendResult::Done("accepted"))) {
+        return Ok("sent".into());
+    }
+    let response = response.context("the push could not be sent")?;
     anyhow::ensure!(response.status().is_success(), "the push was refused");
     let answer: serde_json::Value =
         serde_json::from_str(&response.text().await.unwrap_or_default()).unwrap_or_default();
@@ -317,22 +342,46 @@ pub fn machine_id(data: &Path) -> String {
 pub async fn send_test(config: &Config, data: &Path) -> Result<(i64, Delivery)> {
     anyhow::ensure!(config.activity.enabled, "activity.enabled is false");
     let activity = Activity::open(data, config.activity.retention_days)?;
-    let id = activity.add_notice(
-        "report",
-        None,
-        None,
-        None,
-        "Test from Orochi",
-        Some("If you can read this, the notice reached you."),
-    )?;
-    let notice = activity
-        .notices(false, 1)?
-        .into_iter()
-        .next()
-        .context("the notice was not written")?;
-    let mut shown = config.clone();
-    shown.notify.away_secs = 0;
-    let sent = deliver(&shown, data, &activity, &notice, true).await;
-    activity.notice_delivery(id, sent.mac.as_deref(), sent.phone.as_deref())?;
-    Ok((id, sent))
+    let transaction = activity.connection().unchecked_transaction()?;
+    let title = "Test from Orochi";
+    let text = "Notifications are enabled on this device.";
+    let id = activity.add_notice("report", None, None, None, title, Some(text))?;
+    activity.notice_delivery(id, Some("attempted"), Some("attempted"))?;
+    activity.read_notices(Some(id))?;
+    transaction.commit()?;
+    let notice = Notice {
+        id,
+        kind: "report".into(),
+        thread_id: None,
+        routine_id: None,
+        prompt_id: None,
+        title: title.into(),
+        body: Some(text.into()),
+        mac: None,
+        phone: None,
+        created_at: crate::activity::millis(),
+        read_at: None,
+    };
+    let mac = if !config.notify.mac {
+        "off"
+    } else if mac(title, text).is_ok() {
+        "sent"
+    } else {
+        "failed"
+    };
+    let phone = if config.notify.onesignal.enabled {
+        push(config, data, title, text, &notice)
+            .await
+            .unwrap_or_else(|_| "failed".into())
+    } else {
+        "off".into()
+    };
+    activity.notice_delivery(id, Some(mac), Some(&phone))?;
+    Ok((
+        id,
+        Delivery {
+            mac: Some(mac.into()),
+            phone: Some(phone),
+        },
+    ))
 }

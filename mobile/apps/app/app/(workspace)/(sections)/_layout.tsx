@@ -4,6 +4,8 @@ import { Tabs, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { usePrefs } from '../../../src/state/prefs';
 import { useSession } from '../../../src/state/session';
+import { useData } from '../../../src/state/data';
+import { isBrain } from '../../../src/ui/BrainPortrait';
 import { MachineSwitcher, RepairPanel } from '../../../src/ui/Machines';
 import { HeaderButton } from '../../../src/ui/Screen';
 import { TabBar } from '../../../src/ui/TabBar';
@@ -13,6 +15,12 @@ export const unstable_settings = { initialRouteName: 'conversations' };
 export default function WorkspaceSections() {
   const { colors, t } = usePrefs();
   const { active } = useSession();
+  const { residents } = useData();
+  const brainNotices = residents.reduce(
+    (count, resident) =>
+      count + (isBrain(resident.name) ? (resident.unread_notifications ?? 0) : 0),
+    0,
+  );
   const insets = useSafeAreaInsets();
   const router = useRouter();
   return (
@@ -43,7 +51,10 @@ export default function WorkspaceSections() {
       ) : (
         <Tabs tabBar={(props) => <TabBar {...props} />} screenOptions={{ headerShown: false }}>
           <Tabs.Screen name="conversations" options={{ title: t('Chats') }} />
-          <Tabs.Screen name="assistant" options={{ title: 'Orochi Brain' }} />
+          <Tabs.Screen
+            name="assistant"
+            options={{ title: 'Orochi Brain', tabBarBadge: brainNotices }}
+          />
           <Tabs.Screen name="activity" options={{ title: t('Activity') }} />
         </Tabs>
       )}

@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef } from 'react';
 import { AppState, Platform } from 'react-native';
 import * as Notifications from 'expo-notifications';
 import {
@@ -10,73 +10,44 @@ import {
   type Notice,
   type Snapshot,
 } from '@orochi/core';
-import { getSecret, setSecret } from '../lib/storage';
+import { useNotify } from './notifyPrefs';
+import { usePush } from './push';
 import { useAttention } from './attention';
 import { useData } from './data';
 import { useOpenThread } from './open';
 import { useSession } from './session';
 import { usePrefs } from './prefs';
 
-interface NotifyValue {
-  enabled: boolean;
-  /** 'denied' when the system refused; the toggle then cannot turn on. */
-  permission: 'granted' | 'denied' | 'unknown';
-  setEnabled(on: boolean): Promise<void>;
-}
-
-const Ctx = createContext<NotifyValue | null>(null);
-const KEY = 'orochi.notify';
 const native = Platform.OS !== 'web';
 
 if (native) {
   Notifications.setNotificationHandler({
-    handleNotification: async () => ({
-      shouldShowBanner: true,
-      shouldShowList: true,
-      shouldPlaySound: false,
-      shouldSetBadge: true,
-    }),
+    handleNotification: async (notification) => {
+      const local = notification.request.content.data?.orochiLocal === true;
+      return {
+        shouldShowBanner: local,
+        shouldShowList: local,
+        shouldPlaySound: false,
+        shouldSetBadge: local,
+      };
+    },
   });
 }
 
-/**
- * Local notifications only: they are raised from what this app already reads over the tailnet,
- * never through a push service, so no content leaves the tailnet. They exist while the app is
- * running or recently backgrounded; a killed app receives none.
- */
-export function NotifyProvider({ children }: { children: React.ReactNode }) {
+/** Connected fallback and unread badge for the active machine and its paired neighbours. */
+export function LocalNotifications() {
   const { projects, prompts, mentions, loaded } = useData();
   const { t } = usePrefs();
   const { machines, active } = useSession();
   const { others } = useAttention();
   const openThread = useOpenThread();
-  const [enabled, setOn] = useState(false);
-  const [permission, setPermission] = useState<NotifyValue['permission']>('unknown');
+  const { enabled, permission } = useNotify();
+  const { hosts } = usePush();
   const before = useRef<Snapshot | null>(null);
   const fired = useRef(new Set<string>());
 
-  useEffect(() => {
-    getSecret(KEY).then((v) => setOn(v === 'on'));
-    if (native) {
-      Notifications.getPermissionsAsync()
-        .then((p) => setPermission(p.granted ? 'granted' : p.canAskAgain ? 'unknown' : 'denied'))
-        .catch(() => {});
-    }
-  }, []);
-
-  const setEnabled = useCallback(async (on: boolean) => {
-    if (on && native) {
-      let p = await Notifications.getPermissionsAsync();
-      if (!p.granted) p = await Notifications.requestPermissionsAsync();
-      setPermission(p.granted ? 'granted' : 'denied');
-      if (!p.granted) return;
-    }
-    setOn(on);
-    await setSecret(KEY, on ? 'on' : 'off');
-    if (!on && native) await Notifications.setBadgeCountAsync(0).catch(() => {});
-  }, []);
-
   const fire = (n: Notice, machine?: string) => {
+    if (machine && hosts.has(machine) && (n.kind === 'prompt' || n.kind === 'finished')) return;
     if (fired.current.has(`${machine}:${n.key}`)) return;
     fired.current.add(`${machine}:${n.key}`);
     Notifications.scheduleNotificationAsync({
@@ -88,7 +59,7 @@ export function NotifyProvider({ children }: { children: React.ReactNode }) {
             : n.kind === 'finished'
               ? t(n.body)
               : n.body,
-        data: { thread: n.thread, machine },
+        data: { orochiLocal: true, thread: n.thread, machine },
       },
       trigger: null,
     }).catch(() => {});
@@ -107,7 +78,7 @@ export function NotifyProvider({ children }: { children: React.ReactNode }) {
         seen.mentions,
       );
       beforeOthers.current[m.key] = snapshotOf([], seen.prompts, seen.mentions);
-      if (!enabled || !native) continue;
+      if (!enabled || permission !== 'granted' || !native) continue;
       const name = titleIn({ machines, activeKey: active?.key ?? null }, m);
       for (const n of notices) fire(withMachine(n, name, machines.length), m.key);
     }
@@ -118,7 +89,7 @@ export function NotifyProvider({ children }: { children: React.ReactNode }) {
     const next = snapshotOf(projects, prompts, mentions);
     const notices = noticesFor(before.current, projects, prompts, mentions);
     before.current = next;
-    if (!enabled || !native) return;
+    if (!enabled || permission !== 'granted' || !native) return;
     Notifications.setBadgeCountAsync(
       badgeCount(prompts, mentions) +
         Object.values(others).reduce((n, o) => n + badgeCount(o.prompts, o.mentions), 0),
@@ -130,7 +101,10 @@ export function NotifyProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     if (!native) return;
     const open = (data: any) => {
-      if (typeof data?.thread === 'string') openThread(data.machine, data.thread);
+      if (data?.orochiLocal === true && typeof data.thread === 'string') {
+        void Notifications.clearLastNotificationResponseAsync().catch(() => {});
+        void openThread(data.machine, data.thread);
+      }
     };
     Notifications.getLastNotificationResponseAsync()
       .then((r) => r && open(r.notification.request.content.data))
@@ -147,11 +121,5 @@ export function NotifyProvider({ children }: { children: React.ReactNode }) {
     };
   }, [openThread]);
 
-  return <Ctx.Provider value={{ enabled, permission, setEnabled }}>{children}</Ctx.Provider>;
-}
-
-export function useNotify(): NotifyValue {
-  const v = useContext(Ctx);
-  if (!v) throw new Error('NotifyProvider missing');
-  return v;
+  return null;
 }

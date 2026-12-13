@@ -39,6 +39,7 @@ export function TabBar({ state, descriptors, emitter, navigateToTab }: BottomTab
           const options = descriptors[route.key].options;
           const selected = state.routes[state.index]?.key === route.key;
           const badge = options.tabBarBadge;
+          const brain = ['assistant', 'all-assistants'].includes(route.name);
           const title = options.title ?? route.name;
           const ink = selected ? colors.text : colors.sub;
 
@@ -48,7 +49,7 @@ export function TabBar({ state, descriptors, emitter, navigateToTab }: BottomTab
               testID={`tab-${route.name}`}
               accessibilityRole="tab"
               aria-selected={selected}
-              accessibilityLabel={`${title}, ${t('tab')}${badge ? `, ${t('{n} awaiting your response').replace('{n}', String(badge))}` : ''}`}
+              accessibilityLabel={`${title}, ${t('tab')}${badge ? `, ${brain ? `${t('Unread notifications')} ${badge}` : t('{n} awaiting your response').replace('{n}', String(badge))}` : ''}`}
               onPress={() => {
                 const event = emitter.emit({
                   type: 'tabPress',
@@ -81,12 +82,30 @@ export function TabBar({ state, descriptors, emitter, navigateToTab }: BottomTab
               <View>
                 {options.tabBarIcon ? (
                   options.tabBarIcon({ focused: selected, color: ink, size: 20 })
-                ) : ['assistant', 'all-assistants'].includes(route.name) ? (
+                ) : brain ? (
                   <BrainPortrait size={24} />
                 ) : (
                   <Icon name={icons[route.name] ?? 'ellipse-outline'} size={20} color={ink} />
                 )}
-                {badge ? (
+                {badge && brain ? (
+                  <Text
+                    style={{
+                      position: 'absolute',
+                      top: -4,
+                      left: 19,
+                      minWidth: 15,
+                      textAlign: 'center',
+                      color: colors.onPrimary,
+                      backgroundColor: colors.primary,
+                      borderRadius: 8,
+                      paddingHorizontal: 3,
+                      fontSize: 10,
+                      fontWeight: '700',
+                    }}
+                  >
+                    {typeof badge === 'number' && badge > 99 ? '99+' : badge}
+                  </Text>
+                ) : badge ? (
                   <View
                     style={{
                       position: 'absolute',

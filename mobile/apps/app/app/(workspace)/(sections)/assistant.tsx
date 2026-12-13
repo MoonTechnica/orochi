@@ -20,7 +20,11 @@ const chosen = new Map<string, string>();
  * first one.
  */
 export default function Assistant() {
-  const { thread: asked } = useLocalSearchParams<{ thread?: string }>();
+  const { thread: asked, notice, target } = useLocalSearchParams<{
+    thread?: string;
+    notice?: string;
+    target?: string;
+  }>();
   const { api, active } = useSession();
   const { refresh } = useData();
   const { t, colors } = usePrefs();
@@ -76,6 +80,7 @@ export default function Assistant() {
     <ConversationView
       key={id}
       id={id}
+      work={notice && target ? { id: Number(notice), target, kind: 'brain' } : undefined}
       switchable={{
         residents,
         onSwitch: (thread) => {

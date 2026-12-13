@@ -640,6 +640,7 @@ pub async fn execute(mut cli: Cli) -> Result<u8> {
     }
     let paths = Paths::resolve(cli.config, cli.data_dir)?;
     crate::setup::register_data(&paths.data);
+    crate::notify::work::configure(&paths.config, &paths.data);
     if let Some(Command::Config(command)) = &cli.command {
         match command {
             ConfigCommand::Path => println!("{}", paths.config.display()),

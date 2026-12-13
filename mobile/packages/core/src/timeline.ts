@@ -78,6 +78,7 @@ export type Entry =
   | {
       type: 'brain-check-report';
       key: string;
+      turn: string;
       at: number;
       updates: { thread: string; project: string; title: string; summary: string }[];
     }
@@ -336,6 +337,7 @@ export function buildTimeline(input: TimelineInput): Entry[] {
       push({
         type: 'brain-check-report',
         key: `brain-check${item.seq}`,
+        turn: item.turn,
         at: item.at,
         updates: item.data.updates,
       });

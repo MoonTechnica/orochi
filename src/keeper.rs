@@ -216,6 +216,7 @@ async fn run(config_path: &Path, data: &Path, clock: Clock) -> Result<()> {
     )?;
     let paths =
         crate::config::Paths::resolve(Some(config_path.to_path_buf()), Some(data.to_path_buf()))?;
+    crate::notify::work::configure(&paths.config, &paths.data);
     let config = Config::load(&paths.config)?;
     let activity = Activity::open(data, config.activity.retention_days)?;
     let zone = Zone::Local;
@@ -809,8 +810,32 @@ async fn settle(activity: &Activity, config: &Config, now: i64) -> Result<()> {
                 )?;
             }
         } else if wanted && !shown.trim().is_empty() {
+            let kind = if mentions { "mention" } else { "report" };
+            if activity
+                .resident_for(&done.thread_id)?
+                .is_some_and(|resident| {
+                    matches!(resident.name.as_str(), "assistant" | "orochi-brain")
+                })
+            {
+                let tx = rusqlite::Transaction::new_unchecked(
+                    activity.connection(),
+                    rusqlite::TransactionBehavior::Immediate,
+                )?;
+                let recorded = tx.execute(
+                    "UPDATE firings SET settled=1 WHERE id=?1 AND settled=0",
+                    [done.firing],
+                )? == 1;
+                if recorded {
+                    activity.queue_brain_report_notice(&done, kind, &shown)?;
+                }
+                tx.commit()?;
+                if recorded {
+                    crate::notify::work::wake_remembered(activity.data_dir());
+                }
+                continue;
+            }
             activity.add_notice(
-                if mentions { "mention" } else { "report" },
+                kind,
                 Some(&done.thread_id),
                 Some(&done.routine_id),
                 None,

@@ -283,6 +283,14 @@ pub(crate) fn settle(db: &Activity, done: &Finished, reply: &str) -> Result<bool
         db.connection(),
         rusqlite::TransactionBehavior::Immediate,
     )?;
+    let settled: bool = tx.query_row(
+        "SELECT settled FROM firings WHERE id=?1",
+        [done.firing],
+        |row| row.get(0),
+    )?;
+    if settled {
+        return Ok(true);
+    }
     let data: String = tx.query_row(
         "SELECT data FROM items WHERE turn_id=?1 AND kind='user_message'",
         [&done.turn_id],
@@ -310,7 +318,8 @@ pub(crate) fn settle(db: &Activity, done: &Finished, reply: &str) -> Result<bool
                 .is_some_and(|old| old.kind == update.kind && old.revision == update.revision)
             && included.insert((update.thread.clone(), update.topic.clone()))
     });
-    if !report.updates.is_empty() {
+    let reported = !report.updates.is_empty();
+    if reported {
         let body = report
             .updates
             .iter()
@@ -349,14 +358,7 @@ pub(crate) fn settle(db: &Activity, done: &Finished, reply: &str) -> Result<bool
         } else {
             "report"
         };
-        db.add_notice(
-            kind,
-            Some(&done.thread_id),
-            Some(&done.routine_id),
-            None,
-            NAME,
-            Some(&body),
-        )?;
+        db.queue_brain_report_notice(done, kind, &body)?;
     }
     tx.execute(
         "UPDATE routines SET brain_checked_at=?2 WHERE id=?1",
@@ -364,5 +366,8 @@ pub(crate) fn settle(db: &Activity, done: &Finished, reply: &str) -> Result<bool
     )?;
     db.settle(done.firing)?;
     tx.commit()?;
+    if reported {
+        crate::notify::work::wake_remembered(db.data_dir());
+    }
     Ok(true)
 }

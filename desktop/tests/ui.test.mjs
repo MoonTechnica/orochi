@@ -232,7 +232,12 @@ test("the fixtures carry the fields the core actually sends", async () => {
 });
 
 test("the sidebar lists a project's threads with the mark for their state", async () => {
-  const { el } = await open();
+  const sidebar = structuredClone(recorded.sidebar);
+  sidebar[0].threads[0].unread_notifications = 1;
+  const { el } = await open({
+    sidebar,
+    residents: [{ thread_id: "brain-thread", name: "assistant", unread_notifications: 3 }],
+  });
   const drawn = el("projects").render();
   assert.match(drawn, /repo/, "the project heads its section");
   assert.match(drawn, /Fix the flaky mailbox placement test/);
@@ -241,6 +246,8 @@ test("the sidebar lists a project's threads with the mark for their state", asyn
     el("projects").querySelectorAll(".state").length >= 2,
     "and each thread carries its status mark",
   );
+  assert.equal(el("projects").querySelectorAll(".notification-bell").length, 1);
+  assert.equal(el("assistant-btn").querySelectorAll(".brain-notification-count")[0].textContent, "3");
 });
 
 test("a turn reads as what was asked, who took it, and what came back", async () => {
@@ -6642,6 +6649,7 @@ test("Brain shows a project check report with a conversation link and its own pa
     ...sample, seq: sample.seq + 1000, kind: "brain_check_report", turn_origin: "routine",
     data: { updates: [{ thread: "recipe-thread", title: "Import", project: "Recipes", summary: "Import is ready." }] },
   };
+  const listeners = new Map();
   const { calls, el } = await open({
     residents: [{ thread_id: sourceId, name: "assistant", home: recorded.thread.thread.cwd }],
     routines: [{ id: reportId, thread_id: sourceId, paused: false, proposed: false, last_at: 1000, last_state: "reported" }],
@@ -6650,9 +6658,17 @@ test("Brain shows a project check report with a conversation link and its own pa
       items: id === sourceId ? [checkReport] : [sample], running_turn: null,
     }),
     routine_action: true,
+    work_notice: { id: 42, thread: sourceId, kind: "brain", target: checkReport.turn },
+  }, {
+    setup: (window) => {
+      document.hasFocus = () => false;
+      document.getElementById("timeline").getBoundingClientRect = () => ({ top: 0, bottom: 0 });
+      window.__TAURI__.event = { listen: (name, handler) => listeners.set(name, handler) };
+    },
   });
-  el("assistant-btn").dispatch("click");
+  listeners.get("orochi-work-notice")({ payload: 42 });
   await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.ok(calls.some(([name, args]) => name === "see_work_notice" && args.id === 42));
   const timeline = el("timeline");
   assert.match(timeline.textContent, /Every 30 minutes.*Last check.*Report posted/);
   const pause = timeline.querySelectorAll("button").find((button) => button.textContent === "Pause project check");

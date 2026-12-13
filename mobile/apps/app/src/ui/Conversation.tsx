@@ -9,7 +9,7 @@ import {
   type NativeScrollEvent,
   type NativeSyntheticEvent,
 } from 'react-native';
-import { useRouter } from 'expo-router';
+import { useIsFocused, useRouter } from 'expo-router';
 import {
   STATE_LABELS,
   buildTimeline,
@@ -24,7 +24,7 @@ import {
   type Entry,
   type Voice,
 } from '@orochi/core';
-import type { ResidentRow, RoutineRow } from '@orochi/protocol';
+import type { ResidentRow, RoutineRow, WorkNotice } from '@orochi/protocol';
 import * as Clipboard from 'expo-clipboard';
 import { useOpenThread } from '../state/open';
 import { useData } from '../state/data';
@@ -66,19 +66,23 @@ import { AvoidKeyboard } from './keyboard';
  * pause switch, and the routines an agent proposed for the person to allow. It has no gallery,
  * changes, files, git or work, which are for code.
  */
+type WorkTarget = Pick<WorkNotice, 'id' | 'target' | 'kind'>;
+
 export function ConversationView({
   id,
   reply,
+  work,
   switchable,
 }: {
   id: string;
   reply?: string;
+  work?: WorkTarget;
   switchable?: { residents: ResidentRow[]; onSwitch: (thread: string) => void };
 }) {
   const data = useThreadData(id);
   return (
     <PeopleProvider thread={data.thread?.thread} members={data.members}>
-      <ConversationBody id={id} reply={reply} data={data} switchable={switchable} />
+      <ConversationBody id={id} reply={reply} work={work} data={data} switchable={switchable} />
     </PeopleProvider>
   );
 }
@@ -86,22 +90,26 @@ export function ConversationView({
 function ConversationBody({
   id,
   reply,
+  work,
   data,
   switchable,
 }: {
   id: string;
   reply?: string;
+  work?: WorkTarget;
   data: ThreadData;
   switchable?: { residents: ResidentRow[]; onSwitch: (thread: string) => void };
 }) {
-  const { api, active, titleOf } = useSession();
+  const { api, client, active, titleOf } = useSession();
   const { prompts, refresh } = useData();
+  const focused = useIsFocused();
   const { colors, t, lang } = usePrefs();
   const router = useRouter();
   const openThread = useOpenThread();
   const [menu, setMenu] = useState(false);
   const [pressed, setPressed] = useState<Voice | null>(null);
   const { thread, said, members } = data;
+  const unreadNotifications = thread?.thread.unread_notifications ?? 0;
   const now = useNow();
   const { seen } = useThreadSeen(id);
   const [me, setMe] = useState<ResidentRow | null>(null);
@@ -145,16 +153,25 @@ function ConversationBody({
       api &&
       thread &&
       (thread.thread.unread > 0 ||
+        (focused && unreadNotifications > 0) ||
         thread.thread.mentions ||
         lastSaid > (thread.thread.seen_at ?? Infinity))
     ) {
       api
-        .seen(id)
+        .seen(id, focused)
         .then(() => api.seeMentions(id))
         .then(refresh)
         .catch(() => {});
     }
-  }, [api, id, thread?.thread.unread, thread?.thread.mentions, lastSaid]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [
+    api,
+    id,
+    thread?.thread.unread,
+    thread?.thread.mentions,
+    lastSaid,
+    focused,
+    unreadNotifications,
+  ]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const entries = useMemo(
     () =>
@@ -177,6 +194,40 @@ function ConversationBody({
     // Not cancelled when the thread reloads: opening it marks it read, which reloads it at once.
     setTimeout(() => list.current?.scrollToIndex({ index, viewPosition: 1, animated: false }), 60);
   }, [since, thread, rows]);
+
+  const openedWork = useRef<number | null>(null);
+  useEffect(() => {
+    if (
+      !work ||
+      !thread ||
+      !Number.isSafeInteger(work.id) ||
+      work.id < 1 ||
+      openedWork.current === work.id
+    )
+      return;
+    const index = rows.findIndex((entry) => {
+      switch (work.kind) {
+        case 'action':
+          return entry.type === 'ask' && entry.prompt.id === work.target;
+        case 'brain':
+          return (
+            (entry.type === 'brain-check-report' || (entry.type === 'post' && !entry.voice.mine)) &&
+            entry.turn === work.target
+          );
+        case 'completed':
+          return entry.type === 'post' && entry.turn === work.target && !entry.voice.mine;
+      }
+    });
+    if (index < 0 && data.loading) return;
+    openedWork.current = work.id;
+    void client?.seeWorkNotice(work.id).catch(() => {});
+    if (index < 0) return;
+    tries.current = 0;
+    setTimeout(
+      () => list.current?.scrollToIndex({ index, viewPosition: 0.5, animated: false }),
+      100,
+    );
+  }, [work, thread, rows, data.loading, client]);
 
   // Away from the bottom, a way back to it, which says so when something came meanwhile.
   const [away, setAway] = useState(false);
@@ -429,6 +480,12 @@ function ConversationBody({
           />
         }
       />
+      {work?.kind === 'action' &&
+      thread &&
+      !data.loading &&
+      !prompts.some((prompt) => prompt.id === work.target) ? (
+        <Empty text={t('This request is no longer pending.')} />
+      ) : null}
       {!thread && !data.loading ? <Empty text={data.error ?? t('Nothing here.')} /> : null}
       <View style={{ flex: 1 }}>
         <FlatList

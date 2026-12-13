@@ -8,7 +8,8 @@ import { PrefsProvider, usePrefs } from '../src/state/prefs';
 import { SessionProvider, useSession } from '../src/state/session';
 import { AttentionProvider } from '../src/state/attention';
 import { DataProvider } from '../src/state/data';
-import { NotifyProvider } from '../src/state/notify';
+import { LocalNotifications } from '../src/state/notify';
+import { NotifyPrefsProvider } from '../src/state/notifyPrefs';
 import { PushProvider } from '../src/state/push';
 import { DismissKeyboardOnTap } from '../src/ui/keyboard';
 
@@ -67,15 +68,16 @@ export default function Root() {
     <SafeAreaProvider>
       <PrefsProvider>
         <SessionProvider>
-          <Scoped>
-            <NotifyProvider>
-              <PushProvider>
+          <NotifyPrefsProvider>
+            <PushProvider>
+              <Scoped>
+                <LocalNotifications />
                 <Gate>
                   <Shell />
                 </Gate>
-              </PushProvider>
-            </NotifyProvider>
-          </Scoped>
+              </Scoped>
+            </PushProvider>
+          </NotifyPrefsProvider>
         </SessionProvider>
       </PrefsProvider>
     </SafeAreaProvider>

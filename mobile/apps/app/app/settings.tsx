@@ -1,9 +1,11 @@
 import React, { useState } from 'react';
-import { Pressable, ScrollView, Switch, Text, View } from 'react-native';
+import { Linking, Pressable, ScrollView, Switch, Text, View } from 'react-native';
+import { useRouter } from 'expo-router';
 import Constants from 'expo-constants';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { usePrefs } from '../src/state/prefs';
-import { useNotify } from '../src/state/notify';
+import { useNotify } from '../src/state/notifyPrefs';
+import { usePush } from '../src/state/push';
 import { Disclosure } from '../src/ui/Disclosure';
 import { MachineList } from '../src/ui/Machines';
 import { Header } from '../src/ui/Screen';
@@ -14,6 +16,8 @@ export default function Settings() {
   const { colors, t, lang, setLang } = usePrefs();
   const insets = useSafeAreaInsets();
   const notify = useNotify();
+  const push = usePush();
+  const router = useRouter();
   const [section, setSection] = useState<Section | null>(null);
   const toggle = (key: Section) => setSection((current) => (current === key ? null : key));
   const version = String(Constants.expoConfig?.version ?? '0.1.0');
@@ -49,18 +53,35 @@ export default function Settings() {
               <Switch
                 testID="notifications-switch"
                 accessibilityLabel={t('Notifications')}
-                disabled={notify.permission === 'denied'}
+                disabled={!notify.loaded || (!notify.enabled && notify.permission === 'denied')}
                 value={notify.enabled}
-                onValueChange={(on) => notify.setEnabled(on)}
+                onValueChange={(on) => void notify.setEnabled(on).catch(() => {})}
               />
             </View>
             <Text style={{ color: colors.sub, fontSize: 13 }}>
               {notify.permission === 'denied'
                 ? t('Notifications are blocked in system settings.')
-                : t(
-                    'Local only, raised while the app is open or just left. Nothing is sent to a push service. A closed app gets none.',
-                  )}
+                : push.state === 'registered'
+                  ? t('Push is enabled for paired desktops that support it.')
+                  : push.state === 'registering'
+                    ? t('Registering for push notifications…')
+                    : t('Push is unavailable. Local notifications work while connected.')}
             </Text>
+            {notify.permission === 'denied' ? (
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => void Linking.openSettings().catch(() => {})}
+              >
+                <Text style={{ color: colors.primary, paddingVertical: 10 }}>
+                  {t('Open Settings')}
+                </Text>
+              </Pressable>
+            ) : null}
+            <Pressable accessibilityRole="button" onPress={() => router.push('/notifications')}>
+              <Text style={{ color: colors.text, paddingVertical: 10 }}>
+                {t('Recent notifications')}
+              </Text>
+            </Pressable>
           </View>
         </Disclosure>
         <Disclosure

@@ -1,130 +1,197 @@
-import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
-import { Platform } from 'react-native';
+import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
+import { AppState, Platform } from 'react-native';
+import type { NotificationClickEvent } from 'react-native-onesignal';
 import Constants from 'expo-constants';
-import { newPushId, pushTap, validPushId } from '@orochi/core';
-import { getSecret, setSecret } from '../lib/storage';
-import { useNotify } from './notify';
-import { useOpenAssistant } from './open';
+import { useRootNavigationState, useRouter } from 'expo-router';
+import { pushTap } from '@orochi/core';
+import { RemoteClient, RemoteError } from '@orochi/protocol';
+import { usePrefs } from './prefs';
+import { useNotify } from './notifyPrefs';
+import { useOpenAssistant, useOpenWorkNotice } from './open';
 import { useSession } from './session';
 
-/**
- * Push through OneSignal, for a desktop that is not reachable while the app is closed
- * (`docs/resident-agent-design.md` §13.3). Nothing here sees what a notice says: the desktop
- * sends it to OneSignal at the level the user chose, and what arrives in `data` is ids.
- *
- * Off — and the rest of the app unaffected — on the web build, and until a OneSignal app id is
- * set in `app.json` (`extra.oneSignalAppId`). Never run on a device by this change: see the
- * design document's section on what is unverified.
- */
-type PushState = 'unavailable' | 'off' | 'on' | 'denied';
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const appId = String(Constants.expoConfig?.extra?.oneSignalAppId ?? '').trim();
+type Sdk = typeof import('react-native-onesignal').OneSignal;
 
-interface PushValue {
-  state: PushState;
-  /** The id notices for this phone are addressed to, once there is one. */
-  pushId: string | null;
-}
-
-const Ctx = createContext<PushValue>({ state: 'unavailable', pushId: null });
-const KEY = 'orochi.push';
-const native = Platform.OS !== 'web';
-const appId = (): string => {
-  const extra = Constants.expoConfig?.extra as { oneSignalAppId?: unknown } | undefined;
-  return typeof extra?.oneSignalAppId === 'string' ? extra.oneSignalAppId.trim() : '';
-};
-
-/** One random id for this phone, kept in the secure store like the install id. */
-export async function pushId(): Promise<string> {
-  const had = await getSecret(KEY);
-  if (had && validPushId(had)) return had;
-  const c = (globalThis as { crypto?: { getRandomValues?: (a: Uint8Array) => void } }).crypto;
-  const id = newPushId((bytes) => {
-    if (c?.getRandomValues) c.getRandomValues(bytes);
-    else for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
-  });
-  await setSecret(KEY, id);
-  return id;
-}
-
-// The SDK is a native module: required only where it exists, so the web build never loads it.
-function sdk(): any | null {
-  if (!native || !appId()) return null;
+function nativeSdk(): Sdk | null {
+  if (Platform.OS === 'web' || !uuid.test(appId)) return null;
   try {
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    return require('react-native-onesignal').OneSignal ?? null;
+    return require('react-native-onesignal').OneSignal;
   } catch {
     return null;
   }
 }
 
+type PushState = 'unavailable' | 'off' | 'registering' | 'registered' | 'fallback';
+const Ctx = createContext<{ state: PushState; hosts: ReadonlySet<string> }>({
+  state: 'unavailable',
+  hosts: new Set(),
+});
+
 export function PushProvider({ children }: { children: React.ReactNode }) {
-  const { enabled } = useNotify();
-  const { client, machines, active } = useSession();
+  const { enabled, loaded, permission } = useNotify();
+  const { ready, machines } = useSession();
+  const { lang } = usePrefs();
+  const nav = useRootNavigationState();
+  const router = useRouter();
+  const openWorkNotice = useOpenWorkNotice();
   const openAssistant = useOpenAssistant();
-  const [state, setState] = useState<PushState>(sdk() ? 'off' : 'unavailable');
-  const [id, setId] = useState<string | null>(null);
-  const started = useRef(false);
-  const told = useRef(new Set<string>());
-  const machinesRef = useRef(machines);
-  machinesRef.current = machines;
+  const [sdk] = useState(nativeSdk);
+  const [subscription, setSubscription] = useState<string | null>(null);
+  const [hosts, setHosts] = useState<ReadonlySet<string>>(new Set());
+  const [registered, setRegistered] = useState(false);
+  const [tap, setTap] = useState<ReturnType<typeof pushTap>>(null);
+  const initialized = useRef(false);
+  const handled = useRef(new Set<string>());
 
-  // Starts OneSignal once the person has turned notifications on, and signs this phone in under
-  // its push id: that is what the desktop addresses.
   useEffect(() => {
-    const OneSignal = sdk();
-    if (!OneSignal || !enabled) return;
-    let cancelled = false;
-    (async () => {
-      const mine = await pushId();
-      if (cancelled) return;
-      setId(mine);
-      if (!started.current) {
-        started.current = true;
-        OneSignal.initialize(appId());
-        // The app is open and already shows what is new: a push on top of it would say it twice.
-        OneSignal.Notifications.addEventListener('foregroundWillDisplay', (event: any) =>
-          event.preventDefault(),
-        );
-        OneSignal.Notifications.addEventListener('click', (event: any) => {
-          const tap = pushTap(event?.notification?.additionalData);
-          if (!tap?.thread) return;
-          const machine = machinesRef.current.find((m) => m.machineId === tap.machine);
-          // A notice is about a routine or a resident: it opens as the assistant's conversation.
-          openAssistant(machine?.key ?? null, tap.thread);
-        });
-      }
-      const granted = await OneSignal.Notifications.getPermissionAsync().catch(() => false);
-      if (cancelled) return;
-      if (!granted) {
-        const asked = await OneSignal.Notifications.requestPermission(true).catch(() => false);
-        if (!asked) return setState('denied');
-      }
-      OneSignal.login(mine);
-      setState('on');
-    })().catch(() => setState('off'));
-    return () => {
-      cancelled = true;
+    if (!sdk || !loaded || (!enabled && !initialized.current)) return;
+    const onTap = (event: NotificationClickEvent) => {
+      const payload = event.notification.additionalData as { v?: unknown } | undefined;
+      const parsed = pushTap(payload);
+      if (!parsed || (payload?.v !== undefined && (payload.v !== 1 || parsed.thread))) return;
+      setTap(parsed);
     };
-  }, [enabled]); // eslint-disable-line react-hooks/exhaustive-deps
+    const onForeground = (event: { preventDefault(): void }) => event.preventDefault();
+    sdk.Notifications.addEventListener('click', onTap);
+    sdk.Notifications.addEventListener('foregroundWillDisplay', onForeground);
+    if (!initialized.current) {
+      sdk.initialize(appId);
+      initialized.current = true;
+    }
+    const push = sdk.User.pushSubscription;
+    let live = true;
+    const refresh = async () => {
+      const [id, token, optedIn] = await Promise.all([
+        push.getIdAsync(),
+        push.getTokenAsync(),
+        push.getOptedInAsync(),
+      ]);
+      if (live) setSubscription(enabled && id && token && optedIn && uuid.test(id) ? id : null);
+    };
+    const read = () => void refresh().catch(() => {});
+    push.addEventListener('change', read);
+    sdk.Notifications.addEventListener('permissionChange', read);
+    if (enabled && permission === 'granted') push.optIn();
+    else if (!enabled || permission === 'denied') push.optOut();
+    read();
+    return () => {
+      live = false;
+      push.removeEventListener('change', read);
+      sdk.Notifications.removeEventListener('permissionChange', read);
+      sdk.Notifications.removeEventListener('click', onTap);
+      sdk.Notifications.removeEventListener('foregroundWillDisplay', onForeground);
+    };
+  }, [sdk, loaded, enabled, permission]);
 
-  // Each desktop is told the id once per run, as it is paired with or switched to.
-  const tell = useCallback(async () => {
-    if (state !== 'on' || !id || !client || !active) return;
-    if (told.current.has(`${active.key}:${id}`)) return;
-    told.current.add(`${active.key}:${id}`);
-    await client.registerPush(id).catch(() => told.current.delete(`${active.key}:${id}`));
-  }, [state, id, client, active]);
   useEffect(() => {
-    tell();
-  }, [tell]);
+    if (sdk && subscription) sdk.User.setLanguage(lang);
+  }, [sdk, subscription, lang]);
 
-  // Notifications turned off here: this phone signs out of OneSignal, so nothing is pushed.
+  // Update all paired hosts, including hosts without an open event stream. Serialize syncs so an
+  // earlier registration request cannot arrive after a user turns notifications off.
+  const syncing = useRef(Promise.resolve());
   useEffect(() => {
-    if (enabled || !started.current) return;
-    sdk()?.logout?.();
-    setState('off');
-  }, [enabled]);
+    if (!sdk || !ready || !loaded) return;
+    if (enabled && permission !== 'denied' && !subscription) return;
+    const wanted =
+      enabled && permission === 'granted' && subscription
+        ? { app_id: appId, id: subscription }
+        : null;
+    let live = true;
+    let queued = false;
+    const sync = () => {
+      if (queued) return;
+      queued = true;
+      syncing.current = syncing.current
+        .then(async () => {
+          if (!live) return;
+          const results = await Promise.all(
+            machines.map(async (machine) => {
+              if (!machine.token || machine.needsRepair) return null;
+              try {
+                const client = RemoteClient.for(machine.host, machine.port, machine.token, {
+                  timeoutMs: 5000,
+                });
+                const result = await client.updatePushSubscription(wanted);
+                return wanted && result.ok ? machine.key : null;
+              } catch (error) {
+                // A temporary connection failure leaves a previously registered host on push.
+                if (wanted && error instanceof RemoteError && error.status === 0)
+                  return { offline: machine.key };
+                return null;
+              }
+            }),
+          );
+          if (!live) return;
+          setHosts(
+            (previous) =>
+              new Set(
+                results.flatMap((result) =>
+                  typeof result === 'string'
+                    ? [result]
+                    : result && previous.has(result.offline)
+                      ? [result.offline]
+                      : [],
+                ),
+              ),
+          );
+          setRegistered(true);
+        })
+        .catch(() => {})
+        .finally(() => {
+          queued = false;
+        });
+    };
+    sync();
+    const interval = setInterval(sync, 15000);
+    const app = AppState.addEventListener('change', (state) => {
+      if (state === 'active') sync();
+    });
+    return () => {
+      live = false;
+      clearInterval(interval);
+      app.remove();
+    };
+  }, [sdk, ready, loaded, enabled, permission, subscription, machines]);
 
-  return <Ctx.Provider value={{ state, pushId: id }}>{children}</Ctx.Provider>;
+  useEffect(() => {
+    if (!tap || !ready || !nav?.key) return;
+    const machine = machines.find((m) => m.machineId === tap.machine);
+    const id = `${tap.machine}:${tap.notice ?? tap.thread}`;
+    if (handled.current.has(id)) return;
+    handled.current.add(id);
+    setTap(null);
+    if (!machine || !machine.token || machine.needsRepair) {
+      router.push('/notifications');
+      return;
+    }
+    if (tap.thread) {
+      void openAssistant(machine.key, tap.thread);
+      return;
+    }
+    if (tap.notice === null) return;
+    const remote = RemoteClient.for(machine.host, machine.port, machine.token, { timeoutMs: 5000 });
+    void remote
+      .workNotice(tap.notice)
+      .then((notice) => {
+        if (!notice) return router.push('/notifications');
+        return openWorkNotice(machine.key, notice);
+      })
+      .catch(() => router.push({ pathname: '/notifications', params: { host: machine.key } }));
+  }, [tap, ready, nav?.key, machines, openWorkNotice, openAssistant, router]);
+
+  const state = !sdk
+    ? 'unavailable'
+    : !enabled
+      ? 'off'
+      : hosts.size
+        ? 'registered'
+        : registered && subscription
+          ? 'fallback'
+          : 'registering';
+  return <Ctx.Provider value={{ state, hosts }}>{children}</Ctx.Provider>;
 }
 
 export const usePush = () => useContext(Ctx);

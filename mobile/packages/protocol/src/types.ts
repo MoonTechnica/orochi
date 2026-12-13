@@ -49,6 +49,7 @@ export interface ThreadRow {
   seats: number;
   asking: number;
   unread: number;
+  unread_notifications?: number;
   /** When the person last had this conversation open (ms); absent where it never recorded one. */
   seen_at?: number | null;
   held_until?: number | null;
@@ -198,6 +199,20 @@ export interface Mention {
   text: string;
   /** Seconds in the recorded fixture, milliseconds elsewhere; use `toMs`. */
   at: number;
+}
+
+export interface WorkNotice {
+  id: number;
+  thread: string;
+  target: string;
+  kind: 'action' | 'completed' | 'brain';
+  title: string;
+  created_at: number;
+  read_at: number | null;
+  expires_at: number;
+  resolved: boolean;
+  desktop_status: string;
+  phone_status: string;
 }
 
 export interface Prompt {
@@ -515,6 +530,7 @@ export interface ResidentRow {
   routines: number;
   asking: number;
   working: boolean;
+  unread_notifications?: number;
 }
 
 export interface RoutineRow {

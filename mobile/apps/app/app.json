@@ -39,16 +39,18 @@
       "favicon": "./assets/icon/favicon.png"
     },
     "extra": {
-      "oneSignalAppId": ""
+      "oneSignalAppId": "241c3c10-6d61-4894-80b0-89621970c2b5"
     },
     "plugins": [
-      "expo-router",
       [
         "onesignal-expo-plugin",
         {
-          "mode": "development"
+          "mode": "development",
+          "smallIcons": ["./assets/icon/notification.png"],
+          "smallIconAccentColor": "#e0160e"
         }
       ],
+      "expo-router",
       [
         "expo-splash-screen",
         {

@@ -1223,6 +1223,10 @@ impl Default for ResidentsConfig {
 pub struct NotifyConfig {
     /// A notification on this Mac when no Orochi window is open to show it.
     pub mac: bool,
+    /// Include the name of the conversation in interactive push notifications.
+    pub work_preview: bool,
+    pub work_completed: bool,
+    pub brain_reports: bool,
     /// How much a third party sees: `title`, `summary` (the first 120 characters) or `full`.
     pub level: String,
     /// Push to the phone once the window has had no use for this long.
@@ -1243,6 +1247,9 @@ impl Default for NotifyConfig {
     fn default() -> Self {
         Self {
             mac: true,
+            work_preview: false,
+            work_completed: true,
+            brain_reports: true,
             level: "title".into(),
             away_secs: 300,
             coalesce_secs: 60,
@@ -1281,7 +1288,7 @@ impl Default for OneSignalConfig {
     fn default() -> Self {
         Self {
             enabled: false,
-            app_id: String::new(),
+            app_id: crate::notify::work::APP_ID.into(),
             url: "https://api.onesignal.com/notifications".into(),
             api_key_env: String::new(),
         }

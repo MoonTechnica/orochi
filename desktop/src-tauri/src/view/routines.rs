@@ -45,7 +45,9 @@ impl Client {
     pub fn residents(&self) -> Result<Vec<Value>> {
         let mut statement = self.activity.connection().prepare(
             "SELECT thread_id, name, home, instruction, access, paused, created_at, next_at,
-                    routines, asking, working FROM v_residents ORDER BY created_at, name",
+                    routines, asking, working,
+                    COALESCE((SELECT count FROM v_notified_threads WHERE thread_id=v_residents.thread_id), 0)
+             FROM v_residents ORDER BY created_at, name",
         )?;
         let rows = statement.query_map([], |r| {
             Ok(json!({
@@ -55,6 +57,7 @@ impl Client {
                 "created_at": r.get::<_, i64>(6)?, "next_at": r.get::<_, Option<i64>>(7)?,
                 "routines": r.get::<_, i64>(8)?, "asking": r.get::<_, i64>(9)?,
                 "working": r.get::<_, i64>(10)? != 0,
+                "unread_notifications": r.get::<_, i64>(11)?,
             }))
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -226,6 +229,7 @@ impl Client {
     }
 
     pub fn ensure_keeper(&self, binary: &Path) {
+        let _ = orochi::notify::work::start(binary, &self.config, &self.data);
         let result = Config::load(&self.config).and_then(|config| {
             orochi::keeper::ensure_with(binary, &config, &self.config, &self.data)
         });
@@ -292,6 +296,62 @@ impl Client {
         Ok(())
     }
 
+    pub fn work_notices(&self) -> Result<Vec<orochi::activity::work_notices::WorkNotice>> {
+        self.activity.work_notices()
+    }
+
+    pub fn work_notice(
+        &self,
+        id: i64,
+    ) -> Result<Option<orochi::activity::work_notices::WorkNotice>> {
+        self.activity.work_notice(id)
+    }
+
+    pub fn see_work_notice(&self, id: i64) -> Result<()> {
+        self.activity.see_work_notice(id)
+    }
+
+    pub fn desktop_work_notifications(
+        &self,
+        focused: bool,
+        viewing: Option<&str>,
+        targets: &[String],
+        viewed_through: i64,
+    ) -> Result<Vec<orochi::activity::work_notices::WorkNotice>> {
+        use orochi::{activity::millis, notify::work};
+        self.activity.desktop_presence(focused)?;
+        if let Some(thread) = viewing.filter(|_| focused) {
+            for target in targets {
+                self.activity
+                    .see_work_target(thread, target, viewed_through)?;
+            }
+        }
+        let config = Config::load(&self.config)?;
+        let mut ready = Vec::new();
+        for notice in self.activity.pending_work_notices(false)? {
+            let at = millis();
+            let status =
+                if !notice.current(at) || !config.notify.mac || !work::enabled(&config, &notice) {
+                    "dismissed"
+                } else if work::quiet(&config, &notice)
+                    || (notice.action() && at - notice.created_at < 750)
+                {
+                    continue;
+                } else {
+                    "attempted"
+                };
+            if self.activity.claim_work_desktop(notice.id, status)? && status == "attempted" {
+                ready.push(notice);
+            }
+        }
+        Ok(ready)
+    }
+
+    pub fn work_desktop_result(&self, id: i64, shown: bool) -> Result<()> {
+        self.activity
+            .notice_delivery(id, Some(if shown { "sent" } else { "failed" }), None)
+    }
+
     pub fn notices(&self, unread: bool) -> Result<Vec<Notice>> {
         self.activity.notices(unread, 100)
     }
@@ -327,12 +387,18 @@ impl Client {
     /// The notification settings with no secret in them: the key is only ever said to be held.
     pub fn notify_settings(&self) -> Result<Value> {
         let config = Config::load(&self.config).unwrap_or_default();
+        let subscriptions: Vec<_> =
+            orochi::notify::work::subscribed_phones(&self.data, &config.notify.onesignal.app_id)
+                .into_iter()
+                .map(|(name, _)| name)
+                .collect();
         Ok(json!({
             "notify": config.notify,
             "routines": config.routines,
             "residents": config.residents,
             "key": orochi::notify::key::source(&self.data, &config.notify),
             "phones": orochi::notify::phones(&self.data),
+            "subscriptions": subscriptions,
         }))
     }
 

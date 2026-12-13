@@ -7,8 +7,8 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import { Platform } from 'react-native';
-import { RemoteClient, api, baseUrl, type Api } from '@orochi/protocol';
+import { AppState, Platform } from 'react-native';
+import { RemoteClient, RemoteError, api, baseUrl, type Api } from '@orochi/protocol';
 import {
   LEGACY_KEY,
   META_KEY,
@@ -52,6 +52,8 @@ interface SessionValue {
 }
 
 const Ctx = createContext<SessionValue | null>(null);
+const REMOVALS_KEY = 'orochi.push-removals';
+type PushRemoval = Pick<Machine, 'host' | 'port' | 'token'>;
 const newKey = () => `m${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
 
 async function loadStore(): Promise<MachineStore> {
@@ -132,7 +134,59 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     (key: string, label: string) => update((s) => renameIn(s, key, label)),
     [update],
   );
-  const remove = useCallback((key: string) => update((s) => removeFrom(s, key)), [update]);
+  // Keep revoked destinations just long enough to tell an offline host to stop pushing.
+  // This queue is separate from the currently paired machines and lives in secure storage.
+  const removalSync = useRef(Promise.resolve());
+  const syncRemovedPush = useCallback((machine?: PushRemoval) => {
+    removalSync.current = removalSync.current
+      .catch(() => {})
+      .then(async () => {
+        const pending: PushRemoval[] = JSON.parse((await getSecret(REMOVALS_KEY)) || '[]');
+        if (machine && !pending.some((item) => item.token === machine.token)) {
+          pending.push({ host: machine.host, port: machine.port, token: machine.token });
+          await setSecret(REMOVALS_KEY, JSON.stringify(pending));
+        }
+        if (!pending.length) return;
+        const remaining = await Promise.all(
+          pending.map(async (item) => {
+            try {
+              await RemoteClient.for(item.host, item.port, item.token, {
+                timeoutMs: 5000,
+              }).unpair();
+              return null;
+            } catch (error) {
+              return error instanceof RemoteError && [401, 404, 405].includes(error.status)
+                ? null
+                : item;
+            }
+          }),
+        );
+        const retry = remaining.filter(Boolean);
+        await setSecret(REMOVALS_KEY, retry.length ? JSON.stringify(retry) : null);
+      });
+    return removalSync.current;
+  }, []);
+  useEffect(() => {
+    if (!ready) return;
+    const sync = () => void syncRemovedPush().catch(() => {});
+    sync();
+    const app = AppState.addEventListener('change', (state) => {
+      if (state === 'active') sync();
+    });
+    const timer = setInterval(sync, 60000);
+    return () => {
+      clearInterval(timer);
+      app.remove();
+    };
+  }, [ready, syncRemovedPush]);
+  const remove = useCallback(
+    async (key: string) => {
+      const machine = ref.current.machines.find((item) => item.key === key);
+      await update((s) => removeFrom(s, key));
+      if (machine) void syncRemovedPush(machine).catch(() => {});
+    },
+    [update, syncRemovedPush],
+  );
   const revoked = useCallback(
     (key?: string) => {
       const target = key ?? ref.current.activeKey;

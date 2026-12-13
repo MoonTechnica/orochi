@@ -4,7 +4,7 @@
 use orochi::activity::{ProjectRow, Thread};
 use orochi_desktop::view::{AgentRow, Client, Folder, Prompt, Remembered, RouteStats, Said};
 use std::sync::{Arc, Mutex};
-use tauri::{Manager, State};
+use tauri::{Emitter, Manager, State};
 
 /// The one connection this window reads through. `Client` is not `Sync` (a SQLite connection
 /// is not), so the window holds it behind a mutex and never across an await.
@@ -907,9 +907,25 @@ fn phone_forget(open: State<'_, Open>, id: String) -> Result<bool, String> {
 }
 
 #[tauri::command]
-async fn notify_test(open: State<'_, Open>) -> Result<serde_json::Value, String> {
+async fn notify_test(
+    app: tauri::AppHandle,
+    open: State<'_, Open>,
+) -> Result<serde_json::Value, String> {
     let (config_path, data) = open.0.lock().unwrap().paths();
-    let config = orochi::config::Config::load(&config_path).map_err(fail)?;
+    let mut config = orochi::config::Config::load(&config_path).map_err(fail)?;
+    let desktop_status = if config.notify.mac {
+        use tauri_plugin_notification::NotificationExt;
+        let result = app
+            .notification()
+            .builder()
+            .title("Test from Orochi")
+            .body("Notifications are enabled on this device.")
+            .show();
+        if result.is_ok() { "sent" } else { "failed" }
+    } else {
+        "off"
+    };
+    config.notify.mac = false;
     // The test holds the conversation store across its network call, which a task shared
     // between threads may not; it runs to the end on a thread of its own.
     let (id, sent) = tauri::async_runtime::spawn_blocking(move || {
@@ -918,7 +934,73 @@ async fn notify_test(open: State<'_, Open>) -> Result<serde_json::Value, String>
     .await
     .map_err(|e| e.to_string())?
     .map_err(fail)?;
-    Ok(serde_json::json!({ "notice": id, "mac": sent.mac, "phone": sent.phone }))
+    Ok(serde_json::json!({ "notice": id, "mac": desktop_status, "phone": sent.phone }))
+}
+
+#[tauri::command]
+fn work_notices(
+    open: State<'_, Open>,
+) -> Result<Vec<orochi::activity::work_notices::WorkNotice>, String> {
+    open.0.lock().unwrap().work_notices().map_err(fail)
+}
+
+#[tauri::command]
+fn work_notice(
+    open: State<'_, Open>,
+    id: i64,
+) -> Result<Option<orochi::activity::work_notices::WorkNotice>, String> {
+    open.0.lock().unwrap().work_notice(id).map_err(fail)
+}
+
+#[tauri::command]
+fn see_work_notice(open: State<'_, Open>, id: i64) -> Result<(), String> {
+    open.0.lock().unwrap().see_work_notice(id).map_err(fail)
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DesktopWorkNotificationView {
+    focused: bool,
+    viewing: Option<String>,
+    targets: Vec<String>,
+    viewed_through: i64,
+    sound: bool,
+    japanese: bool,
+}
+
+#[tauri::command]
+fn desktop_work_notifications(
+    app: tauri::AppHandle,
+    open: State<'_, Open>,
+    view: DesktopWorkNotificationView,
+) -> Result<(), String> {
+    use tauri_plugin_notification::NotificationExt;
+    let client = open.0.lock().unwrap();
+    let notices = client
+        .desktop_work_notifications(
+            view.focused,
+            view.viewing.as_deref(),
+            &view.targets,
+            view.viewed_through,
+        )
+        .map_err(fail)?;
+    for notice in notices {
+        let (_, body) = orochi::notify::work::presentation(&notice, true);
+        let title = orochi::notify::work::heading(&notice, view.japanese);
+        let mut builder = app
+            .notification()
+            .builder()
+            .title(title)
+            .body(body)
+            .extra("orochiWorkNotice", notice.id);
+        if view.sound {
+            builder = builder.sound("default");
+        }
+        client
+            .work_desktop_result(notice.id, builder.show().is_ok())
+            .map_err(fail)?;
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -1346,8 +1428,12 @@ fn interrupt(open: State<'_, Open>, thread: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn seen(open: State<'_, Open>, thread: String) -> Result<(), String> {
-    open.0.lock().unwrap().seen(&thread).map_err(fail)
+fn seen(open: State<'_, Open>, thread: String, notifications: Option<bool>) -> Result<(), String> {
+    open.0
+        .lock()
+        .unwrap()
+        .seen(&thread, notifications.unwrap_or_default())
+        .map_err(fail)
 }
 
 /// The threads something has happened in since the window last asked. The window polls this
@@ -1999,6 +2085,29 @@ fn main() {
                 .unwrap_or_default()
         })
         .setup(|app| {
+            use tauri_plugin_notification::NotificationExt;
+            let notification_window = app.handle().clone();
+            app.notification().on_action(move |action| {
+                if action.action_id() != "tap" {
+                    return;
+                }
+                let Some(id) = action
+                    .notification()
+                    .and_then(|n| n.extra().get("orochiWorkNotice"))
+                    .and_then(serde_json::Value::as_i64)
+                else {
+                    return;
+                };
+                let app = notification_window.clone();
+                let _ = notification_window.run_on_main_thread(move || {
+                    if let Some(window) = app.get_webview_window("main") {
+                        let _ = window.unminimize();
+                        let _ = window.show();
+                        let _ = window.set_focus();
+                        let _ = window.emit("orochi-work-notice", id);
+                    }
+                });
+            })?;
             let data = data_dir()?;
             let client = Arc::new(Mutex::new(Client::open(&data)?));
             {
@@ -2100,6 +2209,10 @@ fn main() {
             phone_forget,
             notify_test,
             touch_active,
+            work_notices,
+            work_notice,
+            see_work_notice,
+            desktop_work_notifications,
             board,
             team,
             tree_files,

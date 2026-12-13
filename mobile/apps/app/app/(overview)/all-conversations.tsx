@@ -66,6 +66,7 @@ export default function AllConversations() {
               title: thread.title || t('New conversation'),
               status: t(needsYou(thread) ? 'Needs you' : STATE_LABELS[thread.status]),
               needsReply: needsYou(thread),
+              notified: !!thread.unread_notifications,
               summary: [thread.project, ago(thread.updated_at, Date.now(), lang)]
                 .filter(Boolean)
                 .join(' · '),

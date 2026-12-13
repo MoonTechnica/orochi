@@ -54,7 +54,10 @@ export function pushTap(data: unknown): PushTap | null {
   const tap = {
     machine: str(d.machine),
     thread: str(d.thread),
-    notice: typeof d.notice === 'number' && Number.isFinite(d.notice) ? d.notice : null,
+    notice:
+      typeof d.notice === 'number' && Number.isSafeInteger(d.notice) && d.notice > 0
+        ? d.notice
+        : null,
   };
   return tap.thread || tap.notice !== null ? tap : null;
 }

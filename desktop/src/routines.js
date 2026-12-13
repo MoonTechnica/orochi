@@ -172,7 +172,7 @@ async function drawNotifySettings(host, ctx) {
   const n = settings.notify;
   host.append(node("h3", "", t("Where it reaches you")));
   const mac = toggle(n.mac);
-  host.append(row(t("A notification on this Mac"), mac, t("Used when no Orochi window is open to show it.")));
+  host.append(row(t("Desktop notifications"), mac));
 
   host.append(node("h3", "", t("On your phone (OneSignal)")));
   const on = toggle(n.onesignal.enabled);
@@ -210,11 +210,17 @@ async function drawNotifySettings(host, ctx) {
   quiet.value = n.quiet;
   quiet.placeholder = "23:00-07:00";
   const wake = toggle(n.wake_for_approvals);
+  const preview = toggle(n.work_preview);
+  const completed = toggle(n.work_completed ?? true);
+  const brain = toggle(n.brain_reports ?? true);
   host.append(
     row(t("What OneSignal is shown"), level),
-    row(t("Only after I have been away (minutes)"), away),
+    row(t("Wait for this many minutes while the desktop is in use"), away),
     row(t("Quiet hours"), quiet, t("Nothing is pushed then; it is sent when they end.")),
     row(t("Wake me for approvals"), wake),
+    row(t("Include conversation names in work notifications"), preview),
+    row(t("Work completed notifications"), completed),
+    row(t("Orochi Brain report notifications"), brain),
   );
   host.append(node("h3", "", t("What to tell me")));
   const kinds = new Map();
@@ -231,6 +237,9 @@ async function drawNotifySettings(host, ctx) {
       away_secs: Number(away.value) * 60,
       quiet: quiet.value.trim(),
       wake_for_approvals: wake.checked,
+      work_preview: preview.checked,
+      work_completed: completed.checked,
+      brain_reports: brain.checked,
       kinds: [...kinds].filter(([, box]) => box.checked).map(([k]) => k),
       onesignal: { ...n.onesignal, enabled: on.checked, app_id: appId.value.trim() },
     };
@@ -252,8 +261,11 @@ async function drawNotifySettings(host, ctx) {
   host.append(save, test);
 
   host.append(node("h3", "", t("Paired phones")));
-  if (!settings.phones.length) {
+  if (!settings.phones.length && !settings.subscriptions?.length) {
     host.append(node("p", "empty", t("None. The Orochi phone app registers itself when it pairs and notifications are allowed.")));
+  }
+  for (const name of settings.subscriptions || []) {
+    host.append(node("div", "rt-firing", name));
   }
   for (const p of settings.phones) {
     const line = node("div", "rt-firing");

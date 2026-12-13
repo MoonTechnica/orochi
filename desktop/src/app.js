@@ -569,6 +569,17 @@ const WORDS = {
     lead: "リード",
     "The office is quiet. Start a thread to put someone to work.": "オフィスは静かです。スレッドを始めて仕事を任せましょう。",
     "Nobody is here yet.": "まだ誰もいません。",
+    "Action required": "対応が必要です",
+    "Work completed": "作業が完了しました",
+    "Message from Orochi Brain": "Orochi Brain からの連絡",
+    "Orochi Brain report notifications": "Orochi Brain の報告を通知",
+    "This request is no longer pending.": "この依頼はすでに処理済みです。",
+    "Recent notifications": "最近の通知",
+    "Unread notifications": "未読の通知",
+    "Desktop notifications": "デスクトップ通知",
+    "Wait for this many minutes while the desktop is in use": "デスクトップ使用中に待つ時間（分）",
+    "Include conversation names in work notifications": "作業通知に会話名を含める",
+    "Work completed notifications": "作業完了の通知",
     "Needs you": "対応が必要",
     Working: "作業中",
     "In the background": "バックグラウンドで作業中",
@@ -1437,6 +1448,11 @@ function place(project, { cwd, threads, branch }, showFolder) {
     // What the lead is doing right now, while it is doing it: `title - Bash: curl …`.
     if (thread.doing) line.append(text("span", "doing", ` - ${thread.doing.split("\n")[0]}`));
     row.append(line);
+    if (thread.unread_notifications > 0) {
+      const bell = drawn("bell", "notification-bell");
+      bell.setAttribute("title", t("Unread notifications"));
+      row.append(bell);
+    }
     if (thread.pinned) row.append(drawn("pin", "pin"));
     if (thread.archived) {
       const put = drawn("archive", "pin");
@@ -2850,6 +2866,7 @@ function liveClock(node) {
 /// nobody here has one. What is drawn is the job: a terminal for the one doing the work, an
 /// eye for the one reading it, a compass for the one shaping it.
 const ICONS = {
+  bell: ["M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9", "M10 21h4"],
   user: ["M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2", "circle:12,7,4"],
   terminal: ["m4 17 6-6-6-6", "M12 19h8"],
   phone: ["M7 2h10a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2z", "M11 18h2"],
@@ -3015,6 +3032,7 @@ const named = (line) => line.role || line.who;
 
 function askCard(prompt) {
   const node = text("div", "ask");
+  node.dataset.prompt = prompt.id;
   const head = text("h4");
   head.append(text("span", null, prompt.title));
   // A seat other than the lead is named, and why it is asking said: it reads only, and what
@@ -4602,7 +4620,7 @@ async function notify() {
   const away = typeof document.hasFocus === "function" ? !document.hasFocus() : false;
   const said = [];
   for (const prompt of state.prompts) {
-    if (!state.asked.has(prompt.id) && !first) {
+    if (!prompt.work_notification && !state.asked.has(prompt.id) && !first) {
       said.push([t("Needs you"), `${prompt.thread_title || prompt.project}: ${prompt.title}`]);
     }
     state.asked.add(prompt.id);
@@ -4611,7 +4629,9 @@ async function notify() {
     for (const th of threads) {
       const was = before.get(th.id);
       if (was !== "working" && was !== "background") continue;
-      if (th.status === "unread") said.push([t("Finished"), th.title || t("New conversation")]);
+      if (th.status === "unread" && !th.work_completion_notice) {
+        said.push([t("Finished"), th.title || t("New conversation")]);
+      }
       if (th.status === "failed") said.push([t("Failed"), th.title || t("New conversation")]);
     }
   }
@@ -4641,6 +4661,51 @@ async function notify() {
   for (const [title, body] of said) {
     await call("notify", { title, body, sound: state.sound });
   }
+}
+
+async function workNotificationTick() {
+  const focused = document.hasFocus() && !document.hidden;
+  const viewing = focused && !state.office && !state.settings && !state.panel && state.view?.thread.id === state.thread
+    ? state.thread : null;
+  const timeline = el("timeline");
+  const bounds = timeline.getBoundingClientRect();
+  const targets = viewing ? Array.from(timeline.querySelectorAll("[data-prompt], .turn[data-turn]"))
+    .filter((row) => {
+      const box = row.getBoundingClientRect();
+      // To have seen a completed turn, the result end must have reached the viewport.
+      return box.height > 0 && (row.dataset.prompt
+        ? box.top < bounds.bottom && box.bottom > bounds.top
+        : state.view.thread.status !== "working" && box.bottom > bounds.top && box.bottom <= bounds.bottom + 1);
+    })
+    .map((row) => row.dataset.prompt || row.dataset.turn).slice(-100) : [];
+  await call("desktop_work_notifications", { view: {
+    focused, viewing, targets, viewedThrough: state.workViewAt ?? 0,
+    sound: state.sound, japanese: LANG.startsWith("ja"),
+  } });
+}
+
+async function goToWorkNotice(id) {
+  const notice = await call("work_notice", { id });
+  if (!notice) return;
+  await select(notice.thread);
+  showTab("chat");
+  if (notice.kind !== "action") {
+    showTurn(notice.target);
+  } else {
+    const prompt = Array.from(el("timeline").querySelectorAll("[data-prompt]"))
+      .find((card) => card.dataset.prompt === notice.target);
+    if (prompt) prompt.scrollIntoView({ block: "center" });
+    else report(t("This request is no longer pending."));
+  }
+  await call("see_work_notice", { id });
+}
+
+if (window.__TAURI__?.event?.listen) {
+  window.__TAURI__.event.listen("orochi-work-notice", ({ payload }) => void goToWorkNotice(payload));
+  window.addEventListener("focus", workNotificationTick);
+  window.addEventListener("blur", workNotificationTick);
+  setInterval(workNotificationTick, 2000);
+  void workNotificationTick();
 }
 
 function openThread() {
@@ -6021,7 +6086,8 @@ function svgNode(tag, attributes = {}, klass) {
 
 /// Scrolls the conversation to one of its turns, when the window can scroll.
 function showTurn(id) {
-  el("timeline").querySelectorAll(".turn").find((node) => node.dataset.turn === id)?.scrollIntoView?.({ block: "start" });
+  Array.from(el("timeline").querySelectorAll(".turn[data-turn]"))
+    .find((node) => node.dataset.turn === id)?.scrollIntoView?.({ block: "start" });
 }
 
 const GRAPH_ROW = 26;
@@ -7842,6 +7908,16 @@ async function drawSettingsPage(page, host) {
       remember("sound", state.sound);
     });
     host.append(field("Play a sound with notifications", sound));
+    const history = await call("work_notices", {});
+    if (history?.length) {
+      host.append(text("h3", null, t("Recent notifications")));
+      for (const notice of history) {
+        const label = { action: "Action required", completed: "Work completed", brain: "Message from Orochi Brain" }[notice.kind];
+        const button = text("button", "", `${t(label)} · ${notice.title}`);
+        button.addEventListener("click", () => void goToWorkNotice(notice.id));
+        host.append(field(new Date(notice.created_at).toLocaleString(), button));
+      }
+    }
     await routinesApi()?.drawNotifySettings(host, routinesContext());
     return;
   }
@@ -10647,6 +10723,14 @@ const ROOM_ORDER = { needs_you: 0, working: 1, queued: 2, background: 3, held: 4
 
 /// Which of the sidebar's pages is open, including the assistant's own conversation.
 function markPages() {
+  const count = state.residents.reduce((total, resident) =>
+    total + (isBrain(resident.name) ? resident.unread_notifications || 0 : 0), 0);
+  const brainBadge = el("assistant-btn").querySelectorAll(".brain-notification-count")[0];
+  if (brainBadge) {
+    brainBadge.hidden = count === 0;
+    brainBadge.textContent = count > 99 ? "99+" : String(count);
+    brainBadge.setAttribute("aria-label", `${t("Unread notifications")} ${count}`);
+  }
   const assistant = state.residents.some((resident) => resident.thread_id === state.thread);
   const open = state.settings ? "settings-btn"
     : state.panel === "issues" ? null
@@ -11908,7 +11992,7 @@ async function select(id) {
   }
   state.workspace = null;
   state.thread = id;
-  await call("seen", { thread: id });
+  await call("seen", { thread: id, notifications: document.hasFocus?.() ?? true });
   await refresh(true);
 }
 
@@ -11990,6 +12074,7 @@ async function refresh(full) {
     return;
   }
   if (!full) return;
+  const workViewAt = Date.now();
   const thread = await call("thread", { id: state.thread });
   if (!thread) return;
   state.resident = state.residents.find((resident) => resident.thread_id === thread.thread.id) || null;
@@ -12021,6 +12106,7 @@ async function refresh(full) {
   state.said = said;
   state.members = (await call("members", { thread: thread.thread.id })) || [];
   state.view = thread;
+  state.workViewAt = workViewAt;
   drawTimeline(thread, said);
   drawResident(thread);
   drawThreadsControl();
@@ -12292,6 +12378,9 @@ for (const tab of document.querySelectorAll(".tab")) {
 // The sidebar's pages, each known by a picture as well as its word, drawn after
 // the words, which are written over whatever a row holds where it has no label of its own.
 el("assistant-btn").prepend(brainPortrait("brain-nav"));
+const brainNotificationCount = text("span", "brain-notification-count");
+brainNotificationCount.hidden = true;
+el("assistant-btn").append(brainNotificationCount);
 el("thread-head").prepend(brainPortrait("brain-header-face"));
 for (const [id, icon] of Object.entries({
   "office-btn": "building",

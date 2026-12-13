@@ -1,4 +1,4 @@
-import type { Health, Me, PairResult, ServerEvent } from './types';
+import type { Health, Me, PairResult, ServerEvent, WorkNotice } from './types';
 import { baseUrl } from './pairing';
 
 export class RemoteError extends Error {
@@ -131,6 +131,29 @@ export class RemoteClient {
       method: 'POST',
       body: JSON.stringify({ push_id: pushId }),
     });
+  }
+
+  unpair() {
+    return this.request<{ ok: boolean }>('/pair', { method: 'DELETE' });
+  }
+
+  updatePushSubscription(subscription: { id: string; app_id: string } | null) {
+    return this.request<{ ok: boolean }>('/push/subscription', {
+      method: 'POST',
+      body: JSON.stringify({ subscription }),
+    });
+  }
+
+  workNotice(id: number) {
+    return this.rpc<WorkNotice | null>('work_notice', { id });
+  }
+
+  workNotices() {
+    return this.rpc<WorkNotice[]>('work_notices');
+  }
+
+  seeWorkNotice(id: number) {
+    return this.rpc('see_work_notice', { id });
   }
 
   me() {

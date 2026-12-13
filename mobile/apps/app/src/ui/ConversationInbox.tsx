@@ -15,6 +15,7 @@ interface Item {
   summary: string;
   status: string;
   needsReply: boolean;
+  notified?: boolean;
   onPress(): void;
 }
 
@@ -99,7 +100,14 @@ export function ConversationInbox({
         renderItem={({ item }) => (
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={[item.title, item.status, item.summary].filter(Boolean).join(', ')}
+            accessibilityLabel={[
+              item.title,
+              item.status,
+              item.notified && t('Unread notifications'),
+              item.summary,
+            ]
+              .filter(Boolean)
+              .join(', ')}
             onPress={item.onPress}
             style={({ pressed }) => ({
               borderTopWidth: 1,
@@ -123,6 +131,9 @@ export function ConversationInbox({
                 {item.summary}
               </Text>
             </View>
+            {item.notified ? (
+              <Icon name="notifications-outline" size={14} color={colors.sub} />
+            ) : null}
             <View
               style={{
                 paddingHorizontal: 7,

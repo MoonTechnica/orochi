@@ -15,6 +15,7 @@
 pub mod recorder;
 pub mod residents;
 pub mod routines;
+pub mod work_notices;
 
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -349,6 +350,8 @@ pub struct ThreadRow {
     /// When the person last had this conversation open (milliseconds), so a client can open it
     /// at the first message after that, as a chat app does; None where it never recorded one.
     pub seen_at: Option<i64>,
+    pub work_completion_notice: bool,
+    pub unread_notifications: i64,
     /// When a request held for an agent's limit resumes (unix seconds), if one is held.
     pub held_until: Option<i64>,
     /// The thread is being run by a terminal rather than a headless host.
@@ -1190,7 +1193,11 @@ impl Activity {
                     host_kind, host_pid, host_start, doing, background, running_since, overrides,
                     lead_route,
                     (SELECT wake FROM holds WHERE holds.thread_id = v_sidebar.id) AS held_until,
-                    (SELECT seen_at FROM ui_state WHERE ui_state.thread_id = v_sidebar.id) AS seen_at
+                    (SELECT seen_at FROM ui_state WHERE ui_state.thread_id = v_sidebar.id) AS seen_at,
+                    EXISTS (SELECT 1 FROM work_notices w WHERE w.kind='completed' AND w.target=(
+                        SELECT id FROM turns WHERE thread_id=v_sidebar.id AND brain_check=0
+                        ORDER BY ordinal DESC LIMIT 1)),
+                    COALESCE((SELECT count FROM v_notified_threads WHERE thread_id=v_sidebar.id), 0)
              FROM v_sidebar WHERE (?1 OR archived_at IS NULL)
                AND (?2 OR project_id IN (SELECT id FROM projects WHERE hidden_at IS NULL))
              ORDER BY project_pinned DESC, project_sort, pinned DESC, updated_at DESC",
@@ -1263,6 +1270,8 @@ impl Activity {
                     asking,
                     unread: (last_item.unwrap_or(0) - last_seen).max(0),
                     seen_at: r.get(30)?,
+                    work_completion_notice: r.get(31)?,
+                    unread_notifications: r.get(32)?,
                     terminal: host.as_deref() == Some("terminal") && alive,
                     doing: r.get::<_, Option<String>>(24)?.filter(|_| alive),
                     background: if alive { background } else { 0 },
@@ -2089,6 +2098,9 @@ impl Activity {
             "UPDATE turns SET state=?2, ended_at=CASE WHEN ?3 THEN ?4 ELSE ended_at END WHERE id=?1",
             params![turn, state.key(), done, millis()],
         )?;
+        if state == TurnState::Completed {
+            crate::notify::work::wake_remembered(&self.data);
+        }
         Ok(())
     }
 
@@ -3128,6 +3140,7 @@ impl Activity {
                 created_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
             params![id, thread, turn, attempt, item, kind, request, millis()],
         )?;
+        crate::notify::work::wake_remembered(&self.data);
         Ok(id)
     }
 
@@ -3320,6 +3333,11 @@ fn close_orphan_seats(connection: &Connection) -> Result<()> {
 /// Orochi sharing the data directory keeps working; but `SCHEMA` only runs when the version
 /// moves, so these are added on open, each at most once (`added`).
 const ADDED: &[(&str, &str, &str)] = &[
+    (
+        "work_notices",
+        "brain_report",
+        work_notices::BRAIN_REPORT_COLUMN,
+    ),
     ("firings", "waiting", "INTEGER NOT NULL DEFAULT 0"),
     ("routines", "member", "TEXT"),
     ("routines", "brain_checked_at", "INTEGER"),
@@ -3506,6 +3524,7 @@ CREATE TRIGGER IF NOT EXISTS ch_notices_u AFTER UPDATE ON notices BEGIN
   INSERT INTO changes (tbl,row,thread_id,at) VALUES ('notices',new.id,new.thread_id,new.created_at); END;
 "#,
     ),
+    ("work_notices", work_notices::SCHEMA),
     // A merge trial of a helper's worktree and what it found, as `merge::Trial` serializes it:
     // paths and check names, content, so here only (`docs/manager-design.md` §5).
     ("merges", MERGES),
@@ -4234,6 +4253,13 @@ CREATE VIEW v_firings AS
 SELECT f.id AS firing_id, f.routine_id, r.name, r.thread_id, f.due_at, f.started_at,
        f.turn_id, f.skipped, tn.state AS turn_state
 FROM firings f JOIN routines r ON r.id=f.routine_id LEFT JOIN turns tn ON tn.id=f.turn_id;
+
+DROP VIEW IF EXISTS v_notified_threads;
+CREATE VIEW v_notified_threads AS
+SELECT n.thread_id, count(*) AS count
+FROM notices n JOIN work_notices w ON w.notice_id=n.id
+WHERE n.read_at IS NULL AND (n.mac='sent' OR n.phone='accepted') AND n.thread_id IS NOT NULL
+GROUP BY n.thread_id;
 
 DROP VIEW IF EXISTS v_residents;
 CREATE VIEW v_residents AS

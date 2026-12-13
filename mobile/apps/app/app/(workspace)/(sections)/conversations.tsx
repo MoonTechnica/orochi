@@ -499,7 +499,7 @@ function ThreadRowView({
         onLongPress={onLongPress}
         delayLongPress={350}
         accessibilityRole="button"
-        accessibilityLabel={`${title}, ${status}${attention && th.status !== 'needs_you' ? `, ${t('Needs you')}` : ''}`}
+        accessibilityLabel={`${title}, ${status}${attention && th.status !== 'needs_you' ? `, ${t('Needs you')}` : ''}${th.unread_notifications ? `, ${t('Unread notifications')}` : ''}`}
         style={({ pressed }) => ({
           flex: 1,
           minHeight: 66,
@@ -522,6 +522,9 @@ function ThreadRowView({
           <Text style={{ color: colors.sub, fontSize: 12 }} numberOfLines={1}>
             {since(th.running_since || th.updated_at)}
           </Text>
+          {th.unread_notifications ? (
+            <Icon name="notifications-outline" size={14} color={colors.sub} />
+          ) : null}
         </View>
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
           {faces.length > 0 ? (

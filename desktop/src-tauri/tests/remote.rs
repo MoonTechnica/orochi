@@ -53,7 +53,9 @@ async fn door() -> Door {
     std::fs::write(repo.join("note.txt"), "hello from the tree\n").unwrap();
     std::fs::write(repo.join("clip.mp4"), PNG).unwrap();
     std::fs::write(dir.path().join("secret.txt"), "outside").unwrap();
-    let client = Client::open(&data).unwrap();
+    let client = Client::open(&data)
+        .unwrap()
+        .with_config(&data.join("config.toml"));
     let thread = client.new_thread(&repo, false, None).unwrap();
     let remote = Remote::new(&data, Arc::new(Mutex::new(client)), "orochi".into());
     remote.enable().await.unwrap();
@@ -1661,4 +1663,91 @@ async fn a_phone_opens_a_shell_in_the_conversations_folder_and_settings_can_turn
     let mut again = terminal_socket(&door, &token).await.unwrap();
     again.send(input("echo $((2+3))x\r")).await.unwrap();
     printed_until(&mut again, "5x").await;
+}
+
+#[tokio::test]
+async fn work_notice_and_push_registration_belong_to_the_paired_machine() {
+    let door = door().await;
+    let token = paired(&door).await;
+    let data = &door.data;
+    let mut config = orochi::config::Config::default();
+    config.notify.onesignal.enabled = true;
+    config.notify.keychain = false;
+    config.save(&data.join("config.toml")).unwrap();
+    orochi::notify::key::put(data, &config.notify, "loopback-test-key").unwrap();
+    let registration = json!({"subscription": {
+        "app_id": config.notify.onesignal.app_id,
+        "id": "b1ec8dbe-52a4-4429-b98d-711ce5c98c1b"
+    }});
+    let route = "/push/subscription";
+    assert_eq!(
+        request(door.addr, "POST", route, None, &[], Some(&registration))
+            .await
+            .status,
+        401
+    );
+    let mut wrong = registration.clone();
+    wrong["subscription"]["app_id"] = json!("00000000-0000-0000-0000-000000000001");
+    assert_eq!(
+        request(door.addr, "POST", route, Some(&token), &[], Some(&wrong))
+            .await
+            .status,
+        409
+    );
+    let ok = request(
+        door.addr,
+        "POST",
+        route,
+        Some(&token),
+        &[],
+        Some(&registration),
+    )
+    .await;
+    assert_eq!(ok.status, 200, "{}", String::from_utf8_lossy(&ok.body));
+    let subscriptions =
+        || orochi::notify::work::subscriptions(data, &config.notify.onesignal.app_id);
+    assert_eq!(subscriptions().len(), 1);
+
+    let activity = orochi::activity::Activity::open(data, 60).unwrap();
+    let turn = activity
+        .queue_turn(&door.thread, "task", &[], "solo", "desktop")
+        .unwrap();
+    activity
+        .turn_state(&turn, orochi::activity::TurnState::Completed)
+        .unwrap();
+    let list = rpc(&door, &token, "work_notices", json!({})).await.json();
+    assert_eq!(list[0]["target"], turn);
+    let id = list[0]["id"].as_i64().unwrap();
+    let notice = rpc(&door, &token, "work_notice", json!({"id":id}))
+        .await
+        .json();
+    assert_eq!(notice["thread"], door.thread);
+    assert_eq!(
+        rpc(&door, &token, "see_work_notice", json!({"id":id}))
+            .await
+            .status,
+        200
+    );
+    assert!(activity.work_notice(id).unwrap().unwrap().read_at.is_some());
+
+    assert_eq!(
+        request(door.addr, "DELETE", "/pair", Some(&token), &[], None)
+            .await
+            .status,
+        200
+    );
+    assert!(subscriptions().is_empty());
+    assert_eq!(
+        request(
+            door.addr,
+            "POST",
+            route,
+            Some(&token),
+            &[],
+            Some(&registration)
+        )
+        .await
+        .status,
+        401
+    );
 }

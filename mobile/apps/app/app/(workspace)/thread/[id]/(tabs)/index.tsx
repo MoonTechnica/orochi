@@ -6,7 +6,16 @@ import { HEADER } from '../../../../../src/ui/Screen';
 
 export default function Conversation() {
   const id = useConversationId();
-  const { reply } = useLocalSearchParams<{ reply?: string }>();
-  return <ConversationView id={id} reply={reply} />;
+  const { reply, notice, target, kind } = useLocalSearchParams<{
+    reply?: string;
+    notice?: string;
+    target?: string;
+    kind?: string;
+  }>();
+  const work =
+    notice && target && (kind === 'completed' || kind === 'action')
+      ? ({ id: Number(notice), target, kind } as const)
+      : undefined;
+  return <ConversationView id={id} reply={reply} work={work} />;
 }
 export { HEADER };

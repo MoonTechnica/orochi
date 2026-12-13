@@ -49,6 +49,12 @@ export default function AllAssistants() {
                 residents.map((resident) => {
                   const brain = isBrain(resident.name);
                   const name = brain ? BRAIN : resident.name;
+                  const unread = brain
+                    ? (workspace.residents?.find((row) => row.thread_id === resident.thread_id)
+                        ?.unread_notifications ??
+                      resident.unread_notifications ??
+                      0)
+                    : 0;
                   const next = toMs(resident.next_at);
                   const planned =
                     next !== null && !resident.paused
@@ -72,7 +78,14 @@ export default function AllAssistants() {
                     <Pressable
                       key={resident.thread_id}
                       accessibilityRole="button"
-                      accessibilityLabel={[name, status, planned].filter(Boolean).join(', ')}
+                      accessibilityLabel={[
+                        name,
+                        status,
+                        unread > 0 && `${t('Unread notifications')} ${unread}`,
+                        planned,
+                      ]
+                        .filter(Boolean)
+                        .join(', ')}
                       onPress={() => void open(workspace.key, resident.thread_id)}
                       style={({ pressed }) => ({
                         backgroundColor: pressed ? colors.raised : colors.card,
@@ -98,6 +111,11 @@ export default function AllAssistants() {
                           </Text>
                           <Text style={{ color: colors.sub, fontSize: 13 }}>{status}</Text>
                         </View>
+                        {unread > 0 ? (
+                          <Text style={{ color: colors.primary, fontSize: 13, fontWeight: '700' }}>
+                            {unread > 99 ? '99+' : unread}
+                          </Text>
+                        ) : null}
                         <Icon name="chevron-forward" size={16} color={colors.sub} />
                       </View>
                       {planned ? (

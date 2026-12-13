@@ -75,6 +75,8 @@ const READS: &[&str] = &[
     "routines",
     "routine_firings",
     "notices",
+    "work_notices",
+    "work_notice",
     "keeper",
     // Looking at what agents drive: their browser pages and this Mac's simulators. Never input.
     "agent_pages",
@@ -105,6 +107,7 @@ const WRITES: &[&str] = &[
     "clone_project_template",
     "routine_action",
     "read_notices",
+    "see_work_notice",
     "resident_add",
     "resident_action",
     // The person's own browser tab, opened from the phone (`own_tab`): never an agent's page.
@@ -309,6 +312,8 @@ struct Stored {
     /// notice is addressed to. It names nobody, and goes with the pairing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     push_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    push_subscription: Option<orochi::notify::work::Subscription>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -676,9 +681,10 @@ impl Remote {
         };
         let router = Router::new()
             .route("/health", get(health))
-            .route("/pair", post(pair))
+            .route("/pair", post(pair).delete(unpair))
             .route("/me", get(me))
             .route("/push", post(register_push))
+            .route("/push/subscription", post(update_subscription))
             // A photo from the phone travels in the body, as base64: 8 MB of file is about 11.
             .route(
                 "/rpc/{command}",
@@ -843,21 +849,34 @@ impl Remote {
     }
 
     pub fn revoke(&self, id: &str) -> Result<bool> {
-        let mut devices = locked(&self.shared.devices);
-        devices.refresh();
-        let before = devices.list.len();
-        // A phone that is unpaired is pushed to no more.
-        for gone in devices.list.iter().filter(|d| d.id == id) {
-            if let Some(push) = &gone.push_id {
-                let _ = orochi::notify::remove_phone(&self.shared.data, push);
-            }
-        }
-        devices.list.retain(|d| d.id != id);
-        let removed = devices.list.len() != before;
-        if removed {
-            devices.save()?;
-        }
-        Ok(removed)
+        revoke_device(&self.shared, id)
+    }
+}
+
+fn revoke_device(shared: &Shared, id: &str) -> Result<bool> {
+    let mut devices = locked(&shared.devices);
+    devices.refresh();
+    let Some(index) = devices.list.iter().position(|device| device.id == id) else {
+        return Ok(false);
+    };
+    let removed = devices.list.remove(index);
+    if let Err(error) = devices.save() {
+        devices.list.insert(index, removed);
+        return Err(error);
+    }
+    if let Some(push) = removed.push_id {
+        let _ = orochi::notify::remove_phone(&shared.data, &push);
+    }
+    Ok(true)
+}
+
+async fn unpair(State(app): State<App>, headers: HeaderMap) -> Response {
+    let Some(device) = authenticate(&app, &headers, None) else {
+        return unauthorized();
+    };
+    match revoke_device(&app.shared, &device.id) {
+        Ok(_) => axum::Json(json!({ "ok": true })).into_response(),
+        Err(error) => failure(StatusCode::INTERNAL_SERVER_ERROR, &error.to_string()),
     }
 }
 
@@ -1018,6 +1037,7 @@ async fn pair(State(app): State<App>, body: Bytes) -> Response {
             .map(str::trim)
             .filter(|p| orochi::notify::valid_push_id(p))
             .map(str::to_owned),
+        push_subscription: None,
     };
     let mut devices = locked(&app.shared.devices);
     devices.refresh();
@@ -1085,6 +1105,56 @@ async fn register_push(State(app): State<App>, headers: HeaderMap, body: Bytes) 
         return failure(StatusCode::INTERNAL_SERVER_ERROR, &format!("{error:#}"));
     }
     let _ = orochi::notify::add_phone(&app.shared.data, id, &name);
+    axum::Json(json!({ "ok": true })).into_response()
+}
+
+#[derive(Deserialize)]
+struct SubscriptionBody {
+    subscription: Option<orochi::notify::work::Subscription>,
+}
+
+async fn update_subscription(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Response {
+    let Some(device) = authenticate(&app, &headers, None) else {
+        return unauthorized();
+    };
+    let Ok(body) = serde_json::from_slice::<SubscriptionBody>(&body) else {
+        return failure(StatusCode::BAD_REQUEST, "invalid subscription");
+    };
+    if let Some(subscription) = &body.subscription {
+        let (config, data) = locked(&app.shared.client).paths();
+        let enabled = orochi::config::Config::load(&config).and_then(|config| {
+            orochi::notify::work::require_app(&config, subscription.app_id)?;
+            anyhow::ensure!(
+                orochi::notify::key::source(&data, &config.notify).is_some(),
+                "OneSignal key is not configured",
+            );
+            Ok(())
+        });
+        if let Err(error) = enabled {
+            return failure(StatusCode::CONFLICT, &error.to_string());
+        }
+        if subscription.id.is_nil() {
+            return failure(StatusCode::BAD_REQUEST, "invalid subscription");
+        }
+    }
+    let mut devices = locked(&app.shared.devices);
+    devices.refresh();
+    let before = devices.list.clone();
+    let Some(row) = devices.list.iter_mut().find(|d| d.id == device.id) else {
+        return unauthorized();
+    };
+    if row.push_subscription == body.subscription && row.push_id.is_none() {
+        return axum::Json(json!({ "ok": true })).into_response();
+    }
+    row.push_subscription = body.subscription;
+    let old_alias = row.push_id.take();
+    if let Err(error) = devices.save() {
+        devices.list = before;
+        return failure(StatusCode::INTERNAL_SERVER_ERROR, &error.to_string());
+    }
+    if let Some(old_alias) = old_alias {
+        let _ = orochi::notify::remove_phone(&app.shared.data, &old_alias);
+    }
     axum::Json(json!({ "ok": true })).into_response()
 }
 
@@ -1197,6 +1267,9 @@ fn call(
         "routines" => value(client.routines()),
         "routine_firings" => value(client.routine_firings(&text(args, "id")?)),
         "notices" => value(client.notices(flag(args, "unread"))),
+        "work_notices" => value(client.work_notices()),
+        "work_notice" => value(client.work_notice(number(args, "id")?)),
+        "see_work_notice" => value(client.see_work_notice(number(args, "id")?)),
         "keeper" => value(client.keeper()),
         // What a phone may do to a routine is to run, pause or resume it, and allow or
         // decline what an agent proposed in the conversation; deleting one stays at the window.
@@ -1281,7 +1354,14 @@ fn call(
         "answer" => value(client.answer(&text(args, "prompt")?, maybe(args, "option").as_deref())),
         "interrupt" => value(client.interrupt(&thread()?)),
         "stop_seat" => value(client.stop_seat(&thread()?, maybe(args, "seat").as_deref())),
-        "seen" => value(client.seen(&thread()?)),
+        "seen" => value(
+            client.seen(
+                &thread()?,
+                args.get("notifications")
+                    .and_then(Value::as_bool)
+                    .unwrap_or_default(),
+            ),
+        ),
         "see_mentions" => value(client.see_mentions(&thread()?)),
         // Where a project's conversations may run: read so the phone can choose among the
         // places already made. Making a sandbox (`place`) stays at the window.

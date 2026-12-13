@@ -1,16 +1,18 @@
 use clap::Parser;
 
 fn main() -> std::process::ExitCode {
-    if std::env::args_os()
-        .nth(1)
+    let args: Vec<_> = std::env::args_os().collect();
+    if args
+        .get(1)
         .is_some_and(|a| a == orochi::decision::local::SERVE_FLAG)
     {
-        let args: Vec<_> = std::env::args_os().collect();
         return orochi::decision::local::serve(&args[2..]);
+    }
+    if args.get(1).is_some_and(|a| a == orochi::notify::work::FLAG) {
+        return orochi::notify::work::serve(&args[2..]);
     }
     #[cfg(unix)]
     {
-        let args: Vec<_> = std::env::args_os().collect();
         if args
             .get(1)
             .is_some_and(|a| a == orochi::process::SUPERVISE_FLAG)

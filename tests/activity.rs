@@ -1101,6 +1101,8 @@ fn a_store_from_before_background_seats_gains_their_columns_once_and_keeps_its_r
                  DROP TRIGGER search_gone; DROP TABLE search;
                  ALTER TABLE seats DROP COLUMN title; ALTER TABLE seats DROP COLUMN background;
                  ALTER TABLE seats DROP COLUMN origin; ALTER TABLE seats DROP COLUMN result;
+                 DROP TRIGGER work_notice_prompt; DROP TRIGGER work_notice_turn;
+                 DROP TABLE work_pushes; DROP TABLE work_notices;
                  ALTER TABLE turns DROP COLUMN origin;",
             )
             .unwrap();
@@ -2140,4 +2142,96 @@ fn a_question_nobody_has_answered_keeps_its_thread_marked_as_waiting() {
         !activity.has_open_prompt(&thread).unwrap(),
         "an answered question no longer holds the host"
     );
+}
+
+#[test]
+fn work_notifications_follow_committed_prompts_and_terminal_turns_once() {
+    use orochi::activity::TurnState;
+    let dir = tempfile::tempdir().unwrap();
+    let activity = Activity::open(dir.path(), 60).unwrap();
+    let (thread, turn, _) = thread_with_a_turn(&activity);
+    activity.turn_state(&turn, TurnState::Running).unwrap();
+    let prompt = activity
+        .open_prompt(&thread, &turn, None, None, "permission", "{}")
+        .unwrap();
+    let attention = activity.work_notices().unwrap().pop().unwrap();
+    assert!(attention.action());
+    assert_eq!(attention.target, prompt);
+    assert!(attention.current(orochi::activity::millis()));
+    assert!(activity.pending_notices().unwrap().is_empty());
+    activity
+        .answer_prompt(&prompt, Some("allow"), "test")
+        .unwrap();
+    assert!(
+        activity
+            .work_notice(attention.id)
+            .unwrap()
+            .unwrap()
+            .resolved
+    );
+    activity.turn_state(&turn, TurnState::Completed).unwrap();
+    activity.turn_state(&turn, TurnState::Completed).unwrap();
+    let notices = activity.work_notices().unwrap();
+    assert_eq!(notices.len(), 2);
+    let completed = &notices[0];
+    assert_eq!(completed.kind, "completed");
+    assert_eq!(completed.target, turn);
+    let unread_notifications = || {
+        activity
+            .thread(&thread)
+            .unwrap()
+            .unwrap()
+            .thread
+            .unread_notifications
+    };
+    assert_eq!(
+        unread_notifications(),
+        0,
+        "queued notices do not show a bell"
+    );
+    assert!(
+        activity
+            .claim_work_desktop(completed.id, "attempted")
+            .unwrap()
+    );
+    assert!(
+        !activity
+            .claim_work_desktop(completed.id, "attempted")
+            .unwrap()
+    );
+    activity
+        .notice_delivery(completed.id, Some("sent"), Some("accepted"))
+        .unwrap();
+    assert_eq!(
+        unread_notifications(),
+        1,
+        "one notice even when both channels send it"
+    );
+    activity
+        .see_work_target(&thread, &turn, orochi::activity::millis())
+        .unwrap();
+    assert_eq!(unread_notifications(), 0);
+    assert!(
+        !activity
+            .work_notice(completed.id)
+            .unwrap()
+            .unwrap()
+            .current(orochi::activity::millis())
+    );
+
+    let routine = activity
+        .queue_turn(&thread, "scheduled", &[], "solo", "desktop")
+        .unwrap();
+    activity.turn_origin(&routine, "routine").unwrap();
+    activity
+        .open_prompt(&thread, &routine, None, None, "permission", "{}")
+        .unwrap();
+    activity.turn_state(&routine, TurnState::Completed).unwrap();
+    let interrupted = activity
+        .queue_turn(&thread, "cancel this", &[], "solo", "desktop")
+        .unwrap();
+    activity
+        .turn_state(&interrupted, TurnState::Interrupted)
+        .unwrap();
+    assert_eq!(activity.work_notices().unwrap().len(), 2);
 }

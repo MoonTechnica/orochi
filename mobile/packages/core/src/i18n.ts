@@ -343,7 +343,24 @@ const ja: Record<string, string> = {
   Comment: 'コメント',
   Add: '追加',
   Notifications: '通知',
+  'Enable notifications?': '通知を有効にしますか？',
+  'Get notified when a task needs your input, finishes, or Orochi Brain sends an update.':
+    '対応が必要なとき、作業が完了したとき、Orochi Brain から連絡があったときにお知らせします。',
+  'Not now': 'あとで',
   'Notifications are blocked in system settings.': '通知はシステム設定でブロックされています。',
+  'Action required': '対応が必要です',
+  'Work completed': '作業が完了しました',
+  'Message from Orochi Brain': 'Orochi Brain からの連絡',
+  'Recent notifications': '最近の通知',
+  'Unread notifications': '未読の通知',
+  'This request is no longer pending.': 'この依頼はすでに処理済みです。',
+  'Push is enabled for paired desktops that support it.':
+    '対応するペアリング済みの端末からプッシュ通知を受け取れます。',
+  'Registering for push notifications…': 'プッシュ通知を登録中…',
+  'Push is unavailable. Local notifications work while connected.':
+    '接続中はローカル通知を受け取れます。',
+  'No notifications yet.': 'まだ通知はありません。',
+  'Could not load notifications from this desktop.': 'この端末の通知を読み込めませんでした。',
   'Local only, raised while the app is open or just left. Nothing is sent to a push service. A closed app gets none.':
     '端末内のみ。アプリを開いている間、または離れた直後に出ます。プッシュサービスには何も送りません。終了したアプリには届きません。',
   'Or enter the details': 'または手入力',
