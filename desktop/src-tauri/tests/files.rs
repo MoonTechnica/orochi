@@ -481,3 +481,144 @@ fn the_recorded_pane_output_has_the_fields_the_commands_send() {
     }
     assert_eq!(keys(&recorded["refresh"]), sent(state), "refresh");
 }
+
+#[test]
+fn a_file_is_saved_only_inside_the_folder_and_never_over_a_change_made_meanwhile() {
+    let tree = tree();
+    let (mut client, thread) = open(&tree);
+    let read = client.tree_read(&thread, "src/lib.rs").unwrap();
+    let saved = client
+        .tree_write(
+            &thread,
+            "src/lib.rs",
+            "pub mod chat;\npub mod new;\n",
+            Some(read.modified_at),
+        )
+        .unwrap();
+    assert_eq!(saved.bytes, 27);
+    assert_eq!(
+        std::fs::read_to_string(tree.repo.join("src/lib.rs")).unwrap(),
+        "pub mod chat;\npub mod new;\n"
+    );
+    assert_eq!(
+        client.tree_read(&thread, "src/lib.rs").unwrap().status,
+        Some(Status::Modified),
+        "and the tree's state is read again"
+    );
+    assert!(
+        std::fs::read_dir(tree.repo.join("src"))
+            .unwrap()
+            .flatten()
+            .all(|e| !e.file_name().to_string_lossy().contains("orochi-save")),
+        "nothing is left beside it"
+    );
+
+    // An agent writes the file after the editor read it: the save says so and writes nothing.
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    write(&tree.repo.join("src/lib.rs"), "the agent's version\n");
+    let stale = client
+        .tree_write(&thread, "src/lib.rs", "mine\n", Some(saved.modified_at))
+        .unwrap_err();
+    assert!(
+        format!("{stale:#}").contains("changed on disk"),
+        "{stale:#}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(tree.repo.join("src/lib.rs")).unwrap(),
+        "the agent's version\n"
+    );
+    // Said again without the time, it is the person's decision to overwrite.
+    client
+        .tree_write(&thread, "src/lib.rs", "mine\n", None)
+        .unwrap();
+
+    for path in [
+        "../secret.txt",
+        ".git/config",
+        "link-out",
+        "/etc/hosts",
+        "src/.git",
+    ] {
+        assert!(
+            client.tree_write(&thread, path, "x", None).is_err(),
+            "{path} is refused"
+        );
+    }
+    assert_eq!(
+        std::fs::read_to_string(&tree.outside).unwrap(),
+        "not yours\n"
+    );
+    assert!(
+        client
+            .tree_write(&thread, "big.txt", "short", None)
+            .is_err(),
+        "a file the editor only read the start of is not cut short by a save"
+    );
+}
+
+#[test]
+fn files_and_folders_are_made_and_renamed_inside_the_folder_and_never_over_another() {
+    let tree = tree();
+    let (mut client, thread) = open(&tree);
+    client.tree_create(&thread, "src/fresh.rs", false).unwrap();
+    client.tree_create(&thread, "src/more", true).unwrap();
+    assert!(tree.repo.join("src/fresh.rs").is_file());
+    assert!(tree.repo.join("src/more").is_dir());
+    assert!(
+        client.tree_create(&thread, "src/lib.rs", false).is_err(),
+        "never over a file"
+    );
+    for path in [
+        "../x",
+        ".git/x",
+        "src/.git",
+        "link-out/x",
+        "nowhere/x",
+        "src/..",
+    ] {
+        assert!(
+            client.tree_create(&thread, path, false).is_err(),
+            "{path} is refused"
+        );
+    }
+    client
+        .tree_rename(&thread, "src/fresh.rs", "src/more/named.rs")
+        .unwrap();
+    assert!(tree.repo.join("src/more/named.rs").is_file());
+    assert!(
+        client
+            .tree_rename(&thread, "src/lib.rs", "README.md")
+            .is_err(),
+        "never over a file"
+    );
+    assert!(
+        client
+            .tree_rename(&thread, "src/lib.rs", "../lib.rs")
+            .is_err()
+    );
+    assert!(client.tree_rename(&thread, "", "elsewhere").is_err());
+}
+
+#[test]
+fn the_committed_version_of_a_file_is_the_other_side_of_its_diff() {
+    let tree = tree();
+    let (client, thread) = open(&tree);
+    assert_eq!(
+        client
+            .tree_original(&thread, "src/chat/term.rs", false)
+            .unwrap()
+            .as_deref(),
+        Some("fn a() {}\n")
+    );
+    assert_eq!(
+        client.tree_original(&thread, "new.txt", false).unwrap(),
+        None,
+        "a new file has none"
+    );
+    assert!(
+        client
+            .tree_original(&thread, "../secret.txt", false)
+            .is_err()
+    );
+    assert!(client.tree_original(&thread, ".git/config", false).is_err());
+}

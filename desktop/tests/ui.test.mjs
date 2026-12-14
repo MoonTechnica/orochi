@@ -388,7 +388,7 @@ test("the changes pane lists what the turn changed with its stats", async () => 
   ];
   const { el } = await open({ thread });
   const drawn = el("files").render();
-  assert.match(drawn, /tests\/mailbox\.rs/);
+  assert.match(drawn, /mailbox\.rs[\s\S]*tests/);
   assert.match(drawn, /\+12/);
   assert.match(drawn, /−4/);
 });
@@ -1344,7 +1344,7 @@ test("the changes pane switches between what was recorded and what is in the tre
     { turn: "t", path: "tests/mailbox.rs", change: "modify", added: 12, removed: 4, latest_patch: 1 },
   ];
   const { el, calls } = await open({ thread });
-  assert.match(el("files").render(), /tests\/mailbox\.rs/, "it opens on the turn's own patches");
+  assert.match(el("files").render(), /mailbox\.rs[\s\S]*tests/, "it opens on the turn's own patches");
 
   el("scopes").querySelectorAll("button")
     .find((b) => b.dataset.scope === "unstaged")
@@ -1355,7 +1355,7 @@ test("the changes pane switches between what was recorded and what is in the tre
     { thread: thread.thread.id, scope: "unstaged" },
     "and asks git for the scope that was chosen",
   );
-  assert.match(el("files").render(), /src\/auth\.ts/, "showing what is actually in the tree");
+  assert.match(el("files").render(), /auth\.ts[\s\S]*src/, "showing what is actually in the tree");
 });
 
 test("comments on a diff collect, and go as one message", async () => {
@@ -1365,7 +1365,7 @@ test("comments on a diff collect, and go as one message", async () => {
   ];
   const { el, calls } = await open(
     { thread, patch: "@@ -1,1 +1,1 @@\n-old\n+new\n" },
-    { prompt: () => "this allocates in a loop" },
+    {},
   );
   assert.equal(el("review-form").hidden, true, "nothing to send yet");
 
@@ -1374,6 +1374,11 @@ test("comments on a diff collect, and go as one message", async () => {
   await new Promise((resolve) => setTimeout(resolve, 20));
   const lines = el("files").querySelectorAll("span").filter((n) => n.className === "d");
   lines[0].dispatch("click");
+  // The note is asked for under the line, in the page: a webview has no prompt to ask with.
+  const form = el("files").querySelectorAll(".note-form")[0];
+  form.querySelectorAll("textarea")[0].value = "this allocates in a loop";
+  form.dispatch("submit");
+  assert.equal(el("files").querySelectorAll(".note-form").length, 0, "and goes when it is kept");
 
   assert.equal(el("review-form").hidden, false, "a comment makes the review sendable");
   assert.match(el("review-list").render(), /this allocates in a loop/);
@@ -1672,17 +1677,17 @@ test("the sidebar is headed by the product's name and everything that is not a c
   await new Promise((resolve) => setTimeout(resolve, 20));
   assert.equal(el("settings-btn").getAttribute("aria-current"), "page", "the gear says it is open");
   assert.equal(el("settings").hidden, false, "and opens the settings page");
-  assert.equal(el("settings-title").textContent, "Agents and models", "on its first page");
+  assert.equal(el("settings-title").textContent, "エージェントとモデル", "on its first page, in the window's language");
   assert.equal(el("thread").hidden, true, "a page takes the conversation's place");
   const pages = el("settings-nav").querySelectorAll("button").map((b) => b.dataset.page);
   assert.deepEqual(
     pages,
-    ["roster", "roles", "preferences", "accounts", "insights", "decision", "mcp", "skills", "plugins", "sandboxes", "storage", "mobile", "phone", "conversations", "notifications", "routines", "setup"],
+    ["general", "roster", "roles", "preferences", "accounts", "insights", "decision", "mcp", "skills", "plugins", "sandboxes", "storage", "mobile", "phone", "conversations", "notifications", "routines", "setup"],
     "every former panel is a page of it",
   );
   el("settings-nav").querySelectorAll("button").find((b) => b.dataset.page === "insights").dispatch("click");
   await new Promise((resolve) => setTimeout(resolve, 20));
-  assert.equal(el("settings-title").textContent, "Insights", "the nav switches pages");
+  assert.equal(el("settings-title").textContent, "インサイト", "the nav switches pages");
 
   el("settings-close").dispatch("click");
   assert.equal(el("settings").hidden, true, "and closed is closed");
@@ -2245,8 +2250,20 @@ test("a message, a tab and a file each answer a right-click", async () => {
 
   rightClick(row(el, "src/chat/term.rs"));
   assert.deepEqual(menuLabels(el), [
+    "New file…", "New folder…", "Rename…",
     "Open", "Open in a tab", "Open in editor", "Reveal in Finder", "Mention in the message", "Copy path",
   ]);
+  // A new folder is asked for by name, offered beside the row it was asked from.
+  menuItem(el, "new-folder").dispatch("click");
+  await settle();
+  assert.equal(el("confirm").open, true);
+  const name = el("confirm-body").querySelectorAll("input")[0];
+  assert.equal(name.value, "src/chat/", "offered in the folder of the row");
+  name.value = "src/chat/more";
+  el("confirm-go").dispatch("click");
+  await settle();
+  assert.deepEqual(calls.find(([n]) => n === "tree_create")[1], { thread: calls.find(([n]) => n === "tree_list")[1].thread, path: "src/chat/more", folder: true });
+  rightClick(row(el, "src/chat/term.rs"));
   menuItem(el, "reveal").dispatch("click");
   await settle();
   assert.deepEqual(calls.findLast(([name]) => name === "open_path")[1], { thread: thread_id, path: "src/chat/term.rs", reveal: true });
@@ -2609,7 +2626,7 @@ test("outside a repository, content search says why it cannot", async () => {
 });
 
 test("a file goes into the next message as @path, and a line comment joins the review", async () => {
-  const { el } = await open(tree(), { prompt: () => "why this call?" });
+  const { el } = await open(tree());
   await filesTab(el);
   row(el, "src").dispatch("click");
   await settle();
@@ -2622,6 +2639,9 @@ test("a file goes into the next message as @path, and a line comment joins the r
   assert.equal(el("message").value, "look at @src/chat/term.rs ");
 
   el("viewer").querySelectorAll(".no")[1].dispatch("click");
+  const note = el("viewer").querySelectorAll(".note-form")[0];
+  note.querySelectorAll("textarea")[0].value = "why this call?";
+  note.dispatch("submit");
   assert.match(el("review-list").render(), /src\/chat\/term\.rs:2[\s\S]*why this call\?/);
   assert.match(el("viewer").render(), /1 comments waiting/);
 });
@@ -6714,4 +6734,156 @@ test("the new-tab menu opens under the + that was pressed, inside the window", a
   add.getBoundingClientRect = () => ({ left: 400, top: 52, bottom: 76, width: 24, height: 24 });
   add.dispatch("click");
   assert.equal(menu.style.left, "400px", "where there is room, at the button");
+});
+
+test("cmd-K is a palette: commands, conversations by name and the conversation's files, moved through with the arrows", async () => {
+  const { el, calls } = await open({ search: [], tree_find: [{ path: "src/chat/term.rs" }] });
+  el("projects").querySelectorAll(".thread")[0].dispatch("click");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  for (const handler of document.listeners.get("keydown") || []) handler({ key: "k", metaKey: true, preventDefault() {} });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(el("panel").dataset.kind, "palette");
+  assert.match(el("panel-body").render(), /Commands[\s\S]*New thread[\s\S]*Keyboard shortcuts/, "with nothing typed it lists what can be done");
+  const box = el("panel-body").querySelectorAll("input")[0];
+  box.value = "term";
+  box.dispatch("input");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const drawn = el("panel-body").render();
+  assert.match(drawn, /New terminal tab/, "a command by its words");
+  assert.match(drawn, /Files[\s\S]*term\.rs[\s\S]*src\/chat/, "a file of the conversation in view");
+  assert.ok(calls.some(([name, args]) => name === "tree_find" && args.query === "term"));
+  const rows = () => el("panel-body").querySelectorAll(".row");
+  assert.equal(rows()[0].getAttribute("aria-selected"), "true");
+  box.dispatch("keydown", { key: "ArrowDown" });
+  assert.equal(rows()[1].getAttribute("aria-selected"), "true", "the arrows move the choice");
+  box.value = "appearance";
+  box.dispatch("input");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  box.value = "general";
+  box.dispatch("input");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  box.dispatch("keydown", { key: "Enter" });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(el("panel").open, false, "choosing closes it");
+  assert.equal(el("settings-title").textContent, "General", "and a settings page is one of the things it goes to");
+  assert.match(el("settings-body").render(), /Appearance[\s\S]*System[\s\S]*Light[\s\S]*Dark[\s\S]*Text size[\s\S]*Language/);
+});
+
+test("cmd-/ lists every shortcut", async () => {
+  const { el } = await open();
+  for (const handler of document.listeners.get("keydown") || []) handler({ key: "/", metaKey: true, preventDefault() {} });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(el("panel-title").textContent, "Keyboard shortcuts");
+  assert.match(el("panel-body").render(), /Search conversations, files and commands[\s\S]*Find a file[\s\S]*Save/);
+});
+
+test("what is being written stays with its conversation, and survives the window", async () => {
+  const { el, calls, localStorage } = await open();
+  const row = (n) => el("projects").querySelectorAll(".thread")[n];
+  const opened = () => calls.filter(([name]) => name === "seen").at(-1)[1].thread;
+  row(0).dispatch("click");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const first = opened();
+  el("message").value = "half a thought";
+  row(1).dispatch("click");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const second = opened();
+  assert.notEqual(first, second);
+  assert.equal(el("message").value, "", "another conversation starts with its own empty box");
+  assert.equal(JSON.parse(localStorage.getItem(`draft:${first}`)), "half a thought", "and the words are kept");
+  el("message").value = "second";
+  row(0).dispatch("click");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(el("message").value, "half a thought", "coming back finds them");
+  const again = await open({}, { stored: { [`draft:${second}`]: JSON.stringify("second") } });
+  again.el("projects").querySelectorAll(".thread")[1].dispatch("click");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(again.el("message").value, "second", "a window opened later finds them too");
+});
+
+test("the message box: / runs a window command, Up brings back what was sent, Esc on an empty box stops the turn", async () => {
+  const { el, calls } = await open({ tree_find: [{ path: "src/main.rs" }] });
+  el("projects").querySelectorAll(".thread")[0].dispatch("click");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const id = calls.filter(([name]) => name === "seen").at(-1)[1].thread;
+  const box = el("message");
+  box.value = "/sh";
+  box.dispatch("input");
+  assert.match(el("mention-list").render(), /\/shortcuts[\s\S]*Keyboard shortcuts/, "typing / offers the commands that begin so");
+  box.dispatch("keydown", { key: "Enter" });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(box.value, "");
+  assert.equal(el("panel-title").textContent, "Keyboard shortcuts", "and taking one runs it");
+  assert.ok(!calls.some(([name]) => name === "send"), "a command is never sent");
+  el("panel").close();
+
+  box.value = "look at @ma";
+  box.selectionStart = box.value.length;
+  box.dispatch("input");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.match(el("mention-list").render(), /main\.rs[\s\S]*src/, "@ offers files of the folder after the people");
+
+  box.value = "run the tests";
+  el("composer").dispatch("submit");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(box.value, "");
+  box.dispatch("keydown", { key: "ArrowUp" });
+  assert.equal(box.value, "run the tests", "Up in an empty box is the last message");
+  box.dispatch("keydown", { key: "ArrowDown" });
+  assert.equal(box.value, "");
+
+  el("interrupt").hidden = false;
+  box.dispatch("keydown", { key: "Escape" });
+  assert.ok(calls.some(([name, args]) => name === "interrupt" && args.thread === id), "Esc stops the agent");
+});
+
+test("the working tree is source control: stage, unstage, discard after asking, and commit with a message", async () => {
+  const thread = structuredClone(recorded.thread);
+  const scm_changes = [
+    { branch: "feature/x", upstream: "origin/feature/x", ahead: 2, behind: 0, remote: true, staged: 1, unstaged: 2, untracked: 1, conflicted: 0 },
+    [
+      { path: "src/auth.ts", staged: "M", unstaged: null, from: null },
+      { path: "src/lib.rs", staged: null, unstaged: "M", from: null },
+      { path: "notes.txt", staged: null, unstaged: "?", from: null },
+    ],
+  ];
+  const { el, calls, window } = await open({
+    thread, scm_changes,
+    tree_files: [{ turn: "", path: "src/lib.rs", change: "modify", added: 3, removed: 1, latest_patch: 0 }],
+    scm_commit: { hash: "abc1234", subject: "Fix sign-in" },
+  });
+  window.__TAURI__.core.invoke = ((inner) => (name, args) => inner(name, args))(window.__TAURI__.core.invoke);
+  el("scopes").querySelectorAll("button").find((b) => b.dataset.scope === "unstaged").dispatch("click");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const drawn = el("files").render();
+  assert.match(drawn, /feature\/x[\s\S]*2 to push[\s\S]*Push[\s\S]*Commit/, "the branch, what waits to be pushed, and the buttons");
+  assert.match(drawn, /Staged[\s\S]*auth\.ts[\s\S]*Changes[\s\S]*lib\.rs[\s\S]*\+3[\s\S]*notes\.txt/, "staged first, then the rest, new files among them");
+
+  const act = (path, label) => el("files").querySelectorAll(".file").find((row) => row.dataset.path === path)
+    .querySelectorAll(".file-act").find((b) => b.getAttribute("aria-label").startsWith(label));
+  act("src/lib.rs", "Stage").dispatch("click");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual(calls.find(([name]) => name === "scm_stage")[1], { thread: thread.thread.id, paths: ["src/lib.rs"] });
+  act("src/auth.ts", "Unstage").dispatch("click");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual(calls.find(([name]) => name === "scm_unstage")[1], { thread: thread.thread.id, paths: ["src/auth.ts"] });
+
+  act("notes.txt", "Delete").dispatch("click");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(el("confirm").open, true, "throwing work away is asked about first");
+  assert.ok(!calls.some(([name]) => name === "scm_discard"));
+  el("confirm-go").dispatch("click");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual(calls.find(([name]) => name === "scm_discard")[1], { thread: thread.thread.id, paths: ["notes.txt"] });
+
+  el("files").querySelectorAll(".commit-box")[0].dispatch("submit");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.ok(!calls.some(([name]) => name === "scm_commit"), "no commit without a message");
+  const box = el("files").querySelectorAll("textarea")[0];
+  box.value = "Fix sign-in";
+  box.dispatch("input");
+  el("files").querySelectorAll(".commit-box")[0].dispatch("submit");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual(calls.find(([name]) => name === "scm_commit")[1], { thread: thread.thread.id, message: "Fix sign-in", all: false });
+  assert.match(el("notice").textContent, /Committed abc1234/);
 });

@@ -11,6 +11,10 @@ before asking for something, the user leaves the window. This design adds a four
 side pane — **Files** — with a tree of the thread's working tree, git state on every row, a
 read-only text viewer, and search by name or by content.
 
+> **Since 2026-12-15** a file opened in a tab can be edited and saved, and the tree makes and renames
+> entries: see [`desktop-ide-20261215.md`](desktop-ide-20261215.md). The text below is the pane as it was
+> designed, with editing a non-goal, and is kept as written.
+
 ## 0. Sources
 
 | Source | Used for |

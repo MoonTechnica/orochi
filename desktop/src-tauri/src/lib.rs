@@ -8,6 +8,8 @@ pub mod extensions;
 pub mod files;
 pub mod media;
 pub mod remote;
+
 pub mod remote_login;
+pub mod scm;
 pub mod term;
 pub mod view;

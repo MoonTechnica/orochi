@@ -159,6 +159,178 @@ const LABELS = {
 /// has no words for gets English; nothing is half-translated.
 const WORDS = {
   ja: {
+    "No agent has been started here yet, so there are no models to choose from. Refresh models starts each one once (about twenty seconds) and lists what it offers; until then every agent may use every model it has.": "まだエージェントを一度も起動していないため、選べるモデルがありません。「モデルを更新」で各エージェントを一度起動し（約20秒）、使えるモデルを一覧にします。それまでは、どのエージェントも持っているモデルをすべて使えます。",
+    "what you want it for…": "何に使いたいか…",
+    "Orochi picks among what is checked, by cost and by what each has done here. Unchecked is never used. A note beside a model says what you want it for, in your words, and sends work that fits there sooner. \"Propose a roster\" has an agent choose from what each model is for and what it has measured; the choice is kept and you adjust it here.": "Orochi はチェックされたものの中から、コストとここでの実績で選びます。チェックのないものは使いません。モデルの横のメモには、何に使いたいかをあなたの言葉で書けます。合う作業がそこへ早く回ります。「ロスターを提案」では、各モデルの用途と実測からエージェントが選び、その結果を保存します。調整はここで行えます。",
+    "One line each, in your own words. For example:\nSmall edits go to the local model.\nDesign questions go to Claude.\nKeep diffs small.": "1行に1つ、あなたの言葉で。例:\n小さな修正はローカルモデルに。\n設計の相談は Claude に。\n差分は小さく。",
+    "Your preferences": "あなたの好み",
+    "Read when a task is routed: a preference tilts the choice toward or away from an agent or model, and never overrides the list under Agents and models. Agents never write this, and it is never sent to a routing adviser.": "作業の振り分け時に読まれます。好みは、あるエージェントやモデルを選びやすく／選びにくくするだけで、「エージェントとモデル」の一覧を覆すことはありません。エージェントがここに書き込むことはなく、ルーティングの助言役に送られることもありません。",
+    "whole account": "アカウント全体",
+    "Keep conversations for (days; 0 keeps them until deleted)": "会話の保存期間（日数。0 は削除するまで保存）",
+    "Record conversations at all": "会話を記録する",
+    "Play a sound with notifications": "通知で音を鳴らす",
+    "Verified counts are measured; weak signals are what you did next, which Orochi weighs far less. These are its own estimates.": "検証済みの件数は実測です。弱いシグナルはあなたの次の行動から読んだもので、Orochi はずっと軽く扱います。いずれも Orochi 自身の推定です。",
+    "Waiting for a limit to lift": "上限の解除を待っています",
+    "Switch branch": "ブランチを切り替え",
+    "New branch…": "新しいブランチ…",
+    "New branch": "新しいブランチ",
+    "Move the sandbox's home?": "サンドボックスの置き場所を移しますか？",
+    Move: "移す",
+    "New file": "新しいファイル",
+    "New folder": "新しいフォルダ",
+    "New file…": "新しいファイル…",
+    "New folder…": "新しいフォルダ…",
+    "Rename…": "名前を変更…",
+    "This conversation was not divided into parts.": "この会話は分割されていません。",
+    "Who may do the work": "作業を任せる相手",
+    "Propose a roster": "ロスターを提案",
+    "Refresh models": "モデルを更新",
+    "No agents are configured.": "エージェントが設定されていません。",
+    "No models listed yet.": "モデルはまだ一覧にありません。",
+    "Not on this machine": "このマシンにはありません",
+    "Set up…": "セットアップ…",
+    "Nothing has been run yet.": "まだ何も実行されていません。",
+    "What the routes have done": "ルートごとの実績",
+    "No verified runs yet.": "検証済みの実行はまだありません。",
+    "Choose a folder below to start working in it.": "下のフォルダを選ぶと、そこで作業を始められます。",
+    "Asking an agent for a roster…": "エージェントにロスターを尋ねています…",
+    "Starting every agent once to read what it offers…": "各エージェントを一度起動して、使えるものを読んでいます…",
+    "The agent running this conversation stopped; the turn was left unfinished.": "この会話を動かしていたエージェントが止まり、ターンは未完了のままです。",
+    "Refreshing…": "更新中…",
+    "Delete every conversation": "すべての会話を削除",
+    "This cannot be undone — click again": "取り消せません — もう一度クリック",
+    "Page input": "ページへの入力",
+    "Last turn": "直前のターン",
+    "Branch": "ブランチ",
+    "Send as a message": "メッセージとして送る",
+    "See every team at work": "すべてのチームの作業を見る",
+    "Every conversation, by what it needs": "すべての会話を、必要なこと順に",
+    "Start a thread here": "ここでスレッドを始める",
+    "Resize the sidebar": "サイドバーの幅を変える",
+    "Conversation tabs": "会話のタブ",
+    "Message": "メッセージ",
+    "Thread": "スレッド",
+    "Resize the thread": "スレッドの幅を変える",
+    "Reply in thread": "スレッドに返信",
+    "Conversation tabs, right side": "会話のタブ（右側）",
+    "Resize the side pane": "サイドペインの幅を変える",
+    "Message the team": "チームにメッセージ",
+    "Read the folder again": "フォルダを読み直す",
+    "Search files": "ファイルを検索",
+    "Nothing selected": "未選択",
+    "Work": "作業",
+    "Thought": "思考",
+    "Recent conversations": "最近の会話",
+    "Commands": "コマンド",
+    "Said in conversations": "会話の中の発言",
+    "Search conversations, files and commands…": "会話・ファイル・コマンドを検索…",
+    "Search conversations, files and commands": "会話・ファイル・コマンドを検索",
+    "Keyboard shortcuts": "キーボードショートカット",
+    "Organization": "組織",
+    "A new file; nothing to compare it with.": "新しいファイルです。比べる相手がありません。",
+    "Nothing in this scope.": "この範囲に変更はありません。",
+    "Commit message": "コミットメッセージ",
+    "Commit": "コミット",
+    "Commit all": "すべてコミット",
+    "to push": "件 未プッシュ",
+    "to pull": "件 未プル",
+    "Pull": "プル",
+    "Pulled.": "プルしました。",
+    "Pushed.": "プッシュしました。",
+    "Pull request…": "プルリクエスト…",
+    "A commit needs a message.": "コミットにはメッセージが必要です。",
+    "Committed": "コミットしました:",
+    "Nothing to commit: the folder is as the last commit left it.": "コミットするものはありません。フォルダは最後のコミットのままです。",
+    "Staged": "ステージ済み",
+    "Working tree": "作業ツリー",
+    "Stage": "ステージ",
+    "Unstage": "ステージから外す",
+    "Stage all": "すべてステージ",
+    "Unstage all": "すべて外す",
+    "Discard changes": "変更を破棄",
+    "Title (empty: taken from the commits)": "タイトル（空ならコミットから）",
+    "What this changes and why": "何をなぜ変えたか",
+    "Draft": "ドラフト",
+    "Create pull request": "プルリクエストを作成",
+    "Pushes the branch and opens the pull request on GitHub as you. It is public where the repository is.": "ブランチをプッシュし、あなたのアカウントで GitHub にプルリクエストを開きます。リポジトリが公開なら、これも公開されます。",
+    "Pull request opened": "プルリクエストを開きました",
+    "This conversation's worktree": "この会話のワークツリー",
+    "Show": "表示",
+    "Status": "状態",
+    "Comment on": "コメント:",
+    "Add comment": "コメントを追加",
+    "Sent with your next message": "次のメッセージと一緒に送られます",
+    "Reload from disk": "ディスクから読み直す",
+    "What you typed and did not save will be lost.": "保存していない入力は失われます。",
+    "Compared with the last commit": "最後のコミットとの比較",
+    "Edited": "編集中",
+    "Saved": "保存済み",
+    "Load theirs": "ディスクの内容を読み込む",
+    "Keep mine": "自分の内容で上書き",
+    "This file changed on disk since you opened it.": "開いたあとに、このファイルはディスク上で変更されました。",
+    "This file changed on disk while you were editing it.": "編集中に、このファイルはディスク上で変更されました。",
+    "Comment": "コメント",
+    "Close without saving?": "保存せずに閉じますか？",
+    "Discard": "破棄",
+    "Pause everything it has scheduled": "予定しているものをすべて一時停止",
+    "Nothing changed in this conversation yet.": "この会話ではまだ何も変更されていません。",
+    "Push": "プッシュ",
+    "Publish branch": "ブランチを公開",
+    "Delete this file?": "このファイルを削除しますか？",
+    "Discard the changes?": "変更を破棄しますか？",
+    "It was never committed, so it cannot be brought back.": "一度もコミットされていないため、元に戻せません。",
+    "The file goes back to what was last staged or committed. This cannot be undone.": "ファイルは最後にステージまたはコミットした内容に戻ります。取り消せません。",
+    "New terminal tab": "新しいターミナルタブ",
+    "New browser tab": "新しいブラウザタブ",
+    "Watch the agents' browser": "エージェントのブラウザを見る",
+    "Open the simulator": "シミュレータを開く",
+    "Split or join the view": "表示を分割／戻す",
+    "Show the team": "チームを表示",
+    "Show the work": "作業を表示",
+    "Show changes": "変更を表示",
+    "Show the plan": "計画を表示",
+    "Show files": "ファイルを表示",
+    "Stop the agent": "エージェントを止める",
+    "Theme: follow the system": "テーマ: システムに合わせる",
+    "Theme: light": "テーマ: ライト",
+    "Theme: dark": "テーマ: ダーク",
+    "Check for updates": "アップデートを確認",
+    "Everywhere": "どこでも",
+    "In a conversation": "会話の中",
+    "Send the message": "メッセージを送信",
+    "Find a file": "ファイルを探す",
+    "Close the tab": "タブを閉じる",
+    "Go to a tab": "タブへ移動",
+    "Next tab": "次のタブ",
+    "Stop the agent, when the message box is empty": "エージェントを止める（入力欄が空のとき）",
+    "Take back the last message, in an empty message box": "直前のメッセージを呼び戻す（入力欄が空のとき）",
+    "Mention a member or a file": "メンバーやファイルに言及",
+    "Commands, at the start of a message": "コマンド（メッセージの先頭で）",
+    "In a file": "ファイルの中",
+    "Find in the file": "ファイル内を検索",
+    "Save the file": "ファイルを保存",
+    "Address bar, in a browser tab": "アドレスバー（ブラウザタブで）",
+    "Start a new conversation here": "ここで新しい会話を始める",
+    "Open a terminal tab": "ターミナルタブを開く",
+    "Open a browser tab": "ブラウザタブを開く",
+    "Appearance": "外観",
+    "Light or dark, or whichever the system is in.": "ライトかダーク、またはシステムの設定に合わせます。",
+    "System": "システム",
+    "Light": "ライト",
+    "Dark": "ダーク",
+    "Text size": "文字サイズ",
+    "The size of everything the window says.": "ウィンドウ全体の文字の大きさです。",
+    "Small": "小",
+    "Large": "大",
+    "Larger": "特大",
+    "Language": "言語",
+    "The window opens again in the language chosen.": "選んだ言語でウィンドウを開き直します。",
+    "Every key the window answers to.": "このウィンドウで使えるすべてのキー。",
+    "General": "一般",
+    "Agents and models": "エージェントとモデル",
+    "Preferences": "好み",
+    "Accounts": "アカウント",
+    "Insights": "インサイト",
     "MCP servers": "MCP サーバー",
     Skills: "スキル",
     Plugins: "プラグイン",
@@ -1075,7 +1247,9 @@ const WORDS = {
 };
 
 /// One word, in the window's language.
-const LANG = (typeof window !== "undefined" && window.navigator?.language) || "en";
+/// The machine's language, unless one was chosen in Settings.
+const LANG = (typeof localStorage !== "undefined" && typeof remembered("lang") === "string" && remembered("lang"))
+  || (typeof window !== "undefined" && window.navigator?.language) || "en";
 const SAID = WORDS[LANG.slice(0, 2)] || {};
 const t = (word) => SAID[word] || word;
 
@@ -1658,6 +1832,68 @@ function ask({ title, body, verb }) {
   });
 }
 
+/// A name asked for in the same dialog: the name typed, or null when it was let go.
+function askName({ title, value = "", verb }) {
+  const input = document.createElement("input");
+  input.type = "text";
+  input.value = value;
+  input.className = "confirm-input";
+  input.setAttribute("aria-label", title);
+  const go = el("confirm-go");
+  go.className = "primary";
+  const asked = ask({ title, body: "", verb });
+  el("confirm-body").replaceChildren(input);
+  input.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && !event.isComposing) {
+      event.preventDefault();
+      press(go);
+    }
+  });
+  input.focus?.();
+  // A file's name is offered with its stem selected, as Finder does.
+  const dot = value.lastIndexOf(".");
+  input.setSelectionRange?.(value.lastIndexOf("/") + 1, dot > value.lastIndexOf("/") + 1 ? dot : value.length);
+  return asked.then((yes) => {
+    go.className = "danger";
+    el("confirm-body").replaceChildren();
+    return yes ? input.value.trim() || null : null;
+  });
+}
+
+/// A new file or folder in the conversation's folder, or a new name for one: the person's own
+/// doing, asked by name and refused by the core where it would land outside or on another.
+async function makeEntry(thread, within, folder) {
+  const name = await askName({ title: t(folder ? "New folder" : "New file"), value: within ? `${within}/` : "", verb: t("Create") });
+  if (!name) return;
+  const path = name.replace(/^\/+|\/+$/g, "");
+  const failed = await invoke("tree_create", { thread, path, folder }).then(() => null, (error) => String(error));
+  if (failed) return report(failed);
+  if (state.tree?.thread === thread) await drawFiles(true);
+  if (!folder && tabs.thread === thread) openFileTab(path);
+}
+async function renameEntry(thread, path) {
+  const to = await askName({ title: t("Rename"), value: path, verb: t("Rename") });
+  if (!to || to === path) return;
+  const failed = await invoke("tree_rename", { thread, from: path, to }).then(() => null, (error) => String(error));
+  if (failed) return report(failed);
+  // An open tab follows its file to the new name, with what was typed in it.
+  for (const id of tabs.thread === thread ? tabs.order : []) {
+    const tab = tabs.tabs[id];
+    if (tab?.kind !== "file" || tab.path !== path) continue;
+    const kept = buffers.get(bufferKey(thread, path));
+    if (kept) {
+      buffers.delete(bufferKey(thread, path));
+      buffers.set(bufferKey(thread, to), kept);
+    }
+    tab.path = to;
+    persistTabs();
+    drawTabs();
+    const panel = tabs.panels.get(id);
+    if (panel) drawFileTab(id, panel, false);
+  }
+  if (state.tree?.thread === thread) await drawFiles(true);
+}
+
 const copyText = (value) => window.navigator?.clipboard?.writeText?.(value);
 
 /// What the window itself held for conversations that are gone for good: a shell or a page
@@ -1691,6 +1927,7 @@ function forget(threads, { project = null, cwd = null } = {}) {
     if (tabs.thread === id) {
       // Its tabs are on screen: taken down here, so nothing writes them back under its name.
       for (const panel of tabs.panels.values()) panel.remove();
+      for (const panel of tabs.panels.values()) dropEditor(panel);
       tabs.panels.clear();
       tabs.thread = null;
     }
@@ -1919,9 +2156,18 @@ function openWebLink(url) {
 
 /// A file or a folder of the conversation's tree, wherever it is named: the Files pane, the
 /// Changes list, a link in a message, a tab.
-function fileMenu(thread, path, { dir = false, missing = false, open = null } = {}) {
+function fileMenu(thread, path, { dir = false, missing = false, open = null, tree = false } = {}) {
   const there = Boolean(thread) && !missing;
+  const parent = dir ? path : path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
   return [
+    ...(tree && there
+      ? [
+          { key: "new-file", label: "New file…", icon: "file", run: () => makeEntry(thread, parent, false) },
+          { key: "new-folder", label: "New folder…", icon: "folder-open", run: () => makeEntry(thread, parent, true) },
+          { key: "rename", label: "Rename…", icon: "pencil", run: () => renameEntry(thread, path) },
+          "sep",
+        ]
+      : []),
     ...(open ? [{ key: "open", label: dir ? "Open folder" : "Open", icon: dir ? "folder-open" : "file", run: open }] : []),
     ...(!dir && there && tabs.thread === thread
       ? [{ key: "tab", label: "Open in a tab", icon: "columns", run: () => openFileTab(path) }]
@@ -1946,7 +2192,7 @@ function tabMenu(id, g) {
   const split = tabs.groups.length === 2;
   const movable = !(tabs.groups.length === 1 && (group?.ids.length || 0) < 2);
   return [
-    ...(id !== "chat" ? [{ key: "close", label: "Close tab", icon: "x", run: () => closeTab(id) }] : []),
+    ...(id !== "chat" ? [{ key: "close", label: "Close tab", icon: "x", run: () => closeTabAsking(id) }] : []),
     {
       key: "close-others", label: "Close other tabs", icon: "x", disabled: !others.length,
       run: () => {
@@ -4758,7 +5004,7 @@ function blocks(lines, host) {
       const code = text("code", null, body.join("\n"));
       if (match[2]) code.dataset.lang = match[2];
       pre.append(code);
-      host.append(pre);
+      host.append(codeBlock(pre, body.join("\n"), match[2]));
       continue;
     }
     if (!line.trim()) {
@@ -5288,48 +5534,321 @@ function drawActivity(host) {
   });
 }
 
-// Search --------------------------------------------------------------------
-// Cmd-K: conversations by name, then by what was said in them.
+// Palette -------------------------------------------------------------------
+// Cmd-K: one field for everything the window can do or go to — commands, conversations by
+// name, files of the conversation in view, then conversations by what was said in them.
+// Whatever can be clicked somewhere can be reached from here without knowing where.
+const palette = { query: "", at: 0, rows: [], asked: 0, timer: null, said: [], files: [], only: null };
+
+/// A real button is clicked; the test page's has no `click`.
+const press = (node) => (node?.click ? node.click() : node?.dispatch?.("click"));
+const MOD = /Mac|iPhone|iPad/.test((typeof window !== "undefined" && window.navigator?.platform) || "Mac") ? "⌘" : "Ctrl+";
+
+function paletteCommands() {
+  const inThread = Boolean(tabs.thread) && !state.office && !state.settings;
+  const conversation = inThread && !state.workspace;
+  const go = (pane) => () => { leavePages(); showPane(pane); };
+  const list = [
+    ["new-thread", "New thread", "square-pen", null, () => press(el("new-thread"))],
+    ["add-project", "Add a project", "plus", null, () => addProject()],
+    ["office", "Office", "building", null, () => press(el("office-btn"))],
+    ["activity", "Activity", "activity", null, () => openActivity()],
+    ["brain", "Orochi Brain", "sparkles", null, () => press(el("assistant-btn"))],
+    ["settings", "Settings", "settings", `${MOD},`, () => openPanel("settings")],
+    ["shortcuts", "Keyboard shortcuts", "square", `${MOD}/`, () => openShortcuts()],
+    inThread && ["file", "Find a file…", "file", `${MOD}P`, () => openQuickOpen()],
+    inThread && ["terminal", "New terminal tab", "terminal", null, () => openTerminalTab()],
+    inThread && ["browser", "New browser tab", "globe", null, () => openBrowserTab()],
+    conversation && ["agents-browser", "Watch the agents' browser", "globe", null, () => openAgentBrowserTab()],
+    inThread && ["simulator", "Open the simulator", "phone", null, () => openSimulatorTab()],
+    inThread && ["split", "Split or join the view", "columns", `${MOD}\\`, () => toggleSplit()],
+    conversation && ["pane-team", "Show the team", "users", null, go("team")],
+    conversation && ["pane-work", "Show the work", "git-branch", null, go("work")],
+    inThread && ["pane-changes", "Show changes", "pencil", null, go("changes")],
+    conversation && ["pane-plan", "Show the plan", "check", null, go("plan")],
+    inThread && ["pane-files", "Show files", "folder", null, go("files")],
+    conversation && !el("interrupt").hidden && ["stop", "Stop the agent", "pause", "Esc", () => press(el("interrupt"))],
+    ["theme-system", "Theme: follow the system", "circle", null, () => setTheme("system")],
+    ["theme-light", "Theme: light", "circle", null, () => setTheme("light")],
+    ["theme-dark", "Theme: dark", "circle-dot", null, () => setTheme("dark")],
+    ["usage", "Refresh account usage", "refresh", null, () => refreshAccountUsage()],
+    ["update", "Check for updates", "refresh", null, () => checkUpdate()],
+    ...SETTINGS_PAGES.filter(([page]) => page !== "sep").map(([page, label]) =>
+      [`settings-${page}`, label, "settings", null, () => (page === "setup" ? openSetup() : openSettings(page)), "Settings"]),
+  ];
+  return list.filter(Boolean).map(([id, label, icon, keys, run, group]) => ({ id, label, icon, keys, run, group }));
+}
+
+/// Out of a page that covers the conversation, back to the conversation.
+function leavePages() {
+  closeSettings();
+  closeActivity();
+  closeAssistant();
+  closeIssues();
+}
+
+/// How well `query` fits `words`: best at the start, then at the start of a word, then
+/// anywhere inside; every word of the query has to be there. Letters merely in order are
+/// not a fit — they find everything.
+function fits(query, words) {
+  const w = words.toLowerCase();
+  let total = 0;
+  for (const q of query.toLowerCase().split(/\s+/).filter(Boolean)) {
+    const at = w.indexOf(q);
+    if (at < 0) return 0;
+    total += at === 0 ? 100 : /[\s/._:-]/.test(w[at - 1]) ? 80 : 60;
+  }
+  return total;
+}
+
+function paletteRows() {
+  const q = palette.query.trim();
+  const rows = [];
+  const threads = state.navigationProjects.flatMap((p) => p.threads.map((thread) => ({ thread, project: p.name })));
+  const conversation = ({ thread, project }) => ({
+    kind: "thread", icon: "message", label: thread.title || t("New conversation"), hint: project,
+    run: () => select(thread.id),
+  });
+  if (!q) {
+    const recent = threads.filter((x) => x.thread.id !== state.thread)
+      .sort((a, b) => (b.thread.updated_at || 0) - (a.thread.updated_at || 0)).slice(0, 6);
+    if (recent.length) rows.push({ head: t("Recent conversations") }, ...recent.map(conversation));
+    rows.push({ head: t("Commands") });
+    for (const c of paletteCommands().filter((c) => !c.group)) {
+      rows.push({ kind: "command", icon: c.icon, label: t(c.label), keys: c.keys, run: c.run });
+    }
+    return rows;
+  }
+  const ranked = (items, words) => items
+    .map((item) => [Math.max(...words(item).map((w) => fits(q, w))), item])
+    .filter(([score]) => score > 0)
+    .sort((a, b) => b[0] - a[0])
+    .map(([, item]) => item);
+  const found = ranked(paletteCommands(), (c) => [c.label, t(c.label), c.group ? `${t(c.group)} ${t(c.label)}` : ""]).slice(0, 7);
+  if (found.length) {
+    rows.push({ head: t("Commands") });
+    for (const c of found) {
+      rows.push({ kind: "command", icon: c.icon, label: t(c.label), hint: c.group ? t(c.group) : null, keys: c.keys, run: c.run });
+    }
+  }
+  const named = ranked(threads, (x) => [x.thread.title || "", x.project]).slice(0, 7);
+  if (named.length) rows.push({ head: t("Conversations") }, ...named.map(conversation));
+  if (palette.files.length) {
+    rows.push({ head: t("Files") });
+    for (const hit of palette.files.slice(0, 7)) {
+      const cut = hit.path.lastIndexOf("/");
+      rows.push({
+        kind: "file", icon: "file", label: hit.path.slice(cut + 1), hint: cut > 0 ? hit.path.slice(0, cut) : null,
+        run: () => { leavePages(); openFileTab(hit.path, { line: hit.line ?? null, preview: true }); },
+      });
+    }
+  }
+  const told = new Set(named.map((x) => x.thread.id));
+  const said = palette.said.filter((hit) => hit.snippet || !told.has(hit.thread_id)).slice(0, 7);
+  if (said.length) {
+    rows.push({ head: t("Said in conversations") });
+    for (const hit of said) {
+      rows.push({
+        kind: "said", icon: "search", label: hit.title || t("New conversation"), hint: hit.project, snippet: hit.snippet,
+        run: () => select(hit.thread_id),
+      });
+    }
+  }
+  return rows;
+}
+
+function drawPaletteRows(list) {
+  palette.rows = paletteRows();
+  const picks = palette.rows.filter((row) => !row.head);
+  palette.at = Math.max(0, Math.min(palette.at, picks.length - 1));
+  list.replaceChildren();
+  if (!picks.length) {
+    list.append(text("p", "empty", t("Nothing here.")));
+    return;
+  }
+  let index = 0;
+  for (const item of palette.rows) {
+    if (item.head) {
+      list.append(text("div", "palette-head", item.head));
+      continue;
+    }
+    const mine = index++;
+    const row = document.createElement("button");
+    row.type = "button";
+    row.className = "row";
+    row.dataset.kind = item.kind;
+    row.setAttribute("role", "option");
+    row.setAttribute("aria-selected", String(mine === palette.at));
+    row.append(drawn(item.icon, "icon"), text("span", "name", item.label));
+    if (item.hint) row.append(text("span", "where", item.hint));
+    if (item.keys) row.append(text("kbd", "keys", item.keys));
+    if (item.snippet) row.append(text("div", "snippet", item.snippet));
+    row.addEventListener("click", () => runPalette(item));
+    row.addEventListener("pointermove", () => {
+      if (palette.at === mine) return;
+      palette.at = mine;
+      for (const [i, other] of list.querySelectorAll(".row").entries()) other.setAttribute("aria-selected", String(i === mine));
+    });
+    list.append(row);
+  }
+  list.querySelectorAll(".row")[palette.at]?.scrollIntoView?.({ block: "nearest" });
+}
+
+function runPalette(item) {
+  closePanel();
+  item.run();
+}
+
 function drawSearch(host) {
   const box = document.createElement("input");
   box.id = "search-box";
-  box.setAttribute("placeholder", t("Search conversations…"));
-  box.value = state.query || "";
+  box.setAttribute("placeholder", t("Search conversations, files and commands…"));
+  box.setAttribute("aria-label", t("Search conversations, files and commands…"));
+  box.setAttribute("autocomplete", "off");
+  box.setAttribute("spellcheck", "false");
+  box.value = palette.query = state.query || "";
+  palette.at = 0;
+  palette.said = [];
+  palette.files = [];
   const list = text("div", "search-results");
-  const show = (hits) => {
-    list.replaceChildren();
-    if (state.query && !hits.length) list.append(text("p", "empty", t("Nothing here.")));
-    for (const hit of hits) {
-      const row = document.createElement("button");
-      row.type = "button";
-      row.className = "row";
-      row.append(text("span", "name", hit.title || t("New conversation")));
-      row.append(text("span", "where", hit.project));
-      if (hit.snippet) row.append(text("div", "snippet", hit.snippet));
-      row.addEventListener("click", () => {
-        closePanel();
-        select(hit.thread_id);
+  list.setAttribute("role", "listbox");
+  box.addEventListener("input", () => {
+    state.query = palette.query = box.value;
+    palette.at = 0;
+    const asked = ++palette.asked;
+    const q = box.value.trim();
+    if (!q) {
+      palette.said = [];
+      palette.files = [];
+    } else {
+      // What was said and what is on disk are asked for; names and commands are already here.
+      call("search", { query: box.value }).then((hits) => {
+        if (asked !== palette.asked) return;
+        palette.said = hits || [];
+        drawPaletteRows(list);
       });
-      list.append(row);
+      if (tabs.thread && q.length >= 2) {
+        quietly("tree_find", { thread: tabs.thread, query: q, by: "name", limit: 20 }).then((hits) => {
+          if (asked !== palette.asked) return;
+          palette.files = hits || [];
+          drawPaletteRows(list);
+        });
+      } else {
+        palette.files = [];
+      }
     }
-  };
-  box.addEventListener("input", async () => {
-    state.query = box.value;
-    const asked = box.value;
-    const hits = asked.trim() ? (await call("search", { query: asked })) || [] : [];
-    // A slower answer to an older query must not replace a newer one.
-    if (asked === state.query) show(hits);
+    drawPaletteRows(list);
   });
-  host.append(box, list);
-  show([]);
+  box.addEventListener("keydown", (event) => {
+    const picks = palette.rows.filter((row) => !row.head);
+    if (event.key === "ArrowDown" || (event.ctrlKey && event.key === "n")) palette.at = (palette.at + 1) % Math.max(1, picks.length);
+    else if (event.key === "ArrowUp" || (event.ctrlKey && event.key === "p")) palette.at = (palette.at - 1 + picks.length) % Math.max(1, picks.length);
+    else if (event.key === "Enter" && !event.isComposing) {
+      event.preventDefault?.();
+      if (picks[palette.at]) runPalette(picks[palette.at]);
+      return;
+    } else return;
+    event.preventDefault?.();
+    drawPaletteRows(list);
+  });
+  const foot = text("div", "palette-foot");
+  for (const [keys, what] of [["↑↓", "to move"], ["↵", "to open"], ["esc", "to close"]]) {
+    foot.append(text("kbd", null, keys), text("span", null, t(what)));
+  }
+  host.append(box, list, foot);
+  drawPaletteRows(list);
   box.focus?.();
 }
 
+// Shortcuts -------------------------------------------------------------------
+// Every key the window answers to, in one list: a key nobody can find is a key nobody uses.
+const SHORTCUTS = [
+  ["Everywhere", [
+    ["K", "Search conversations, files and commands"],
+    ["/", "Keyboard shortcuts"],
+    [",", "Settings"],
+    ["N", "New thread"],
+  ]],
+  ["In a conversation", [
+    ["↵", "Send the message"],
+    ["P", "Find a file"],
+    ["T", "New tab"],
+    ["W", "Close the tab"],
+    ["1 … 9", "Go to a tab"],
+    ["\\", "Split or join the view"],
+    ["Ctrl+Tab", "Next tab", true],
+    ["Esc", "Stop the agent, when the message box is empty", true],
+    ["↑", "Take back the last message, in an empty message box", true],
+    ["@", "Mention a member or a file", true],
+    ["/", "Commands, at the start of a message", true],
+  ]],
+  ["In a file", [
+    ["S", "Save"],
+    ["F", "Find in the file"],
+    ["L", "Address bar, in a browser tab"],
+  ]],
+];
+
+function drawShortcuts(host) {
+  for (const [group, keys] of SHORTCUTS) {
+    host.append(text("h3", "shortcut-group", t(group)));
+    const table = text("div", "shortcut-list");
+    for (const [key, what, bare] of keys) {
+      const row = text("div", "shortcut");
+      row.append(text("span", "what", t(what)), text("kbd", null, bare ? key : `${MOD}${key}`));
+      table.append(row);
+    }
+    host.append(table);
+  }
+}
+
+function openShortcuts() {
+  state.panel = "shortcuts";
+  el("panel").dataset.kind = "shortcuts";
+  el("panel-title").textContent = t("Keyboard shortcuts");
+  if (!el("panel").open) el("panel").showModal();
+  el("panel-body").replaceChildren();
+  drawShortcuts(el("panel-body"));
+}
+
+// Theme -----------------------------------------------------------------------
+// Light or dark is the system's unless the person says otherwise; said here, it holds for this
+// window on this machine.
+function setTheme(theme) {
+  remember("theme", theme);
+  applyTheme();
+}
+
+function applyTheme() {
+  const theme = ["light", "dark"].includes(remembered("theme")) ? remembered("theme") : null;
+  const root = document.documentElement;
+  if (!root) return;
+  if (theme) root.setAttribute("data-theme", theme);
+  else root.removeAttribute("data-theme");
+  const size = Number(remembered("text-size"));
+  if (size >= 11 && size <= 18) root.style.setProperty("--text-size", `${size}px`);
+  else root.style.removeProperty("--text-size");
+  // A terminal already drawn took its colours when it opened.
+  for (const shell of shells.values()) shell.term?.options && (shell.term.options.theme = termTheme());
+}
+
 document.addEventListener("keydown", (event) => {
-  if ((event.metaKey || event.ctrlKey) && event.key === "k") {
+  const mod = event.metaKey || event.ctrlKey;
+  if (!mod || event.altKey) return;
+  if (event.key === "k" && !event.shiftKey) {
     event.preventDefault?.();
     state.query = "";
     openPanel("search");
+  } else if (event.key === "/" && !event.shiftKey) {
+    event.preventDefault?.();
+    if (state.panel === "shortcuts") closePanel();
+    else openShortcuts();
+  } else if (event.key === "," && !event.shiftKey) {
+    event.preventDefault?.();
+    openPanel("settings");
+  } else if (event.key === "n" && !event.shiftKey && event.metaKey) {
+    event.preventDefault?.();
+    press(el("new-thread"));
   }
 });
 
@@ -5391,73 +5910,287 @@ function drawOrg(host) {
   walk(null, 0);
 }
 
-async function drawChanges(thread) {
-  const host = el("files");
-  host.replaceChildren();
-  // "Last turn" is what the agent said it changed, which is all that survives the tree moving
-  // on. The git scopes are what is actually there now, and they are the authority.
-  const files =
-    state.scope === "turn"
-      ? thread.files
-      : (await call("tree_files", { thread: thread.thread.id, scope: state.scope })) || [];
-  if (!files.length) {
-    host.append(
-      text(
-        "p",
-        "empty",
-        state.scope === "turn"
-          ? "Nothing changed in this conversation yet."
-          : "Nothing in this scope.",
-      ),
-    );
-    return;
+/// One changed file: its name and counts, its patch folded under it, and what can be done
+/// with it in this scope.
+function changeRow(host, thread, file, { scope, acts = [], mark = null }) {
+  const row = text("div", "file");
+  row.dataset.path = file.path;
+  const cut = file.path.lastIndexOf("/");
+  const name = text("span", "name");
+  name.append(text("span", "base", file.path.slice(cut + 1)));
+  if (cut > 0) name.append(text("span", "dir", file.path.slice(0, cut)));
+  name.title = file.path;
+  row.append(name);
+  const tools = text("span", "file-acts");
+  for (const [icon, label, run] of acts) {
+    const button = action("", run, "file-act");
+    button.append(drawn(icon));
+    button.title = t(label);
+    button.setAttribute("aria-label", `${t(label)} ${file.path}`);
+    tools.append(button);
   }
-  for (const file of files) {
-    const row = text("div", "file");
-    row.dataset.path = file.path;
-    row.append(text("span", "name", file.path));
+  row.append(tools);
+  if (file.added !== undefined) {
     const stat = text("span", "stat");
     stat.append(text("span", "add", `+${file.added}`));
     stat.append(document.createTextNode(" "));
     stat.append(text("span", "del", `−${file.removed}`));
     row.append(stat);
-    row.append(action(t("Open file"), () => showFiles(file.path), "open"));
-    menuOn(row, () => fileMenu(thread.thread.id, file.path, { open: () => showFiles(file.path) }));
-    host.append(row);
+  }
+  if (mark) {
+    const letter = text("span", "badge", mark);
+    letter.dataset.mark = mark;
+    row.append(letter);
+  }
+  row.append(action(t("Open file"), () => showFiles(file.path), "open"));
+  menuOn(row, () => fileMenu(thread.thread.id, file.path, { open: () => showFiles(file.path) }));
+  host.append(row);
 
-    const diff = text("pre", "diff");
-    diff.hidden = true;
-    host.append(diff);
-    row.addEventListener("click", async () => {
-      diff.hidden = !diff.hidden;
-      if (diff.hidden || diff.childElementCount) return;
-      const patch =
-        state.scope === "turn"
-          ? await call("patch", { id: file.latest_patch })
-          : await call("tree_patch", {
-              thread: thread.thread.id,
-              scope: state.scope,
-              path: file.path,
-            });
-      diff.replaceChildren();
-      let line = 0;
-      for (const row of (patch || "").split("\n")) {
-        const header = row.startsWith("@") || row.startsWith("+++") || row.startsWith("---");
-        const kind = header ? "h" : row.startsWith("+") ? "i" : row.startsWith("-") ? "d" : null;
-        if (!header) line += 1;
-        const node = text("span", kind, row + "\n");
-        const at = line;
-        // Clicking a line is how a comment is left, which is how the next message is written.
-        node.addEventListener("click", () => {
-          const note = window.prompt(`Comment on ${file.path}:${at}`);
-          if (!note) return;
+  const diff = text("pre", "diff");
+  diff.hidden = true;
+  host.append(diff);
+  row.addEventListener("click", async () => {
+    diff.hidden = !diff.hidden;
+    if (diff.hidden || diff.childElementCount) return;
+    const patch =
+      scope === "turn"
+        ? await call("patch", { id: file.latest_patch })
+        : await call("tree_patch", { thread: thread.thread.id, scope, path: file.path });
+    diff.replaceChildren();
+    if (!patch && mark === "U") {
+      diff.append(text("span", "h", `${t("A new file; nothing to compare it with.")}\n`));
+      return;
+    }
+    let line = 0;
+    for (const row of (patch || "").split("\n")) {
+      const header = row.startsWith("@") || row.startsWith("+++") || row.startsWith("---") || row.startsWith("diff ") || row.startsWith("index ");
+      const kind = header ? "h" : row.startsWith("+") ? "i" : row.startsWith("-") ? "d" : null;
+      if (!header) line += 1;
+      const node = text("span", kind, row + "\n");
+      const at = line;
+      // Clicking a line is how a comment is left, which is how the next message is written.
+      node.addEventListener("click", () => {
+        if (header) return;
+        askNote(node, `${file.path}:${at}`, (note) => {
           state.comments.push([file.path, at, note]);
           drawReview();
         });
-        diff.append(node);
-      }
-    });
+      });
+      diff.append(node);
+    }
+  });
+}
+
+async function drawChanges(thread) {
+  const host = el("files");
+  const id = thread.thread.id;
+  // "Last turn" is what the agent said it changed, which is all that survives the tree moving
+  // on. The git scopes are what is actually there now, and they are the authority.
+  if (state.scope === "unstaged") {
+    const [files, staged, scm] = await Promise.all([
+      call("tree_files", { thread: id, scope: "unstaged" }),
+      quietly("tree_files", { thread: id, scope: "staged" }),
+      quietly("scm_changes", { thread: id }),
+    ]);
+    host.replaceChildren();
+    if (scm) return drawWorkingTree(host, thread, scm, files || [], staged || []);
+    if (!(files || []).length) host.append(text("p", "empty", t("Nothing in this scope.")));
+    for (const file of files || []) changeRow(host, thread, file, { scope: "unstaged" });
+    return;
   }
+  const files =
+    state.scope === "turn"
+      ? thread.files
+      : (await call("tree_files", { thread: id, scope: state.scope })) || [];
+  host.replaceChildren();
+  if (!files.length) {
+    host.append(
+      text("p", "empty", t(state.scope === "turn" ? "Nothing changed in this conversation yet." : "Nothing in this scope.")),
+    );
+    return;
+  }
+  for (const file of files) changeRow(host, thread, file, { scope: state.scope });
+}
+
+// Source control: what is staged and what is not, each file moved between the two or put back,
+// a message, and Commit. Every button is a git command the person pressed (`scm.rs`); none of it
+// is the agents'. The message being written is kept per folder while the pane is redrawn.
+const commitDrafts = new Map();
+const scmBusy = { on: false };
+async function drawWorkingTree(host, thread, [sync, changes], unstagedStats, stagedStats) {
+  const id = thread.thread.id;
+  const again = async () => {
+    const fresh = await call("thread", { id });
+    if (fresh && state.thread === id && state.scope === "unstaged") await drawChanges(fresh);
+    if (state.tree?.thread === id) drawFiles(true);
+  };
+  const run = async (name, args = {}, done = null) => {
+    if (scmBusy.on) return;
+    scmBusy.on = true;
+    host.dataset.busy = "true";
+    const answer = await invoke(name, { thread: id, ...args }).then((value) => ({ value }), (error) => ({ error: String(error) }));
+    scmBusy.on = false;
+    host.dataset.busy = "false";
+    if (answer.error) report(answer.error);
+    else done?.(answer.value);
+    await again();
+  };
+  const stats = (rows) => new Map(rows.map((row) => [row.path, row]));
+  const [staged, unstaged] = [stats(stagedStats), stats(unstagedStats)];
+  const letters = { "?": "U", A: "A", M: "M", D: "D", R: "R", C: "A", U: "!", T: "M" };
+  const inIndex = changes.filter((c) => c.staged);
+  const inTree = changes.filter((c) => c.unstaged);
+
+  const box = text("form", "commit-box");
+  const message = document.createElement("textarea");
+  message.rows = 2;
+  message.id = "commit-message";
+  message.setAttribute("placeholder", t("Commit message"));
+  message.setAttribute("aria-label", t("Commit message"));
+  message.value = commitDrafts.get(id) || "";
+  message.addEventListener("input", () => {
+    commitDrafts.set(id, message.value);
+    sizeBox(message);
+  });
+  const commit = text("button", "primary", inIndex.length || !inTree.length ? t("Commit") : t("Commit all"));
+  commit.type = "submit";
+  commit.disabled = !changes.length;
+  commit.title = `${MOD}↵`;
+  // The branch is a button: the others to switch to, and a new one from here.
+  const where = text("button", "branch-line");
+  where.type = "button";
+  where.title = t("Switch branch");
+  where.append(drawn("git-branch"), text("span", "branch", sync.branch || "—"));
+  where.addEventListener("click", async (event) => {
+    event.stopPropagation();
+    const names = (await quietly("scm_branches", { thread: id })) || [];
+    openMenu(event, [
+      ...names.slice(0, 20).map((name) => ({
+        key: `branch:${name}`, label: name, icon: "git-branch", on: name === sync.branch, run: () => run("scm_switch", { branch: name, create: false }),
+      })),
+      ...(names.length ? ["sep"] : []),
+      { key: "new-branch", label: "New branch…", icon: "plus", run: async () => {
+        const name = await askName({ title: t("New branch"), value: "", verb: t("Create") });
+        if (name) run("scm_switch", { branch: name, create: true });
+      } },
+    ]);
+  });
+  if (sync.ahead) where.append(text("span", "ahead", `${sync.ahead} ${t("to push")}`));
+  if (sync.behind) where.append(text("span", "behind", `${sync.behind} ${t("to pull")}`));
+  const row = text("div", "commit-row");
+  row.append(where);
+  if (sync.behind) row.append(action(t("Pull"), () => run("scm_pull", {}, () => report(t("Pulled.")))));
+  if (sync.remote && (sync.ahead || !sync.upstream)) {
+    row.append(action(t(sync.upstream ? "Push" : "Publish branch"), () => run("scm_push", {}, () => report(t("Pushed.")))));
+  }
+  if (sync.remote) {
+    row.append(action(t("Pull request…"), () => askPullRequest(id, run)));
+  }
+  row.append(commit);
+  box.append(message, row);
+  const submit = () => {
+    const words = message.value.trim();
+    if (!words) {
+      message.focus?.();
+      report(t("A commit needs a message."));
+      return;
+    }
+    run("scm_commit", { message: words, all: !inIndex.length }, (done) => {
+      commitDrafts.delete(id);
+      report(`${t("Committed")} ${done.hash} — ${done.subject}`);
+    });
+  };
+  box.addEventListener("submit", (event) => {
+    event.preventDefault();
+    submit();
+  });
+  message.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+      event.preventDefault();
+      submit();
+    }
+  });
+  host.append(box);
+  sizeBox(message);
+
+  if (!changes.length) {
+    host.append(text("p", "empty", t("Nothing to commit: the folder is as the last commit left it.")));
+    return;
+  }
+  const section = (title, count, act) => {
+    const head = text("div", "scm-head");
+    head.append(text("span", "title", title), text("span", "count", String(count)));
+    if (act) {
+      const all = action(t(act[0]), act[1], "scm-all");
+      head.append(all);
+    }
+    host.append(head);
+  };
+  if (inIndex.length) {
+    section(t("Staged"), inIndex.length, ["Unstage all", () => run("scm_unstage", { paths: [] })]);
+    for (const change of inIndex) {
+      changeRow(host, thread, { path: change.path, ...(staged.get(change.path) || {}) }, {
+        scope: "staged",
+        mark: letters[change.staged] || change.staged,
+        acts: [["arrow-left", "Unstage", () => run("scm_unstage", { paths: [change.path] })]],
+      });
+    }
+  }
+  if (inTree.length) {
+    section(t("Changes"), inTree.length, ["Stage all", () => run("scm_stage", { paths: [] })]);
+    for (const change of inTree) {
+      const fresh = change.unstaged === "?";
+      changeRow(host, thread, { path: change.path, ...(unstaged.get(change.path) || {}) }, {
+        scope: "unstaged",
+        mark: letters[change.unstaged] || change.unstaged,
+        acts: [
+          ["trash", fresh ? "Delete" : "Discard changes", async () => {
+            const sure = await ask({
+              title: t(fresh ? "Delete this file?" : "Discard the changes?"),
+              body: `${change.path} — ${t(fresh ? "It was never committed, so it cannot be brought back." : "The file goes back to what was last staged or committed. This cannot be undone.")}`,
+              verb: t(fresh ? "Delete" : "Discard"),
+            });
+            if (sure) run("scm_discard", { paths: [change.path] });
+          }],
+          ["plus", "Stage", () => run("scm_stage", { paths: [change.path] })],
+        ],
+      });
+    }
+  }
+}
+
+/// A pull request for the branch, opened through `gh` as the person: a title and what it is
+/// about, or both left empty for git's own (the commits).
+function askPullRequest(thread, run) {
+  const host = el("files");
+  for (const open of host.querySelectorAll(".pr-form")) open.remove();
+  const form = text("form", "pr-form note-form");
+  const title = document.createElement("input");
+  title.type = "text";
+  title.setAttribute("placeholder", t("Title (empty: taken from the commits)"));
+  const body = document.createElement("textarea");
+  body.rows = 3;
+  body.setAttribute("placeholder", t("What this changes and why"));
+  const draft = document.createElement("input");
+  draft.type = "checkbox";
+  const label = text("label", "note-hint");
+  label.append(draft, document.createTextNode(` ${t("Draft")}`));
+  const row = text("div", "note-row");
+  const go = text("button", "primary", t("Create pull request"));
+  go.type = "submit";
+  row.append(label, action(t("Cancel"), () => form.remove()), go);
+  form.append(title, body, text("p", "note-hint", t("Pushes the branch and opens the pull request on GitHub as you. It is public where the repository is.")), row);
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const args = { title: title.value, body: body.value, draft: Boolean(draft.checked) };
+    form.remove();
+    run("scm_pull_request", args, (url) => {
+      report(`${t("Pull request opened")}: ${url}`);
+      if (/^https:\/\//.test(url)) openWebLink(url);
+    });
+  });
+  host.querySelectorAll(".commit-box")[0]?.after(form);
+  title.focus?.();
 }
 
 /// The comments waiting to be sent. They are not a review mechanism of their own: they become
@@ -5663,7 +6396,7 @@ async function drawMember(thread) {
     const rename = text("button", null, t("Rename"));
     rename.type = "button";
     rename.addEventListener("click", async () => {
-      const next = window.prompt(t("Member name for @mentions"), m.display_name ?? m.name);
+      const next = await askName({ title: t("Member name for @mentions"), value: m.display_name ?? m.name, verb: t("Rename") });
       if (next === null) return;
       await call("rename_member", { thread: thread.thread.id, member: m.name, name: next });
       await refresh(true);
@@ -5893,7 +6626,7 @@ function closeMentions() {
 /// The `@word` being typed at the caret, if that is what is being typed.
 function mentionQuery(box) {
   const caret = Math.min(box.selectionStart ?? box.value.length, box.value.length);
-  const found = box.value.slice(0, caret).match(/(^|\s)@([\p{L}\p{N}_.-]*)$/u);
+  const found = box.value.slice(0, caret).match(/(^|\s)@([\p{L}\p{N}_.\/-]*)$/u);
   return found ? { query: found[2], start: caret - found[2].length - 1, caret } : null;
 }
 
@@ -5905,6 +6638,24 @@ function drawMentions() {
     row.type = "button";
     row.setAttribute("role", "option");
     row.setAttribute("aria-selected", String(index === picker.index));
+    if (c.slash) {
+      row.dataset.name = c.slash;
+      row.append(text("span", "name", `/${c.slash}`), text("span", "state", t(c.what)));
+      row.addEventListener("mousedown", (event) => event.preventDefault());
+      row.addEventListener("click", () => takeMention(index));
+      list.append(row);
+      return;
+    }
+    if (c.file) {
+      const cut = c.name.lastIndexOf("/");
+      row.dataset.name = c.name;
+      row.append(drawn("file", "icon"), text("span", "name", c.name.slice(cut + 1)));
+      if (cut > 0) row.append(text("span", "route-name", c.name.slice(0, cut)));
+      row.addEventListener("mousedown", (event) => event.preventDefault());
+      row.addEventListener("click", () => takeMention(index));
+      list.append(row);
+      return;
+    }
     row.dataset.name = c.name;
     if (c.channel) row.append(text("span", "face channel", "#"));
     else row.append(face(c.agent, c.provider, c.model));
@@ -5926,6 +6677,7 @@ function takeMention(index) {
   const c = picker.items[index];
   const box = picker.box;
   if (!c || !box) return;
+  if (c.slash) return void runSlash(c.slash);
   const found = mentionQuery(box);
   if (!found) return closeMentions();
   const insert = `@${c.name} `;
@@ -5938,6 +6690,15 @@ function takeMention(index) {
 
 function watchMentions(box, list) {
   box.addEventListener("input", () => {
+    const slash = box.id === "message" ? slashQuery(box) : null;
+    if (slash !== null) {
+      picker.box = box;
+      picker.list = list;
+      picker.items = SLASH.filter(([word]) => word.startsWith(slash)).map(([word, what]) => ({ slash: word, what }));
+      picker.index = 0;
+      drawMentions();
+      return;
+    }
     const found = mentionQuery(box);
     if (!found) return closeMentions();
     picker.box = box;
@@ -5945,6 +6706,18 @@ function watchMentions(box, list) {
     picker.items = mentionCandidates(found.query);
     picker.index = 0;
     drawMentions();
+    // Files of the conversation's folder follow the people: `@src/ma…` names a path.
+    const thread = state.thread;
+    if (!thread || found.query.length < 2) return;
+    const asked = (picker.asked = (picker.asked || 0) + 1);
+    quietly("tree_find", { thread, query: found.query, by: "name", limit: 6 }).then((hits) => {
+      const now = mentionQuery(box);
+      if (asked !== picker.asked || picker.box !== box || !now || now.query !== found.query) return;
+      const people = picker.items.filter((c) => !c.file);
+      picker.items = [...people, ...(hits || []).map((hit) => ({ file: true, name: hit.path }))];
+      picker.index = Math.min(picker.index, Math.max(0, picker.items.length - 1));
+      drawMentions();
+    });
   });
   box.addEventListener("keydown", (event) => {
     if (picker.box !== box || !picker.items.length) return;
@@ -6364,7 +7137,7 @@ async function drawPlan(thread) {
   }
   const parts = await call("board", { thread: thread.thread.id });
   if (!parts || !parts.length) {
-    if (!steps.length) host.append(text("p", "empty", "This conversation was not divided into parts."));
+    if (!steps.length) host.append(text("p", "empty", t("This conversation was not divided into parts.")));
     return;
   }
   let wave = null;
@@ -6392,12 +7165,12 @@ async function drawPlan(thread) {
 function drawRoster(host, roster) {
   const section = text("div", "roster-screen");
   const head = text("div", "roster-head");
-  head.append(text("h3", null, "Who may do the work"));
-  const propose = text("button", null, "Propose a roster");
+  head.append(text("h3", null, t("Who may do the work")));
+  const propose = text("button", null, t("Propose a roster"));
   propose.dataset.action = "propose";
   propose.addEventListener("click", async () => {
     propose.disabled = true;
-    report("Asking an agent for a roster…");
+    report(t("Asking an agent for a roster…"));
     try {
       const proposal = await call("suggest_roster", {});
       report(proposal?.why ? `Proposed: ${proposal.why}` : "Proposed.");
@@ -6407,12 +7180,12 @@ function drawRoster(host, roster) {
       propose.disabled = false;
     }
   });
-  const refresh = text("button", null, "Refresh models");
+  const refresh = text("button", null, t("Refresh models"));
   refresh.dataset.action = "refresh";
   refresh.addEventListener("click", async () => {
     refresh.disabled = true;
-    refresh.textContent = "Refreshing…";
-    report("Starting every agent once to read what it offers…");
+    refresh.textContent = t("Refreshing…");
+    report(t("Starting every agent once to read what it offers…"));
     try {
       await call("refresh_models", {});
       report("");
@@ -6428,7 +7201,7 @@ function drawRoster(host, roster) {
   const entries = all.filter((a) => a.installed !== false);
   const absent = all.filter((a) => a.installed === false);
   if (!entries.length && !absent.length) {
-    section.append(text("p", "empty", "No agents are configured."));
+    section.append(text("p", "empty", t("No agents are configured.")));
     host.append(section);
     return;
   }
@@ -6439,7 +7212,7 @@ function drawRoster(host, roster) {
       text(
         "p",
         "caveat first-look",
-        "No agent has been started here yet, so there are no models to choose from. Refresh models starts each one once (about twenty seconds) and lists what it offers; until then every agent may use every model it has.",
+        t("No agent has been started here yet, so there are no models to choose from. Refresh models starts each one once (about twenty seconds) and lists what it offers; until then every agent may use every model it has."),
       ),
     );
   }
@@ -6458,7 +7231,7 @@ function drawRoster(host, roster) {
     who.append(on, text("strong", null, agent.id), text("span", "where", agent.provider));
     card.append(who);
     if (!agent.known.length) {
-      card.append(text("p", "caveat", "No models listed yet."));
+      card.append(text("p", "caveat", t("No models listed yet.")));
       section.append(card);
       continue;
     }
@@ -6493,7 +7266,7 @@ function drawRoster(host, roster) {
       const note = document.createElement("input");
       note.type = "text";
       note.className = "note";
-      note.placeholder = "what you want it for…";
+      note.placeholder = t("what you want it for…");
       note.value = model.note || "";
       note.dataset.model = model.id;
       note.addEventListener("change", async () => {
@@ -6510,19 +7283,19 @@ function drawRoster(host, roster) {
     text(
       "p",
       "caveat",
-      "Orochi picks among what is checked, by cost and by what each has done here. Unchecked is never used. A note beside a model says what you want it for, in your words, and sends work that fits there sooner. \"Propose a roster\" has an agent choose from what each model is for and what it has measured; the choice is kept and you adjust it here.",
+      t("Orochi picks among what is checked, by cost and by what each has done here. Unchecked is never used. A note beside a model says what you want it for, in your words, and sends work that fits there sooner. \"Propose a roster\" has an agent choose from what each model is for and what it has measured; the choice is kept and you adjust it here."),
     ),
   );
   // An agent Orochi knows of but this machine does not have: nothing to choose, so it is not
   // a card with a checkbox, only a line and the way to put it in.
   if (absent.length) {
     const missing = text("div", "roster-absent");
-    missing.append(text("div", "where", "Not on this machine"));
+    missing.append(text("div", "where", t("Not on this machine")));
     for (const agent of absent) {
       const row = text("div", "roster-missing");
       row.dataset.agent = agent.id;
       row.append(text("strong", null, agent.id), text("span", "where", agent.provider));
-      const setup = text("button", "link", "Set up…");
+      const setup = text("button", "link", t("Set up…"));
       setup.addEventListener("click", () => openSetup());
       row.append(setup);
       missing.append(row);
@@ -6574,8 +7347,10 @@ async function openPanel(panel) {
   if (panel === "activity") return openActivity();
   if (panel === "search") {
     state.panel = panel;
+    el("panel").dataset.kind = "palette";
     el("panel-title").textContent = t("Search");
-    el("panel").showModal();
+    el("panel-body").replaceChildren();
+    if (!el("panel").open) el("panel").showModal();
     await drawScreen();
     return;
   }
@@ -6727,11 +7502,18 @@ document.addEventListener("keydown", (event) => {
 el("panel-close").addEventListener("click", closePanel);
 el("panel").addEventListener("close", () => {
   state.panel = null;
+  el("panel").dataset.kind = "";
+});
+// A click on the dimmed window around the dialog dismisses it, as Esc does.
+el("panel").addEventListener("click", (event) => {
+  if (event.target === el("panel")) closePanel();
 });
 
 // Settings is a page in the conversation's place: a nav of its pages on the left, the page on
 // the right, and the sidebar still there, so choosing a thread is how it is left as much as ×.
 const SETTINGS_PAGES = [
+  ["general", "General"],
+  ["sep"],
   ["roster", "Agents and models"],
   ["roles", "Agent roles"],
   ["preferences", "Preferences"],
@@ -6813,10 +7595,67 @@ async function drawSettings() {
   await drawSettingsPage(state.settings, host);
 }
 
+/// One of a few, all in view: the choice that is in force is the one filled in.
+function segmented(options, current, pick) {
+  const group = text("div", "segmented");
+  group.setAttribute("role", "radiogroup");
+  for (const [value, label] of options) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = t(label);
+    button.dataset.value = String(value);
+    button.setAttribute("role", "radio");
+    button.setAttribute("aria-checked", String(value === current));
+    button.addEventListener("click", () => {
+      for (const other of group.querySelectorAll("button")) other.setAttribute("aria-checked", String(other === button));
+      pick(value);
+    });
+    group.append(button);
+  }
+  return group;
+}
+
+/// How the window looks and speaks. All of it is this window's own, kept in its storage.
+function drawGeneral(host) {
+  const row = (label, hint, control) => {
+    const box = text("div", "setting");
+    const words = text("div", "setting-words");
+    words.append(text("div", "setting-label", t(label)));
+    if (hint) words.append(text("div", "setting-hint", t(hint)));
+    box.append(words, control);
+    return box;
+  };
+  const card = text("div", "setting-card");
+  const theme = ["light", "dark"].includes(remembered("theme")) ? remembered("theme") : "system";
+  card.append(row("Appearance", "Light or dark, or whichever the system is in.",
+    segmented([["system", "System"], ["light", "Light"], ["dark", "Dark"]], theme, setTheme)));
+  const size = Number(remembered("text-size")) || 13;
+  card.append(row("Text size", "The size of everything the window says.",
+    segmented([[12, "Small"], [13, "Default"], [14, "Large"], [15, "Larger"]], size, (value) => {
+      remember("text-size", value);
+      applyTheme();
+    })));
+  const lang = typeof remembered("lang") === "string" ? remembered("lang") : "system";
+  card.append(row("Language", "The window opens again in the language chosen.",
+    segmented([["system", "System"], ["en", "English"], ["ja", "日本語"]], lang, (value) => {
+      if (value === "system") localStorage.removeItem?.("lang");
+      else remember("lang", value);
+      window.location?.reload?.();
+    })));
+  host.append(card);
+  const keys = text("div", "setting-card");
+  const show = document.createElement("button");
+  show.type = "button";
+  show.textContent = t("Show");
+  show.addEventListener("click", openShortcuts);
+  keys.append(row("Keyboard shortcuts", "Every key the window answers to.", show));
+  host.append(keys);
+}
+
 async function drawScreen() {
   if (state.settings) return drawSettings();
   // The Issues page is GitHub's answer, read when it is asked for and not on every poll.
-  if (state.panel === "assistant" || state.panel === "issues") return;
+  if (state.panel === "assistant" || state.panel === "issues" || state.panel === "shortcuts") return;
   const host = el(state.panel === "activity" ? "activity-page-body" : "panel-body");
   // The palette is typed into; redrawing it on every refresh would take the typing away.
   if (state.panel === "search" && host.children?.length) return;
@@ -7260,7 +8099,7 @@ async function drawStorage(host) {
 /// stays where it is and the new place starts without one.
 async function setPlace(place, path) {
   let force = false;
-  if (place.which === "vm" && place.vm && !window.confirm(t("The sandbox VM stays where it is, and a new one will be made in the new place when a sandbox is next needed. Continue?"))) return;
+  if (place.which === "vm" && place.vm && !(await ask({ title: t("Move the sandbox's home?"), body: t("The sandbox VM stays where it is, and a new one will be made in the new place when a sandbox is next needed. Continue?"), verb: t("Move") }))) return;
   if (place.which === "vm" && place.vm) force = true;
   const done = await call("set_place", { which: place.which, path, force });
   if (done !== undefined) report(t("Saved. It applies from the next run."));
@@ -7785,14 +8624,14 @@ async function drawSettingsPage(page, host) {
     notes.rows = 10;
     notes.value = remembered?.user || "";
     notes.placeholder =
-      "One line each, in your own words. For example:\nSmall edits go to the local model.\nDesign questions go to Claude.\nKeep diffs small.";
+      t("One line each, in your own words. For example:\nSmall edits go to the local model.\nDesign questions go to Claude.\nKeep diffs small.");
     notes.addEventListener("change", () => call("save_memory", { text: notes.value }));
-    host.append(field("Your preferences", notes));
+    host.append(field(t("Your preferences"), notes));
     host.append(
       text(
         "p",
         "caveat",
-        "Read when a task is routed: a preference tilts the choice toward or away from an agent or model, and never overrides the list under Agents and models. Agents never write this, and it is never sent to a routing adviser.",
+        t("Read when a task is routed: a preference tilts the choice toward or away from an agent or model, and never overrides the list under Agents and models. Agents never write this, and it is never sent to a routing adviser."),
       ),
     );
     return;
@@ -7800,7 +8639,7 @@ async function drawSettingsPage(page, host) {
   if (page === "accounts") {
     const agents = (await call("agents", {})) || [];
     if (!agents.length) {
-      host.append(text("p", "empty", "Nothing has been run yet."));
+      host.append(text("p", "empty", t("Nothing has been run yet.")));
       return;
     }
     host.append(
@@ -7808,7 +8647,7 @@ async function drawSettingsPage(page, host) {
         [["Agent"], ["Model"], ["State"], ["Cooling", true], ["Quota"]],
         agents.map((a) => [
           [a.agent],
-          [a.model === "*" ? "whole account" : a.model],
+          [a.model === "*" ? t("whole account") : a.model],
           [a.status],
           [a.cooling ? `${a.cooling}s` : "—", true],
           [a.windows.some((w) => w[3]) ? gauge(Math.min(...a.windows.filter((w) => w[3]).map((w) => w[1]))) : "—"],
@@ -7819,6 +8658,10 @@ async function drawSettingsPage(page, host) {
   }
   if (page === "sandboxes") {
     await drawSandboxes(host);
+    return;
+  }
+  if (page === "general") {
+    drawGeneral(host);
     return;
   }
   if (page === "conversations") {
@@ -7835,7 +8678,7 @@ async function drawSettingsPage(page, host) {
       await call("save_settings", { settings: config });
       await drawScreen();
     });
-    host.append(field("Keep conversations for (days; 0 keeps them until deleted)", keep));
+    host.append(field(t("Keep conversations for (days; 0 keeps them until deleted)"), keep));
 
     const on = document.createElement("input");
     on.type = "checkbox";
@@ -7845,14 +8688,14 @@ async function drawSettingsPage(page, host) {
       await call("save_settings", { settings: config });
       await drawScreen();
     });
-    host.append(field("Record conversations at all", on));
+    host.append(field(t("Record conversations at all"), on));
 
     const wipe = document.createElement("button");
-    wipe.textContent = "Delete every conversation";
+    wipe.textContent = t("Delete every conversation");
     wipe.addEventListener("click", async () => {
       if (wipe.dataset.sure !== "yes") {
         wipe.dataset.sure = "yes";
-        wipe.textContent = "This cannot be undone — click again";
+        wipe.textContent = t("This cannot be undone — click again");
         return;
       }
       const removed = await call("forget_all", {});
@@ -7907,7 +8750,7 @@ async function drawSettingsPage(page, host) {
       state.sound = sound.checked;
       remember("sound", state.sound);
     });
-    host.append(field("Play a sound with notifications", sound));
+    host.append(field(t("Play a sound with notifications"), sound));
     const history = await call("work_notices", {});
     if (history?.length) {
       host.append(text("h3", null, t("Recent notifications")));
@@ -7927,9 +8770,9 @@ async function drawSettingsPage(page, host) {
   }
   if (page === "insights") {
     const stats = (await call("insights", {})) || [];
-    host.append(text("h3", null, "What the routes have done"));
+    host.append(text("h3", null, t("What the routes have done")));
     if (!stats.length) {
-      host.append(text("p", "empty", "No verified runs yet."));
+      host.append(text("p", "empty", t("No verified runs yet.")));
       return;
     }
     host.append(
@@ -7951,7 +8794,7 @@ async function drawSettingsPage(page, host) {
       text(
         "p",
         "caveat",
-        "Verified counts are measured; weak signals are what you did next, which Orochi weighs far less. These are its own estimates.",
+        t("Verified counts are measured; weak signals are what you did next, which Orochi weighs far less. These are its own estimates."),
       ),
     );
   }
@@ -8138,7 +8981,7 @@ function entryRow(entry, depth) {
   row.append(text("span", "name", entry.name));
   row.append(badge(status));
   row.addEventListener("click", () => choose(entry));
-  menuOn(row, () => fileMenu(state.tree.thread, entry.path, { dir: entry.kind === "dir", missing: entry.missing, open: () => choose(entry) }));
+  menuOn(row, () => fileMenu(state.tree.thread, entry.path, { dir: entry.kind === "dir", missing: entry.missing, open: () => choose(entry), tree: true }));
   return row;
 }
 
@@ -8340,11 +9183,11 @@ function fileBody(host, file, o) {
       // Clicking a line number is how a comment is left, as it is on a diff: it becomes part
       // of the next message.
       const no = action(String(number), () => {
-        const note = window.prompt(`Comment on ${file.path}:${number}`);
-        if (!note) return;
-        state.comments.push([file.path, number, note]);
-        drawReview();
-        o.redraw();
+        askNote(row, `${file.path}:${number}`, (note) => {
+          state.comments.push([file.path, number, note]);
+          drawReview();
+          o.redraw();
+        });
       }, "no");
       no.title = t("Comment on this line");
       row.append(no);
@@ -8353,6 +9196,7 @@ function fileBody(host, file, o) {
     });
     host.append(code);
     hit?.scrollIntoView?.({ block: "center" });
+    colourLines(code, lines, file.path);
   }
   if (file.truncated) {
     const line = text("p", "empty");
@@ -8536,7 +9380,8 @@ async function openChangesAt(path) {
   const thread = await call("thread", { id: state.thread });
   if (!thread) return;
   await drawChanges(thread);
-  el("files").querySelectorAll(".file").find((row) => row.dataset.path === path)?.dispatch?.("click");
+  const row = Array.from(el("files").querySelectorAll(".file")).find((file) => file.dataset.path === path);
+  if (row) press(row);
 }
 
 // Layout --------------------------------------------------------------------
@@ -9389,7 +10234,7 @@ async function startBrowser(id, panel) {
   canvas.className = "browser-canvas";
   const typing = document.createElement("textarea");
   typing.className = "browser-typing";
-  typing.setAttribute("aria-label", "Page input");
+  typing.setAttribute("aria-label", t("Page input"));
   const notice = text("div", "browser-dialog");
   notice.hidden = true;
   const entry = { id, thread, since: 0, alive: true, view: { w: 1024, h: 768 }, canvas, field };
@@ -9724,7 +10569,7 @@ async function startWatch(id, panel) {
   canvas.className = "browser-canvas";
   const typing = document.createElement("textarea");
   typing.className = "browser-typing";
-  typing.setAttribute("aria-label", "Page input");
+  typing.setAttribute("aria-label", t("Page input"));
   const note = text("p", "empty", t("No agent has a page open yet."));
   const banner = text("div", "browser-dialog");
   banner.hidden = true;
@@ -9891,6 +10736,7 @@ function persistTabs() {
 function syncTabs(thread) {
   if (tabs.thread === thread) return;
   for (const panel of tabs.panels.values()) panel.remove();
+  for (const panel of tabs.panels.values()) dropEditor(panel);
   tabs.panels.clear();
   tabs.thread = thread;
   const saved = storedTabs(thread);
@@ -9980,6 +10826,7 @@ function drawStrip(g) {
     // Two sides: the tab the keys go to is marked apart from the one the other side shows.
     if (tabs.groups.length === 2 && id === group.active) button.dataset.pane = g === tabs.focus ? "focus" : "shown";
     if (tab?.preview) button.dataset.preview = "true";
+    if (tab?.dirty) button.dataset.dirty = "true";
     if (tab && tab.kind !== "terminal") button.title = tab.kind === "media" ? tab.name : tab.kind === "browser" ? tab.url || tab.title : tab.kind === "simulator" ? tab.title : tab.path;
     const favicon = tab?.kind === "browser" ? favicons.get(`${tabs.thread}:${id}`) : null;
     if (favicon) {
@@ -9995,6 +10842,24 @@ function drawStrip(g) {
     if (id === "chat") button.dataset.fixed = "true";
     button.append(text("span", "doc-name", tabTitle(id)));
     button.addEventListener("click", () => showTab(id));
+    // Reached with the keyboard as a tab list is: one stop for the strip, arrows between tabs.
+    button.setAttribute("tabindex", id === group.active ? "0" : "-1");
+    button.addEventListener("keydown", (event) => {
+      if (event.target !== button) return;
+      const at = group.ids.indexOf(id);
+      const to = { ArrowRight: at + 1, ArrowLeft: at - 1, Home: 0, End: group.ids.length - 1 }[event.key];
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        showTab(id);
+      } else if (to !== undefined && group.ids[to]) {
+        event.preventDefault();
+        showTab(group.ids[to]);
+        Array.from(stripOf(g).querySelectorAll(".doc-tab")).find((other) => other.dataset.tab === group.ids[to])?.focus?.();
+      } else if ((event.key === "Delete" || event.key === "Backspace") && id !== "chat") {
+        event.preventDefault();
+        closeTabAsking(id);
+      }
+    });
     menuOn(button, () => tabMenu(id, g));
     // A tab opened to have a look is replaced by the next look; touching it keeps it.
     button.addEventListener("dblclick", () => {
@@ -10028,7 +10893,7 @@ function drawStrip(g) {
       close.setAttribute("aria-label", t("Close tab"));
       close.addEventListener("click", (event) => {
         event.stopPropagation();
-        closeTab(id);
+        closeTabAsking(id);
       });
       button.append(close);
     }
@@ -10222,6 +11087,7 @@ function openFileTab(path, { line = null, preview = false } = {}) {
   if (existing) {
     tabs.tabs[existing].line = line;
     if (!preview) tabs.tabs[existing].preview = false;
+    dropEditor(tabs.panels.get(existing));
     tabs.panels.get(existing)?.remove();
     tabs.panels.delete(existing);
     showTab(existing);
@@ -10235,6 +11101,7 @@ function openFileTab(path, { line = null, preview = false } = {}) {
   let id = reuse;
   if (reuse) {
     tabs.panels.get(reuse)?.remove();
+    dropEditor(tabs.panels.get(reuse));
     tabs.panels.delete(reuse);
   } else {
     id = `f${++tabs.seq}`;
@@ -10486,43 +11353,349 @@ function layoutDevice(device, view, image, shape) {
   device.style.setProperty("--screen-h", `${(landscape ? 1 : across) * unit}px`);
 }
 
-async function drawFileTab(id, panel, source) {
+// Editor --------------------------------------------------------------------
+// A file tab is an editor: CodeMirror (vendor/codemirror, loaded the first time one is
+// opened), saving with Cmd-S through `tree_write`. What is typed and not yet saved is held
+// here by conversation and path, so a redraw or a look at another conversation loses nothing.
+// A save names the modification time the text was read at, and the core refuses it when the
+// disk has moved on — an agent's edit is never written over without the person saying so.
+let codeReady = null;
+function loadCode() {
+  if (window.OrochiCode) return Promise.resolve(window.OrochiCode);
+  codeReady ??= new Promise((resolve, reject) => {
+    const node = document.createElement("script");
+    node.setAttribute("src", "vendor/codemirror/codemirror.min.js");
+    node.onload = () => (window.OrochiCode ? resolve(window.OrochiCode) : reject(new Error("the editor did not load")));
+    node.onerror = () => reject(new Error("the editor did not load"));
+    (document.head || document.body || el("app")).append(node);
+  });
+  return codeReady;
+}
+
+const buffers = new Map();
+const editors = new Map();
+const bufferKey = (thread, path) => `${thread}:${path}`;
+const unsaved = (thread, path) => buffers.has(bufferKey(thread, path));
+
+/// Text shown and not edited, coloured once the editor's languages are there: `node` holds the
+/// plain text until then, and keeps it where the language is not a known one.
+function colour(node, code, name) {
+  if (!name || code.length > 200_000) return;
+  loadCode()
+    .then((lib) => lib.highlight(code, name))
+    .then((runs) => {
+      if (!runs || node.textContent !== code) return;
+      node.replaceChildren();
+      for (const [piece, classes] of runs) {
+        if (!classes) node.append(document.createTextNode(piece));
+        else node.append(text("span", classes, piece));
+      }
+    })
+    .catch(() => {});
+}
+
+/// The numbered lines of the side viewer, coloured the same way: the whole file is read as one
+/// text (a string or a comment runs over lines) and dealt back out to its rows.
+function colourLines(code, lines, name) {
+  const whole = lines.join("\n");
+  if (!name || whole.length > 200_000) return;
+  loadCode()
+    .then((lib) => lib.highlight(whole, name))
+    .then((runs) => {
+      if (!runs) return;
+      const rows = code.querySelectorAll(".src");
+      let at = 0;
+      let fresh = [];
+      const flush = () => {
+        const row = rows[at];
+        if (row && row.textContent === lines[at]) row.replaceChildren(...fresh);
+        fresh = [];
+        at += 1;
+      };
+      for (const [piece, classes] of runs) {
+        const parts = piece.split("\n");
+        parts.forEach((part, index) => {
+          if (index) flush();
+          if (part) fresh.push(classes ? text("span", classes, part) : document.createTextNode(part));
+        });
+      }
+      flush();
+    })
+    .catch(() => {});
+}
+
+/// A fenced block of a message: its language named, a button that copies it, and its colours.
+function codeBlock(pre, code, lang) {
+  const box = text("div", "codeblock");
+  const bar = text("div", "codeblock-bar");
+  bar.append(text("span", "lang", lang || ""));
+  const copy = action(t("Copy"), () => {
+    copyText(code);
+    copy.textContent = t("Copied");
+    setTimeout(() => { copy.textContent = t("Copy"); }, 1200);
+  }, "copy");
+  bar.append(copy);
+  box.append(bar, pre);
+  colour(pre.querySelectorAll("code")[0] || pre, code, lang);
+  return box;
+}
+
+/// A note about a place in a file, asked for where the place is. It becomes part of the next
+/// message (`drawReview`); Enter keeps it, Esc lets it go.
+function askNote(anchor, where, keep) {
+  for (const open of document.querySelectorAll(".note-form")) open.remove();
+  const form = text("form", "note-form");
+  const box = document.createElement("textarea");
+  box.rows = 2;
+  box.setAttribute("placeholder", `${t("Comment on")} ${where}`);
+  box.setAttribute("aria-label", `${t("Comment on")} ${where}`);
+  const row = text("div", "note-row");
+  const cancel = action(t("Cancel"), () => form.remove());
+  const add = text("button", "primary", t("Add comment"));
+  add.type = "submit";
+  row.append(text("span", "note-hint", t("Sent with your next message")), cancel, add);
+  form.append(box, row);
+  const done = () => {
+    const note = box.value.trim();
+    form.remove();
+    if (note) keep(note);
+  };
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    done();
+  });
+  form.addEventListener("click", (event) => event.stopPropagation());
+  box.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+      event.preventDefault();
+      done();
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      form.remove();
+    }
+  });
+  anchor.after(form);
+  box.focus?.();
+  return { form, box, done };
+}
+
+async function drawFileTab(id, panel, source, mode = null) {
   const tab = tabs.tabs[id];
   const thread = tabs.thread;
   const file = await call("tree_read", { thread, path: tab.path });
   // The tab may have been closed, or the conversation changed, while the file was read.
   if (!tabs.panels.has(id) || tabs.panels.get(id) !== panel || tabs.thread !== thread) return;
+  editors.get(panel)?.destroy();
+  editors.delete(panel);
   panel.replaceChildren();
   if (!file) {
     panel.append(text("p", "empty", t("This file could not be read.")));
     return;
   }
-  const head = text("div", "viewer-head");
-  head.append(text("span", "crumbs", file.path));
-  head.append(badge(file.status));
-  panel.append(head);
-  const meta = text("div", "viewer-meta");
-  meta.append(
-    text("span", null, file.binary || file.image ? size(file.bytes) : `${file.lines} ${t("lines")} · ${size(file.bytes)}`),
-  );
-  panel.append(meta);
-  const actions = text("div", "viewer-actions");
-  actions.append(action(t("Reload"), () => drawFileTab(id, panel, source)));
-  actions.append(action(t("Open in editor"), () => call("open_path", { thread, path: file.path, reveal: false })));
-  actions.append(action(t("Reveal"), () => call("open_path", { thread, path: file.path, reveal: true })));
-  if (/\.html?$/i.test(file.path)) actions.append(action(t("Preview"), () => openBrowserTab("", file.path)));
-  actions.append(action(t("Add to message"), () => {
-    showTab("chat");
-    mention(file.path);
-  }));
-  actions.append(action(t("Copy path"), () => window.navigator?.clipboard?.writeText?.(file.path)));
-  if (viewKind(file)) {
-    actions.append(action(viewToggleLabel(file, source), () => drawFileTab(id, panel, !source)));
+  const key = bufferKey(thread, file.path);
+  const editable = !file.binary && !file.image && !file.truncated;
+  const rendered = Boolean(viewKind(file)) && !source && !buffers.has(key);
+  const diffing = mode === "diff" && editable && !rendered;
+  const redraw = (next = source, nextMode = mode) => drawFileTab(id, panel, next, nextMode);
+
+  const head = text("div", "viewer-head editor-head");
+  const crumbs = text("span", "crumbs");
+  const parts = file.path.split("/");
+  parts.forEach((part, index) => {
+    if (index) crumbs.append(text("span", "sep", "/"));
+    crumbs.append(text("span", index === parts.length - 1 ? "here" : "crumb", part));
+  });
+  head.append(crumbs, badge(file.status));
+  const state_ = text("span", "editor-state");
+  head.append(state_);
+  const tools = text("div", "editor-tools");
+  const save = text("button", "primary editor-save", t("Save"));
+  save.type = "button";
+  save.title = `${t("Save")} (${MOD}S)`;
+  save.hidden = true;
+  tools.append(save);
+  if (viewKind(file)) tools.append(action(viewToggleLabel(file, !rendered), () => redraw(rendered, null)));
+  if (editable && file.status && file.status !== "untracked" && !rendered) {
+    const toggle = action(t(diffing ? "Edit" : "Changes"), () => redraw(source, diffing ? null : "diff"));
+    toggle.setAttribute("aria-pressed", String(diffing));
+    tools.append(toggle);
   }
-  panel.append(actions);
+  if (/\.html?$/i.test(file.path)) tools.append(action(t("Preview"), () => openBrowserTab("", file.path)));
+  const more = action("", () => {}, "act more");
+  more.append(drawn("ellipsis"));
+  more.setAttribute("aria-label", t("More"));
+  more.addEventListener("click", (event) => {
+    event.stopPropagation();
+    openMenu(event, [
+      { key: "reload", label: "Reload from disk", icon: "refresh", run: async () => {
+        if (buffers.has(key) && !(await ask({ title: t("Reload from disk"), body: t("What you typed and did not save will be lost."), verb: t("Reload") }))) return;
+        buffers.delete(key);
+        markDirty(id, false);
+        redraw();
+      } },
+      { key: "mention", label: "Add to message", icon: "message", run: () => { showTab("chat"); mention(file.path); } },
+      { key: "copy", label: "Copy path", icon: "copy", run: () => copyText(file.path) },
+      "sep",
+      { key: "external", label: "Open in editor", icon: "external-link", run: () => call("open_path", { thread, path: file.path, reveal: false }) },
+      { key: "reveal", label: "Reveal", icon: "folder-open", run: () => call("open_path", { thread, path: file.path, reveal: true }) },
+    ]);
+  });
+  tools.append(more);
+  head.append(tools);
+  panel.append(head);
+
+  const bar = text("div", "viewer-bar");
+  bar.hidden = true;
+  panel.append(bar);
   const body = text("div", "doc-file");
-  fileBody(body, file, { thread, line: tab.line, source, redraw: () => drawFileTab(id, panel, source) });
   panel.append(body);
+
+  if (!editable || rendered) {
+    state_.textContent = file.binary || file.image ? size(file.bytes) : `${file.lines} ${t("lines")} · ${size(file.bytes)}`;
+    fileBody(body, file, { thread, line: tab.line, source, redraw });
+    return;
+  }
+
+  // The text as it is on disk is drawn at once; the editor takes its place when it has loaded,
+  // and a window whose editor cannot load still reads the file.
+  fileBody(body, file, { thread, line: tab.line, source: true, redraw });
+  const lib = await loadCode().catch(() => null);
+  if (!lib || !tabs.panels.has(id) || tabs.panels.get(id) !== panel || tabs.thread !== thread) return;
+  body.replaceChildren();
+  body.classList.add("editing");
+
+  if (diffing) {
+    const before = await quietly("tree_original", { thread, path: file.path, staged: false });
+    if (tabs.panels.get(id) !== panel) return;
+    state_.textContent = t("Compared with the last commit");
+    editors.set(panel, lib.diff(body, { before: before ?? "", after: buffers.get(key)?.text ?? file.text, path: file.path, split: (body.clientWidth || 900) >= 720 }));
+    return;
+  }
+
+  const kept = buffers.get(key);
+  let base = kept?.base ?? file.modified_at;
+  const say = (dirty) => {
+    state_.textContent = dirty ? t("Edited") : `${t("Saved")} · ${size(file.bytes)}`;
+    state_.dataset.dirty = String(dirty);
+    save.hidden = !dirty;
+    markDirty(id, dirty);
+  };
+  const conflict = (words) => {
+    bar.hidden = false;
+    bar.replaceChildren(text("span", null, words));
+    bar.append(action(t("Load theirs"), () => {
+      buffers.delete(key);
+      markDirty(id, false);
+      redraw();
+    }));
+    bar.append(action(t("Keep mine"), () => store(true)));
+  };
+  const store = async (force = false) => {
+    const words = editor.value;
+    save.disabled = true;
+    const saved = await invoke("tree_write", { thread, path: file.path, text: words, expect: force ? null : base })
+      .catch((error) => ({ error: String(error) }));
+    save.disabled = false;
+    if (saved?.error) {
+      if (/changed on disk/.test(saved.error)) conflict(t("This file changed on disk since you opened it."));
+      else report(saved.error);
+      return;
+    }
+    base = saved.modified_at;
+    file.bytes = saved.bytes;
+    bar.hidden = true;
+    buffers.delete(key);
+    editor.saved(words);
+    say(false);
+    if (state.tree?.thread === thread) drawFiles(true);
+  };
+  const editor = lib.editor(body, {
+    doc: file.text,
+    path: file.path,
+    line: tab.line,
+    wrap: isMarkdown(file.path),
+    save: () => store(),
+    change: (dirty) => {
+      say(dirty);
+      if (dirty && tab.preview) {
+        // Typing in a file is keeping it.
+        tab.preview = false;
+        persistTabs();
+        drawTabs();
+      }
+    },
+  });
+  editors.set(panel, editor);
+  editor.view.dom?.addEventListener?.("input", () => {});
+  // What was typed before this redraw, over what the disk has now.
+  if (kept && kept.text !== file.text) {
+    editor.view.dispatch({ changes: { from: 0, to: editor.view.state.doc.length, insert: kept.text } });
+    if (kept.base !== file.modified_at) conflict(t("This file changed on disk while you were editing it."));
+  } else {
+    buffers.delete(key);
+    say(false);
+  }
+  // Every change is kept as it is made: the panel may be taken away at any moment.
+  editor.keep = () => {
+    if (editor.dirty) buffers.set(key, { text: editor.value, base });
+    else buffers.delete(key);
+  };
+  body.addEventListener("keyup", editor.keep);
+  body.addEventListener("input", editor.keep);
+  body.addEventListener("paste", () => setTimeout(editor.keep, 0));
+  body.addEventListener("cut", () => setTimeout(editor.keep, 0));
+  save.addEventListener("click", () => store());
+  // A note on the line the caret is on, for the next message.
+  const note = action(t("Comment"), () => {
+    const view = editor.view;
+    const line = view.state.doc.lineAt(view.state.selection.main.head).number;
+    askNote(head, `${file.path}:${line}`, (words) => {
+      state.comments.push([file.path, line, words]);
+      drawReview();
+      report(`${state.comments.length} ${t("comments waiting")}`);
+    });
+  });
+  note.title = t("Comment on this line");
+  tools.prepend(note);
+  if (tabs.active === id) editor.focus();
+}
+
+/// A panel about to be thrown away keeps what was typed in it and lets its editor go.
+function dropEditor(panel) {
+  const editor = editors.get(panel);
+  if (!editor) return;
+  editor.keep?.();
+  editor.destroy();
+  editors.delete(panel);
+}
+
+/// A tab says its file has unsaved edits with a dot in place of its ×.
+function markDirty(id, dirty) {
+  const tab = tabs.tabs[id];
+  if (!tab || Boolean(tab.dirty) === dirty) return;
+  tab.dirty = dirty;
+  drawTabs();
+}
+
+/// Closing a tab with unsaved edits asks first.
+async function closeTabAsking(id) {
+  const tab = tabs.tabs[id];
+  const key = tab?.kind === "file" ? bufferKey(tabs.thread, tab.path) : null;
+  const panel = tabs.panels.get(id);
+  editors.get(panel)?.keep?.();
+  if (key && buffers.has(key)) {
+    const sure = await ask({
+      title: t("Close without saving?"),
+      body: `${tab.path.split("/").pop()} — ${t("What you typed and did not save will be lost.")}`,
+      verb: t("Discard"),
+    });
+    if (!sure) return;
+    buffers.delete(key);
+  }
+  dropEditor(panel);
+  buffers.delete(key);
+  closeTab(id);
 }
 
 // Quick open: a file by name, in the conversation's tree, opened as a preview tab.
@@ -10657,7 +11830,7 @@ document.addEventListener("keydown", (event) => {
     openQuickOpen();
   } else if (mod && !event.shiftKey && !event.altKey && event.key === "w" && tabs.active !== "chat") {
     event.preventDefault();
-    closeTab(tabs.active);
+    closeTabAsking(tabs.active);
   } else if (mod && !event.shiftKey && !event.altKey && /^[1-9]$/.test(event.key)) {
     const id = tabs.order[Number(event.key) - 1];
     if (id) {
@@ -11811,6 +12984,7 @@ async function adoptIssue(id) {
   await call("rename_thread", { thread: id, title: draft.title });
   closeIssues();
   leaveOffice();
+  syncDraft(id);
   const box = el("message");
   box.value = draft.text;
   box.style.height = "auto";
@@ -11992,11 +13166,13 @@ async function select(id) {
   }
   state.workspace = null;
   state.thread = id;
+  syncDraft();
   await call("seen", { thread: id, notifications: document.hasFocus?.() ?? true });
   await refresh(true);
 }
 
 async function refresh(full) {
+  syncDraft();
   const [projects, prompts, folders, residents] = await Promise.all([
     call("sidebar", { limit: 30, archived: state.archived }),
     call("open_prompts", {}),
@@ -12069,7 +13245,7 @@ async function refresh(full) {
     el("app").dataset.brain = "false";
     el("thread-title").textContent = "Nothing selected";
     el("timeline").replaceChildren(
-      text("p", "empty", "Choose a folder below to start working in it."),
+      text("p", "empty", t("Choose a folder below to start working in it.")),
     );
     return;
   }
@@ -12097,7 +13273,7 @@ async function refresh(full) {
   // under an agent that is not there. Looked at on every pass.
   const watch = await call("watch", { thread: thread.thread.id });
   if (watch?.lost) {
-    report("The agent running this conversation stopped; the turn was left unfinished.");
+    report(t("The agent running this conversation stopped; the turn was left unfinished."));
   }
   if (watch?.queued) await call("ensure_host", { thread: thread.thread.id });
   // The room is read first: what the agents said to each other is part of the conversation,
@@ -12202,17 +13378,94 @@ window.__TAURI__?.event?.listen?.("tauri://drag-drop", (event) => {
   el("message").focus?.();
 });
 
+// What is being written belongs to the conversation it was written in: leaving one keeps its
+// words and files for the return, and they outlive the window (the words; a file is a path).
+const drafts = { of: null, kept: new Map() };
+function syncDraft(to = state.thread) {
+  if (drafts.of === to) return;
+  const box = el("message");
+  if (drafts.of) {
+    const words = box.value;
+    if (words.trim() || outgoing.files.length) drafts.kept.set(drafts.of, { words, files: outgoing.files });
+    else drafts.kept.delete(drafts.of);
+    if (words.trim()) remember(`draft:${drafts.of}`, words);
+    else forgetDraft(drafts.of);
+  }
+  drafts.of = to;
+  const kept = to ? drafts.kept.get(to) : null;
+  const stored = to ? remembered(`draft:${to}`) : "";
+  box.value = kept?.words ?? (typeof stored === "string" ? stored : "");
+  outgoing.files = kept?.files ?? [];
+  drawOutgoing();
+  closeMentions();
+  sizeBox(box);
+}
+function forgetDraft(thread) {
+  try {
+    localStorage.removeItem?.(`draft:${thread}`);
+  } catch {
+    // Storage that cannot be written was not written to either.
+  }
+}
+function sizeBox(box) {
+  if (!box.style) return;
+  box.style.height = "auto";
+  if (box.scrollHeight) box.style.height = `${box.scrollHeight}px`;
+}
+
+// `/` at the start of a message: what the window can do, said in a word. A command acts on
+// the window and is never sent; anything else starting with `/` is a message like any other.
+const SLASH = [
+  ["new", "Start a new conversation here", () => press(el("new-thread"))],
+  ["stop", "Stop the agent", () => state.thread && call("interrupt", { thread: state.thread })],
+  ["terminal", "Open a terminal tab", () => openTerminalTab()],
+  ["browser", "Open a browser tab", () => openBrowserTab()],
+  ["simulator", "Open the simulator", () => openSimulatorTab()],
+  ["file", "Find a file", () => openQuickOpen()],
+  ["files", "Show files", () => showPane("files")],
+  ["changes", "Show changes", () => showPane("changes")],
+  ["plan", "Show the plan", () => showPane("plan")],
+  ["team", "Show the team", () => showPane("team")],
+  ["work", "Show the work", () => showPane("work")],
+  ["split", "Split or join the view", () => toggleSplit()],
+  ["search", "Search conversations, files and commands", () => openPanel("search")],
+  ["settings", "Settings", () => openPanel("settings")],
+  ["shortcuts", "Keyboard shortcuts", () => openShortcuts()],
+];
+function slashQuery(box) {
+  const found = box.value.match(/^\/([a-z]*)$/);
+  return found ? found[1] : null;
+}
+function runSlash(name) {
+  const command = SLASH.find(([word]) => word === name);
+  if (!command) return false;
+  const box = el("message");
+  box.value = "";
+  sizeBox(box);
+  closeMentions();
+  command[2]();
+  return true;
+}
+
+// What was sent from this box, newest last: Up in an empty box brings the last one back.
+const sentBefore = { list: [], at: -1 };
+
 el("composer").addEventListener("submit", async (event) => {
   event.preventDefault();
   const box = el("message");
   const value = box.value.trim();
+  if (/^\/[a-z]+$/.test(value) && runSlash(value.slice(1))) return;
   const files = outgoing.files.map((f) => f.path);
   if ((!value && !files.length) || !state.thread) return;
+  if (value) sentBefore.list.push(value);
+  sentBefore.at = -1;
   box.value = "";
   box.style.height = "auto";
   outgoing.files = [];
   drawOutgoing();
   closeMentions();
+  drafts.kept.delete(state.thread);
+  forgetDraft(state.thread);
   // Writing is reading everything above it: the "New" line goes, and the view goes down to
   // what was just sent, as a chat does.
   state.since = null;
@@ -12244,9 +13497,33 @@ el("message").addEventListener("input", (event) => {
 // and the terminal console's Enter is not this window's to copy: there, a stray Enter starts
 // over at a prompt, and here it would send half a thought to an agent.
 el("message").addEventListener("keydown", (event) => {
+  const box = event.target;
   if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
     event.preventDefault();
     el("composer").requestSubmit();
+    return;
+  }
+  if (event.isComposing || event.metaKey || event.ctrlKey || event.altKey) return;
+  // The picker has the arrows and Esc while it is open.
+  if (picker.box === box && picker.items.length) return;
+  const empty = !box.value;
+  if (event.key === "ArrowUp" && (empty || sentBefore.at >= 0) && sentBefore.list.length) {
+    event.preventDefault();
+    sentBefore.at = sentBefore.at < 0 ? sentBefore.list.length - 1 : Math.max(0, sentBefore.at - 1);
+    box.value = sentBefore.list[sentBefore.at];
+    sizeBox(box);
+  } else if (event.key === "ArrowDown" && sentBefore.at >= 0) {
+    event.preventDefault();
+    sentBefore.at += 1;
+    if (sentBefore.at >= sentBefore.list.length) sentBefore.at = -1;
+    box.value = sentBefore.at < 0 ? "" : sentBefore.list[sentBefore.at];
+    sizeBox(box);
+  } else if (event.key === "Escape" && empty && state.thread && !el("interrupt").hidden) {
+    // As in the terminal console: Esc with nothing typed stops the turn.
+    event.preventDefault();
+    call("interrupt", { thread: state.thread });
+  } else if (event.key.length === 1) {
+    sentBefore.at = -1;
   }
 });
 
@@ -12374,6 +13651,19 @@ for (const [id, word] of Object.entries(LABELS)) {
 for (const tab of document.querySelectorAll(".tab")) {
   tab.textContent = t(tab.textContent);
 }
+for (const scope of document.querySelectorAll(".scope")) {
+  scope.textContent = t(scope.textContent);
+}
+el("review-send").textContent = t("Send as a message");
+// And what a control is called where it shows no word: its hint, and its name to a screen reader.
+for (const tag of ["input", "textarea", "button", "div", "nav", "section"]) {
+  for (const node of document.querySelectorAll(tag)) {
+    for (const name of ["placeholder", "title", "aria-label"]) {
+      const word = node.getAttribute?.(name);
+      if (word && SAID[word]) node.setAttribute(name, SAID[word]);
+    }
+  }
+}
 
 // The sidebar's pages, each known by a picture as well as its word, drawn after
 // the words, which are written over whatever a row holds where it has no label of its own.
@@ -12403,6 +13693,7 @@ for (const [id, word] of [
   el(id).setAttribute("placeholder", t(word));
 }
 
+applyTheme();
 enterOffice();
 refresh(true);
 checkUpdate();

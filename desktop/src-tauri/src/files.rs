@@ -4,6 +4,11 @@
 //! holds what was said and done, and the tree is the user's own disk. Nothing read here is ever
 //! written anywhere. Every path goes through `within`, because the repository is not trusted and
 //! a path can arrive from an agent's tool call.
+//!
+//! The pane also **edits**: `write`, `create` and `rename` change the disk, and only ever with
+//! what the person typed in the window's editor — no agent is given a way to them. A save is
+//! refused when the file changed on disk since it was read, so an agent's edit made meanwhile
+//! is never silently overwritten.
 use anyhow::{Context, Result, bail, ensure};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
@@ -516,6 +521,132 @@ pub fn read(cwd: &Path, path: &str, state: &TreeState) -> Result<FileText> {
     // failure.
     text.lines = text.text.lines().count() as u64;
     Ok(text)
+}
+
+/// What a save left on disk.
+#[derive(Debug, Clone, Serialize)]
+pub struct Saved {
+    pub path: String,
+    pub bytes: u64,
+    pub modified_at: i64,
+}
+
+fn modified_ms(meta: &std::fs::Metadata) -> i64 {
+    meta.modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_millis() as i64)
+}
+
+/// A path that may not exist yet: its folder must, inside `cwd`, and its name must be a plain
+/// one. The folder goes through `within`, so a symlinked folder cannot lead a new file outside.
+fn within_new(cwd: &Path, relative: &str) -> Result<PathBuf> {
+    let relative = relative.trim_matches('/');
+    let (dir, name) = relative.rsplit_once('/').unwrap_or(("", relative));
+    ensure!(
+        !name.is_empty() && name != "." && name != ".." && name != ".git",
+        "{relative} is not a name a file can have"
+    );
+    ensure!(
+        !name.contains(['\\', '\0']) && name.len() <= 255,
+        "{relative} is not a name a file can have"
+    );
+    Ok(within(cwd, dir)?.join(name))
+}
+
+/// Saves `text` over an existing file. `expect` is the modification time the editor read the
+/// file at: when the disk has moved on since, nothing is written and the error says so. The
+/// write goes to a file beside it and is renamed over, so a reader never sees half of it, and
+/// the file keeps its permissions.
+pub fn write(cwd: &Path, path: &str, text: &str, expect: Option<i64>) -> Result<Saved> {
+    let full = within(cwd, path)?;
+    let meta = std::fs::metadata(&full)?;
+    ensure!(meta.is_file(), "{path} is not a file");
+    ensure!(
+        meta.len() <= READ_LIMIT,
+        "{path} is larger than the editor reads, so saving would cut it short"
+    );
+    if let Some(expect) = expect {
+        ensure!(
+            modified_ms(&meta) == expect,
+            "{path} changed on disk since it was opened"
+        );
+    }
+    let dir = full.parent().context("a file has a folder")?;
+    let staged = dir.join(format!(
+        ".{}.orochi-save-{}",
+        full.file_name().and_then(|n| n.to_str()).unwrap_or("file"),
+        std::process::id()
+    ));
+    let written = (|| -> Result<()> {
+        std::fs::write(&staged, text)?;
+        std::fs::set_permissions(&staged, meta.permissions())?;
+        std::fs::rename(&staged, &full)?;
+        Ok(())
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&staged);
+    }
+    written?;
+    let meta = std::fs::metadata(&full)?;
+    Ok(Saved {
+        path: path.trim_matches('/').to_owned(),
+        bytes: meta.len(),
+        modified_at: modified_ms(&meta),
+    })
+}
+
+/// A new empty file, or a new folder. Never over something that is there.
+pub fn create(cwd: &Path, path: &str, folder: bool) -> Result<()> {
+    let full = within_new(cwd, path)?;
+    ensure!(!full.exists(), "{path} is already there");
+    if folder {
+        std::fs::create_dir(&full)?;
+    } else {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&full)?;
+    }
+    Ok(())
+}
+
+/// Moves a file or a folder to another name inside the tree. Never over something that is
+/// there, and never the tree's own root.
+pub fn rename(cwd: &Path, from: &str, to: &str) -> Result<()> {
+    ensure!(
+        !from.trim_matches('/').is_empty(),
+        "the folder itself is not renamed here"
+    );
+    let source = within(cwd, from)?;
+    let target = within_new(cwd, to)?;
+    ensure!(!target.exists(), "{to} is already there");
+    std::fs::rename(source, target)?;
+    Ok(())
+}
+
+/// The file as the last commit has it (or, `staged`, as the index has it): the other side of a
+/// side-by-side diff. `None` where git has no such version — a new file, or no repository.
+pub fn original(cwd: &Path, path: &str, staged: bool) -> Result<Option<String>> {
+    let relative = path.trim_matches('/');
+    for component in Path::new(relative).components() {
+        ensure!(
+            matches!(component, Component::Normal(name) if name != ".git"),
+            "{relative} is outside this thread's folder"
+        );
+    }
+    let spec = format!("{}:./{relative}", if staged { "" } else { "HEAD" });
+    let Some(bytes) = git_output(cwd, &["show", &spec]) else {
+        return Ok(None);
+    };
+    ensure!(
+        bytes.len() as u64 <= READ_LIMIT,
+        "{relative} is larger than the viewer reads"
+    );
+    if bytes.iter().take(8192).any(|b| *b == 0) {
+        return Ok(None);
+    }
+    Ok(Some(String::from_utf8_lossy(&bytes).into_owned()))
 }
 
 /// Every file a name search considers: git's own list, or a bounded walk outside a repository.

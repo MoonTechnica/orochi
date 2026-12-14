@@ -1811,6 +1811,41 @@ impl Client {
         crate::files::read(&cwd, path, state)
     }
 
+    /// Saves what the person typed over a file of the tree; the tree's state is read again.
+    pub fn tree_write(
+        &mut self,
+        thread: &str,
+        path: &str,
+        text: &str,
+        expect: Option<i64>,
+    ) -> Result<crate::files::Saved> {
+        let saved = crate::files::write(&self.cwd(thread)?, path, text, expect)?;
+        self.trees.remove(thread);
+        Ok(saved)
+    }
+
+    pub fn tree_create(&mut self, thread: &str, path: &str, folder: bool) -> Result<()> {
+        crate::files::create(&self.cwd(thread)?, path, folder)?;
+        self.trees.remove(thread);
+        Ok(())
+    }
+
+    pub fn tree_rename(&mut self, thread: &str, from: &str, to: &str) -> Result<()> {
+        crate::files::rename(&self.cwd(thread)?, from, to)?;
+        self.trees.remove(thread);
+        Ok(())
+    }
+
+    /// The committed (or staged) version of a file, for a side-by-side diff.
+    pub fn tree_original(&self, thread: &str, path: &str, staged: bool) -> Result<Option<String>> {
+        crate::files::original(&self.cwd(thread)?, path, staged)
+    }
+
+    /// The tree's state is stale after anything that changed what git says of it.
+    pub fn tree_forget(&mut self, thread: &str) {
+        self.trees.remove(thread);
+    }
+
     /// A bounded timeline preview of a file in this thread.
     pub fn tree_media(&self, thread: &str, path: &str) -> Result<crate::files::Media> {
         crate::files::media(&self.cwd(thread)?, path)

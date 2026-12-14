@@ -184,6 +184,10 @@ started in one can be continued, answered or stopped in the other.
 - Permission questions and plan approvals waiting for an answer
 - The **Work** pane: helpers, their worktrees and merge trials
 - Settings for agents and their model rosters, the decision model, storage locations and sandboxes
+- An editor in a tab with syntax colours, save and a side-by-side diff; staging, commits, push and
+  pull requests from the **Changes** pane; a command palette on ⌘K
+  ([what was built and what was verified](docs/desktop-ide-20261215.md): automated tests and a
+  browser preview, not yet run in the installed window)
 - A built-in browser tab, and an optional phone view over loopback or Tailscale (off by default)
 - First-launch **Setup**: what is missing, one-click installs, and a Sign in… button for each CLI
 
@@ -201,7 +205,7 @@ More under [Desktop window](#desktop-window).
 | Helpers in their own worktrees | [Session workspaces](docs/session-workspaces.md) · [Manager](docs/manager-design.md) |
 | Sandboxed agents | [Sandbox design](docs/sandbox-design.md) |
 | Memory and preferences | [Personalization design](docs/personalization-design.md) |
-| The desktop app | [Desktop app design](docs/desktop-app-design.md) |
+| The desktop app | [Desktop app design](docs/desktop-app-design.md) · [Editor, source control, palette](docs/desktop-ide-20261215.md) |
 | Platform notes | [Platform setup](docs/platform-setup.md) |
 | What has been run against real agents | `docs/real-validation-*.md` |
 

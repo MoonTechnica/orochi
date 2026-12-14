@@ -1102,6 +1102,195 @@ fn tree_read(
 }
 
 #[tauri::command]
+fn tree_write(
+    open: State<'_, Open>,
+    thread: String,
+    path: String,
+    text: String,
+    expect: Option<i64>,
+) -> Result<orochi_desktop::files::Saved, String> {
+    open.0
+        .lock()
+        .unwrap()
+        .tree_write(&thread, &path, &text, expect)
+        .map_err(fail)
+}
+
+#[tauri::command]
+fn tree_create(
+    open: State<'_, Open>,
+    thread: String,
+    path: String,
+    folder: bool,
+) -> Result<(), String> {
+    open.0
+        .lock()
+        .unwrap()
+        .tree_create(&thread, &path, folder)
+        .map_err(fail)
+}
+
+#[tauri::command]
+fn tree_rename(
+    open: State<'_, Open>,
+    thread: String,
+    from: String,
+    to: String,
+) -> Result<(), String> {
+    open.0
+        .lock()
+        .unwrap()
+        .tree_rename(&thread, &from, &to)
+        .map_err(fail)
+}
+
+#[tauri::command]
+fn tree_original(
+    open: State<'_, Open>,
+    thread: String,
+    path: String,
+    staged: bool,
+) -> Result<Option<String>, String> {
+    open.0
+        .lock()
+        .unwrap()
+        .tree_original(&thread, &path, staged)
+        .map_err(fail)
+}
+
+/// Source control (`scm.rs`). git may take a while (a hook, the network), so none of these hold
+/// the connection: the folder is read under it and the command runs off it.
+async fn scm<T: Send + 'static>(
+    open: &State<'_, Open>,
+    thread: &str,
+    work: impl FnOnce(&std::path::Path, &std::path::Path) -> anyhow::Result<T> + Send + 'static,
+) -> Result<T, String> {
+    let (cwd, data) = {
+        let mut client = open.0.lock().unwrap();
+        let cwd = client.cwd(thread).map_err(fail)?;
+        client.tree_forget(thread);
+        (cwd, client.paths().1)
+    };
+    tauri::async_runtime::spawn_blocking(move || work(&cwd, &data))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(fail)
+}
+
+#[tauri::command]
+async fn scm_changes(
+    open: State<'_, Open>,
+    thread: String,
+) -> Result<(orochi_desktop::scm::Sync, Vec<orochi_desktop::scm::Change>), String> {
+    scm(&open, &thread, |cwd, _| {
+        Ok((
+            orochi_desktop::scm::sync(cwd)?,
+            orochi_desktop::scm::changes(cwd)?,
+        ))
+    })
+    .await
+}
+
+#[tauri::command]
+async fn scm_stage(
+    open: State<'_, Open>,
+    thread: String,
+    paths: Vec<String>,
+) -> Result<(), String> {
+    scm(&open, &thread, move |cwd, _| {
+        if paths.is_empty() {
+            orochi_desktop::scm::stage_all(cwd)
+        } else {
+            orochi_desktop::scm::stage(cwd, &paths)
+        }
+    })
+    .await
+}
+
+#[tauri::command]
+async fn scm_unstage(
+    open: State<'_, Open>,
+    thread: String,
+    paths: Vec<String>,
+) -> Result<(), String> {
+    scm(&open, &thread, move |cwd, _| {
+        if paths.is_empty() {
+            orochi_desktop::scm::unstage_all(cwd)
+        } else {
+            orochi_desktop::scm::unstage(cwd, &paths)
+        }
+    })
+    .await
+}
+
+#[tauri::command]
+async fn scm_discard(
+    open: State<'_, Open>,
+    thread: String,
+    paths: Vec<String>,
+) -> Result<(), String> {
+    scm(&open, &thread, move |cwd, _| {
+        orochi_desktop::scm::discard(cwd, &paths)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn scm_commit(
+    open: State<'_, Open>,
+    thread: String,
+    message: String,
+    all: bool,
+) -> Result<orochi_desktop::scm::Committed, String> {
+    scm(&open, &thread, move |cwd, _| {
+        orochi_desktop::scm::commit(cwd, &message, all)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn scm_push(open: State<'_, Open>, thread: String) -> Result<String, String> {
+    scm(&open, &thread, |cwd, _| orochi_desktop::scm::push(cwd)).await
+}
+
+#[tauri::command]
+async fn scm_pull(open: State<'_, Open>, thread: String) -> Result<String, String> {
+    scm(&open, &thread, |cwd, _| orochi_desktop::scm::pull(cwd)).await
+}
+
+#[tauri::command]
+async fn scm_branches(open: State<'_, Open>, thread: String) -> Result<Vec<String>, String> {
+    scm(&open, &thread, |cwd, _| orochi_desktop::scm::branches(cwd)).await
+}
+
+#[tauri::command]
+async fn scm_switch(
+    open: State<'_, Open>,
+    thread: String,
+    branch: String,
+    create: bool,
+) -> Result<(), String> {
+    scm(&open, &thread, move |cwd, _| {
+        orochi_desktop::scm::switch(cwd, &branch, create)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn scm_pull_request(
+    open: State<'_, Open>,
+    thread: String,
+    title: String,
+    body: String,
+    draft: bool,
+) -> Result<String, String> {
+    scm(&open, &thread, move |cwd, data| {
+        orochi_desktop::scm::pull_request(cwd, &orochi::github::gh(data)?, &title, &body, draft)
+    })
+    .await
+}
+
+#[tauri::command]
 fn tree_media(
     open: State<'_, Open>,
     thread: String,
@@ -2222,6 +2411,20 @@ fn main() {
             tree_refresh,
             tree_list,
             tree_read,
+            tree_write,
+            tree_create,
+            tree_rename,
+            tree_original,
+            scm_changes,
+            scm_stage,
+            scm_unstage,
+            scm_discard,
+            scm_commit,
+            scm_push,
+            scm_pull,
+            scm_branches,
+            scm_switch,
+            scm_pull_request,
             tree_media,
             tree_find,
             open_path,
