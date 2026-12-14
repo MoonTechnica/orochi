@@ -1,7 +1,7 @@
 pub mod quota;
 
 use crate::{
-    acp::{Client, ExecutionEvent, Progress},
+    acp::{Client, ExecutionEvent, Progress, ResumeSession},
     agents::{AgentError, ErrorKind},
     config::{Config, PermissionMode},
     context::{self, TaskEnvelope},
@@ -51,6 +51,7 @@ pub async fn discover(
         None,
         false,
         &[],
+        None,
     )
     .await
 }
@@ -71,6 +72,7 @@ pub(crate) async fn discover_as(
 ) -> Result<(Vec<Client>, Vec<DiscoveryFailure>)> {
     discover_agents(
         config, root, store, only_agent, permission, events, model, false, peer, read_only, mcp,
+        None,
     )
     .await
 }
@@ -90,6 +92,7 @@ async fn discover_agents(
     peer: Option<&str>,
     read_only: bool,
     mcp: &[crate::config::McpServerConfig],
+    resume: Option<ResumeSession<'_>>,
 ) -> Result<(Vec<Client>, Vec<DiscoveryFailure>)> {
     let runtime = store.runtime()?;
     let timeout = Duration::from_secs(config.scheduler.discovery_timeout_secs);
@@ -165,10 +168,17 @@ async fn discover_agents(
                     }
                 }
             };
+            // A direct resume moves the load into discovery. Keep its request time in
+            // addition to the startup budget that discovery already had.
+            let startup_budget = if resume.is_some() {
+                timeout.saturating_mul(2)
+            } else {
+                timeout
+            };
             let result = tokio::time::timeout(
-                timeout,
-                Client::start_named(
-                    launch, root, permission, timeout, events, model, peer, read_only, mcp,
+                startup_budget,
+                Client::start_named_with_resume(
+                    launch, root, permission, timeout, events, model, peer, read_only, mcp, resume,
                 ),
             )
             .await
@@ -540,8 +550,17 @@ async fn run_recorded(
             report(Progress::Note(note));
         }
     }
+    let direct_resume = options
+        .resume
+        .as_deref()
+        .filter(|_| {
+            !options.dry_run
+                && options.overrides.agent.is_some()
+                && options.overrides.model.is_some()
+        })
+        .map(|id| ResumeSession { id, servers: &mcp });
     let (mut clients, failures) = tokio::select! {
-        result = discover_as(config, root, store, options.overrides.agent.as_deref(), options.permission, events.clone(), options.overrides.model.as_deref(), options.peer.as_deref(), options.read_only, &[]) => result?,
+        result = discover_agents(config, root, store, options.overrides.agent.as_deref(), options.permission, events.clone(), options.overrides.model.as_deref(), false, options.peer.as_deref(), options.read_only, &[], direct_resume) => result?,
         _ = since.wait() => return Ok(130),
     };
     if !options.dry_run {
@@ -558,12 +577,16 @@ async fn run_recorded(
     }
     // A tool that was meant for this run and an agent cannot take is said beside the agents
     // that could not be started at all, naming the one that could not take it.
-    for (agent, name, reason) in clients.iter().flat_map(|client| {
-        client
-            .mcp_skipped()
-            .iter()
-            .map(|(name, reason)| (&client.config.id, name, reason))
-    }) {
+    for (agent, name, reason) in clients
+        .iter()
+        .filter(|client| !client.resumed_at_start)
+        .flat_map(|client| {
+            client
+                .mcp_skipped()
+                .iter()
+                .map(|(name, reason)| (&client.config.id, name, reason))
+        })
+    {
         let note = format!("MCP server {name} left out for {agent}: {reason}");
         if loud {
             eprintln!("{note}");
@@ -889,12 +912,13 @@ async fn run_recorded(
         let setup = tokio::select! {
             result = async {
                 if !execution_servers_attached.contains(&candidate.agent) {
-                    let changed = clients[index].attach_execution_servers(mcp.clone());
+                    let already_resumed = clients[index].resumed_at_start;
+                    let changed = !already_resumed && clients[index].attach_execution_servers(mcp.clone());
                     for (name, reason) in clients[index].mcp_skipped() {
                         let note = format!("MCP server {name} left out for {}: {reason}", candidate.agent);
                         if loud { eprintln!("{note}"); } else { report(Progress::Note(note)); }
                     }
-                    if let Some(id) = resume.as_deref() {
+                    if let Some(id) = resume.as_deref().filter(|_| !already_resumed) {
                         clients[index].load_session(id, root).await?;
                     } else if changed {
                         clients[index].new_session(root).await?;

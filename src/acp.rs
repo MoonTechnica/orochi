@@ -386,6 +386,12 @@ fn progress(update: &Value) -> Option<Progress> {
 
 pub type EventSink = tokio::sync::mpsc::UnboundedSender<ExecutionEvent>;
 
+#[derive(Clone, Copy)]
+pub(crate) struct ResumeSession<'a> {
+    pub id: &'a str,
+    pub servers: &'a [crate::config::McpServerConfig],
+}
+
 pub struct Client {
     events: Option<EventSink>,
     /// This session's mailbox identity; agents in one process are separate peers.
@@ -402,6 +408,7 @@ pub struct Client {
     lifecycle: Lifecycle,
     shutdown: Option<oneshot::Sender<()>>,
     pub capabilities: Capabilities,
+    pub(crate) resumed_at_start: bool,
     timeout: Duration,
     /// Sent as `_meta` on `session/new`: what an isolated session is for, in the words its
     /// adapter reads (`discovery::lean`). An agent that does not know the keys ignores them,
@@ -480,8 +487,27 @@ impl Client {
         read_only: bool,
         mcp: Vec<crate::config::McpServerConfig>,
     ) -> Result<Self, AgentError> {
+        Self::start_named_with_resume(
+            config, root, permission, timeout, events, model, peer, read_only, mcp, None,
+        )
+        .await
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn start_named_with_resume(
+        config: AgentConfig,
+        root: &Path,
+        permission: PermissionMode,
+        timeout: Duration,
+        events: Option<EventSink>,
+        model: Option<&str>,
+        peer: Option<&str>,
+        read_only: bool,
+        mcp: Vec<crate::config::McpServerConfig>,
+        resume: Option<ResumeSession<'_>>,
+    ) -> Result<Self, AgentError> {
         Self::start_inner(
             config, root, permission, timeout, events, model, false, peer, read_only, mcp, None,
+            resume,
         )
         .await
     }
@@ -507,6 +533,7 @@ impl Client {
             false,
             vec![],
             meta,
+            None,
         )
         .await
     }
@@ -523,6 +550,7 @@ impl Client {
         read_only: bool,
         mcp: Vec<crate::config::McpServerConfig>,
         session_meta: Option<Meta>,
+        resume: Option<ResumeSession<'_>>,
     ) -> Result<Self, AgentError> {
         let observations = Arc::new(Mutex::new(Observation::default()));
         let debug_state = observations.clone();
@@ -554,8 +582,12 @@ impl Client {
             if let Some(result) = value.get("result") {
                 if result.get("sessionId").is_some() {
                     state.session = result.clone();
-                } else if result.get("configOptions").is_some() {
-                    state.session["configOptions"] = result["configOptions"].clone();
+                } else {
+                    for key in ["configOptions", "models"] {
+                        if let Some(value) = result.get(key) {
+                            state.session[key] = value.clone();
+                        }
+                    }
                 }
                 let adapter = ProviderAdapter(provider);
                 if let Some(usage) = adapter.get_usage(result) {
@@ -763,6 +795,7 @@ impl Client {
             observations,
             lifecycle,
             shutdown: Some(shutdown_tx),
+            resumed_at_start: false,
             capabilities: Capabilities {
                 session_id: String::new(),
                 models: vec![],
@@ -841,6 +874,28 @@ impl Client {
                     )
                 },
             )?);
+        }
+        if let Some(resume) = resume.filter(|_| client.capabilities.load_session) {
+            let attached = client.mcp.len();
+            let skipped = client.mcp_skipped.len();
+            client.attach_execution_servers(resume.servers.to_vec());
+            match client.load_session(resume.id, root).await {
+                Ok(()) if !client.capabilities.models.is_empty() => {
+                    client.resumed_at_start = true;
+                    return Ok(client);
+                }
+                Ok(()) => tracing::debug!("loaded session did not advertise the recorded model"),
+                Err(error) => tracing::debug!(%error, "direct session load failed"),
+            }
+            // Some adapters need session/new before session/load or only publish model
+            // options on new. Keep the existing discovery and execution setup for them.
+            client.mcp.truncate(attached);
+            client.mcp_skipped.truncate(skipped);
+            client
+                .observations
+                .lock()
+                .expect("observation mutex")
+                .session = Value::Null;
         }
         client.new_session(root).await?;
         Ok(client)
@@ -1078,7 +1133,14 @@ impl Client {
             .await?;
         let mut state = serde_json::to_value(response).unwrap_or_default();
         state["sessionId"] = json!(session);
-        self.observations.lock().expect("observation mutex").session = state;
+        {
+            let mut observed = self.observations.lock().expect("observation mutex");
+            // Legacy model advertisements are not fields on the typed load response.
+            if let Some(models) = observed.session.get("models") {
+                state["models"] = models.clone();
+            }
+            observed.session = state;
+        }
         self.capabilities.session_id = session.into();
         self.discover().await
     }

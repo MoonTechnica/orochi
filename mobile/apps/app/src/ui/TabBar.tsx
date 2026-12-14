@@ -42,7 +42,7 @@ export function TabBar({ state, descriptors, emitter, navigateToTab }: BottomTab
           const options = descriptors[route.key].options;
           const selected = state.routes[state.index]?.key === route.key;
           const badge = options.tabBarBadge;
-          const brain = ['assistant', 'all-assistants'].includes(route.name);
+          const brain = route.name === 'assistant';
           const title = options.title ?? route.name;
           const ink = selected ? colors.text : colors.sub;
 

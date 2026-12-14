@@ -295,11 +295,33 @@ fn legacy_model_discovery_and_agent_default_are_supported() {
 
 #[test]
 fn recorded_session_can_be_resumed_and_is_repository_scoped() {
-    let w = Workspace::new();
+    let mut w = Workspace::new();
+    w.config.mcp.servers = vec![orochi::config::McpServerConfig {
+        name: "docs".into(),
+        command: "python3".into(),
+        ..Default::default()
+    }];
     success(&w.run(&["Implement endpoint"]));
     let session = w.store().sessions(None).unwrap()[0].session_id.clone();
+    let first_run = w.log().len();
     success(&w.run(&["--resume", &session, "Add validation"]));
-    assert!(w.log().contains("session/load"));
+    let log = w.log();
+    let resumed = &log[first_run..];
+    assert!(!resumed.contains("session/new"), "{resumed}");
+    let loads = resumed
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .filter(|request| request["method"] == "session/load")
+        .collect::<Vec<_>>();
+    assert_eq!(loads.len(), 1, "{resumed}");
+    assert_eq!(loads[0]["params"]["sessionId"], session);
+    assert!(
+        loads[0]["params"]["mcpServers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|server| server["name"] == "docs")
+    );
     let other = tempfile::tempdir().unwrap();
     let output = w
         .command()
@@ -313,6 +335,63 @@ fn recorded_session_can_be_resumed_and_is_repository_scoped() {
         .output()
         .unwrap();
     assert!(!output.status.success());
+}
+
+#[test]
+fn resuming_falls_back_when_the_adapter_requires_a_new_session_first() {
+    let mut w = Workspace::new();
+    w.config.agents[0]
+        .env
+        .insert("MOCK_LOAD_NEEDS_NEW".into(), "1".into());
+    success(&w.run(&["Implement endpoint"]));
+    let session = w.store().sessions(None).unwrap()[0].session_id.clone();
+    let first_run = w.log().len();
+    success(&w.run(&["--resume", &session, "Add validation"]));
+    let log = w.log();
+    let methods = log[first_run..]
+        .lines()
+        .map(|line| {
+            serde_json::from_str::<serde_json::Value>(line).unwrap()["method"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        })
+        .filter(|method| {
+            matches!(
+                method.as_str(),
+                "session/new" | "session/load" | "session/prompt"
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        methods,
+        [
+            "session/load",
+            "session/new",
+            "session/load",
+            "session/prompt"
+        ]
+    );
+}
+
+#[test]
+fn resuming_reads_legacy_model_options_from_the_saved_session() {
+    let mut w = Workspace::new();
+    w.config.agents[0]
+        .env
+        .insert("MOCK_BEHAVIOR".into(), "legacy".into());
+    success(&w.run(&["Implement endpoint"]));
+    let original = w.store().sessions(None).unwrap().remove(0);
+    let first_run = w.log().len();
+    success(&w.run(&["--resume", &original.session_id, "Add validation"]));
+    let log = w.log();
+    let resumed = &log[first_run..];
+    assert!(!resumed.contains("session/new"), "{resumed}");
+    assert_eq!(resumed.matches(r#""method": "session/load""#).count(), 1);
+    assert_eq!(
+        w.store().recent_runs(1).unwrap()[0].candidate.model,
+        original.model
+    );
 }
 
 fn chat(w: &Workspace, input: &str) -> Output {
@@ -7403,6 +7482,7 @@ fn a_restarted_host_resumes_the_threads_recorded_session() {
         .into_iter()
         .enumerate()
     {
+        let before = workspace.log().len();
         success(&workspace.run(&["threads", "send", "--no-host", &thread, text]));
         let host = workspace
             .command()
@@ -7426,20 +7506,18 @@ fn a_restarted_host_resumes_the_threads_recorded_session() {
         success(&workspace.run(&["threads", "stop", &thread]));
         let output = host.wait_with_output().unwrap();
         success(&output);
+        if n == 1 {
+            let log = workspace.log();
+            let resumed = &log[before..];
+            assert!(!resumed.contains("session/new"), "{resumed}");
+            assert_eq!(
+                resumed.matches(r#""method": "session/load""#).count(),
+                1,
+                "{resumed}"
+            );
+        }
     }
-    // The first host opened a throwaway session to read the agent's models and one for the
-    // conversation; the second found the models cached and loaded the conversation's.
     let log = workspace.log();
-    assert_eq!(
-        log.matches(r#""method": "session/new""#).count(),
-        2,
-        "{log}"
-    );
-    assert_eq!(
-        log.matches(r#""method": "session/load""#).count(),
-        1,
-        "the second host loaded the first one's session: {log}"
-    );
     assert!(
         log.contains("Now document it") && !log.contains("Previous conversation (context)"),
         "a loaded session is not also told the transcript: {log}"
