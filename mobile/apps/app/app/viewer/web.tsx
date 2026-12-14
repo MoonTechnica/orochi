@@ -16,7 +16,8 @@ import { readableUrl } from '../../src/lib/live';
 import { usePrefs } from '../../src/state/prefs';
 import { useSession } from '../../src/state/session';
 import { Icon, type IconName } from '../../src/ui/Icon';
-import { AvoidKeyboard, KeepKeyboard } from '../../src/ui/keyboard';
+import { BrowserTabs } from '../../src/ui/BrowserTabs';
+import { AvoidKeyboard, KeepKeyboard, SafeEdges } from '../../src/ui/keyboard';
 import { Empty, Header, HeaderButton } from '../../src/ui/Screen';
 import { paper } from '../../src/ui/theme';
 
@@ -264,146 +265,156 @@ export default function WebViewer() {
         <Empty text={t('The browser is off in the desktop settings.')} />
       ) : (
         <AvoidKeyboard style={{ flex: 1 }}>
-          <KeepKeyboard
-            style={{
-              flexDirection: 'row',
-              alignItems: 'center',
-              gap: 2,
-              paddingHorizontal: 6,
-              paddingVertical: 6,
-              borderBottomWidth: 1,
-              borderBottomColor: colors.line,
-              backgroundColor: colors.card,
-            }}
-          >
-            {bar('chevron-back', t('Back'), () => call('view_back'), state ? !state.back : true)}
-            {bar(
-              'chevron-forward',
-              t('Forward'),
-              () => call('view_forward'),
-              state ? !state.forward : true,
-            )}
-            <TextInput
-              value={address}
-              onChangeText={setAddress}
-              onFocus={() => setEditing(true)}
-              onBlur={() => setEditing(false)}
-              onSubmitEditing={go}
-              selectTextOnFocus
-              autoCapitalize="none"
-              autoCorrect={false}
-              keyboardType="web-search"
-              returnKeyType="go"
-              placeholder={t('Search or type a web address')}
-              placeholderTextColor={colors.sub}
-              accessibilityLabel={t('Address')}
-              style={field}
+          <SafeEdges style={{ backgroundColor: colors.card }}>
+            <BrowserTabs
+              thread={thread}
+              current={null}
+              onMine={() => {}}
+              onAgent={(agent) =>
+                router.replace({ pathname: '/viewer/browser', params: { thread, agent } })
+              }
             />
-            {state?.loading ? (
-              <View style={{ width: 36, alignItems: 'center' }}>
-                <ActivityIndicator size="small" color={colors.sub} />
-              </View>
-            ) : (
-              bar('refresh', t('Reload'), () => call('view_reload'))
-            )}
-          </KeepKeyboard>
-          {error ? (
-            <Text style={{ color: colors.dangerInk, padding: 10 }} numberOfLines={3}>
-              {error}
-            </Text>
-          ) : null}
-          {dialog ? (
             <KeepKeyboard
               style={{
-                padding: 12,
-                gap: 8,
-                backgroundColor: colors.card,
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: 2,
+                paddingHorizontal: 6,
+                paddingVertical: 6,
                 borderBottomWidth: 1,
                 borderBottomColor: colors.line,
+                backgroundColor: colors.card,
               }}
             >
-              <Text style={{ color: colors.text }}>{dialog.message}</Text>
-              {dialog.type === 'prompt' ? (
-                <TextInput value={answer} onChangeText={setAnswer} style={field} />
-              ) : null}
-              <View style={{ flexDirection: 'row', gap: 16, justifyContent: 'flex-end' }}>
-                {dialog.type !== 'alert' ? (
+              {bar('chevron-back', t('Back'), () => call('view_back'), state ? !state.back : true)}
+              {bar(
+                'chevron-forward',
+                t('Forward'),
+                () => call('view_forward'),
+                state ? !state.forward : true,
+              )}
+              <TextInput
+                value={address}
+                onChangeText={setAddress}
+                onFocus={() => setEditing(true)}
+                onBlur={() => setEditing(false)}
+                onSubmitEditing={go}
+                selectTextOnFocus
+                autoCapitalize="none"
+                autoCorrect={false}
+                keyboardType="web-search"
+                returnKeyType="go"
+                placeholder={t('Search or type a web address')}
+                placeholderTextColor={colors.sub}
+                accessibilityLabel={t('Address')}
+                style={field}
+              />
+              {state?.loading ? (
+                <View style={{ width: 36, alignItems: 'center' }}>
+                  <ActivityIndicator size="small" color={colors.sub} />
+                </View>
+              ) : (
+                bar('refresh', t('Reload'), () => call('view_reload'))
+              )}
+            </KeepKeyboard>
+            {error ? (
+              <Text style={{ color: colors.dangerInk, padding: 10 }} numberOfLines={3}>
+                {error}
+              </Text>
+            ) : null}
+            {dialog ? (
+              <KeepKeyboard
+                style={{
+                  padding: 12,
+                  gap: 8,
+                  backgroundColor: colors.card,
+                  borderBottomWidth: 1,
+                  borderBottomColor: colors.line,
+                }}
+              >
+                <Text style={{ color: colors.text }}>{dialog.message}</Text>
+                {dialog.type === 'prompt' ? (
+                  <TextInput value={answer} onChangeText={setAnswer} style={field} />
+                ) : null}
+                <View style={{ flexDirection: 'row', gap: 16, justifyContent: 'flex-end' }}>
+                  {dialog.type !== 'alert' ? (
+                    <Pressable
+                      accessibilityRole="button"
+                      hitSlop={12}
+                      onPress={() => call('view_dialog', { accept: false, text: '' })}
+                    >
+                      <Text style={{ color: colors.sub, fontWeight: '600' }}>{t('Cancel')}</Text>
+                    </Pressable>
+                  ) : null}
                   <Pressable
                     accessibilityRole="button"
                     hitSlop={12}
-                    onPress={() => call('view_dialog', { accept: false, text: '' })}
+                    onPress={() => {
+                      call('view_dialog', { accept: true, text: answer });
+                      setAnswer('');
+                    }}
                   >
-                    <Text style={{ color: colors.sub, fontWeight: '600' }}>{t('Cancel')}</Text>
+                    <Text style={{ color: colors.primary, fontWeight: '700' }}>{t('OK')}</Text>
                   </Pressable>
-                ) : null}
-                <Pressable
-                  accessibilityRole="button"
-                  hitSlop={12}
-                  onPress={() => {
-                    call('view_dialog', { accept: true, text: answer });
-                    setAnswer('');
-                  }}
-                >
-                  <Text style={{ color: colors.primary, fontWeight: '700' }}>{t('OK')}</Text>
-                </Pressable>
-              </View>
-            </KeepKeyboard>
-          ) : null}
-          <View
-            style={{ flex: 1, backgroundColor: paper }}
-            onLayout={(event: LayoutChangeEvent) => {
-              const { width, height } = event.nativeEvent.layout;
-              setBox((was) =>
-                was && Math.abs(was.width - width) < 1 && Math.abs(was.height - height) < 1
-                  ? was
-                  : { width, height },
-              );
-            }}
-            {...responder.panHandlers}
-          >
-            {frame ? (
-              <Image
-                source={{ uri: frame.uri }}
-                resizeMode="contain"
-                fadeDuration={0}
-                style={{ width: '100%', height: '100%' }}
-                accessibilityLabel={state?.title || t('Browser')}
+                </View>
+              </KeepKeyboard>
+            ) : null}
+            <View
+              style={{ flex: 1, backgroundColor: paper }}
+              onLayout={(event: LayoutChangeEvent) => {
+                const { width, height } = event.nativeEvent.layout;
+                setBox((was) =>
+                  was && Math.abs(was.width - width) < 1 && Math.abs(was.height - height) < 1
+                    ? was
+                    : { width, height },
+                );
+              }}
+              {...responder.panHandlers}
+            >
+              {frame ? (
+                <Image
+                  source={{ uri: frame.uri }}
+                  resizeMode="contain"
+                  fadeDuration={0}
+                  style={{ width: '100%', height: '100%' }}
+                  accessibilityLabel={state?.title || t('Browser')}
+                />
+              ) : (
+                <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}>
+                  <ActivityIndicator color={colors.sub} />
+                </View>
+              )}
+            </View>
+            <KeepKeyboard
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: 2,
+                padding: 6,
+                borderTopWidth: 1,
+                borderTopColor: colors.line,
+                backgroundColor: colors.card,
+              }}
+            >
+              <TextInput
+                value={typed}
+                onChangeText={setTyped}
+                onSubmitEditing={send}
+                blurOnSubmit={false}
+                returnKeyType="send"
+                autoCapitalize="none"
+                placeholder={t('Type into the page')}
+                placeholderTextColor={colors.sub}
+                accessibilityLabel={t('Type into the page')}
+                style={field}
               />
-            ) : (
-              <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}>
-                <ActivityIndicator color={colors.sub} />
-              </View>
-            )}
-          </View>
-          <KeepKeyboard
-            style={{
-              flexDirection: 'row',
-              alignItems: 'center',
-              gap: 2,
-              padding: 6,
-              borderTopWidth: 1,
-              borderTopColor: colors.line,
-              backgroundColor: colors.card,
-            }}
-          >
-            <TextInput
-              value={typed}
-              onChangeText={setTyped}
-              onSubmitEditing={send}
-              blurOnSubmit={false}
-              returnKeyType="send"
-              autoCapitalize="none"
-              placeholder={t('Type into the page')}
-              placeholderTextColor={colors.sub}
-              accessibilityLabel={t('Type into the page')}
-              style={field}
-            />
-            {KEYS.map((k) => (
-              <React.Fragment key={k.key}>
-                {bar(k.icon, t(k.label), () => key(k.key, k.vk))}
-              </React.Fragment>
-            ))}
-          </KeepKeyboard>
+              {KEYS.map((k) => (
+                <React.Fragment key={k.key}>
+                  {bar(k.icon, t(k.label), () => key(k.key, k.vk))}
+                </React.Fragment>
+              ))}
+            </KeepKeyboard>
+          </SafeEdges>
         </AvoidKeyboard>
       )}
     </View>

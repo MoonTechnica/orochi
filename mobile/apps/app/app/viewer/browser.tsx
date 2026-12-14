@@ -4,6 +4,8 @@ import { Text } from '../../src/ui/Text';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { pageName, readableUrl, useBrowserFrame, usePages } from '../../src/lib/live';
 import { usePrefs } from '../../src/state/prefs';
+import { BrowserTabs } from '../../src/ui/BrowserTabs';
+import { SafeEdges } from '../../src/ui/keyboard';
 import { Empty, Header } from '../../src/ui/Screen';
 import { ZoomableImage } from '../../src/ui/Zoomable';
 
@@ -46,31 +48,6 @@ export default function BrowserViewer() {
     </View>
   ) : (
     <View style={{ flex: 1 }}>
-      {pages.length > 1 ? (
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flexGrow: 0 }}>
-          <View style={{ flexDirection: 'row', gap: 6, paddingHorizontal: 12, paddingBottom: 8 }}>
-            {pages.map((p) => (
-              <Pressable
-                accessibilityRole="button"
-                hitSlop={{ top: 10, bottom: 10 }}
-                key={p.scope}
-                onPress={() => setChosen(p.scope)}
-                style={{
-                  paddingVertical: 4,
-                  paddingHorizontal: 10,
-                  borderRadius: 8,
-                  borderWidth: 1,
-                  borderColor: p.scope === chosen ? colors.text : colors.line,
-                }}
-              >
-                <Text numberOfLines={1} style={{ color: colors.text, maxWidth: 200 }}>
-                  {pageName(p)}
-                </Text>
-              </Pressable>
-            ))}
-          </View>
-        </ScrollView>
-      ) : null}
       <View style={{ flex: 1 }}>
         {frame ? (
           <ZoomableImage
@@ -84,8 +61,17 @@ export default function BrowserViewer() {
   );
   return (
     <View style={{ flex: 1, backgroundColor: colors.bg }}>
-      <Header title={here ? pageName(here) : t('Browser')} subtitle={readableUrl(here?.url)} />
-      {body}
+      <Header
+        title={here ? pageName(here) : t('Browser')}
+        subtitle={here ? `${t('view only')} · ${readableUrl(here.url) ?? ''}` : undefined}
+      />
+      <BrowserTabs
+        thread={thread}
+        current={chosen}
+        onMine={() => router.replace({ pathname: '/viewer/web', params: { thread } })}
+        onAgent={setChosen}
+      />
+      <SafeEdges>{body}</SafeEdges>
     </View>
   );
 }

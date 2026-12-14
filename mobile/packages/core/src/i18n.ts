@@ -41,7 +41,9 @@ const ja: Record<string, string> = {
     'デスクトップの設定でブラウザがオフになっています。',
   'No agent in this conversation has a page open now.':
     'この会話のエージェントは、今ページを開いていません。',
-  'My browser': '自分のブラウザ',
+  Yours: '自分のページ',
+  'view only': '見るだけ',
+  'An agent has a page open': 'エージェントがページを開いています',
   'Open a browser': 'ブラウザを開く',
   'Close the tab': 'タブを閉じる',
   Forward: '進む',
@@ -680,7 +682,8 @@ const ja: Record<string, string> = {
   'Pin, rename and archive work again once this desktop answers.':
     'ピン留め・名前の変更・アーカイブは、このデスクトップに接続できると使えます。',
   // empty lists
-  'Nothing matches this filter.': 'この条件に合う会話はありません。',
+  'No archived conversations.': 'アーカイブした会話はありません。',
+  'Back to conversations': '会話一覧に戻る',
   'No conversations yet. Start one with the + button.':
     'まだ会話がありません。＋ボタンから始められます。',
   'No files changed in this conversation yet.': 'この会話で変更されたファイルはまだありません。',

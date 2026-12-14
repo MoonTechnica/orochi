@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ScrollView, View } from 'react-native';
 import { Text } from '../../../../src/ui/Text';
 import { useLocalSearchParams, useRouter } from 'expo-router';
@@ -22,6 +23,7 @@ export default function ConversationDetails() {
   const { api } = useSession();
   const { refresh } = useData();
   const { colors, t, lang } = usePrefs();
+  const insets = useSafeAreaInsets();
   const router = useRouter();
   const [renaming, setRenaming] = useState(false);
   const row = thread?.thread ?? null;
@@ -51,7 +53,7 @@ export default function ConversationDetails() {
       ) : null}
       {row ? (
         <ScrollView
-          contentContainerStyle={{ paddingBottom: 32, ...wide }}
+          contentContainerStyle={{ paddingBottom: insets.bottom + 32, ...wide }}
           refreshControl={refreshControl}
         >
           <View style={{ padding: 18, gap: 4 }}>

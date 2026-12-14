@@ -1,4 +1,5 @@
 import React from 'react';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ScrollView, View } from 'react-native';
 import { Text } from '../src/ui/Text';
 import {
@@ -41,6 +42,7 @@ const ROLES: { kind: Kind; role: string; lead: boolean }[] = [
  */
 export default function Avatars() {
   const { colors } = usePrefs();
+  const insets = useSafeAreaInsets();
   const label = (text: string) => (
     <Text style={{ color: colors.sub, fontSize: 11, fontWeight: '700', marginTop: 14 }}>
       {text.toUpperCase()}
@@ -50,7 +52,7 @@ export default function Avatars() {
   return (
     <View style={{ flex: 1, backgroundColor: colors.bg }}>
       <Header title="Characters" />
-      <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 60 }}>
+      <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: insets.bottom + 40 }}>
         {label('states')}
         <View style={row}>
           {STATES.map((s) => (

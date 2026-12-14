@@ -1,4 +1,5 @@
 import React, { useCallback, useState } from 'react';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Pressable, ScrollView, View } from 'react-native';
 import { Text } from '../src/ui/Text';
 import { useFocusEffect, useLocalSearchParams } from 'expo-router';
@@ -18,6 +19,7 @@ const labels = {
 export default function Notifications() {
   const { machines, titleOf } = useSession();
   const { t, colors } = usePrefs();
+  const insets = useSafeAreaInsets();
   const open = useOpenWorkNotice();
   const { host } = useLocalSearchParams<{ host?: string }>();
   const [rows, setRows] = useState<{ machine: Machine; notices: WorkNotice[] | null }[] | null>(
@@ -49,7 +51,9 @@ export default function Notifications() {
   return (
     <View style={{ flex: 1, backgroundColor: colors.bg }}>
       <Header title={t('Recent notifications')} />
-      <ScrollView contentContainerStyle={{ padding: 16, gap: 20 }}>
+      <ScrollView
+        contentContainerStyle={{ padding: 16, gap: 20, paddingBottom: insets.bottom + 24 }}
+      >
         {!rows ? <Text style={{ color: colors.sub }}>{t('Loading…')}</Text> : null}
         {rows?.length === 0 ? (
           <Text style={{ color: colors.sub }}>{t('No notifications yet.')}</Text>

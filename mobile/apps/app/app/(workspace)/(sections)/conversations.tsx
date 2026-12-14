@@ -37,7 +37,9 @@ import { ThreadMenu } from '../../../src/ui/ThreadMenu';
 import { FAB, NewThreadButton, SearchButton } from '../../../src/ui/NewThread';
 import { KeepKeyboard } from '../../../src/ui/keyboard';
 
-type Filter = 'all' | 'needs' | 'unread' | 'archived';
+// Needs-you and unread were filters too; each row already says both, so they only added a row
+// of chrome above the list (the user, 2026-12-15). Archived is a place, reached from the end.
+type Filter = 'all' | 'archived';
 
 export default function Conversations() {
   const { projects, residents, refresh, loaded, staleSince, error } = useData();
@@ -52,7 +54,6 @@ export default function Conversations() {
   const [searching, setSearching] = useState(false);
   const shown = useRef(new Animated.Value(0)).current;
   const [filter, setFilter] = useState<Filter>('all');
-  const [filtersOpen, setFiltersOpen] = useState(false);
   const [expandedProject, setExpandedProject] = useState<string | null>();
   const { project: focusedProject } = useLocalSearchParams<{ project?: string }>();
   useEffect(() => {
@@ -70,7 +71,6 @@ export default function Conversations() {
   const searchInput = useRef<React.ElementRef<typeof TextInput>>(null);
   const startSearch = () => {
     setSearching(true);
-    setFiltersOpen(false);
     shown.setValue(0);
     Animated.timing(shown, { toValue: 1, duration: 180, useNativeDriver: true }).start();
   };
@@ -108,15 +108,11 @@ export default function Conversations() {
     [archivedRows, residents],
   );
   const filtered = useMemo(() => {
-    const keep = (th: ThreadRow) =>
-      filter === 'needs' ? needsYou(th) : filter === 'unread' ? th.unread > 0 : true;
     return listSections(
       filter === 'archived' ? visibleArchived : visibleProjects,
       term,
       filter === 'archived',
-    )
-      .map((s) => ({ ...s, threads: s.threads.filter(keep) }))
-      .filter((s) => s.threads.length > 0 || (filter === 'all' && !term && s.kind === 'project'));
+    ).filter((s) => s.threads.length > 0 || (filter === 'all' && !term && s.kind === 'project'));
   }, [visibleProjects, visibleArchived, term, filter]);
   const menuThread =
     [...visibleProjects, ...visibleArchived]
@@ -162,13 +158,6 @@ export default function Conversations() {
   }, [api, filter, term]);
 
   const open = (id: string) => router.push({ pathname: '/thread/[id]', params: { id } });
-  const needsCount = visibleProjects.flatMap((p) => p.threads).filter(needsYou).length;
-  const filterLabels: Record<Filter, string> = {
-    all: t('All'),
-    needs: t('Needs you'),
-    unread: t('Unread'),
-    archived: t('Archived'),
-  };
   const showMatches = term !== '' || filter !== 'all';
   const projectOpen =
     expandedProject === undefined
@@ -181,7 +170,13 @@ export default function Conversations() {
 
   return (
     <View style={{ flex: 1, backgroundColor: colors.bg }}>
-      <View style={{ paddingHorizontal: 18, paddingTop: 12, gap: 10 }}>
+      <View
+        style={{
+          paddingHorizontal: 18,
+          paddingTop: searching || filter === 'archived' ? 12 : 0,
+          gap: 10,
+        }}
+      >
         {searching ? (
           <Animated.View
             testID="search-bar"
@@ -262,78 +257,19 @@ export default function Conversations() {
             </View>
           </Animated.View>
         ) : null}
-        {searching ? null : (
-          <View
-            style={{
-              flexDirection: 'row',
-              alignItems: 'center',
-              justifyContent: 'flex-end',
-              gap: 8,
-            }}
+        {filter === 'archived' && !searching ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t('Back to conversations')}
+            testID="conversations-leave-archived"
+            onPress={() => setFilter('all')}
+            style={{ minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 6 }}
           >
-            <Pressable
-              accessibilityRole="button"
-              aria-expanded={filtersOpen}
-              accessibilityLabel={
-                filter === 'all' ? t('Filters') : `${t('Filters')}, ${filterLabels[filter]}`
-              }
-              testID="conversation-filters"
-              onPress={() => setFiltersOpen((value) => !value)}
-              style={{
-                minHeight: 44,
-                paddingHorizontal: 8,
-                gap: 6,
-                flexDirection: 'row',
-                alignItems: 'center',
-                flexShrink: 1,
-              }}
-            >
-              <Icon name="options-outline" size={19} color={colors.text} />
-              <Text style={{ color: colors.text, fontSize: 14, fontWeight: '600', flexShrink: 1 }}>
-                {filter === 'all' ? t('Filters') : filterLabels[filter]}
-              </Text>
-              <Icon
-                name={filtersOpen ? 'chevron-up' : 'chevron-down'}
-                size={13}
-                color={colors.sub}
-              />
-            </Pressable>
-          </View>
-        )}
-        {filtersOpen && !searching ? (
-          <View
-            style={{
-              borderRadius: radius.card,
-              borderWidth: 1,
-              borderColor: colors.line,
-              backgroundColor: colors.card,
-            }}
-          >
-            {(Object.keys(filterLabels) as Filter[]).map((key) => (
-              <Pressable
-                key={key}
-                onPress={() => {
-                  setFilter(key);
-                  setFiltersOpen(false);
-                }}
-                accessibilityRole="button"
-                aria-pressed={filter === key}
-                style={{
-                  minHeight: 44,
-                  flexDirection: 'row',
-                  alignItems: 'center',
-                  paddingHorizontal: 12,
-                  gap: 8,
-                }}
-              >
-                <Text style={{ flex: 1, color: colors.text, fontSize: 15 }}>
-                  {filterLabels[key]}
-                  {key === 'needs' && needsCount > 0 ? ` (${needsCount})` : ''}
-                </Text>
-                {key === filter ? <Icon name="checkmark" size={18} color={colors.text} /> : null}
-              </Pressable>
-            ))}
-          </View>
+            <Icon name="chevron-back" size={18} color={colors.text} />
+            <Text style={{ color: colors.text, fontSize: 15, fontWeight: '700' }}>
+              {t('Archived')}
+            </Text>
+          </Pressable>
         ) : null}
       </View>
       {searching && !term ? (
@@ -408,15 +344,33 @@ export default function Conversations() {
           keyboardShouldPersistTaps="handled"
           keyboardDismissMode="on-drag"
           stickySectionHeadersEnabled={false}
+          ListFooterComponent={
+            filter === 'all' && !searching ? (
+              <Pressable
+                accessibilityRole="button"
+                testID="conversations-archived"
+                onPress={() => setFilter('archived')}
+                style={({ pressed }) => ({
+                  minHeight: 48,
+                  marginTop: 12,
+                  marginHorizontal: 18,
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: 10,
+                  opacity: pressed ? 0.6 : 1,
+                })}
+              >
+                <Icon name="archive-outline" size={18} color={colors.sub} />
+                <Text style={{ flex: 1, color: colors.sub, fontSize: 15 }}>{t('Archived')}</Text>
+                <Icon name="chevron-forward" size={16} color={colors.sub} />
+              </Pressable>
+            ) : undefined
+          }
           ListEmptyComponent={
             term ? (
               <Empty icon="search-outline" text={t('No matching conversations.')} />
-            ) : filter !== 'all' ? (
-              <Empty
-                icon="funnel-outline"
-                text={t('Nothing matches this filter.')}
-                action={{ label: t('Show all'), onPress: () => setFilter('all') }}
-              />
+            ) : filter === 'archived' ? (
+              <Empty icon="archive-outline" text={t('No archived conversations.')} />
             ) : (
               <Empty
                 icon="chatbubbles-outline"
@@ -429,7 +383,7 @@ export default function Conversations() {
               style={{
                 marginHorizontal: 18,
                 marginTop: 8,
-                borderTopWidth: 1,
+                borderTopWidth: section.key === filtered[0]?.id ? 0 : 1,
                 borderTopColor: colors.line,
               }}
             >
@@ -604,21 +558,6 @@ function ThreadRowView({
             </View>
           ) : null}
         </View>
-      </Pressable>
-      <Pressable
-        onPress={onLongPress}
-        accessibilityRole="button"
-        accessibilityLabel={`${t('More')}: ${title}`}
-        style={({ pressed }) => ({
-          width: 44,
-          height: 44,
-          alignItems: 'center',
-          justifyContent: 'center',
-          borderRadius: radius.tile,
-          backgroundColor: pressed ? colors.raised : undefined,
-        })}
-      >
-        <Icon name="ellipsis-horizontal" size={20} color={colors.sub} />
       </Pressable>
     </View>
   );

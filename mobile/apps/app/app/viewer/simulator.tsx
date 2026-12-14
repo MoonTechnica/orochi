@@ -4,6 +4,7 @@ import { Text } from '../../src/ui/Text';
 import { useLocalSearchParams } from 'expo-router';
 import { useSimulatorFrame, useSimulators } from '../../src/lib/live';
 import { usePrefs } from '../../src/state/prefs';
+import { SafeEdges } from '../../src/ui/keyboard';
 import { Empty, Header } from '../../src/ui/Screen';
 import { ZoomableImage } from '../../src/ui/Zoomable';
 
@@ -65,7 +66,7 @@ export default function SimulatorViewer() {
             : here?.runtime
         }
       />
-      {body}
+      <SafeEdges>{body}</SafeEdges>
     </View>
   );
 }

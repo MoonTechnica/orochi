@@ -6,6 +6,7 @@ import { useLocalSearchParams } from 'expo-router';
 import { fileKind, highlightLines } from '@orochi/core';
 import type { DiffScope, FileText } from '@orochi/protocol';
 import { usePrefs } from '../../src/state/prefs';
+import { SafeEdges } from '../../src/ui/keyboard';
 import { useSession } from '../../src/state/session';
 import { haptic } from '../../src/lib/haptics';
 import { Tokens } from '../../src/ui/Code';
@@ -82,120 +83,122 @@ export default function FileViewer() {
   return (
     <View style={{ flex: 1, backgroundColor: colors.bg }}>
       <Header title={name.split('/').pop() ?? name} subtitle={commit ? t('Commit') : path} />
-      {error ? <ErrorState error={error} onRetry={load} /> : null}
-      {!error && loading && !file && !diff && kind === 'text' ? <SkeletonCode /> : null}
-      {!error && !loading && showDiff && diff === '' ? (
-        <Empty icon="git-compare-outline" text={t('No changes.')} />
-      ) : null}
-      {kind === 'image' && url ? (
-        <Image source={{ uri: url }} style={{ flex: 1 }} contentFit="contain" />
-      ) : null}
-      {kind === 'video' && url ? <VideoPlayerView url={url} active /> : null}
-      {kind === 'audio' && url ? (
-        <View style={{ padding: 16 }}>
-          <AudioRow url={url} name={name} />
-        </View>
-      ) : null}
-      {file?.binary ? (
-        <Empty icon="document-outline" text={t('This file is not text, so it is not shown.')} />
-      ) : null}
-      {file?.truncated ? (
-        <Text style={{ color: colors.text, padding: 8, fontSize: 12 }}>{t('Truncated')}</Text>
-      ) : null}
-      {showDiff && hasDiff ? (
-        <DiffView
-          text={diff!}
-          path={path}
-          onLine={canReview ? (n, tx) => setAsking({ line: n, text: tx }) : undefined}
-          marked={new Set(review.map((r) => r[1]))}
-        />
-      ) : null}
-      {!showDiff && file && !file.binary && kind === 'text' ? (
-        <ScrollView horizontal contentContainerStyle={{ flexGrow: 1 }}>
-          <FlatList
-            ref={list}
-            data={lines}
-            keyExtractor={(_, i) => String(i)}
-            initialNumToRender={60}
-            onLayout={() =>
-              target > 0 &&
-              list.current?.scrollToIndex({
-                index: Math.min(lines.length - 1, target - 1),
-                animated: false,
-              })
-            }
-            onScrollToIndexFailed={() => {}}
-            renderItem={({ item, index }) => (
-              <View
-                style={{
-                  flexDirection: 'row',
-                  backgroundColor: index + 1 === target ? colors.mark : undefined,
-                }}
-              >
-                <Text
-                  maxFontSizeMultiplier={scaleCap.dense}
-                  style={{
-                    width: 46,
-                    textAlign: 'right',
-                    paddingRight: 10,
-                    color: colors.sub,
-                    fontFamily: mono,
-                    fontSize: 11,
-                    lineHeight: 20,
-                  }}
-                >
-                  {index + 1}
-                </Text>
-                <Text
-                  selectable
-                  maxFontSizeMultiplier={scaleCap.dense}
-                  style={{
-                    fontFamily: mono,
-                    fontSize: 12,
-                    lineHeight: 20,
-                    color: colors.text,
-                    paddingRight: 16,
-                  }}
-                >
-                  {item ? <Tokens tokens={tokens[index] ?? []} /> : ' '}
-                </Text>
-              </View>
-            )}
+      <SafeEdges>
+        {error ? <ErrorState error={error} onRetry={load} /> : null}
+        {!error && loading && !file && !diff && kind === 'text' ? <SkeletonCode /> : null}
+        {!error && !loading && showDiff && diff === '' ? (
+          <Empty icon="git-compare-outline" text={t('No changes.')} />
+        ) : null}
+        {kind === 'image' && url ? (
+          <Image source={{ uri: url }} style={{ flex: 1 }} contentFit="contain" />
+        ) : null}
+        {kind === 'video' && url ? <VideoPlayerView url={url} active /> : null}
+        {kind === 'audio' && url ? (
+          <View style={{ padding: 16 }}>
+            <AudioRow url={url} name={name} />
+          </View>
+        ) : null}
+        {file?.binary ? (
+          <Empty icon="document-outline" text={t('This file is not text, so it is not shown.')} />
+        ) : null}
+        {file?.truncated ? (
+          <Text style={{ color: colors.text, padding: 8, fontSize: 12 }}>{t('Truncated')}</Text>
+        ) : null}
+        {showDiff && hasDiff ? (
+          <DiffView
+            text={diff!}
+            path={path}
+            onLine={canReview ? (n, tx) => setAsking({ line: n, text: tx }) : undefined}
+            marked={new Set(review.map((r) => r[1]))}
           />
-        </ScrollView>
-      ) : null}
-      {canReview && showDiff ? (
-        <Text style={{ color: colors.sub, fontSize: 12, padding: 8 }}>
-          {sent ? t('Review sent.') : t('Tap a line to comment on it.')}
-        </Text>
-      ) : null}
-      {review.length > 0 ? (
-        <Pressable
-          onPress={send}
-          accessibilityRole="button"
-          style={{
-            margin: 12,
-            minHeight: 48,
-            borderRadius: 12,
-            backgroundColor: colors.primary,
-            alignItems: 'center',
-            justifyContent: 'center',
-          }}
-        >
-          <Text style={{ color: colors.onPrimary, fontWeight: '700', fontSize: 16 }}>
-            {t('Send review')} ({review.length})
+        ) : null}
+        {!showDiff && file && !file.binary && kind === 'text' ? (
+          <ScrollView horizontal contentContainerStyle={{ flexGrow: 1 }}>
+            <FlatList
+              ref={list}
+              data={lines}
+              keyExtractor={(_, i) => String(i)}
+              initialNumToRender={60}
+              onLayout={() =>
+                target > 0 &&
+                list.current?.scrollToIndex({
+                  index: Math.min(lines.length - 1, target - 1),
+                  animated: false,
+                })
+              }
+              onScrollToIndexFailed={() => {}}
+              renderItem={({ item, index }) => (
+                <View
+                  style={{
+                    flexDirection: 'row',
+                    backgroundColor: index + 1 === target ? colors.mark : undefined,
+                  }}
+                >
+                  <Text
+                    maxFontSizeMultiplier={scaleCap.dense}
+                    style={{
+                      width: 46,
+                      textAlign: 'right',
+                      paddingRight: 10,
+                      color: colors.sub,
+                      fontFamily: mono,
+                      fontSize: 11,
+                      lineHeight: 20,
+                    }}
+                  >
+                    {index + 1}
+                  </Text>
+                  <Text
+                    selectable
+                    maxFontSizeMultiplier={scaleCap.dense}
+                    style={{
+                      fontFamily: mono,
+                      fontSize: 12,
+                      lineHeight: 20,
+                      color: colors.text,
+                      paddingRight: 16,
+                    }}
+                  >
+                    {item ? <Tokens tokens={tokens[index] ?? []} /> : ' '}
+                  </Text>
+                </View>
+              )}
+            />
+          </ScrollView>
+        ) : null}
+        {canReview && showDiff ? (
+          <Text style={{ color: colors.sub, fontSize: 12, padding: 8 }}>
+            {sent ? t('Review sent.') : t('Tap a line to comment on it.')}
           </Text>
-        </Pressable>
-      ) : null}
-      {hasDiff && file ? (
-        <Pressable
-          accessibilityRole="button"
-          onPress={() => setShowDiff(!showDiff)}
-          style={{ minHeight: 44, alignItems: 'center', justifyContent: 'center' }}
-        >
-          <Text style={{ color: colors.text }}>{showDiff ? t('Open file') : t('Changes')}</Text>
-        </Pressable>
-      ) : null}
+        ) : null}
+        {review.length > 0 ? (
+          <Pressable
+            onPress={send}
+            accessibilityRole="button"
+            style={{
+              margin: 12,
+              minHeight: 48,
+              borderRadius: 12,
+              backgroundColor: colors.primary,
+              alignItems: 'center',
+              justifyContent: 'center',
+            }}
+          >
+            <Text style={{ color: colors.onPrimary, fontWeight: '700', fontSize: 16 }}>
+              {t('Send review')} ({review.length})
+            </Text>
+          </Pressable>
+        ) : null}
+        {hasDiff && file ? (
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => setShowDiff(!showDiff)}
+            style={{ minHeight: 44, alignItems: 'center', justifyContent: 'center' }}
+          >
+            <Text style={{ color: colors.text }}>{showDiff ? t('Open file') : t('Changes')}</Text>
+          </Pressable>
+        ) : null}
+      </SafeEdges>
       <TextPrompt
         visible={!!asking}
         title={`${t('Comment')} · ${path}:${asking?.line ?? ''}`}

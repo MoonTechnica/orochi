@@ -35,12 +35,10 @@ export function ConversationInbox({
   title,
   sections,
   refresh,
-  filters,
 }: {
   title: string;
   sections: WorkspaceSection[];
   refresh(): Promise<void>;
-  filters: { label: string; selected: boolean; onPress(): void }[];
 }) {
   const { colors, t } = usePrefs();
   const refreshControl = useOverviewRefresh(refresh);
@@ -58,35 +56,6 @@ export function ConversationInbox({
         contentContainerStyle={{ padding: 16 }}
         stickySectionHeadersEnabled={false}
         refreshControl={refreshControl}
-        ListHeaderComponent={
-          <View style={{ flexDirection: 'row', gap: 6, flexWrap: 'wrap', marginBottom: 18 }}>
-            {filters.map((filter) => (
-              <Pressable
-                key={filter.label}
-                accessibilityRole="button"
-                aria-pressed={filter.selected}
-                onPress={filter.onPress}
-                style={{
-                  minHeight: 44,
-                  paddingHorizontal: 12,
-                  justifyContent: 'center',
-                  borderRadius: radius.chip,
-                  backgroundColor: filter.selected ? colors.primary : colors.raised,
-                }}
-              >
-                <Text
-                  style={{
-                    color: filter.selected ? colors.onPrimary : colors.text,
-                    fontSize: 13,
-                    fontWeight: '600',
-                  }}
-                >
-                  {filter.label}
-                </Text>
-              </Pressable>
-            ))}
-          </View>
-        }
         ListEmptyComponent={<Empty text={t('Pair a desktop to begin')} />}
         renderSectionHeader={({ section }) => (
           <View style={{ gap: 3, paddingBottom: 8 }}>

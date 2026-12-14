@@ -131,7 +131,9 @@ work (matched by host:port).
   colour, and WCAG AA (4.5:1) for every text colour on every surface. **The desktop window uses the same
   palette since 2026-11-19** (`desktop/src/app.css`, tokens only). Workspace tabs use equal-width slots and a short selection marker (`src/ui/TabBar.tsx`).
   Home shows the global directory. The Conversations tab has the new-conversation button.
-  Filters and project groups can expand inline.
+  Project groups expand inline. The list has no filters (removed 2026-12-15: each row already says
+  what needs you and what is unread); archived conversations are a row at the end of the list, and
+  a long press on a row opens its menu.
 - Icons: the art is the desktop's own icon (white eight-headed serpent, red eyes, black tile):
   `apps/app/assets/icon/source/source.png` is a copy of `desktop/src-tauri/icons/orochi/source.png`
   and is never redrawn. `node tools/make-icons.mjs` (needs `npm install`; `@resvg/resvg-js` and
@@ -338,7 +340,7 @@ is sent as `Authorization: Bearer` on `/me` and `/rpc/<command>`, and as `?token
   (`useWide` in `src/ui/Screen.tsx`). From 900 points of window width an open conversation has the
   desktop's conversation list beside it (`src/ui/SidePane.tsx`, placed in
   `app/(workspace)/_layout.tsx` above the stack): the open one is marked, a tap replaces the
-  conversation, and search, filters and the row menu stay on the Conversations tab.
+  conversation, and search and the row menu stay on the Conversations tab.
 - The mock's "Screenshots and recordings" conversation carries a plan, a thought and tool calls of
   each kind (one failed with 40 lines of output, two inside a `Task`). `--tokens FILE` keeps issued
   tokens across restarts, so stopping and starting the mock is a desktop that was unreachable, not

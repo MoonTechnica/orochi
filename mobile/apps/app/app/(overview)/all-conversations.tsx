@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React from 'react';
 import { ago, needsYou, projectConversations, STATE_LABELS, toMs } from '@orochi/core';
 import type { ThreadRow } from '@orochi/protocol';
 import { useAttention } from '../../src/state/attention';
@@ -15,22 +15,11 @@ export default function AllConversations() {
   const { t, lang } = usePrefs();
   const { snapshots, refreshAll } = useAttention();
   const open = useOpenThread();
-  const [filter, setFilter] = useState<'all' | 'needs' | 'unread'>('all');
-  const filters = [
-    { key: 'all', label: t('All') },
-    { key: 'needs', label: t('Needs you') },
-    { key: 'unread', label: t('Unread') },
-  ] as const;
 
   return (
     <ConversationInbox
       title={t('Conversations')}
       refresh={refreshAll}
-      filters={filters.map(({ key, label }) => ({
-        label,
-        selected: key === filter,
-        onPress: () => setFilter(key),
-      }))}
       sections={snapshots.map((workspace) => {
         const rows =
           workspace.state === 'online'
@@ -51,12 +40,8 @@ export default function AllConversations() {
                 stat('{n} unread', rows.filter((thread) => thread.unread > 0).length),
               ].join(' · ')
             : undefined,
-          empty: filter === 'all' ? t('No conversations') : t('Nothing here.'),
+          empty: t('No conversations'),
           data: rows
-            .filter(
-              (thread) =>
-                filter === 'all' || (filter === 'needs' ? needsYou(thread) : thread.unread > 0),
-            )
             .sort(
               (a, b) =>
                 priority(a) - priority(b) || (toMs(b.updated_at) ?? 0) - (toMs(a.updated_at) ?? 0),

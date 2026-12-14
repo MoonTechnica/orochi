@@ -3,7 +3,7 @@ import { LogBox, View } from 'react-native';
 import { Stack, useGlobalSearchParams, useRouter, useSegments } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import * as SplashScreen from 'expo-splash-screen';
-import { SafeAreaProvider } from 'react-native-safe-area-context';
+import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { PrefsProvider, usePrefs } from '../src/state/prefs';
 import { SessionProvider, useSession } from '../src/state/session';
 import { AttentionProvider } from '../src/state/attention';
@@ -37,8 +37,18 @@ function Gate({ children }: { children: React.ReactNode }) {
 
 function Shell() {
   const { colors, dark } = usePrefs();
+  const insets = useSafeAreaInsets();
+  // The sides are kept clear once, here, for every screen: in landscape the notch and the
+  // rounded corners are at the left and right, and a screen that forgot them drew under them.
+  // The top and the bottom belong to each screen's own header, tab bar or last row.
   return (
-    <DismissKeyboardOnTap style={{ backgroundColor: colors.bg }}>
+    <DismissKeyboardOnTap
+      style={{
+        backgroundColor: colors.bg,
+        paddingLeft: insets.left,
+        paddingRight: insets.right,
+      }}
+    >
       <StatusBar style={dark ? 'light' : 'dark'} />
       <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: colors.bg } }}>
         <Stack.Screen

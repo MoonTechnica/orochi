@@ -46,6 +46,8 @@ export function Sheet({
             borderTopLeftRadius: 12,
             borderTopRightRadius: 12,
             paddingBottom: insets.bottom + 8,
+            marginLeft: insets.left,
+            marginRight: insets.right,
             maxHeight: '80%',
           }}
         >

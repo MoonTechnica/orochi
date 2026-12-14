@@ -11,7 +11,8 @@ import { bytesToBase64, terminalPage } from '../../src/lib/terminalPage';
 import { usePrefs } from '../../src/state/prefs';
 import { useSession } from '../../src/state/session';
 import { Header } from '../../src/ui/Screen';
-import { AvoidKeyboard } from '../../src/ui/keyboard';
+import { AvoidKeyboard, useKeyboardShown } from '../../src/ui/keyboard';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 /** The keys a phone's keyboard lacks, as the bytes a terminal reads for them. */
 const KEYS: { label: string; send?: string; ctrl?: true; a11y?: string }[] = [
@@ -41,6 +42,8 @@ type Phase =
 export default function TerminalViewer() {
   const { thread } = useLocalSearchParams<{ thread: string }>();
   const { t, colors } = usePrefs();
+  const insets = useSafeAreaInsets();
+  const keyboard = useKeyboardShown();
   const { client } = useSession();
   const web = useRef<WebHandle>(null);
   const socket = useRef<WebSocket | null>(null);
@@ -237,7 +240,12 @@ export default function TerminalViewer() {
         ) : null}
       </View>
       <View
-        style={{ borderTopWidth: 1, borderTopColor: colors.line, backgroundColor: colors.card }}
+        style={{
+          borderTopWidth: 1,
+          borderTopColor: colors.line,
+          backgroundColor: colors.card,
+          paddingBottom: keyboard ? 0 : insets.bottom,
+        }}
       >
         <ScrollView
           horizontal

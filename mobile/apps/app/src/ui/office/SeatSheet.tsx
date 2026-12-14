@@ -96,6 +96,8 @@ export function SeatSheet({
               borderTopRightRadius: 12,
               padding: 18,
               paddingBottom: insets.bottom + 14,
+              marginLeft: insets.left,
+              marginRight: insets.right,
               gap: 14,
               maxHeight: '85%',
             }}

@@ -349,6 +349,8 @@ export function NewThreadSheet({ visible, onClose }: { visible: boolean; onClose
               borderTopLeftRadius: 20,
               borderTopRightRadius: 20,
               paddingBottom: insets.bottom + 12,
+              marginLeft: insets.left,
+              marginRight: insets.right,
               maxHeight: '90%',
             }}
           >

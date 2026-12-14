@@ -1,4 +1,4 @@
-import React, { useRef, useState, type ReactNode } from 'react';
+import React, { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   Keyboard,
   KeyboardAvoidingView,
@@ -7,6 +7,7 @@ import {
   type GestureResponderEvent,
   type ViewProps,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { TextInput } from './Text';
 
 // A touch anywhere outside a text field closes the keyboard, as Messages and Slack do. Nothing
@@ -92,6 +93,45 @@ export function AvoidKeyboard({
       >
         {children}
       </KeyboardAvoidingView>
+    </View>
+  );
+}
+
+export function useKeyboardShown(): boolean {
+  const [shown, setShown] = useState(false);
+  useEffect(() => {
+    const ios = Platform.OS === 'ios';
+    const show = Keyboard.addListener(ios ? 'keyboardWillShow' : 'keyboardDidShow', () =>
+      setShown(true),
+    );
+    const hide = Keyboard.addListener(ios ? 'keyboardWillHide' : 'keyboardDidHide', () =>
+      setShown(false),
+    );
+    return () => {
+      show.remove();
+      hide.remove();
+    };
+  }, []);
+  return shown;
+}
+
+// What a screen without a tab bar ends in: the home indicator. Every viewer drew its last row
+// under it (seen on an iPhone 15 Pro, 2026-12-15). With the keyboard up the bottom edge is the
+// keyboard's, so nothing is added there. The sides are the root layout's.
+export function SafeEdges({
+  style,
+  children,
+  bottom = true,
+}: {
+  style?: ViewProps['style'];
+  children: ReactNode;
+  bottom?: boolean;
+}) {
+  const insets = useSafeAreaInsets();
+  const keyboard = useKeyboardShown();
+  return (
+    <View style={[{ flex: 1 }, style, { paddingBottom: bottom && !keyboard ? insets.bottom : 0 }]}>
+      {children}
     </View>
   );
 }

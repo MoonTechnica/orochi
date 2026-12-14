@@ -30,8 +30,6 @@ export function TabBar({ state, descriptors, emitter, navigateToTab }: BottomTab
         borderTopWidth: 1,
         borderTopColor: colors.line,
         paddingBottom: Math.max(insets.bottom, 4),
-        paddingLeft: insets.left,
-        paddingRight: insets.right,
       }}
     >
       <View

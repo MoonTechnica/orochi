@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { FlatList, Pressable, View, useWindowDimensions } from 'react-native';
 import { Text } from '../../../../src/ui/Text';
 import { useLocalSearchParams, useRouter } from 'expo-router';
@@ -18,6 +19,7 @@ export default function Gallery() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const { client } = useSession();
   const { colors, t } = usePrefs();
+  const insets = useSafeAreaInsets();
   const router = useRouter();
   // The width it is given, not the window's: beside the list on a wide screen it is narrower.
   const window = useWindowDimensions().width;
@@ -63,7 +65,7 @@ export default function Gallery() {
         }
         keyExtractor={(g) => g.id}
         columnWrapperStyle={{ gap: 2 }}
-        contentContainerStyle={{ gap: 2 }}
+        contentContainerStyle={{ gap: 2, paddingBottom: insets.bottom + 16 }}
         renderItem={({ item }) => {
           const url = sourceUrl(client, item.source, id);
           return (

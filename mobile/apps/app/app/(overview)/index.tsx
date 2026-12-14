@@ -53,7 +53,12 @@ function Guide() {
   return (
     <ScrollView
       style={{ flex: 1, backgroundColor: colors.bg }}
-      contentContainerStyle={{ padding: 22, paddingTop: insets.top + 28, gap: 18 }}
+      contentContainerStyle={{
+        padding: 22,
+        paddingTop: insets.top + 28,
+        paddingBottom: insets.bottom + 28,
+        gap: 18,
+      }}
     >
       <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
         <Logo size={64} />

@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Pressable, ScrollView, View } from 'react-native';
 import { Text } from '../../../../src/ui/Text';
 import { useLocalSearchParams, useRouter } from 'expo-router';
@@ -17,6 +18,7 @@ export default function Git() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const { api } = useSession();
   const { colors, t } = usePrefs();
+  const insets = useSafeAreaInsets();
   const { onChanged } = useData();
   const router = useRouter();
   const [git, setGit] = useState<GitOverview | null>(null);
@@ -73,7 +75,7 @@ export default function Git() {
       {!git && !error ? <SkeletonCards /> : null}
       {git ? (
         <ScrollView
-          contentContainerStyle={{ paddingBottom: 40, ...wide }}
+          contentContainerStyle={{ paddingBottom: insets.bottom + 40, ...wide }}
           refreshControl={refreshControl}
         >
           <View style={{ flexDirection: 'row', gap: 10, padding: 16 }}>

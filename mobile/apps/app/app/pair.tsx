@@ -158,7 +158,12 @@ export default function Pair() {
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
     >
       <ScrollView
-        contentContainerStyle={{ padding: 20, paddingTop: insets.top + 24, gap: 16 }}
+        contentContainerStyle={{
+          padding: 20,
+          paddingTop: insets.top + 24,
+          paddingBottom: insets.bottom + 24,
+          gap: 16,
+        }}
         keyboardShouldPersistTaps="handled"
       >
         {router.canGoBack() || machines.length > 0 ? (

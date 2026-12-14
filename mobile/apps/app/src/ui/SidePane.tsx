@@ -45,7 +45,6 @@ export function SidePane({ current }: { current: string | null }) {
       style={{
         width: SIDE_PANE,
         paddingTop: insets.top,
-        paddingLeft: insets.left,
         backgroundColor: colors.card,
         borderRightWidth: 1,
         borderRightColor: colors.line,

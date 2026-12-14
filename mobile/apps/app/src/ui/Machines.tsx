@@ -343,7 +343,7 @@ export function MachineSwitcher() {
           ) : null}
         </View>
         <View aria-hidden>
-          <Icon name="chevron-forward" size={16} color={colors.sub} />
+          <Icon name="chevron-expand" size={15} color={colors.sub} />
         </View>
       </Pressable>
       <Drawer visible={open} onClose={close} side="left" title={t('Workspaces')}>

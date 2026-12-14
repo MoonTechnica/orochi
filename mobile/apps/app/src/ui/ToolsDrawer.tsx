@@ -31,7 +31,6 @@ export function ToolsDrawer({
   thread: string;
   look: Tool[];
   running: {
-    browser: () => void;
     web: () => void;
     simulator: () => void;
     terminal: () => void;
@@ -83,7 +82,6 @@ function Running({
 }: {
   thread: string;
   running: {
-    browser: () => void;
     web: () => void;
     simulator: () => void;
     terminal: () => void;
@@ -103,10 +101,11 @@ function Running({
         {
           label: t('Browser'),
           icon: 'globe-outline',
-          detail: page ? readableUrl(page.url) || pageName(page) : undefined,
-          onPress: running.browser,
+          detail: page
+            ? `${t('An agent has a page open')} · ${readableUrl(page.url) || pageName(page)}`
+            : undefined,
+          onPress: running.web,
         },
-        { label: t('My browser'), icon: 'compass-outline', onPress: running.web },
         {
           label: t('Simulator'),
           icon: 'phone-portrait-outline',
