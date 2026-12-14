@@ -1,5 +1,6 @@
 import React, { memo, useEffect, useState } from 'react';
-import { Pressable, Text, View } from 'react-native';
+import { Pressable, View } from 'react-native';
+import { Text } from '../Text';
 import Animated, { FadeIn, FadeOut, useReducedMotion } from 'react-native-reanimated';
 import { span, type Person } from '@orochi/core';
 import { usePrefs } from '../../state/prefs';

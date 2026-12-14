@@ -1,10 +1,12 @@
 import React from 'react';
-import { FlatList, Modal, Pressable, Text, View } from 'react-native';
+import { FlatList, Modal, Pressable, View } from 'react-native';
+import { Text } from '../Text';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { listPeople, type Person, type Room } from '@orochi/core';
 import { usePrefs } from '../../state/prefs';
 import { Avatar } from './Avatar';
 import { nameOf, stateLabel } from './Seat';
+import { scrim } from '../theme';
 
 /** Everyone in one room as a compact list, for when the room shows only the first few. */
 export function RoomSheet({
@@ -26,7 +28,7 @@ export function RoomSheet({
     <Modal visible={!!room} transparent animationType="fade" onRequestClose={onClose}>
       <View
         accessibilityViewIsModal
-        style={{ flex: 1, backgroundColor: '#0006', justifyContent: 'flex-end' }}
+        style={{ flex: 1, backgroundColor: scrim, justifyContent: 'flex-end' }}
       >
         <Pressable
           style={{ position: 'absolute', top: 0, bottom: 0, left: 0, right: 0 }}

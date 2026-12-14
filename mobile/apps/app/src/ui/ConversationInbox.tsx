@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
-import { Pressable, SectionList, Text, View } from 'react-native';
+import { Pressable, SectionList, View } from 'react-native';
+import { Text } from './Text';
 import { usePrefs } from '../state/prefs';
 import type { MachineState } from '../state/attention';
 import { DisclosureRow } from './Disclosure';

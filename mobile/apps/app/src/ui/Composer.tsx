@@ -1,9 +1,19 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, Image, Platform, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
+import {
+  ActivityIndicator,
+  Alert,
+  Image,
+  Platform,
+  Pressable,
+  ScrollView,
+  View,
+} from 'react-native';
+import { Text, TextInput } from './Text';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   addOutgoing,
   applyMention,
+  explainError,
   mentionQuery,
   MAX_OUTGOING_FILES,
   type Candidate,
@@ -11,13 +21,15 @@ import {
 } from '@orochi/core';
 import { pickFiles, pickPhotos, takePhoto } from '../lib/attach';
 import { useDictation } from '../lib/dictation';
+import { haptic } from '../lib/haptics';
 import { Sheet } from './Sheet';
-import { getDraft, setDraft } from '../state/drafts';
+import { draftsLoaded, getDraft, setDraft } from '../state/drafts';
 import { usePrefs } from '../state/prefs';
 import { usePeople } from './people/People';
 import { WhoFace } from './people/WhoFace';
 import { Icon } from './Icon';
 import { KeepKeyboard } from './keyboard';
+import { useWide } from './Screen';
 
 export function Composer({
   placeholder,
@@ -50,10 +62,40 @@ export function Composer({
   const { colors, t, lang } = usePrefs();
   const people = usePeople();
   const insets = useSafeAreaInsets();
+  const wide = useWide();
   const [value, setValue] = useState(() => getDraft(draftKey));
   const [caret, setCaret] = useState(() => getDraft(draftKey).length);
-  useEffect(() => setDraft(draftKey, value), [draftKey, value]);
+  // What was kept from the last launch may arrive after the field is on screen: it fills a
+  // field nobody has typed in yet, and never replaces what was typed.
+  const typed = useRef(false);
+  useEffect(() => {
+    let live = true;
+    void draftsLoaded.then(() => {
+      const kept = getDraft(draftKey);
+      if (!live || typed.current || !kept) return;
+      setValue((now) => now || kept);
+      setCaret((now) => now || kept.length);
+    });
+    return () => {
+      live = false;
+    };
+  }, [draftKey]);
+  useEffect(() => {
+    if (typed.current || value) setDraft(draftKey, value);
+  }, [draftKey, value]);
   const [busy, setBusy] = useState(false);
+  // A message that did not go stays in the field, with why and a way to send it again.
+  const [failed, setFailed] = useState<unknown>(null);
+  // What was just sent went behind a running turn: said for a moment, then the timeline has it.
+  const [queued, setQueued] = useState(false);
+  useEffect(() => {
+    if (!queued) return;
+    const timer = setTimeout(() => setQueued(false), 6000);
+    return () => clearTimeout(timer);
+  }, [queued]);
+  useEffect(() => {
+    if (!working) setQueued(false);
+  }, [working]);
   const [files, setFiles] = useState<Outgoing[]>([]);
   const [choosing, setChoosing] = useState(false);
   const [focused, setFocused] = useState(false);
@@ -111,13 +153,19 @@ export function Composer({
     if ((!text && !files.length) || busy) return;
     dictation.stop();
     setBusy(true);
+    setFailed(null);
+    const behind = !!working;
     try {
       await onSend(text, files);
+      haptic.tap();
+      typed.current = true;
       setValue('');
       setCaret(0);
       setFiles([]);
+      setQueued(behind);
     } catch (e) {
-      Alert.alert(t('Could not send'), String((e as Error)?.message ?? e));
+      haptic.error();
+      setFailed(e ?? new Error(''));
     } finally {
       setBusy(false);
     }
@@ -140,6 +188,7 @@ export function Composer({
       accessibilityRole="button"
       accessibilityLabel={t('Attach')}
       testID="composer-attach"
+      hitSlop={4}
       style={{ ...round(40), backgroundColor: colors.raised }}
     >
       <Icon name="add" size={24} color={colors.text} />
@@ -148,9 +197,14 @@ export function Composer({
   const stop =
     working && onInterrupt ? (
       <Pressable
-        onPress={onInterrupt}
+        onPress={() => {
+          haptic.thud();
+          onInterrupt();
+        }}
         accessibilityRole="button"
         accessibilityLabel={t('Stop')}
+        testID="composer-stop"
+        hitSlop={4}
         style={{ ...round(40), backgroundColor: colors.danger }}
       >
         <Icon name="stop" size={18} color={colors.onDanger} />
@@ -164,6 +218,7 @@ export function Composer({
       accessibilityLabel={dictation.listening ? t('Stop voice input') : t('Voice input')}
       accessibilityState={{ selected: dictation.listening }}
       testID="composer-mic"
+      hitSlop={4}
       style={{
         ...round(40),
         backgroundColor: dictation.listening ? colors.danger : 'transparent',
@@ -182,13 +237,20 @@ export function Composer({
       disabled={!ready || busy}
       accessibilityRole="button"
       accessibilityLabel={working ? t('Queue') : t('Send')}
+      accessibilityState={{ disabled: !ready || busy, busy }}
+      testID="composer-send"
+      hitSlop={4}
       style={{ ...round(40), backgroundColor: ready ? colors.primary : colors.raised }}
     >
-      <Icon
-        name={working ? 'time' : 'arrow-up'}
-        size={22}
-        color={ready ? colors.onPrimary : colors.sub}
-      />
+      {busy ? (
+        <ActivityIndicator size="small" color={ready ? colors.onPrimary : colors.sub} />
+      ) : (
+        <Icon
+          name={working ? 'time' : 'arrow-up'}
+          size={22}
+          color={ready ? colors.onPrimary : colors.sub}
+        />
+      )}
     </Pressable>
   );
 
@@ -196,12 +258,14 @@ export function Composer({
     <KeepKeyboard
       style={{
         paddingBottom: safeArea ? Math.max(insets.bottom, 8) : 8,
+        ...wide,
       }}
     >
       {hits.length > 0 ? (
         <View accessibilityLabel={t('Mentions')}>
           {hits.map((c) => (
             <Pressable
+              accessibilityRole="button"
               key={c.name}
               onPress={() => {
                 if (!q) return;
@@ -245,6 +309,78 @@ export function Composer({
               </Text>
             </Pressable>
           ))}
+        </View>
+      ) : null}
+      {failed ? (
+        <View
+          testID="composer-failed"
+          accessibilityRole="alert"
+          style={{
+            marginHorizontal: 12,
+            marginTop: 6,
+            paddingLeft: 12,
+            paddingRight: 6,
+            paddingVertical: 6,
+            borderRadius: 14,
+            borderWidth: 1,
+            borderColor: colors.dangerInk,
+            backgroundColor: colors.card,
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: 10,
+          }}
+        >
+          <Icon name="alert-circle" size={20} color={colors.dangerInk} />
+          <View style={{ flex: 1, minWidth: 0 }}>
+            <Text style={{ color: colors.text, fontSize: 14, fontWeight: '700' }}>
+              {t('Not sent')}
+            </Text>
+            <Text style={{ color: colors.sub, fontSize: 12, lineHeight: 16 }} numberOfLines={3}>
+              {[t(explainError(failed).title), explainError(failed).detail]
+                .filter(Boolean)
+                .join(' ')}{' '}
+              {t('Your message is still here.')}
+            </Text>
+          </View>
+          <Pressable
+            onPress={send}
+            disabled={busy || !ready}
+            accessibilityRole="button"
+            accessibilityLabel={t('Retry')}
+            testID="composer-retry"
+            style={({ pressed }) => ({
+              minHeight: 44,
+              paddingHorizontal: 14,
+              borderRadius: 10,
+              alignItems: 'center',
+              justifyContent: 'center',
+              backgroundColor: colors.primary,
+              opacity: pressed || busy || !ready ? 0.6 : 1,
+            })}
+          >
+            <Text style={{ color: colors.onPrimary, fontSize: 14, fontWeight: '700' }}>
+              {t('Retry')}
+            </Text>
+          </Pressable>
+        </View>
+      ) : working && (queued || ready) ? (
+        <View
+          testID={queued ? 'composer-queued' : 'composer-will-queue'}
+          accessibilityLiveRegion="polite"
+          style={{
+            marginHorizontal: 16,
+            marginTop: 6,
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: 6,
+          }}
+        >
+          <Icon name={queued ? 'time' : 'time-outline'} size={14} color={colors.sub} />
+          <Text style={{ color: colors.sub, fontSize: 12, flexShrink: 1 }} numberOfLines={2}>
+            {queued
+              ? t('Queued — sends when the agent finishes')
+              : t('The agent is working. This will wait in the queue.')}
+          </Text>
         </View>
       ) : null}
       <View
@@ -301,7 +437,7 @@ export function Composer({
                   onPress={() => setFiles((current) => current.filter((f) => f.uri !== file.uri))}
                   accessibilityRole="button"
                   accessibilityLabel={`${t('Remove')} ${file.name}`}
-                  hitSlop={10}
+                  hitSlop={11}
                   style={{
                     position: 'absolute',
                     top: -6,
@@ -327,8 +463,10 @@ export function Composer({
           ref={input}
           value={value}
           onChangeText={(text) => {
+            typed.current = true;
             setValue(text);
             setCaret(text.length);
+            if (text.trim()) setQueued(false);
           }}
           onSelectionChange={(e) => setCaret(e.nativeEvent.selection.start)}
           onFocus={() => setFocused(true)}
@@ -365,13 +503,16 @@ export function Composer({
       </View>
       {also ? (
         <Pressable
-          onPress={() => also.onChange(!also.value)}
+          onPress={() => {
+            haptic.select();
+            also.onChange(!also.value);
+          }}
           accessibilityRole="checkbox"
           accessibilityState={{ checked: also.value }}
           accessibilityLabel={also.label}
           testID="also-channel"
           style={{
-            minHeight: 40,
+            minHeight: 44,
             flexDirection: 'row',
             alignItems: 'center',
             paddingHorizontal: 12,

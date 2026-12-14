@@ -8,10 +8,9 @@ import {
   Pressable,
   ScrollView,
   SectionList,
-  Text,
-  TextInput,
   View,
 } from 'react-native';
+import { Text, TextInput } from './Text';
 import { RemoteError } from '@orochi/protocol';
 import type {
   Api,
@@ -28,6 +27,7 @@ import { useOpenThread } from '../state/open';
 import { useSession } from '../state/session';
 import { Icon, type IconName } from './Icon';
 import { DismissKeyboardOnTap, KeepKeyboard } from './keyboard';
+import { shadow, scrim } from './theme';
 
 export const FAB = 56;
 
@@ -55,7 +55,7 @@ export function SearchButton({ onPress }: { onPress: () => void }) {
         borderColor: colors.line,
         alignItems: 'center',
         justifyContent: 'center',
-        shadowColor: '#000',
+        shadowColor: shadow,
         shadowOpacity: 0.14,
         shadowRadius: 6,
         shadowOffset: { width: 0, height: 2 },
@@ -89,7 +89,7 @@ export function NewThreadButton() {
           alignItems: 'center',
           justifyContent: 'center',
           opacity: pressed ? 0.75 : 1,
-          shadowColor: '#000',
+          shadowColor: shadow,
           shadowOpacity: 0.2,
           shadowRadius: 8,
           shadowOffset: { width: 0, height: 3 },
@@ -333,7 +333,7 @@ export function NewThreadSheet({ visible, onClose }: { visible: boolean; onClose
       <DismissKeyboardOnTap>
         <KeyboardAvoidingView
           behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-          style={{ flex: 1, backgroundColor: '#0006', justifyContent: 'flex-end' }}
+          style={{ flex: 1, backgroundColor: scrim, justifyContent: 'flex-end' }}
         >
           <Pressable
             style={{ position: 'absolute', top: 0, bottom: 0, left: 0, right: 0 }}

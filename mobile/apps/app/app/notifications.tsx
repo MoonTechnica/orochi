@@ -1,5 +1,6 @@
 import React, { useCallback, useState } from 'react';
-import { Pressable, ScrollView, Text, View } from 'react-native';
+import { Pressable, ScrollView, View } from 'react-native';
+import { Text } from '../src/ui/Text';
 import { useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { RemoteClient, type WorkNotice } from '@orochi/protocol';
 import type { Machine } from '@orochi/core';

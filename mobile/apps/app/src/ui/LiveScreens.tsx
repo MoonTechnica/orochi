@@ -1,5 +1,6 @@
 import React from 'react';
-import { Pressable, ScrollView, Text, View } from 'react-native';
+import { Pressable, ScrollView, View } from 'react-native';
+import { Text } from './Text';
 import { Image } from 'expo-image';
 import { useRouter } from 'expo-router';
 import type { AgentPage, Simulator } from '@orochi/protocol';

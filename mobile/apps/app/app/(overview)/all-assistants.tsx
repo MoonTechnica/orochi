@@ -1,5 +1,6 @@
 import React from 'react';
-import { Pressable, Text, View } from 'react-native';
+import { Pressable, View } from 'react-native';
+import { Text } from '../../src/ui/Text';
 import { toMs } from '@orochi/core';
 import type { Api } from '@orochi/protocol';
 import { useAttention } from '../../src/state/attention';

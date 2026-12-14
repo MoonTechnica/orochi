@@ -29,6 +29,8 @@ import {
   type Upserted,
 } from '@orochi/core';
 import { titleIn } from '@orochi/core';
+import { forgetConversations, writeLastKnown } from '../lib/cache';
+import { forgetDrafts } from './drafts';
 import { getSecret, setSecret } from '../lib/storage';
 
 interface SessionValue {
@@ -183,6 +185,10 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     async (key: string) => {
       const machine = ref.current.machines.find((item) => item.key === key);
       await update((s) => removeFrom(s, key));
+      // Nothing a desktop said stays on the phone once it is gone.
+      await writeLastKnown(key, null);
+      await forgetConversations(key);
+      forgetDrafts(key);
       if (machine) void syncRemovedPush(machine).catch(() => {});
     },
     [update, syncRemovedPush],
@@ -190,7 +196,12 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
   const revoked = useCallback(
     (key?: string) => {
       const target = key ?? ref.current.activeKey;
-      return target ? update((s) => markRepair(s, target)) : Promise.resolve();
+      if (!target) return Promise.resolve();
+      // The desktop took this phone's access back: what it had said goes with it.
+      void writeLastKnown(target, null);
+      void forgetConversations(target);
+      forgetDrafts(target);
+      return update((s) => markRepair(s, target));
     },
     [update],
   );

@@ -1,7 +1,16 @@
 import React, { useMemo, useState } from 'react';
-import { ActivityIndicator, Pressable, Text, View } from 'react-native';
+import { haptic } from '../lib/haptics';
+import { ActivityIndicator, Pressable, View } from 'react-native';
+import { Text } from './Text';
 import { useRouter } from 'expo-router';
 import {
+  foldOutput,
+  toolRows,
+  workSummary,
+  type PlanStep,
+  type ToolKind,
+  type ToolRow,
+  type ToolStatus,
   dayLabel,
   hhmm,
   plural,
@@ -20,7 +29,7 @@ import { BRAIN, brainSpeakerPortrait } from './BrainPortrait';
 import { LiveFace } from './people/LiveFace';
 import { usePeople } from './people/People';
 import { FACE, INDENT, WhoFace } from './people/WhoFace';
-import { Icon } from './Icon';
+import { Icon, type IconName } from './Icon';
 import { Markdown, type MdContext } from './Markdown';
 import { MediaCard } from './MediaThumb';
 import { mono, toneInk } from './theme';
@@ -62,10 +71,18 @@ export function PostView({
   const alsoSent = inThread && voice.broadcast;
   return (
     <Pressable
+      accessibilityRole="text"
       onPress={() => !tapClosedKeyboard() && setTimed(!timed)}
-      onLongPress={onLongPress ? () => onLongPress(voice) : undefined}
+      onLongPress={
+        onLongPress
+          ? () => {
+              haptic.tap();
+              onLongPress(voice);
+            }
+          : undefined
+      }
       delayLongPress={350}
-      accessibilityLabel={`${replied ? `${t('Replied to a thread')}, ` : ''}${name}: ${voice.text}`}
+      accessibilityLabel={`${replied ? `${t('Replied to a thread')}, ` : ''}${voice.queued ? `${t('Queued')}, ` : ''}${name}: ${voice.text}`}
       style={{
         flexDirection: 'row',
         gap: 10,
@@ -98,7 +115,7 @@ export function PostView({
             onPress={onOpenThread ? () => onOpenThread(replied) : undefined}
             accessibilityRole="link"
             accessibilityLabel={`${t('Replied to a thread')}: ${replied}`}
-            hitSlop={6}
+            hitSlop={14}
             style={{ flexDirection: 'row', alignItems: 'center', gap: 4, marginBottom: 2 }}
           >
             <Icon name="return-down-forward" size={13} color={colors.sub} />
@@ -149,6 +166,17 @@ export function PostView({
         >
           <Markdown text={voice.text} ctx={ctx} />
         </View>
+        {voice.queued ? (
+          <View
+            testID="post-queued"
+            style={{ flexDirection: 'row', alignItems: 'center', gap: 5, marginTop: 3 }}
+          >
+            <Icon name="time-outline" size={13} color={colors.sub} />
+            <Text style={{ color: colors.sub, fontSize: 12, fontWeight: '600' }}>
+              {t('Queued — sends when the agent finishes')}
+            </Text>
+          </View>
+        ) : null}
         {alsoSent ? (
           <Text style={{ color: colors.sub, fontSize: 12, marginTop: 2 }}>
             {t('Also sent to the channel')}
@@ -180,9 +208,12 @@ function Fold({
       style={{ marginLeft: INDENT, marginRight: 12, marginVertical: 2, opacity: quiet ? 0.7 : 1 }}
     >
       <Pressable
+        hitSlop={{ top: 6, bottom: 6 }}
         onPress={() => setOpen(!open)}
         style={{ minHeight: 32, flexDirection: 'row', alignItems: 'center', gap: 4 }}
         accessibilityRole="button"
+        accessibilityState={{ expanded: open }}
+        aria-expanded={open}
       >
         <Icon name={open ? 'chevron-down' : 'chevron-forward'} size={14} color={colors.sub} />
         <Text style={{ color: colors.sub, fontSize: quiet ? 12 : 13 }}>{title}</Text>
@@ -192,46 +223,321 @@ function Fold({
   );
 }
 
+const KIND_ICON: Record<ToolKind, IconName> = {
+  read: 'document-text-outline',
+  edit: 'create-outline',
+  delete: 'trash-outline',
+  move: 'swap-horizontal-outline',
+  search: 'search-outline',
+  execute: 'terminal-outline',
+  fetch: 'globe-outline',
+  think: 'bulb-outline',
+  agent: 'people-outline',
+  plan: 'list-outline',
+  other: 'construct-outline',
+};
+
+const STATUS_WORD = { running: 'Running', done: 'Done', failed: 'Failed' } as const;
+
+/** Where a call stands: a mark and a colour together, and a word for a screen reader. */
+function StatusMark({ status }: { status: ToolStatus }) {
+  const { colors } = usePrefs();
+  if (!status) return null;
+  if (status === 'running') return <ActivityIndicator size="small" color={colors.live} />;
+  return (
+    <Icon
+      name={status === 'failed' ? 'close-circle' : 'checkmark-circle-outline'}
+      size={16}
+      color={status === 'failed' ? colors.dangerInk : colors.sub}
+    />
+  );
+}
+
+/** Output of a command or a thought: its first lines, and the rest behind "Show more". */
+function Output({ text, truncated }: { text: string; truncated?: boolean }) {
+  const { colors, t, lang } = usePrefs();
+  const [all, setAll] = useState(false);
+  const shown = foldOutput(text, all);
+  const foldable = all ? foldOutput(text, false).more > 0 : shown.more > 0;
+  return (
+    <View style={{ borderRadius: 6, backgroundColor: colors.code, padding: 8, gap: 4 }}>
+      <Text
+        selectable
+        style={{ color: colors.text, fontFamily: mono, fontSize: 11, lineHeight: 16 }}
+      >
+        {shown.text}
+      </Text>
+      {shown.cut || truncated ? (
+        <Text style={{ color: colors.sub, fontSize: 11 }}>{t('The rest is not shown here.')}</Text>
+      ) : null}
+      {foldable ? (
+        <Pressable
+          onPress={() => setAll(!all)}
+          accessibilityRole="button"
+          accessibilityState={{ expanded: all }}
+          testID="output-more"
+          hitSlop={{ top: 10, bottom: 10 }}
+          style={{ minHeight: 28, flexDirection: 'row', alignItems: 'center', gap: 4 }}
+        >
+          <Icon name={all ? 'chevron-up' : 'chevron-down'} size={14} color={colors.text} />
+          <Text style={{ color: colors.text, fontSize: 12, fontWeight: '700' }}>
+            {all
+              ? t('Show less')
+              : `${t('Show more')} · ${plural(shown.more, 'more line', 'more lines', lang)}`}
+          </Text>
+        </Pressable>
+      ) : null}
+    </View>
+  );
+}
+
+const STEP_ICON: Record<PlanStep['status'], IconName> = {
+  completed: 'checkmark-circle',
+  in_progress: 'ellipsis-horizontal-circle',
+  pending: 'ellipse-outline',
+};
+const STEP_WORD = {
+  completed: 'Done',
+  in_progress: 'In progress',
+  pending: 'Not started',
+} as const;
+
+function ToolLine({ row, ctx }: { row: ToolRow; ctx?: WorkContext }) {
+  const { colors, t, lang } = usePrefs();
+  const router = useRouter();
+  const [open, setOpen] = useState(false);
+  const title = row.kind === 'plan' || row.kind === 'think' ? t(row.title) : row.title;
+  const done = row.steps.filter((step) => step.status === 'completed').length;
+  const brief =
+    row.kind === 'plan'
+      ? `${done}/${row.steps.length}`
+      : row.kind === 'think'
+        ? row.output.trim().split('\n')[0]!
+        : row.detail.split('\n')[0]!;
+  const long = row.detail.includes('\n') || row.detail.length > 60;
+  const more = row.kind === 'plan' || !!row.output || !!row.path || long;
+  const status = row.status ? t(STATUS_WORD[row.status]) : null;
+  const body = (
+    <>
+      <Icon name={KIND_ICON[row.kind]} size={16} color={colors.sub} />
+      <Text numberOfLines={1} style={{ color: colors.text, fontSize: 13, flexShrink: 1 }}>
+        <Text style={{ fontWeight: '600' }}>{title}</Text>
+        {brief ? (
+          <Text
+            style={{
+              color: colors.sub,
+              fontFamily: row.kind === 'think' ? undefined : mono,
+              fontSize: 12,
+            }}
+          >
+            {'  '}
+            {brief}
+          </Text>
+        ) : null}
+      </Text>
+      {row.inside ? (
+        <Text numberOfLines={1} style={{ color: colors.sub, fontSize: 12 }}>
+          {'· '}
+          {plural(row.inside, 'call inside', 'calls inside', lang)}
+        </Text>
+      ) : null}
+      <View style={{ flex: 1 }} />
+      <StatusMark status={row.status} />
+      {more ? (
+        <Icon name={open ? 'chevron-up' : 'chevron-down'} size={14} color={colors.sub} />
+      ) : null}
+    </>
+  );
+  const line = {
+    minHeight: 40,
+    flexDirection: 'row' as const,
+    alignItems: 'center' as const,
+    gap: 8,
+    paddingLeft: row.nested ? 26 : 10,
+    paddingRight: 10,
+  };
+  const label = [title, brief, status].filter(Boolean).join(', ');
+  return (
+    <View testID={`tool-${row.kind}`} style={{ borderTopWidth: 1, borderTopColor: colors.line }}>
+      {more ? (
+        <Pressable
+          onPress={() => setOpen(!open)}
+          accessibilityRole="button"
+          accessibilityLabel={label}
+          accessibilityState={{ expanded: open, busy: row.status === 'running' }}
+          aria-expanded={open}
+          style={({ pressed }) => [line, pressed ? { backgroundColor: colors.raised } : null]}
+        >
+          {body}
+        </Pressable>
+      ) : (
+        <View accessible accessibilityLabel={label} style={line}>
+          {body}
+        </View>
+      )}
+      {open ? (
+        <View
+          style={{ paddingLeft: row.nested ? 26 : 10, paddingRight: 10, paddingBottom: 10, gap: 6 }}
+        >
+          {long ? (
+            <Text selectable style={{ color: colors.text, fontFamily: mono, fontSize: 12 }}>
+              {row.detail}
+            </Text>
+          ) : null}
+          {row.path && ctx?.thread ? (
+            <Pressable
+              onPress={() =>
+                router.push({
+                  pathname: '/viewer/file',
+                  params: { thread: ctx.thread!, path: row.path!, line: String(row.line ?? '') },
+                })
+              }
+              accessibilityRole="link"
+              accessibilityLabel={`${t('Open file')}: ${row.path}`}
+              testID="tool-file"
+              style={{ minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 6 }}
+            >
+              <Icon name="document-outline" size={15} color={colors.text} />
+              <Text
+                numberOfLines={1}
+                style={{
+                  color: colors.text,
+                  fontFamily: mono,
+                  fontSize: 12,
+                  textDecorationLine: 'underline',
+                  flexShrink: 1,
+                }}
+              >
+                {row.path}
+                {row.line ? `:${row.line}` : ''}
+              </Text>
+            </Pressable>
+          ) : null}
+          {row.steps.map((step, i) => (
+            <View
+              key={i}
+              accessible
+              accessibilityLabel={`${t(STEP_WORD[step.status])}: ${step.content}`}
+              style={{ flexDirection: 'row', gap: 8, alignItems: 'flex-start' }}
+            >
+              <View style={{ marginTop: 2 }}>
+                <Icon
+                  name={STEP_ICON[step.status]}
+                  size={16}
+                  color={step.status === 'pending' ? colors.sub : colors.text}
+                />
+              </View>
+              <Text
+                style={{
+                  flex: 1,
+                  fontSize: 13,
+                  lineHeight: 19,
+                  color: step.status === 'completed' ? colors.sub : colors.text,
+                  fontWeight: step.status === 'in_progress' ? '700' : '400',
+                }}
+              >
+                {step.content}
+              </Text>
+            </View>
+          ))}
+          {row.output ? <Output text={row.output} truncated={row.truncated} /> : null}
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+export interface WorkContext {
+  thread?: string;
+  cwd?: string | null;
+}
+
+/**
+ * A run of an agent's work as one card: what it was in a line, folded, and inside it one row per
+ * thought, call and plan with its kind, what it was about and how it ended.
+ */
 export function WorkView({
   items,
-  tools,
-  thoughts,
   quiet,
+  ctx,
+  live,
 }: {
   items: ItemRow[];
-  tools: number;
-  thoughts: number;
   quiet?: boolean;
+  ctx?: WorkContext;
+  /** This run belongs to the turn that is running now. */
+  live?: boolean;
 }) {
   const { colors, t, lang } = usePrefs();
+  const [open, setOpen] = useState(false);
+  const rows = useMemo(() => toolRows(items, { cwd: ctx?.cwd, live }), [items, ctx?.cwd, live]);
+  const sum = workSummary(rows);
+  if (!rows.length) return null;
   const parts: string[] = [];
-  if (thoughts) parts.push(t('Thought'));
-  if (tools) parts.push(plural(tools, 'tool call', 'tool calls', lang));
-  if (!parts.length) parts.push(plural(items.length, 'tool call', 'tool calls', lang));
+  if (sum.plan) parts.push(t('Plan'));
+  if (sum.thoughts) parts.push(t('Thought'));
+  if (sum.tools) parts.push(plural(sum.tools, 'tool call', 'tool calls', lang));
+  const last = rows.findLast((row) => row.kind !== 'think' && row.kind !== 'plan');
+  const state = [
+    sum.running ? t('Running') : null,
+    sum.failed ? `${sum.failed} ${t('failed')}` : null,
+  ].filter(Boolean);
   return (
-    <Fold title={parts.join(', ')} quiet={quiet}>
-      {items.map((item) => {
-        const d = item.data || {};
-        const label = (
-          item.kind === 'thought' ? 'thinking' : `${d.title || item.kind} ${d.detail || ''}`
-        ).trim();
-        return (
-          <View key={item.seq}>
-            <Text style={{ color: colors.sub, fontFamily: mono, fontSize: 12 }} numberOfLines={3}>
-              {label}
+    <View
+      testID="work-card"
+      style={{
+        marginLeft: INDENT,
+        marginRight: 12,
+        marginVertical: 4,
+        borderRadius: 10,
+        borderWidth: 1,
+        borderColor: colors.line,
+        backgroundColor: colors.card,
+        overflow: 'hidden',
+        opacity: quiet ? 0.85 : 1,
+      }}
+    >
+      <Pressable
+        onPress={() => setOpen(!open)}
+        accessibilityRole="button"
+        accessibilityLabel={[...parts, ...state].join(', ')}
+        accessibilityState={{ expanded: open, busy: sum.running > 0 }}
+        aria-expanded={open}
+        testID="work-toggle"
+        style={({ pressed }) => ({
+          minHeight: 44,
+          paddingHorizontal: 10,
+          paddingVertical: 6,
+          flexDirection: 'row',
+          alignItems: 'center',
+          gap: 8,
+          backgroundColor: pressed ? colors.raised : undefined,
+        })}
+      >
+        <Icon name="construct-outline" size={16} color={colors.sub} />
+        <View style={{ flex: 1, minWidth: 0 }}>
+          <Text numberOfLines={1} style={{ color: colors.text, fontSize: 13, fontWeight: '600' }}>
+            {parts.join(' · ')}
+          </Text>
+          {!open && last ? (
+            <Text numberOfLines={1} style={{ color: colors.sub, fontFamily: mono, fontSize: 11 }}>
+              {`${last.title} ${last.detail.split('\n')[0]}`.trim()}
             </Text>
-            {item.text ? (
-              <Text
-                style={{ color: colors.sub, fontFamily: mono, fontSize: 11 }}
-                numberOfLines={12}
-              >
-                {item.text}
-              </Text>
-            ) : null}
+          ) : null}
+        </View>
+        {sum.failed ? (
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 3 }}>
+            <Icon name="close-circle" size={15} color={colors.dangerInk} />
+            <Text style={{ color: colors.dangerInk, fontSize: 12, fontWeight: '700' }}>
+              {sum.failed}
+            </Text>
           </View>
-        );
-      })}
-    </Fold>
+        ) : null}
+        {sum.running ? <ActivityIndicator size="small" color={colors.live} /> : null}
+        <Icon name={open ? 'chevron-up' : 'chevron-down'} size={16} color={colors.sub} />
+      </Pressable>
+      {open ? rows.map((row) => <ToolLine key={row.seq} row={row} ctx={ctx} />) : null}
+    </View>
   );
 }
 
@@ -240,7 +546,7 @@ export function AsideView({ notes, label }: { notes: ItemRow[]; label: string | 
   return (
     <Fold title={label ? t(label) : plural(notes.length, 'routing note', 'routing notes', lang)}>
       {notes.map((n) => (
-        <Text key={n.seq} style={{ color: colors.sub, fontSize: 12 }}>
+        <Text key={n.seq} selectable style={{ color: colors.sub, fontSize: 12 }}>
           {n.text}
         </Text>
       ))}
@@ -248,34 +554,109 @@ export function AsideView({ notes, label }: { notes: ItemRow[]; label: string | 
   );
 }
 
-export function ChecksView({ entry }: { entry: Extract<Entry, { type: 'checks' }> }) {
+function CheckLine({ check }: { check: { name: string; passed: boolean; tail?: string } }) {
   const { colors, t } = usePrefs();
+  // What a failed check said is why it is being read; a passed one keeps its output folded.
+  const [open, setOpen] = useState(!check.passed);
+  const ink = check.passed ? colors.text : colors.dangerInk;
+  const label = `${check.name}, ${t(check.passed ? 'passed' : 'failed')}`;
+  const line = {
+    minHeight: 36,
+    flexDirection: 'row' as const,
+    alignItems: 'center' as const,
+    gap: 8,
+    paddingHorizontal: 10,
+  };
+  const body = (
+    <>
+      <Icon name={check.passed ? 'checkmark-circle' : 'close-circle'} size={16} color={ink} />
+      <Text numberOfLines={1} style={{ color: ink, fontSize: 13, flex: 1, fontFamily: mono }}>
+        {check.name}
+      </Text>
+      {check.tail ? (
+        <Icon name={open ? 'chevron-up' : 'chevron-down'} size={14} color={colors.sub} />
+      ) : null}
+    </>
+  );
+  return (
+    <View style={{ borderTopWidth: 1, borderTopColor: colors.line }}>
+      {check.tail ? (
+        <Pressable
+          onPress={() => setOpen(!open)}
+          accessibilityRole="button"
+          accessibilityLabel={label}
+          accessibilityState={{ expanded: open }}
+          aria-expanded={open}
+          hitSlop={{ top: 4, bottom: 4 }}
+          style={line}
+        >
+          {body}
+        </Pressable>
+      ) : (
+        <View accessible accessibilityLabel={label} style={line}>
+          {body}
+        </View>
+      )}
+      {open && check.tail ? (
+        <View style={{ paddingHorizontal: 10, paddingBottom: 10 }}>
+          <Output text={check.tail} />
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+export function ChecksView({ entry }: { entry: Extract<Entry, { type: 'checks' }> }) {
+  const { colors, t, lang } = usePrefs();
   const verdict = (
     { success: 'verified', failure: 'failed', cancelled: 'stopped' } as Record<string, string>
   )[entry.outcome ?? ''];
   if (!verdict && !entry.checks.length) return null;
+  const bad = entry.outcome === 'failure' || entry.checks.some((c) => !c.passed);
+  const stopped = entry.outcome === 'cancelled';
+  const ink = bad ? colors.dangerInk : colors.text;
+  const passed = entry.checks.filter((c) => c.passed).length;
   return (
-    <View style={{ marginLeft: INDENT, marginRight: 12, marginVertical: 3, gap: 2 }}>
-      {verdict ? (
-        <Text
-          style={{
-            color: entry.outcome === 'success' ? colors.text : colors.dangerInk,
-            fontWeight: '700',
-            fontSize: 13,
-          }}
-        >
-          {t(verdict)}
+    <View
+      testID="checks-card"
+      style={{
+        marginLeft: INDENT,
+        marginRight: 12,
+        marginVertical: 4,
+        borderRadius: 10,
+        borderWidth: 1,
+        borderColor: colors.line,
+        backgroundColor: colors.card,
+        overflow: 'hidden',
+      }}
+    >
+      <View
+        accessible
+        accessibilityRole="header"
+        style={{
+          minHeight: 40,
+          flexDirection: 'row',
+          alignItems: 'center',
+          gap: 8,
+          paddingHorizontal: 10,
+        }}
+      >
+        <Icon
+          name={bad ? 'close-circle' : stopped ? 'stop-circle-outline' : 'shield-checkmark-outline'}
+          size={16}
+          color={ink}
+        />
+        <Text style={{ color: ink, fontWeight: '700', fontSize: 13, flex: 1 }}>
+          {verdict ? t(verdict) : t('Checks')}
         </Text>
-      ) : null}
-      {entry.checks.map((c, i) => (
-        <View key={i}>
-          <Text style={{ color: c.passed ? colors.text : colors.dangerInk, fontSize: 13 }}>
-            {c.passed ? '✓' : '✗'} {c.name}
+        {entry.checks.length ? (
+          <Text style={{ color: colors.sub, fontSize: 12 }}>
+            {passed}/{plural(entry.checks.length, 'check', 'checks', lang)}
           </Text>
-          {c.tail ? (
-            <Text style={{ color: colors.sub, fontFamily: mono, fontSize: 11 }}>{c.tail}</Text>
-          ) : null}
-        </View>
+        ) : null}
+      </View>
+      {entry.checks.map((c, i) => (
+        <CheckLine key={i} check={c} />
       ))}
     </View>
   );
@@ -342,7 +723,7 @@ export function ReportsLine({
         <Text style={{ color: colors.sub, fontSize: 13 }}>{t('the helpers')}</Text>
       ) : null}
       {entry.names.map((n) => (
-        <Pressable key={n} onPress={() => onMember(n)} hitSlop={8}>
+        <Pressable accessibilityRole="link" key={n} onPress={() => onMember(n)} hitSlop={14}>
           <Text style={{ color: colors.text, fontSize: 13, fontWeight: '600' }}>
             {people.label(n)}
           </Text>
@@ -374,7 +755,7 @@ export function FootView({
         {t('Worked for')} {span(entry.ms)} · {hhmm(entry.endedAt)}
       </Text>
       {entry.files ? (
-        <Pressable onPress={onFiles} hitSlop={10}>
+        <Pressable accessibilityRole="link" onPress={onFiles} hitSlop={14}>
           <Text style={{ color: colors.text, fontSize: 12 }}>
             {lang === 'ja'
               ? `${entry.files}${t('files changed')}`
@@ -433,10 +814,17 @@ export function AskCard({
   const people = usePeople();
   const asker = people.who(prompt.lead === false && prompt.role ? prompt.role : 'lead');
   const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
   const go = async (option: string | null) => {
     setBusy(true);
+    setFailed(false);
     try {
       await onAnswer(prompt.id, option);
+      haptic.answered(option);
+    } catch {
+      // The request is still open: it stays on the screen, and says the answer did not go.
+      haptic.error();
+      setFailed(true);
     } finally {
       setBusy(false);
     }
@@ -485,6 +873,11 @@ export function AskCard({
           {prompt.role} {t('is read only · this command runs in your working tree')}
         </Text>
       ) : null}
+      {failed ? (
+        <Text accessibilityRole="alert" style={{ color: colors.dangerInk, fontSize: 13 }}>
+          {t('Could not send the answer.')}
+        </Text>
+      ) : null}
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
         {prompt.options.map(([id, name]) => (
           <Pressable
@@ -492,6 +885,7 @@ export function AskCard({
             disabled={busy}
             onPress={() => go(id)}
             accessibilityRole="button"
+            accessibilityState={{ disabled: busy, busy }}
             style={{
               minHeight: 44,
               paddingHorizontal: 16,

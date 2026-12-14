@@ -6,6 +6,7 @@ import { usePrefs } from '../../../src/state/prefs';
 import { useSession } from '../../../src/state/session';
 import { useData } from '../../../src/state/data';
 import { isBrain } from '../../../src/ui/BrainPortrait';
+import { ConnectionBanner, WorkspaceScreens } from '../../../src/ui/Feedback';
 import { MachineSwitcher, RepairPanel } from '../../../src/ui/Machines';
 import { HeaderButton } from '../../../src/ui/Screen';
 import { TabBar } from '../../../src/ui/TabBar';
@@ -46,17 +47,21 @@ export default function WorkspaceSections() {
         />
         <MachineSwitcher />
       </View>
+      {active?.needsRepair ? null : <ConnectionBanner />}
       {active?.needsRepair ? (
         <RepairPanel />
       ) : (
-        <Tabs tabBar={(props) => <TabBar {...props} />} screenOptions={{ headerShown: false }}>
-          <Tabs.Screen name="conversations" options={{ title: t('Chats') }} />
-          <Tabs.Screen
-            name="assistant"
-            options={{ title: 'Orochi Brain', tabBarBadge: brainNotices }}
-          />
-          <Tabs.Screen name="activity" options={{ title: t('Activity') }} />
-        </Tabs>
+        // The line above is this layout's own: a header inside a tab does not repeat it.
+        <WorkspaceScreens.Provider value={false}>
+          <Tabs tabBar={(props) => <TabBar {...props} />} screenOptions={{ headerShown: false }}>
+            <Tabs.Screen name="conversations" options={{ title: t('Chats') }} />
+            <Tabs.Screen
+              name="assistant"
+              options={{ title: 'Orochi Brain', tabBarBadge: brainNotices }}
+            />
+            <Tabs.Screen name="activity" options={{ title: t('Activity') }} />
+          </Tabs>
+        </WorkspaceScreens.Provider>
       )}
     </View>
   );

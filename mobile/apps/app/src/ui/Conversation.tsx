@@ -4,15 +4,16 @@ import {
   Image,
   Platform,
   Pressable,
-  Text,
   View,
   type NativeScrollEvent,
   type NativeSyntheticEvent,
 } from 'react-native';
+import { Text } from './Text';
 import { useIsFocused, useRouter } from 'expo-router';
 import {
   STATE_LABELS,
   buildTimeline,
+  draftKey,
   galleryOf,
   mentionCandidates,
   projectCheckStatus,
@@ -49,7 +50,9 @@ import {
   RouteChip,
   WorkView,
 } from './Entries';
-import { Empty, Header, HeaderButton } from './Screen';
+import { ErrorState, ReadOnlyNote } from './Feedback';
+import { Empty, Header, HeaderButton, useWide } from './Screen';
+import { SkeletonTimeline } from './Skeleton';
 import { EdgeOpen } from './Drawer';
 import { PeopleProvider } from './people/People';
 import { Sheet } from './Sheet';
@@ -101,8 +104,19 @@ function ConversationBody({
   switchable?: { residents: ResidentRow[]; onSwitch: (thread: string) => void };
 }) {
   const { api, client, active, titleOf } = useSession();
-  const { prompts, refresh } = useData();
+  const { prompts: openPrompts, projects, refresh, connection } = useData();
+  // A conversation drawn from the phone's own record is the past: a request read then may be
+  // answered or gone, so none is drawn, and nothing is sent until its desktop answers again.
+  const cached = data.cachedAt !== null;
+  const prompts = useMemo(() => (cached ? [] : openPrompts), [cached, openPrompts]);
+  const readOnly = cached && (connection !== 'open' || !!data.error);
+  // The list's own row names the conversation while its messages are still on their way.
+  const listed = useMemo(
+    () => projects.flatMap((p) => p.threads).find((th) => th.id === id)?.title,
+    [projects, id],
+  );
   const focused = useIsFocused();
+  const wide = useWide();
   const { colors, t, lang } = usePrefs();
   const router = useRouter();
   const openThread = useOpenThread();
@@ -152,6 +166,7 @@ function ConversationBody({
     if (
       api &&
       thread &&
+      !cached &&
       (thread.thread.unread > 0 ||
         (focused && unreadNotifications > 0) ||
         thread.thread.mentions ||
@@ -171,6 +186,7 @@ function ConversationBody({
     lastSaid,
     focused,
     unreadNotifications,
+    cached,
   ]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const entries = useMemo(
@@ -275,6 +291,13 @@ function ConversationBody({
     [thread, id],
   );
   const working = thread?.thread.status === 'working';
+  const runningTurn = !thread
+    ? null
+    : thread.running_turn !== undefined
+      ? thread.running_turn
+      : working
+        ? thread.items.at(-1)?.turn
+        : null;
 
   const member = (name: string) =>
     router.push({ pathname: '/thread/[id]/member/[name]', params: { id, name } });
@@ -416,7 +439,13 @@ function ConversationBody({
       case 'route':
         return <RouteChip text={item.text} resumed={item.resumed} />;
       case 'work':
-        return <WorkView items={item.items} tools={item.tools} thoughts={item.thoughts} />;
+        return (
+          <WorkView
+            items={item.items}
+            ctx={ctx}
+            live={!!runningTurn && item.items[0]?.turn === runningTurn}
+          />
+        );
       case 'aside':
         return <AsideView notes={item.notes} label={item.label} />;
       case 'checks':
@@ -446,7 +475,9 @@ function ConversationBody({
       <Header
         safeArea={!switchable}
         back={!switchable}
-        title={brain ? BRAIN : (me?.name ?? (thread?.thread.title || t('New conversation')))}
+        title={
+          brain ? BRAIN : (me?.name ?? (thread?.thread.title || listed || t('New conversation')))
+        }
         portrait={brain ? <BrainPortrait size={42} /> : undefined}
         subtitle={
           assistant
@@ -459,7 +490,7 @@ function ConversationBody({
               ? [
                   active ? titleOf(active) : null,
                   thread.thread.project,
-                  t(STATE_LABELS[thread.thread.status]),
+                  cached ? t('Last known') : t(STATE_LABELS[thread.thread.status]),
                 ]
                   .filter(Boolean)
                   .join(' · ')
@@ -486,8 +517,18 @@ function ConversationBody({
       !prompts.some((prompt) => prompt.id === work.target) ? (
         <Empty text={t('This request is no longer pending.')} />
       ) : null}
-      {!thread && !data.loading ? <Empty text={data.error ?? t('Nothing here.')} /> : null}
       <View style={{ flex: 1 }}>
+        {thread ? null : (
+          <View style={{ position: 'absolute', top: 0, left: 0, right: 0 }}>
+            {data.loading ? (
+              <SkeletonTimeline />
+            ) : data.error ? (
+              <ErrorState error={data.error} onRetry={data.reload} />
+            ) : (
+              <Empty text={t('Nothing here.')} />
+            )}
+          </View>
+        )}
         <FlatList
           ref={list}
           style={{ flex: 1 }}
@@ -522,7 +563,7 @@ function ConversationBody({
           initialNumToRender={14}
           windowSize={7}
           maxToRenderPerBatch={8}
-          contentContainerStyle={{ paddingVertical: 8 }}
+          contentContainerStyle={{ paddingVertical: 8, ...wide }}
           ListHeaderComponent={
             proposals.length ? (
               <View>
@@ -546,6 +587,7 @@ function ConversationBody({
             onPress={toLatest}
             accessibilityRole="button"
             accessibilityLabel={t(grew ? 'New messages' : 'Jump to recent')}
+            hitSlop={{ top: 4, bottom: 4 }}
             testID="to-latest"
             style={{
               position: 'absolute',
@@ -564,28 +606,45 @@ function ConversationBody({
           </Pressable>
         ) : null}
       </View>
-      <LiveScreens thread={id} />
-      <Composer
-        safeArea={false}
-        placeholder={t(brain ? 'Message Orochi Brain…' : 'Message…')}
-        focus={Boolean(reply)}
-        initial={reply && reply !== '-' ? `@${reply} ` : undefined}
-        working={working}
-        candidates={(q) => mentionCandidates(q, members, thread)}
-        onInterrupt={() => api?.interrupt(id)}
-        attach
-        onSend={async (text, files) => {
-          // Each file goes to the desktop first; the message then names what it kept.
-          const kept: string[] = [];
-          for (const file of files)
-            kept.push(await api!.keepUpload(id, file.name, await bytesOf(file)));
-          // Writing reads everything above it: the line goes, and the view goes to the bottom.
-          setSince(null);
-          toLatest();
-          await api!.send(id, text, kept);
-          await Promise.all([api!.ensureHost(id).catch(() => {}), data.reload()]);
-        }}
-      />
+      {readOnly ? (
+        <View style={wide}>
+          <ReadOnlyNote
+            at={data.cachedAt!}
+            onRetry={() => Promise.all([data.reload(), refresh()])}
+          />
+        </View>
+      ) : null}
+      {readOnly ? null : (
+        <View style={wide}>
+          <LiveScreens thread={id} />
+        </View>
+      )}
+      {readOnly ? null : (
+        <Composer
+          // One draft per conversation: what was being written is there on coming back.
+          key={`${active?.key}/${id}`}
+          draftKey={draftKey(active?.key, id)}
+          safeArea={false}
+          placeholder={t(brain ? 'Message Orochi Brain…' : 'Message…')}
+          focus={Boolean(reply)}
+          initial={reply && reply !== '-' ? `@${reply} ` : undefined}
+          working={working}
+          candidates={(q) => mentionCandidates(q, members, thread)}
+          onInterrupt={() => api?.interrupt(id)}
+          attach
+          onSend={async (text, files) => {
+            // Each file goes to the desktop first; the message then names what it kept.
+            const kept: string[] = [];
+            for (const file of files)
+              kept.push(await api!.keepUpload(id, file.name, await bytesOf(file)));
+            // Writing reads everything above it: the line goes, and the view goes to the bottom.
+            setSince(null);
+            toLatest();
+            await api!.send(id, text, kept);
+            await Promise.all([api!.ensureHost(id).catch(() => {}), data.reload()]);
+          }}
+        />
+      )}
       <EdgeOpen onOpen={() => setMenu(true)} />
       <Sheet
         visible={pressed !== null}

@@ -1,4 +1,5 @@
 import React from 'react';
+import { haptic } from '../src/lib/haptics';
 import { Linking, ScrollView, Switch, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import Constants from 'expo-constants';
@@ -13,7 +14,7 @@ import { Header } from '../src/ui/Screen';
 
 /** Everything on one page, every value visible: nothing here is long enough to fold away. */
 export default function Settings() {
-  const { colors, t, lang, setLang } = usePrefs();
+  const { colors, t, lang, setLang, appearance, setAppearance } = usePrefs();
   const insets = useSafeAreaInsets();
   const notify = useNotify();
   const push = usePush();
@@ -63,7 +64,10 @@ export default function Settings() {
                 accessibilityLabel={t('Notifications')}
                 disabled={!notify.loaded || (!notify.enabled && blocked)}
                 value={notify.enabled}
-                onValueChange={(on) => void notify.setEnabled(on).catch(() => {})}
+                onValueChange={(on) => {
+                  haptic.select();
+                  void notify.setEnabled(on).catch(() => {});
+                }}
               />
             }
           />
@@ -90,6 +94,21 @@ export default function Settings() {
           />
         </Section>
 
+        <Section title={t('Appearance')}>
+          <Select
+            icon="contrast-outline"
+            label={t('Theme')}
+            value={appearance}
+            onChange={setAppearance}
+            testID="settings-appearance"
+            choices={[
+              { value: 'system', label: t('System') },
+              { value: 'light', label: t('Light') },
+              { value: 'dark', label: t('Dark') },
+            ]}
+          />
+        </Section>
+
         <Section title={t('Language')}>
           <Select
             icon="language-outline"
@@ -106,8 +125,6 @@ export default function Settings() {
 
         <Section title={t('About')}>
           <Row icon="information-circle-outline" label={t('Version')} value={version} />
-          <Separator inset={ICON_INSET} />
-          <Row icon="contrast-outline" label={t('Theme')} value={t('Follows the system')} />
         </Section>
       </ScrollView>
     </View>

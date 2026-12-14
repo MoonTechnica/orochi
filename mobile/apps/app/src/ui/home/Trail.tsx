@@ -1,5 +1,6 @@
 import React from 'react';
-import { Pressable, Text, View } from 'react-native';
+import { Pressable, View } from 'react-native';
+import { Text } from '../Text';
 import { STATUS_TONE, since, type Trail as TrailGroup } from '@orochi/core';
 import { usePrefs } from '../../state/prefs';
 import { toneFill } from '../theme';

@@ -1,5 +1,6 @@
 import React from 'react';
-import { Pressable, Text, View } from 'react-native';
+import { Pressable, View } from 'react-native';
+import { Text } from '../Text';
 import type { OfficeFilter, OfficeStats } from '@orochi/core';
 import { usePrefs } from '../../state/prefs';
 

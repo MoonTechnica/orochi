@@ -1,5 +1,6 @@
 import React from 'react';
-import { Pressable, Text, View } from 'react-native';
+import { Pressable, View } from 'react-native';
+import { Text } from '../Text';
 import { FILTERS, type OfficeFilter } from '@orochi/core';
 import { usePrefs } from '../../state/prefs';
 
@@ -26,6 +27,7 @@ export function Filters({
         const on = f === value;
         return (
           <Pressable
+            hitSlop={{ top: 2, bottom: 2 }}
             key={f}
             testID={`filter-${f}`}
             accessibilityRole="button"

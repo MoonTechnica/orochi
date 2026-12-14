@@ -7,6 +7,7 @@ import {
   memberState,
   bucketize,
   listSections,
+  queuedTurns,
 } from '../src';
 import { fixture } from './fixtures';
 
@@ -155,6 +156,73 @@ describe('timeline from the channel fixture', () => {
       state: 'working',
     });
     expect(live()).toMatchObject({ starting: false, seats: [{ role: 'reviewer' }] });
+  });
+});
+
+describe('messages sent while a turn runs', () => {
+  const item = (seq: number, turn: string, kind: string, text: string) =>
+    ({
+      seq,
+      turn,
+      turn_ordinal: seq,
+      lane: kind === 'user_message' ? null : 0,
+      role: kind === 'user_message' ? null : 'lead',
+      agent: kind === 'user_message' ? null : 'claude',
+      model: null,
+      kind,
+      status: null,
+      text,
+      data: null,
+      truncated: false,
+      patches: 0,
+      at: seq * 1000,
+      failed: false,
+      turn_origin: null,
+      provider: null,
+    }) as any;
+  const base = input().thread;
+  const thread = (running: string | null | undefined, items: any[]) => ({
+    ...base,
+    thread: { ...base.thread, status: running ? 'working' : 'idle' },
+    running_turn: running,
+    seats: [],
+    files: [],
+    items,
+  });
+  const items = [
+    item(1, 'a', 'user_message', 'first'),
+    item(2, 'a', 'agent_message', 'done'),
+    item(3, 'b', 'user_message', 'second'),
+    item(4, 'b', 'agent_message', 'on it'),
+    item(5, 'c', 'user_message', 'and also this'),
+    item(6, 'd', 'user_message', 'and that'),
+  ];
+  const build = (running: string | null | undefined) =>
+    buildTimeline({ thread: thread(running, items) as any, said: [], members: [] });
+
+  it('marks what waits behind the running turn, and nothing else', () => {
+    expect([...queuedTurns(thread('b', items) as any)]).toEqual(['c', 'd']);
+    const posts = build('b').filter((e) => e.type === 'post');
+    expect(posts.map((p) => (p.type === 'post' ? [p.voice.text, !!p.voice.queued] : []))).toEqual([
+      ['first', false],
+      ['done', false],
+      ['second', false],
+      ['on it', false],
+      ['and also this', true],
+      ['and that', true],
+    ]);
+  });
+  it('puts them under the working line', () => {
+    const types = build('b').map((e) => (e.type === 'post' && e.voice.queued ? 'queued' : e.type));
+    expect(types.slice(-3)).toEqual(['live', 'queued', 'queued']);
+  });
+  it('marks nothing when no turn runs or the desktop does not say which', () => {
+    expect(queuedTurns(thread(null, items) as any).size).toBe(0);
+    expect(queuedTurns(thread(undefined, items) as any).size).toBe(0);
+    expect(build(null).some((e) => e.type === 'post' && e.voice.queued)).toBe(false);
+  });
+  it('does not take the running turn itself, just begun, for a waiting one', () => {
+    expect(queuedTurns(thread('c', items.slice(0, 5)) as any).size).toBe(0);
   });
 });
 

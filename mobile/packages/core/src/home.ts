@@ -21,6 +21,8 @@ export interface MachineSnapshot {
   name: string;
   state: LinkState;
   error?: string | null;
+  /** When this desktop last answered (ms), where the phone knows. */
+  seenAt?: number | null;
   projects: ProjectRow[];
   residents?: ResidentRow[];
   prompts: Prompt[];
@@ -49,6 +51,8 @@ export interface DesktopCard {
   name: string;
   state: LinkState;
   error: string | null;
+  /** When it last answered, for a desktop that is not answering now. */
+  seenAt: number | null;
   active: number;
   waiting: number;
   /** Conversations touched in each tenth of the last hour, oldest first. */
@@ -85,12 +89,44 @@ export interface RecentRow {
   thread: ThreadRow;
 }
 
+/** What a desktop that is not answering last listed, for reading and nothing else. */
+export interface LastSeen {
+  key: string;
+  name: string;
+  /** When it said so (ms), where known. */
+  at: number | null;
+  threads: ThreadRow[];
+}
+
+export const LAST_SEEN_ROWS = 5;
+
+/**
+ * A conversation as a record of the past: no state that was true only then. A row made this
+ * way cannot be drawn as working, asking, unread or mentioning anyone, whatever draws it.
+ */
+export const pastRow = (th: ThreadRow): ThreadRow => ({
+  ...th,
+  status: 'idle',
+  asking: 0,
+  unread: 0,
+  unread_notifications: 0,
+  mentions: 0,
+  seats: 0,
+  background: 0,
+  doing: null,
+  running_since: null,
+  held_until: null,
+  agents: th.agents?.map((agent) => ({ ...agent, live: 0 })) ?? [],
+});
+
 export interface Home {
   agents: AgentRow[];
   needs: NeedItem[];
   desktops: DesktopCard[];
   recent: RecentRow[];
   activeConversations: { key: string; name: string; threads: ThreadRow[] }[];
+  /** Desktops that are not answering, each with the conversations it last listed. */
+  lastSeen: LastSeen[];
   /** Rows in the Agent section: what is running plus what waits for you. */
   active: number;
 }
@@ -106,8 +142,10 @@ const ACTIVE_ORDER: Partial<Record<ThreadStatus, number>> = {
 
 /**
  * The home screen, across desktops. Approvals and mentions come first; a conversation that is
- * both asking and running is one row (its most urgent state). An unreachable desktop keeps
- * its card and contributes whatever it last said to nothing but the card.
+ * both asking and running is one row (its most urgent state). A desktop that is not answering
+ * keeps its card and adds nothing to what is running, waiting or recent: an approval read an
+ * hour ago may be answered or gone, and a "working" from then is not working now. What it last
+ * listed is offered apart, in `lastSeen`, as rows of the past (`pastRow`) under when it said so.
  */
 export function buildHome(snapshots: MachineSnapshot[], recentLimit = 10, now = Date.now()): Home {
   const agents: AgentRow[] = [];
@@ -115,6 +153,7 @@ export function buildHome(snapshots: MachineSnapshot[], recentLimit = 10, now = 
   const recent: RecentRow[] = [];
   const desktops: DesktopCard[] = [];
   const activeConversations: Home['activeConversations'] = [];
+  const lastSeen: LastSeen[] = [];
   for (const m of snapshots) {
     const shows = m.state === 'online';
     const rows = new Map<string, AgentRow>();
@@ -192,6 +231,17 @@ export function buildHome(snapshots: MachineSnapshot[], recentLimit = 10, now = 
       for (const { th } of threads.values())
         if (!th.archived) recent.push({ machineKey: m.key, machineName: m.name, thread: th });
     }
+    if (m.state === 'offline' || m.state === 'connecting') {
+      const past = [...threads.values()]
+        .map(({ th }) => th)
+        .filter((th) => !th.archived)
+        .sort((a, b) => b.updated_at - a.updated_at)
+        .slice(0, LAST_SEEN_ROWS)
+        .map(pastRow);
+      // A desktop on its way up with nothing remembered has nothing to put under a label.
+      if (past.length)
+        lastSeen.push({ key: m.key, name: m.name, at: m.seenAt ?? null, threads: past });
+    }
     const mine = [...rows.values()];
     agents.push(...mine);
     desktops.push({
@@ -199,6 +249,7 @@ export function buildHome(snapshots: MachineSnapshot[], recentLimit = 10, now = 
       name: m.name,
       state: m.state,
       error: m.error ?? null,
+      seenAt: shows ? null : (m.seenAt ?? null),
       active: mine.length,
       waiting: mine.filter((r) => r.kind === 'approval' || r.kind === 'mention').length,
       bars: shows ? activityBars(m.projects, now) : [0, 0, 0, 0, 0, 0],
@@ -217,6 +268,7 @@ export function buildHome(snapshots: MachineSnapshot[], recentLimit = 10, now = 
     desktops,
     recent: recent.slice(0, recentLimit),
     activeConversations,
+    lastSeen,
     active: agents.length,
   };
 }

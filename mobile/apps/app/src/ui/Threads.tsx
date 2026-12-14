@@ -1,5 +1,6 @@
 import React, { memo, useMemo } from 'react';
-import { Pressable, Text, View } from 'react-native';
+import { Pressable, View } from 'react-native';
+import { Text } from './Text';
 import { ago, footerLabel, footerOf, type ThreadSummary, type Voice } from '@orochi/core';
 import { usePrefs } from '../state/prefs';
 import { Icon } from './Icon';

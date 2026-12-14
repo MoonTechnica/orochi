@@ -1,12 +1,16 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Pressable, ScrollView, Text, View } from 'react-native';
+import { Pressable, ScrollView, View } from 'react-native';
+import { Text } from '../../../../src/ui/Text';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { since } from '@orochi/core';
 import type { GitOverview } from '@orochi/protocol';
 import { usePrefs } from '../../../../src/state/prefs';
 import { useSession } from '../../../../src/state/session';
 import { useData } from '../../../../src/state/data';
-import { Empty, Header } from '../../../../src/ui/Screen';
+import { Empty, Header, useWide } from '../../../../src/ui/Screen';
+import { ErrorState } from '../../../../src/ui/Feedback';
+import { SkeletonCards } from '../../../../src/ui/Skeleton';
+import { useRefresh } from '../../../../src/ui/useOverviewRefresh';
 import { mono } from '../../../../src/ui/theme';
 
 export default function Git() {
@@ -16,14 +20,14 @@ export default function Git() {
   const { onChanged } = useData();
   const router = useRouter();
   const [git, setGit] = useState<GitOverview | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<unknown>(null);
   const load = useCallback(async () => {
     if (!api) return;
     try {
       setGit(await api.gitOverview(id));
       setError(null);
-    } catch (e: any) {
-      setError(String(e?.message ?? e));
+    } catch (e) {
+      setError(e);
     }
   }, [api, id]);
   useEffect(() => {
@@ -34,6 +38,8 @@ export default function Git() {
     [onChanged, id, load],
   );
 
+  const refreshControl = useRefresh(load);
+  const wide = useWide();
   const head = (text: string) => (
     <Text
       style={{
@@ -63,9 +69,13 @@ export default function Git() {
   return (
     <View style={{ flex: 1, backgroundColor: colors.bg }}>
       <Header title="Git" subtitle={git?.branch ?? undefined} />
-      {error ? <Empty text={error} /> : null}
+      {error && !git ? <ErrorState error={error} onRetry={load} /> : null}
+      {!git && !error ? <SkeletonCards /> : null}
       {git ? (
-        <ScrollView contentContainerStyle={{ paddingBottom: 40 }}>
+        <ScrollView
+          contentContainerStyle={{ paddingBottom: 40, ...wide }}
+          refreshControl={refreshControl}
+        >
           <View style={{ flexDirection: 'row', gap: 10, padding: 16 }}>
             {pill(`${git.staged} ${t('staged')}`, colors.text)}
             {pill(`${git.unstaged} ${t('unstaged')}`, colors.text)}
@@ -120,6 +130,9 @@ export default function Git() {
             </View>
           ))}
           {head(t('Commits'))}
+          {git.commits.length === 0 ? (
+            <Empty icon="git-commit-outline" text={t('No commits yet.')} />
+          ) : null}
           {git.commits.map((c) => (
             <Pressable
               key={c.hash}

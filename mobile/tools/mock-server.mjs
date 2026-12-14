@@ -5,7 +5,7 @@
 import http from 'node:http';
 import zlib from 'node:zlib';
 import crypto from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
 import { WebSocketServer } from 'ws';
@@ -160,6 +160,83 @@ const mediaItems = [
     provider: 'anthropic',
     member: null,
   },
+  // Work as the desktop records it: a plan, a thought, calls of each kind with how they ended,
+  // one with long output and one an agent made inside a Task.
+  ...[
+    {
+      kind: 'plan',
+      data: [
+        { status: 'completed', content: 'Start the dev server' },
+        { status: 'completed', content: 'Take the login screenshot' },
+        { status: 'in_progress', content: 'Record the sign-in flow' },
+        { status: 'pending', content: 'Write up what changed' },
+      ],
+    },
+    {
+      kind: 'thought',
+      text: 'The login screen needs the dev server first.\nThen a screenshot of the form, then the recording.',
+    },
+    {
+      kind: 'tool_call',
+      status: 'completed',
+      data: {
+        title: 'Read',
+        tool_kind: 'read',
+        detail: 'src/main.rs',
+        locations: [{ path: `${mediaRow.cwd}/src/main.rs`, line: 3 }],
+      },
+    },
+    {
+      kind: 'tool_call',
+      status: 'failed',
+      failed: true,
+      text: Array.from({ length: 40 }, (_, n) =>
+        n === 39
+          ? 'error: could not compile `demo` (exit 101)'
+          : `   Compiling crate-${n} v0.${n}.0`,
+      ).join('\n'),
+      data: { title: 'Bash', tool_kind: 'execute', detail: 'cargo build --locked' },
+    },
+    {
+      kind: 'tool_call',
+      status: 'completed',
+      key: 'task-1',
+      data: { title: 'Task', tool_name: 'Task', detail: 'Check the recording plays' },
+    },
+    {
+      kind: 'tool_call',
+      status: 'completed',
+      data: { title: 'Grep', tool_kind: 'search', detail: 'demo.wav', parent: 'task-1' },
+    },
+    {
+      kind: 'tool_call',
+      status: 'completed',
+      data: {
+        title: 'WebFetch',
+        tool_kind: 'fetch',
+        detail: 'https://example.invalid/docs/recording',
+        parent: 'task-1',
+      },
+    },
+  ].map((item, n) => ({
+    seq: 3.1 + n / 10,
+    turn: 'm1',
+    turn_ordinal: 1,
+    lane: 0,
+    role: 'lead',
+    agent: 'claude',
+    model: 'opus',
+    status: null,
+    text: '',
+    truncated: false,
+    patches: 0,
+    at: now - 598000 + n,
+    failed: false,
+    turn_origin: null,
+    provider: 'anthropic',
+    member: null,
+    ...item,
+  })),
   {
     seq: 4,
     turn: 'm1',
@@ -245,7 +322,13 @@ const mediaItems = [
     kind: 'checks',
     status: null,
     text: '',
-    data: { outcome: 'success', checks: [{ name: 'npm test', passed: true }] },
+    data: {
+      outcome: 'success',
+      checks: [
+        { name: 'npm test', passed: true, tail: 'Tests  42 passed (42)\nDuration  1.2s' },
+        { name: 'npm run lint', passed: true },
+      ],
+    },
     truncated: false,
     patches: 0,
     at: now - 594000,
@@ -370,9 +453,25 @@ let mentions = structuredClone(channel.mentions).map((m) => ({
   ...m,
   at: Math.floor(now / 1000) - 120,
 }));
-const tokens = new Set();
+// --tokens FILE keeps issued tokens across restarts, so stopping the mock and starting it again
+// is a desktop that was unreachable for a while and not one that revoked the phone.
+const TOKENS = arg('tokens', null);
+const tokens = new Set(
+  TOKENS && existsSync(TOKENS) ? JSON.parse(readFileSync(TOKENS, 'utf8')) : [],
+);
 let paired = false;
 const ONCE = process.argv.includes('--once');
+// How long the mock's agent takes to answer (--reply-ms 15000 leaves time to queue a message).
+const REPLY_MS = Number(arg('reply-ms', '1200'));
+const queues = {};
+const CODE_SAMPLE = `// Keeps the newest conversations of a project.
+export function recent<T extends { updated_at: number }>(rows: T[], keep = 40): T[] {
+  if (rows.length <= keep) return rows;
+  const sorted = [...rows].sort((a, b) => b.updated_at - a.updated_at);
+  return sorted.slice(0, keep); /* the rest is read again later */
+}
+
+const label = \`\${recent(threads).length} of \${threads.length}\`;`;
 
 // ---- media -------------------------------------------------------------------------------
 function png(w, h, rgb) {
@@ -443,8 +542,36 @@ const TEXTS = {
   'src/main.rs': 'fn main() {\n    println!("hello");\n    changed();\n}\n',
   'README.md': '# Title\n\nbody\n',
 };
-const DIFF =
-  '--- a/src/main.rs\n+++ b/src/main.rs\n@@ -1,3 +1,4 @@\n fn main() {\n-    old();\n+    println!("hello");\n+    changed();\n }\n';
+const DIFF = [
+  'diff --git a/src/retry.ts b/src/retry.ts',
+  'index 3f1c2aa..9b0d4e1 100644',
+  '--- a/src/retry.ts',
+  '+++ b/src/retry.ts',
+  '@@ -1,9 +1,12 @@ export async function retry',
+  " import { sleep } from './time';",
+  ' ',
+  '-const MAX = 3;',
+  '+// Attempts are capped: a spent account must not be asked for ever.',
+  '+const MAX_ATTEMPTS = 5;',
+  ' ',
+  ' export async function retry<T>(run: () => Promise<T>): Promise<T> {',
+  '-  for (let i = 0; i < MAX; i++) {',
+  '+  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {',
+  '     try {',
+  '       return await run();',
+  '-    } catch {}',
+  '+    } catch (error) {',
+  '+      if (attempt === MAX_ATTEMPTS) throw error;',
+  '+      await sleep(250 * 2 ** attempt);',
+  '+    }',
+  '   }',
+  '@@ -20,3 +23,3 @@ export const label',
+  ' ',
+  "-export const label = 'retry';",
+  '+export const label = `retry x${MAX_ATTEMPTS}`;',
+  ' ',
+  '',
+].join('\n');
 
 const MIME = { png: 'image/png', wav: 'audio/wav', rs: 'text/plain', md: 'text/markdown' };
 function sendBytes(req, res, buf, mime) {
@@ -625,7 +752,19 @@ const rpc = {
     return { ...files.text, path, text, lines: text.split('\n').length - 1, bytes: text.length };
   },
   tree_patch: () => DIFF,
-  tree_files: () => [],
+  tree_files: ({ scope }) =>
+    scope === 'unstaged'
+      ? [
+          {
+            turn: 't1',
+            path: 'src/retry.ts',
+            change: 'modified',
+            added: 8,
+            removed: 4,
+            latest_patch: 1,
+          },
+        ]
+      : [],
   tree_list: () => files.root,
   agent_icons: () => ({}),
   watch: () => ({ lost: false, queued: false }),
@@ -682,35 +821,51 @@ const rpc = {
       provider: null,
       member: null,
     });
-    th.thread.status = 'working';
-    sync(thread);
-    changed(thread);
-    setTimeout(() => {
-      th.items.push({
-        seq: seq + 1,
-        turn,
-        turn_ordinal: 99,
-        lane: 0,
-        role: 'lead',
-        agent: 'claude',
-        model: 'opus',
-        kind: 'agent_message',
-        status: 'completed',
-        text: `Echo from the mock: ${text}`,
-        data: null,
-        truncated: false,
-        patches: 0,
-        at: Date.now(),
-        failed: false,
-        turn_origin: null,
-        provider: 'anthropic',
-        member: null,
-      });
-      th.thread.status = 'unread';
-      th.thread.unread += 1;
+    // As the desktop does: one turn runs, and what is sent meanwhile waits its turn.
+    const waiting = (queues[thread] ??= []);
+    waiting.push({ turn, text });
+    const next = () => {
+      const job = waiting[0];
+      if (!job) {
+        th.running_turn = null;
+        if (rowOf(thread)?.status === 'working') th.thread.status = 'unread';
+        sync(thread);
+        changed(thread);
+        return;
+      }
+      th.running_turn = job.turn;
+      th.thread.status = 'working';
       sync(thread);
       changed(thread);
-    }, 1200);
+      setTimeout(() => {
+        th.items.push({
+          seq: th.items.length + 1,
+          turn: job.turn,
+          turn_ordinal: 99,
+          lane: 0,
+          role: 'lead',
+          agent: 'claude',
+          model: 'opus',
+          kind: 'agent_message',
+          status: 'completed',
+          text: /\bcode\b/i.test(job.text)
+            ? `Here is the change:\n\n\`\`\`ts\n${CODE_SAMPLE}\n\`\`\`\n\nRun it with \`npm test\`.`
+            : `Echo from the mock: ${job.text}`,
+          data: null,
+          truncated: false,
+          patches: 0,
+          at: Date.now(),
+          failed: false,
+          turn_origin: null,
+          provider: 'anthropic',
+          member: null,
+        });
+        th.thread.unread += 1;
+        waiting.shift();
+        next();
+      }, REPLY_MS);
+    };
+    if (waiting.length === 1) next();
     return turn;
   },
   say: ({ thread, to, text, member }) => {
@@ -958,6 +1113,7 @@ const server = http.createServer(async (req, res) => {
       paired = true;
       const token = crypto.randomBytes(32).toString('hex');
       tokens.add(token);
+      if (TOKENS) writeFileSync(TOKENS, JSON.stringify([...tokens]));
       console.log(`paired device: ${device}`);
       return json(res, 200, { token, name: MACHINE });
     }

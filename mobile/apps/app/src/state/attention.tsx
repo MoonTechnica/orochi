@@ -11,7 +11,16 @@ import {
   type Prompt,
   type ResidentRow,
 } from '@orochi/protocol';
-import { buildHome, titleIn, type Home, type Machine, type MachineSnapshot } from '@orochi/core';
+import {
+  buildHome,
+  packLastKnown,
+  titleIn,
+  unpackLastKnown,
+  type Home,
+  type Machine,
+  type MachineSnapshot,
+} from '@orochi/core';
+import { readLastKnown, writeLastKnown } from '../lib/cache';
 import { useData } from './data';
 import { useSession } from './session';
 
@@ -30,6 +39,8 @@ export interface Waiting {
 interface Seen {
   state: MachineState;
   error: string | null;
+  /** When it last answered, or when the record shown was written (ms). */
+  seenAt: number | null;
   projects: ProjectRow[];
   residents: ResidentRow[];
   prompts: Prompt[];
@@ -41,6 +52,7 @@ interface Seen {
 const blank = (state: MachineState, error: string | null = null): Seen => ({
   state,
   error,
+  seenAt: null,
   projects: [],
   residents: [],
   prompts: [],
@@ -81,6 +93,7 @@ export function AttentionProvider({ children }: { children: React.ReactNode }) {
     residents,
     seats,
     tasks,
+    seenAt,
     refresh,
   } = useData();
   const [others, setOthers] = useState<Record<string, Seen>>({});
@@ -113,12 +126,19 @@ export function AttentionProvider({ children }: { children: React.ReactNode }) {
           a.liveTasks(),
           a.residents().catch(() => null),
         ]);
+        const residentRows = Array.isArray(residentList) ? residentList : [];
+        const kept = packLastKnown(
+          { projects: sidebar, residents: residentRows, mentions: me },
+          Date.now(),
+        );
+        if (kept) void writeLastKnown(m.key, kept);
         if (live.current)
           setOthers((o) => ({
             ...o,
             [m.key]: {
               state: 'online',
               error: null,
+              seenAt: Date.now(),
               projects: sidebar,
               residents: Array.isArray(residentList) ? residentList : (o[m.key]?.residents ?? []),
               prompts: p,
@@ -140,6 +160,28 @@ export function AttentionProvider({ children }: { children: React.ReactNode }) {
         }));
       }
     };
+    // Until a desktop answers, Home shows what it said last.
+    for (const m of watch) {
+      if (m.needsRepair) continue;
+      void readLastKnown(m.key).then((raw) => {
+        const last = unpackLastKnown(raw);
+        if (!last || !live.current) return;
+        setOthers((o) =>
+          o[m.key]
+            ? o
+            : {
+                ...o,
+                [m.key]: {
+                  ...blank('connecting'),
+                  seenAt: last.at,
+                  projects: last.projects,
+                  residents: last.residents,
+                  mentions: last.mentions,
+                },
+              },
+        );
+      });
+    }
     const all = () => AppState.currentState === 'active' && watch.forEach(one);
     pollNow.current = async () => {
       await Promise.all(watch.map(one));
@@ -207,6 +249,7 @@ export function AttentionProvider({ children }: { children: React.ReactNode }) {
           name,
           state: states[m.key],
           error: m.needsRepair ? null : error,
+          seenAt: m.needsRepair ? null : seenAt,
           projects: m.needsRepair ? [] : projects,
           residents: m.needsRepair ? [] : residents,
           prompts: m.needsRepair ? [] : prompts,
@@ -234,6 +277,7 @@ export function AttentionProvider({ children }: { children: React.ReactNode }) {
     residents,
     seats,
     tasks,
+    seenAt,
     refresh,
   ]);
 

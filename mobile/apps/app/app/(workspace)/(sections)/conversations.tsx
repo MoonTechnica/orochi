@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { haptic } from '../../../src/lib/haptics';
 import {
   Animated,
   BackHandler,
@@ -7,10 +8,9 @@ import {
   Pressable,
   RefreshControl,
   SectionList,
-  Text,
-  TextInput,
   View,
 } from 'react-native';
+import { Text, TextInput } from '../../../src/ui/Text';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import type { ProjectRow, SearchHit, ThreadRow } from '@orochi/protocol';
 import {
@@ -30,7 +30,9 @@ import { WhoFace } from '../../../src/ui/people/WhoFace';
 import { Icon } from '../../../src/ui/Icon';
 import { DisclosureRow } from '../../../src/ui/Disclosure';
 import { radius, toneInk } from '../../../src/ui/theme';
+import { ErrorState } from '../../../src/ui/Feedback';
 import { Empty } from '../../../src/ui/Screen';
+import { SkeletonRows } from '../../../src/ui/Skeleton';
 import { ThreadMenu } from '../../../src/ui/ThreadMenu';
 import { FAB, NewThreadButton, SearchButton } from '../../../src/ui/NewThread';
 import { KeepKeyboard } from '../../../src/ui/keyboard';
@@ -38,7 +40,9 @@ import { KeepKeyboard } from '../../../src/ui/keyboard';
 type Filter = 'all' | 'needs' | 'unread' | 'archived';
 
 export default function Conversations() {
-  const { projects, residents, refresh, loaded, error } = useData();
+  const { projects, residents, refresh, loaded, staleSince, error } = useData();
+  // Lists from this desktop, fresh or the phone's own record of them.
+  const have = loaded || staleSince !== null;
   const { api } = useSession();
   const { colors, t } = usePrefs();
   const router = useRouter();
@@ -136,6 +140,7 @@ export default function Conversations() {
       if (filter === 'archived') await loadArchived();
     } finally {
       setRefreshing(false);
+      haptic.select();
     }
   }, [filter, loadArchived, refresh]);
 
@@ -331,7 +336,6 @@ export default function Conversations() {
           </View>
         ) : null}
       </View>
-      {error && !loaded ? <Empty text={`${t('Error')}: ${error}`} /> : null}
       {searching && !term ? (
         <Text
           testID="search-hint"
@@ -340,7 +344,13 @@ export default function Conversations() {
           {t('Search by title, or by what was said in a conversation.')}
         </Text>
       ) : null}
-      {hits.length > 0 ? (
+      {!have ? (
+        error ? (
+          <ErrorState error={error} onRetry={refresh} />
+        ) : (
+          <SkeletonRows />
+        )
+      ) : hits.length > 0 ? (
         <SectionList
           sections={[{ key: 'hits', title: t('Conversations'), data: hits }]}
           keyExtractor={(h) => h.thread_id}
@@ -399,7 +409,20 @@ export default function Conversations() {
           keyboardDismissMode="on-drag"
           stickySectionHeadersEnabled={false}
           ListEmptyComponent={
-            <Empty text={loaded ? t(term ? 'No matching conversations.' : 'Nothing here.') : ''} />
+            term ? (
+              <Empty icon="search-outline" text={t('No matching conversations.')} />
+            ) : filter !== 'all' ? (
+              <Empty
+                icon="funnel-outline"
+                text={t('Nothing matches this filter.')}
+                action={{ label: t('Show all'), onPress: () => setFilter('all') }}
+              />
+            ) : (
+              <Empty
+                icon="chatbubbles-outline"
+                text={t('No conversations yet. Start one with the + button.')}
+              />
+            )
           }
           renderSectionHeader={({ section }) => (
             <View
@@ -496,7 +519,10 @@ function ThreadRowView({
     >
       <Pressable
         onPress={onPress}
-        onLongPress={onLongPress}
+        onLongPress={() => {
+          haptic.tap();
+          onLongPress();
+        }}
         delayLongPress={350}
         accessibilityRole="button"
         accessibilityLabel={`${title}, ${status}${attention && th.status !== 'needs_you' ? `, ${t('Needs you')}` : ''}${th.unread_notifications ? `, ${t('Unread notifications')}` : ''}`}

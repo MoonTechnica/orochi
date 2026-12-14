@@ -2,7 +2,7 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { palette, type Colors } from '../src/ui/theme';
+import { codePalette, palette, type CodeColors, type Colors } from '../src/ui/theme';
 
 const channel = (hex: string, at: number) => {
   const v = parseInt(hex.slice(at, at + 2), 16) / 255;
@@ -45,6 +45,47 @@ describe('WCAG AA (4.5:1) for text colours on every surface, in both modes', () 
     expect(contrast(palette.dark.danger, palette.dark.card)).toBeLessThan(4.5);
     expect(palette.dark.dangerInk).not.toBe(palette.dark.danger);
   });
+});
+
+describe('code colours: AA on everything code is drawn on, in both modes', () => {
+  const INKS: (keyof CodeColors)[] = [
+    'comment',
+    'string',
+    'number',
+    'keyword',
+    'type',
+    'function',
+    'property',
+    'punct',
+  ];
+  for (const mode of ['light', 'dark'] as const) {
+    const p = palette[mode];
+    const c = codePalette[mode];
+    const surfaces = { bg: p.bg, card: p.card, code: p.code, mark: p.mark };
+    const tints = { addBg: c.addBg, delBg: c.delBg };
+    for (const ink of INKS)
+      for (const [name, surface] of Object.entries({ ...surfaces, ...tints }))
+        it(`${mode}: ${ink} on ${name}`, () => {
+          expect(contrast(c[ink], surface)).toBeGreaterThanOrEqual(4.5);
+        });
+    it(`${mode}: plain code, line numbers and the +/- marks on a diff's tints`, () => {
+      for (const tint of Object.values(tints)) {
+        expect(contrast(p.text, tint)).toBeGreaterThanOrEqual(4.5);
+        expect(contrast(p.sub, tint)).toBeGreaterThanOrEqual(4.5);
+      }
+      expect(contrast(c.addInk, c.addBg)).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(c.delInk, c.delBg)).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(c.hunkInk, c.hunkBg)).toBeGreaterThanOrEqual(4.5);
+      for (const surface of Object.values(surfaces)) {
+        expect(contrast(c.addInk, surface)).toBeGreaterThanOrEqual(4.5);
+        expect(contrast(c.delInk, surface)).toBeGreaterThanOrEqual(4.5);
+      }
+    });
+    it(`${mode}: a tint is a tint, close to the page it lies on`, () => {
+      expect(contrast(c.addBg, p.bg)).toBeLessThan(1.5);
+      expect(contrast(c.delBg, p.bg)).toBeLessThan(1.5);
+    });
+  }
 });
 
 describe('one meaning for red', () => {
@@ -105,6 +146,18 @@ describe('one meaning for red', () => {
   it('the danger tokens are read only where an error or a destructive action is drawn', () => {
     expect(usedIn(/colors\.(danger|dangerInk|onDanger)\b/)).toEqual([...DANGER].sort());
   });
+  it('code colours are read only where code or a diff is drawn', () => {
+    // A removed line's red is the diff's, not an error's: it never leaves these files.
+    expect(usedIn(/\bsyntax\b/)).toEqual(
+      [
+        'app/(workspace)/thread/[id]/(tabs)/changes.tsx',
+        'app/(workspace)/thread/[id]/(tabs)/files.tsx',
+        'src/state/prefs.tsx',
+        'src/ui/Code.tsx',
+        'src/ui/DiffView.tsx',
+      ].sort(),
+    );
+  });
   it('only connection indicators read the green and amber tokens', () => {
     expect(usedIn(/colors\.(connectionOnline|connectionPending)\b/)).toEqual([
       'src/ui/Machines.tsx',
@@ -123,7 +176,12 @@ describe('one meaning for red', () => {
       .filter((f) => !f.endsWith('src/ui/theme.ts'))
       // xterm.js's own stylesheet and default palette, copied byte for byte from the desktop's.
       .filter((f) => !f.endsWith('src/lib/xterm.generated.ts'))
-      .filter((f) => /#[0-9a-fA-F]{6}\b|hsla?\(/.test(readFileSync(f, 'utf8')))
+      // Three, four, six or eight digits: `#fff` and `#0006` are colours as much as `#ffffff`.
+      .filter((f) =>
+        /#(?:[0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})\b|(?:rgb|hsl)a?\(/.test(
+          readFileSync(f, 'utf8'),
+        ),
+      )
       .map(rel);
     expect(literal).toEqual([ILLUSTRATION]);
   });

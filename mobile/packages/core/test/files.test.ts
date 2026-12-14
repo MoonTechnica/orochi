@@ -1,12 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import {
-  parseDiff,
-  sortTree,
-  crumbs,
-  fileKind,
-  noticesFor,
-  snapshotOf,
-} from '../src';
+import { parseDiff, sortTree, crumbs, fileKind, noticesFor, snapshotOf } from '../src';
 
 describe('diff', () => {
   it('numbers the new side and skips deletions', () => {

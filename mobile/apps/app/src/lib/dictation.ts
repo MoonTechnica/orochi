@@ -1,9 +1,6 @@
 import { useRef, useState } from 'react';
 import { Alert, Platform } from 'react-native';
-import {
-  ExpoSpeechRecognitionModule,
-  useSpeechRecognitionEvent,
-} from 'expo-speech-recognition';
+import { ExpoSpeechRecognitionModule, useSpeechRecognitionEvent } from 'expo-speech-recognition';
 import type { Lang } from '@orochi/core';
 
 const LOCALE: Record<Lang, string> = { en: 'en-US', ja: 'ja-JP' };

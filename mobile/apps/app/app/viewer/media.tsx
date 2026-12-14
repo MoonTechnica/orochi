@@ -1,13 +1,6 @@
 import React, { useMemo, useRef, useState } from 'react';
-import {
-  Alert,
-  FlatList,
-  Platform,
-  Pressable,
-  Text,
-  View,
-  useWindowDimensions,
-} from 'react-native';
+import { Alert, FlatList, Platform, Pressable, View, useWindowDimensions } from 'react-native';
+import { Text } from '../../src/ui/Text';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { galleryOf } from '@orochi/core';
@@ -18,6 +11,7 @@ import { useThreadData } from '../../src/state/thread';
 import { Icon } from '../../src/ui/Icon';
 import { AudioRow, VideoPlayerView } from '../../src/ui/Players';
 import { ZoomableImage } from '../../src/ui/Zoomable';
+import { stage } from '../../src/ui/theme';
 
 /** Full-screen media: swipe through the conversation's media, pinch to zoom, save or share. */
 export default function MediaViewer() {
@@ -84,12 +78,12 @@ export default function MediaViewer() {
       accessibilityLabel={label}
       style={{ width: 48, height: 48, alignItems: 'center', justifyContent: 'center' }}
     >
-      <Icon name={icon} size={26} color="#fff" />
+      <Icon name={icon} size={26} color={stage.ink} />
     </Pressable>
   );
 
   return (
-    <View style={{ flex: 1, backgroundColor: '#000' }}>
+    <View style={{ flex: 1, backgroundColor: stage.bg }}>
       {items.length > 0 ? (
         <FlatList
           ref={list}
@@ -133,7 +127,7 @@ export default function MediaViewer() {
               left: 0,
               right: 0,
               paddingTop: insets.top,
-              backgroundColor: '#000a',
+              backgroundColor: stage.bar,
               flexDirection: 'row',
               alignItems: 'center',
             }}
@@ -142,10 +136,10 @@ export default function MediaViewer() {
               router.canGoBack() ? router.back() : router.replace('/'),
             )}
             <View style={{ flex: 1 }}>
-              <Text numberOfLines={1} style={{ color: '#fff', fontWeight: '600' }}>
+              <Text numberOfLines={1} style={{ color: stage.ink, fontWeight: '600' }}>
                 {item?.name}
               </Text>
-              <Text style={{ color: '#bbb', fontSize: 12 }}>
+              <Text style={{ color: stage.sub, fontSize: 12 }}>
                 {items.length ? `${current + 1}/${items.length}` : ''}
                 {item?.mime ? ` · ${item.mime}` : ''}
               </Text>
@@ -159,13 +153,13 @@ export default function MediaViewer() {
                 position: 'absolute',
                 bottom: insets.bottom + 24,
                 alignSelf: 'center',
-                backgroundColor: '#000c',
+                backgroundColor: stage.note,
                 paddingHorizontal: 16,
                 paddingVertical: 10,
                 borderRadius: 10,
               }}
             >
-              <Text style={{ color: '#fff' }}>{note}</Text>
+              <Text style={{ color: stage.ink }}>{note}</Text>
             </View>
           ) : null}
         </>

@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
-import { Text, View } from 'react-native';
+import { View } from 'react-native';
+import { Text } from '../../src/ui/Text';
 import { activityTree, type MachineSnapshot } from '@orochi/core';
 import type { Api } from '@orochi/protocol';
 import { useAttention } from '../../src/state/attention';

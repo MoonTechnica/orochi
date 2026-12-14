@@ -1,11 +1,28 @@
-import React from 'react';
-import { Pressable, Text, View } from 'react-native';
+import React, { useContext, useMemo } from 'react';
+import { Pressable, View, useWindowDimensions } from 'react-native';
+import { Text } from './Text';
 import { useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { usePrefs } from '../state/prefs';
-import { Icon } from './Icon';
+import { ConnectionBanner, WorkspaceScreens } from './Feedback';
+import { Icon, type IconName } from './Icon';
 
 export const HEADER = 52;
+
+/** Reading width: past it a line is too long to read and a row too wide to scan. */
+export const CONTENT_MAX = 760;
+
+/**
+ * Style for a list's content on a wide screen (a tablet, a phone on its side, a window): the
+ * column stays `CONTENT_MAX` wide and centred. Nothing on a phone held upright.
+ */
+export function useWide(max = CONTENT_MAX) {
+  const { width } = useWindowDimensions();
+  return useMemo(
+    () => (width > max ? ({ width: '100%', maxWidth: max, alignSelf: 'center' } as const) : {}),
+    [width, max],
+  );
+}
 
 /** A header of our own: safe-area aware, with a back button sized for a thumb. */
 export function Header({
@@ -31,6 +48,7 @@ export function Header({
   const { colors, t } = usePrefs();
   const router = useRouter();
   const insets = useSafeAreaInsets();
+  const workspace = useContext(WorkspaceScreens);
   return (
     <View
       style={{
@@ -72,6 +90,7 @@ export function Header({
         </TitleArea>
         {right}
       </View>
+      {workspace ? <ConnectionBanner /> : null}
     </View>
   );
 }
@@ -146,11 +165,63 @@ export function HeaderButton({
   );
 }
 
-export function Empty({ text }: { text: string }) {
+/**
+ * A list with nothing in it: one sentence saying so, a mark where the screen would otherwise be
+ * blank, and at most one thing to do about it.
+ */
+export function Empty({
+  text,
+  icon,
+  action,
+}: {
+  text: string;
+  icon?: IconName;
+  action?: { label: string; onPress: () => void; testID?: string };
+}) {
   const { colors } = usePrefs();
   return (
-    <View style={{ padding: 32, alignItems: 'center' }}>
-      <Text style={{ color: colors.sub }}>{text}</Text>
+    <View testID="empty-state" style={{ padding: 32, alignItems: 'center', gap: 10 }}>
+      {icon ? (
+        <View
+          aria-hidden
+          style={{
+            width: 52,
+            height: 52,
+            borderRadius: 26,
+            alignItems: 'center',
+            justifyContent: 'center',
+            backgroundColor: colors.raised,
+          }}
+        >
+          <Icon name={icon} size={24} color={colors.sub} />
+        </View>
+      ) : null}
+      <Text style={{ color: colors.sub, textAlign: 'center', fontSize: 14, lineHeight: 20 }}>
+        {text}
+      </Text>
+      {action ? (
+        <Pressable
+          onPress={action.onPress}
+          accessibilityRole="button"
+          accessibilityLabel={action.label}
+          testID={action.testID}
+          style={({ pressed }) => ({
+            marginTop: 4,
+            minHeight: 44,
+            paddingHorizontal: 18,
+            borderRadius: 10,
+            borderWidth: 1,
+            borderColor: colors.line,
+            backgroundColor: pressed ? colors.raised : colors.card,
+            alignItems: 'center',
+            justifyContent: 'center',
+          })}
+        >
+          <Text style={{ color: colors.text, fontSize: 14, fontWeight: '700' }}>
+            {action.label}
+          </Text>
+        </Pressable>
+      ) : null}
     </View>
   );
 }

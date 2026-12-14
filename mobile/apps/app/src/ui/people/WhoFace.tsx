@@ -1,5 +1,6 @@
 import React, { memo, useEffect } from 'react';
-import { Image, Text, View, type ImageSourcePropType } from 'react-native';
+import { Image, View, type ImageSourcePropType } from 'react-native';
+import { Text } from '../Text';
 import { faceOf, isAnonymous, lookOfWho, whoKey, type PersonState, type Who } from '@orochi/core';
 import { usePrefs } from '../../state/prefs';
 import { useYouSeed } from '../../state/you';

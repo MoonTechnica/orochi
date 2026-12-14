@@ -1,5 +1,7 @@
+import { haptic } from '../../lib/haptics';
 import React, { useRef, useState } from 'react';
-import { Animated, PanResponder, Pressable, Text, View } from 'react-native';
+import { Animated, PanResponder, Pressable, View } from 'react-native';
+import { Text } from '../Text';
 import { since, whoOf, type NeedItem } from '@orochi/core';
 import { Icon } from '../Icon';
 import { usePrefs } from '../../state/prefs';
@@ -92,6 +94,7 @@ export function NeedCard({
     try {
       await onAnswer(item, option);
     } catch {
+      haptic.error();
       setFailed(true);
     } finally {
       setBusy(false);

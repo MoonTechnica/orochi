@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
-import { ScrollView, Text, View } from 'react-native';
+import { ScrollView, View } from 'react-native';
+import { Text } from '../../../../src/ui/Text';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { memberState, personStateOf, STATE_LABELS, whoNamed } from '@orochi/core';
 import { useData } from '../../../../src/state/data';
@@ -8,19 +9,24 @@ import { useSession } from '../../../../src/state/session';
 import { useThreadData } from '../../../../src/state/thread';
 import { DrawerItem, DrawerSection } from '../../../../src/ui/Drawer';
 import { WhoFace } from '../../../../src/ui/people/WhoFace';
-import { Empty, Header } from '../../../../src/ui/Screen';
+import { Empty, Header, useWide } from '../../../../src/ui/Screen';
+import { ErrorState } from '../../../../src/ui/Feedback';
+import { SkeletonCards } from '../../../../src/ui/Skeleton';
+import { useRefresh } from '../../../../src/ui/useOverviewRefresh';
 import { TextPrompt } from '../../../../src/ui/Sheet';
 
 /** A conversation's details, as a chat app's channel details: what it is, who is in it, and what can be done to it. */
 export default function ConversationDetails() {
   const { id } = useLocalSearchParams<{ id: string }>();
-  const { thread, members, error, loading, reload } = useThreadData(id);
+  const { thread, members, error, loading, reload, cachedAt } = useThreadData(id);
   const { api } = useSession();
   const { refresh } = useData();
   const { colors, t, lang } = usePrefs();
   const router = useRouter();
   const [renaming, setRenaming] = useState(false);
   const row = thread?.thread ?? null;
+  const refreshControl = useRefresh(reload);
+  const wide = useWide();
   const done = async (work: Promise<unknown> | undefined) => {
     try {
       await work;
@@ -32,9 +38,22 @@ export default function ConversationDetails() {
   return (
     <View style={{ flex: 1, backgroundColor: colors.bg }}>
       <Header title={t('Conversation details')} />
-      {!row && !loading ? <Empty text={error ?? t('Nothing here.')} /> : null}
+      {!row && loading ? <SkeletonCards cards={2} /> : null}
+      {!row && !loading ? (
+        error ? (
+          <ErrorState error={error} onRetry={reload} />
+        ) : (
+          <Empty
+            icon="chatbubble-outline"
+            text={t('This conversation is no longer on the desktop.')}
+          />
+        )
+      ) : null}
       {row ? (
-        <ScrollView contentContainerStyle={{ paddingBottom: 32 }}>
+        <ScrollView
+          contentContainerStyle={{ paddingBottom: 32, ...wide }}
+          refreshControl={refreshControl}
+        >
           <View style={{ padding: 18, gap: 4 }}>
             <Text
               testID="details-title"
@@ -46,7 +65,9 @@ export default function ConversationDetails() {
             {row.branch ? (
               <Text style={{ color: colors.sub, fontSize: 13 }}>⎇ {row.branch}</Text>
             ) : null}
-            <Text style={{ color: colors.sub, fontSize: 13 }}>{t(STATE_LABELS[row.status])}</Text>
+            <Text style={{ color: colors.sub, fontSize: 13 }}>
+              {cachedAt !== null ? t('Last known') : t(STATE_LABELS[row.status])}
+            </Text>
           </View>
           <DrawerSection title={t('Members')}>
             {members.length === 0 ? (
@@ -79,17 +100,23 @@ export default function ConversationDetails() {
               ))
             )}
           </DrawerSection>
-          <DrawerSection title={t('Manage')}>
-            <DrawerItem
-              label={row.pinned ? t('Unpin') : t('Pin')}
-              onPress={() => done(api?.pinThread(row.id, !row.pinned))}
-            />
-            <DrawerItem label={t('Rename')} onPress={() => setRenaming(true)} />
-            <DrawerItem
-              label={row.archived ? t('Unarchive') : t('Archive')}
-              onPress={() => done(api?.archiveThread(row.id, !row.archived))}
-            />
-          </DrawerSection>
+          {cachedAt !== null ? (
+            <Text style={{ color: colors.sub, fontSize: 13, padding: 18 }}>
+              {t('Pin, rename and archive work again once this desktop answers.')}
+            </Text>
+          ) : (
+            <DrawerSection title={t('Manage')}>
+              <DrawerItem
+                label={row.pinned ? t('Unpin') : t('Pin')}
+                onPress={() => done(api?.pinThread(row.id, !row.pinned))}
+              />
+              <DrawerItem label={t('Rename')} onPress={() => setRenaming(true)} />
+              <DrawerItem
+                label={row.archived ? t('Unarchive') : t('Archive')}
+                onPress={() => done(api?.archiveThread(row.id, !row.archived))}
+              />
+            </DrawerSection>
+          )}
         </ScrollView>
       ) : null}
       <TextPrompt

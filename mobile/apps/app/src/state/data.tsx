@@ -18,6 +18,8 @@ import type {
   ResidentRow,
   ServerEvent,
 } from '@orochi/protocol';
+import { packLastKnown, unpackLastKnown } from '@orochi/core';
+import { readLastKnown, writeLastKnown } from '../lib/cache';
 import { useSession } from './session';
 
 interface DataValue {
@@ -28,7 +30,12 @@ interface DataValue {
   seats: LiveSeat[];
   tasks: LiveTask[];
   connection: ConnectionState;
+  /** This desktop has answered since the app showed it. */
   loaded: boolean;
+  /** The lists are the phone's own record of this desktop (ms it was written), not yet confirmed. */
+  staleSince: number | null;
+  /** When this desktop last answered, or when the record shown was written (ms). */
+  seenAt: number | null;
   error: string | null;
   refresh(): Promise<void>;
   /** Called with the thread ids a `changed` event named (empty list: everything). */
@@ -49,6 +56,13 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
   const [tasks, setTasks] = useState<LiveTask[]>([]);
   const [connection, setConnection] = useState<ConnectionState>('closed');
   const [loaded, setLoaded] = useState(false);
+  const [staleSince, setStaleSince] = useState<number | null>(null);
+  const [seenAt, setSeenAt] = useState<number | null>(null);
+  const answered = useRef(false);
+  const keep = useRef<{ timer: ReturnType<typeof setTimeout> | null; text: string | null }>({
+    timer: null,
+    text: null,
+  });
   const [error, setError] = useState<string | null>(null);
   const listeners = useRef(new Set<(ids: string[]) => void>());
 
@@ -71,6 +85,20 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
       setTasks(k);
       setError(null);
       setLoaded(true);
+      answered.current = true;
+      setStaleSince(null);
+      setSeenAt(Date.now());
+      // Written at most every few seconds: a busy desktop changes many times a second.
+      if (key) {
+        keep.current.text = packLastKnown(
+          { projects: p, residents: Array.isArray(r) ? r : [], mentions: m },
+          Date.now(),
+        );
+        keep.current.timer ??= setTimeout(() => {
+          keep.current.timer = null;
+          if (keep.current.text) void writeLastKnown(key, keep.current.text);
+        }, 3000);
+      }
     } catch (e: any) {
       setError(String(e?.message ?? e));
       if (e?.status === 401) await revoked(key);
@@ -81,6 +109,27 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     setLoaded(false);
     refresh();
   }, [refresh]);
+
+  // What this desktop last said is on the screen before it answers; its answer replaces it.
+  useEffect(() => {
+    if (!key || repair) return;
+    let live = true;
+    readLastKnown(key).then((raw) => {
+      const last = unpackLastKnown(raw);
+      if (!live || !last || answered.current) return;
+      setProjects(last.projects);
+      setResidents(last.residents);
+      setMentions(last.mentions);
+      setStaleSince(last.at);
+      setSeenAt(last.at);
+    });
+    const pending = keep.current;
+    return () => {
+      live = false;
+      if (pending.timer) clearTimeout(pending.timer);
+      pending.timer = null;
+    };
+  }, [key, repair]);
 
   useEffect(() => {
     if (!client || repair) return;
@@ -130,6 +179,8 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
       tasks,
       connection,
       loaded,
+      staleSince,
+      seenAt,
       error,
       refresh,
       onChanged,
@@ -143,6 +194,8 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
       tasks,
       connection,
       loaded,
+      staleSince,
+      seenAt,
       error,
       refresh,
       onChanged,

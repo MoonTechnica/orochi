@@ -1,10 +1,13 @@
-import React, { useState } from 'react';
-import { Modal, Pressable, ScrollView, Text, View } from 'react-native';
+import { haptic } from '../../lib/haptics';
+import React, { useEffect, useState } from 'react';
+import { Modal, Pressable, ScrollView, View } from 'react-native';
+import { Text } from '../Text';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { since, type Person } from '@orochi/core';
 import { usePrefs } from '../../state/prefs';
 import { Avatar } from './Avatar';
 import { Clock, nameOf, stateLabel } from './Seat';
+import { scrim } from '../theme';
 
 /** What one person is doing, in full, with the two things that can be done about it. */
 export function SeatSheet({
@@ -28,9 +31,17 @@ export function SeatSheet({
   const insets = useSafeAreaInsets();
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
+  // Stopping an agent throws away what it was in the middle of: the button asks once more.
+  const [armed, setArmed] = useState(false);
+  useEffect(() => {
+    if (!armed) return;
+    const timer = setTimeout(() => setArmed(false), 4000);
+    return () => clearTimeout(timer);
+  }, [armed]);
   const p = person;
   const close = () => {
     setFailed(false);
+    setArmed(false);
     onClose();
   };
   const button = (label: string, onPress: () => void, kind: 'primary' | 'danger' | 'plain') => (
@@ -68,7 +79,7 @@ export function SeatSheet({
     <Modal visible={!!p} transparent animationType="fade" onRequestClose={close}>
       <View
         accessibilityViewIsModal
-        style={{ flex: 1, backgroundColor: '#0006', justifyContent: 'flex-end' }}
+        style={{ flex: 1, backgroundColor: scrim, justifyContent: 'flex-end' }}
       >
         <Pressable
           style={{ position: 'absolute', top: 0, bottom: 0, left: 0, right: 0 }}
@@ -180,14 +191,22 @@ export function SeatSheet({
               )}
               {canStop && p.seatId && (p.state === 'working' || p.state === 'asking')
                 ? button(
-                    busy ? t('Stopping…') : t('Stop this seat'),
+                    busy ? t('Stopping…') : armed ? t('Tap again to stop it') : t('Stop this seat'),
                     async () => {
                       if (busy) return;
+                      if (!armed) {
+                        haptic.warning();
+                        setArmed(true);
+                        return;
+                      }
                       setBusy(true);
                       try {
                         await onStop(p);
+                        haptic.thud();
                         close();
                       } catch {
+                        haptic.error();
+                        setArmed(false);
                         setFailed(true);
                       } finally {
                         setBusy(false);

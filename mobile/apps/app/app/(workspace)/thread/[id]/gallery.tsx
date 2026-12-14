@@ -1,5 +1,6 @@
-import React, { useMemo } from 'react';
-import { FlatList, Pressable, Text, View, useWindowDimensions } from 'react-native';
+import React, { useMemo, useState } from 'react';
+import { FlatList, Pressable, View, useWindowDimensions } from 'react-native';
+import { Text } from '../../../../src/ui/Text';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { Image } from 'expo-image';
 import { galleryOf } from '@orochi/core';
@@ -9,26 +10,57 @@ import { useSession } from '../../../../src/state/session';
 import { useThreadData } from '../../../../src/state/thread';
 import { Icon } from '../../../../src/ui/Icon';
 import { Empty, Header } from '../../../../src/ui/Screen';
+import { ErrorState } from '../../../../src/ui/Feedback';
+import { Skeleton, SkeletonGroup } from '../../../../src/ui/Skeleton';
+import { useRefresh } from '../../../../src/ui/useOverviewRefresh';
 
 export default function Gallery() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const { client } = useSession();
   const { colors, t } = usePrefs();
   const router = useRouter();
-  const { width } = useWindowDimensions();
-  const { thread } = useThreadData(id);
+  // The width it is given, not the window's: beside the list on a wide screen it is narrower.
+  const window = useWindowDimensions().width;
+  const [measured, setMeasured] = useState(0);
+  const width = measured || window;
+  const { thread, loading, error, reload } = useThreadData(id);
+  const refreshControl = useRefresh(reload);
   const items = useMemo(
     () => (thread ? galleryOf(thread.items, { thread: id, cwd: thread.thread.cwd }) : []),
     [thread, id],
   );
-  const cell = (width - 4) / 3;
+  // Three across on a phone, more on a wide screen: a cell stays about a thumb and a half wide.
+  const columns = Math.max(3, Math.floor(width / 170));
+  const cell = (width - 2 * (columns - 1)) / columns;
   return (
-    <View style={{ flex: 1, backgroundColor: colors.bg }}>
+    <View
+      style={{ flex: 1, backgroundColor: colors.bg }}
+      onLayout={(e) => setMeasured(e.nativeEvent.layout.width)}
+    >
       <Header title={t('Gallery')} subtitle={thread?.thread.title} />
-      {items.length === 0 ? <Empty text={t('No media in this conversation.')} /> : null}
+      {!thread && loading ? (
+        <SkeletonGroup style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 2 }}>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 2 }}>
+            {Array.from({ length: columns * 3 }, (_, i) => (
+              <Skeleton key={i} width={cell} height={cell} radius={0} />
+            ))}
+          </View>
+        </SkeletonGroup>
+      ) : null}
+      {!thread && !loading && error ? <ErrorState error={error} onRetry={reload} /> : null}
       <FlatList
         data={items}
-        numColumns={3}
+        key={columns}
+        numColumns={columns}
+        refreshControl={thread ? refreshControl : undefined}
+        ListEmptyComponent={
+          thread ? (
+            <Empty
+              icon="images-outline"
+              text={t('No images, video or audio in this conversation yet.')}
+            />
+          ) : undefined
+        }
         keyExtractor={(g) => g.id}
         columnWrapperStyle={{ gap: 2 }}
         contentContainerStyle={{ gap: 2 }}

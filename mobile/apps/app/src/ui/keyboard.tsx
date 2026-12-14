@@ -3,11 +3,11 @@ import {
   Keyboard,
   KeyboardAvoidingView,
   Platform,
-  TextInput,
   View,
   type GestureResponderEvent,
   type ViewProps,
 } from 'react-native';
+import { TextInput } from './Text';
 
 // A touch anywhere outside a text field closes the keyboard, as Messages and Slack do. Nothing
 // here becomes the responder, so the touch still goes where it was going (a message's menu, a

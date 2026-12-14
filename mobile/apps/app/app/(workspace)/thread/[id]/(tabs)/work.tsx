@@ -1,12 +1,16 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Pressable, ScrollView, Text, View } from 'react-native';
+import { Pressable, ScrollView, View } from 'react-native';
+import { Text } from '../../../../../src/ui/Text';
 import { useRouter } from 'expo-router';
 import { useConversationId } from '../../../../../src/state/conversationId';
 import type { BoardPart, Team } from '@orochi/protocol';
 import { usePrefs } from '../../../../../src/state/prefs';
 import { useSession } from '../../../../../src/state/session';
 import { useData } from '../../../../../src/state/data';
-import { Empty, Header } from '../../../../../src/ui/Screen';
+import { Empty, Header, useWide } from '../../../../../src/ui/Screen';
+import { ErrorState } from '../../../../../src/ui/Feedback';
+import { SkeletonCards } from '../../../../../src/ui/Skeleton';
+import { useRefresh } from '../../../../../src/ui/useOverviewRefresh';
 
 /** The team: helpers' worktrees, trials and the plan. Approvals show up as prompts. */
 export default function Work() {
@@ -15,9 +19,10 @@ export default function Work() {
   const { colors, t } = usePrefs();
   const { onChanged, prompts } = useData();
   const router = useRouter();
+  const wide = useWide();
   const [team, setTeam] = useState<Team | null>(null);
   const [board, setBoard] = useState<BoardPart[]>([]);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<unknown>(null);
   const load = useCallback(async () => {
     if (!api) return;
     try {
@@ -25,8 +30,8 @@ export default function Work() {
       setTeam(tm);
       setBoard(bd ?? []);
       setError(null);
-    } catch (e: any) {
-      setError(String(e?.message ?? e));
+    } catch (e) {
+      setError(e);
     }
   }, [api, id]);
   useEffect(() => {
@@ -37,6 +42,7 @@ export default function Work() {
     [onChanged, id, load],
   );
 
+  const refreshControl = useRefresh(load);
   const asks = prompts.filter((p) => p.thread_id === id);
   const head = (text: string) => (
     <Text
@@ -72,18 +78,29 @@ export default function Work() {
   return (
     <View style={{ flex: 1, backgroundColor: colors.bg }}>
       <Header title={t('Work')} />
-      {error ? <Empty text={error} /> : null}
-      {team && empty && asks.length === 0 ? (
-        <Empty text={t('No helpers in this conversation.')} />
-      ) : null}
-      <ScrollView contentContainerStyle={{ paddingBottom: 40 }}>
+      {error && !team ? <ErrorState error={error} onRetry={load} /> : null}
+      {!team && !error ? <SkeletonCards /> : null}
+      <ScrollView
+        contentContainerStyle={{ paddingBottom: 40, ...wide }}
+        refreshControl={team ? refreshControl : undefined}
+      >
+        {team && empty && asks.length === 0 ? (
+          <Empty
+            icon="people-outline"
+            text={t('No helpers yet. When the lead starts some, their work shows here.')}
+          />
+        ) : null}
         {asks.length > 0 ? (
           <>
             {head(t('Waiting on you'))}
             {asks.map((p) =>
               card(
                 p.id,
-                <Pressable onPress={() => router.back()}>
+                <Pressable
+                  accessibilityRole="button"
+                  hitSlop={12}
+                  onPress={() => router.navigate({ pathname: '/thread/[id]', params: { id } })}
+                >
                   <Text style={{ color: colors.text, fontWeight: '700' }}>{p.title}</Text>
                   <Text style={{ color: colors.sub, fontSize: 12 }}>
                     {t('Answer it in the conversation.')}

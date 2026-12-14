@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Member, Said, Thread } from '@orochi/protocol';
+import { packConversation, unpackConversation } from '@orochi/core';
+import { readConversation, writeConversation } from '../lib/cache';
 import { useData } from './data';
 import { useSession } from './session';
 
@@ -9,6 +11,11 @@ export interface ThreadData {
   members: Member[];
   loading: boolean;
   error: string | null;
+  /**
+   * What is shown is the phone's own record of the conversation (ms it was written), which its
+   * desktop has not confirmed: read it, do not act on it.
+   */
+  cachedAt: number | null;
   reload(): Promise<void>;
 }
 
@@ -22,6 +29,9 @@ export function useThreadData(id: string): ThreadData {
   const [members, setMembers] = useState<Member[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [cachedAt, setCachedAt] = useState<number | null>(null);
+  const answered = useRef(false);
+  const keep = useRef<{ timer: ReturnType<typeof setTimeout>; write: () => void } | null>(null);
   const busy = useRef(false);
   const again = useRef(false);
 
@@ -38,6 +48,18 @@ export function useThreadData(id: string): ThreadData {
       setSaid(room);
       setMembers(mem);
       setError(null);
+      answered.current = true;
+      setCachedAt(null);
+      // Kept for reading offline, a moment after the last change: a turn changes many times.
+      if (key && th) {
+        if (keep.current) clearTimeout(keep.current.timer);
+        const write = () => {
+          keep.current = null;
+          const text = packConversation({ thread: th, said: room, members: mem }, Date.now());
+          if (text) void writeConversation(key, id, text);
+        };
+        keep.current = { timer: setTimeout(write, 1500), write };
+      }
     } catch (e: any) {
       setError(String(e?.message ?? e));
       if (e?.status === 401) revoked(key);
@@ -56,10 +78,35 @@ export function useThreadData(id: string): ThreadData {
     reload();
   }, [reload]);
 
+  // What was read last time is on the screen until the desktop answers, and stays if it cannot.
+  useEffect(() => {
+    if (!key) return;
+    let live = true;
+    answered.current = false;
+    setCachedAt(null);
+    void readConversation(key, id).then((raw) => {
+      const last = unpackConversation(raw);
+      if (!live || !last || answered.current) return;
+      setThread(last.thread);
+      setSaid(last.said);
+      setMembers(last.members);
+      setCachedAt(last.at);
+    });
+    return () => {
+      live = false;
+      // Leaving a conversation writes what was pending rather than losing it.
+      const pending = keep.current;
+      if (pending) {
+        clearTimeout(pending.timer);
+        pending.write();
+      }
+    };
+  }, [key, id]);
+
   useEffect(
     () => onChanged((ids) => (ids.length === 0 || ids.includes(id)) && reload()),
     [onChanged, id, reload],
   );
 
-  return { thread, said, members, loading, error, reload };
+  return { thread, said, members, loading, error, cachedAt, reload };
 }

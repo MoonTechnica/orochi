@@ -29,6 +29,8 @@ export interface Voice {
   broadcast?: boolean;
   /** The member whose thread this post belongs to (an assignment, or a reply also sent to the channel). */
   thread?: string | null;
+  /** Sent while a turn was running: the desktop holds it until that turn ends. */
+  queued?: boolean;
 }
 
 export interface BarData {
@@ -197,6 +199,8 @@ export function buildTimeline(input: TimelineInput): Entry[] {
     notes = [];
   };
 
+  const queued = queuedTurns(thread);
+
   const spoken = said
     .filter((l) => l.kind === 'message')
     .map((l) => ({ ...l, k: 'said' as const }));
@@ -317,6 +321,7 @@ export function buildTimeline(input: TimelineInput): Entry[] {
           mine: who === 'you',
           mentions: [],
           mentionsYou: false,
+          queued: queued.has(item.turn) || undefined,
         },
         false,
         `u${item.seq}`,
@@ -466,6 +471,13 @@ export function buildTimeline(input: TimelineInput): Entry[] {
   out.length = 0;
   out.push(...grouped);
 
+  // What waits is read after what is happening: the working line, then the messages behind it.
+  const waiting = out.filter((e) => e.type === 'post' && e.voice.queued);
+  if (waiting.length) {
+    const rest = out.filter((e) => !waiting.includes(e));
+    out.length = 0;
+    out.push(...rest);
+  }
   if (thread.thread.status === 'working') {
     const room = thread.seats.filter(
       (s) => s.turn === running && !['done', 'failed', 'cancelled'].includes(s.state),
@@ -486,9 +498,33 @@ export function buildTimeline(input: TimelineInput): Entry[] {
         : [],
     });
   }
+  out.push(...waiting);
   for (const p of (input.prompts ?? []).filter((p) => p.thread_id === thread.thread.id)) {
     out.push({ type: 'ask', key: `ask${p.id}`, prompt: p });
   }
+  return out;
+}
+
+/**
+ * The turns that are only a message waiting: sent after the running turn began, with nothing
+ * under them yet. Known only where the desktop names its running turn (`running_turn`).
+ */
+export function queuedTurns(thread: Thread): Set<string> {
+  const out = new Set<string>();
+  const running = thread.running_turn;
+  if (!running) return out;
+  const sizes = new Map<string, number>();
+  for (const item of thread.items) sizes.set(item.turn, (sizes.get(item.turn) ?? 0) + 1);
+  const began = thread.items.find((item) => item.turn === running)?.seq ?? Infinity;
+  for (const item of thread.items)
+    if (
+      item.kind === 'user_message' &&
+      item.turn !== running &&
+      item.seq > began &&
+      sizes.get(item.turn) === 1 &&
+      !item.turn_origin
+    )
+      out.add(item.turn);
   return out;
 }
 

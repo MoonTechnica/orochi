@@ -4,11 +4,11 @@ import {
   FlatList,
   Platform,
   Pressable,
-  Text,
   View,
   type NativeScrollEvent,
   type NativeSyntheticEvent,
 } from 'react-native';
+import { Text } from '../../../../../src/ui/Text';
 import { useLocalSearchParams } from 'expo-router';
 import * as Clipboard from 'expo-clipboard';
 import {
@@ -32,7 +32,13 @@ import { Composer } from '../../../../../src/ui/Composer';
 import { DayRow, DividerView, NewLine, PostView, WorkView } from '../../../../../src/ui/Entries';
 import { LiveFace } from '../../../../../src/ui/people/LiveFace';
 import { PeopleProvider, usePeople } from '../../../../../src/ui/people/People';
-import { Empty, Header, HeaderButton } from '../../../../../src/ui/Screen';
+import { Empty, Header, HeaderButton, useWide } from '../../../../../src/ui/Screen';
+import { useRefresh } from '../../../../../src/ui/useOverviewRefresh';
+import { ErrorState, ReadOnlyNote } from '../../../../../src/ui/Feedback';
+import { SkeletonTimeline } from '../../../../../src/ui/Skeleton';
+import { useData } from '../../../../../src/state/data';
+import { draftKey } from '@orochi/core';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Sheet, TextPrompt } from '../../../../../src/ui/Sheet';
 import { AvoidKeyboard } from '../../../../../src/ui/keyboard';
 
@@ -50,6 +56,11 @@ function MemberBody({ data }: { data: ThreadData }) {
   const { id, name } = useLocalSearchParams<{ id: string; name: string }>();
   const { api, active } = useSession();
   const { colors, t, lang } = usePrefs();
+  const { connection, refresh } = useData();
+  const insets = useSafeAreaInsets();
+  const refreshControl = useRefresh(data.reload);
+  const wide = useWide();
+  const readOnly = data.cachedAt !== null && (connection !== 'open' || !!data.error);
   const now = useNow();
   const [also, setAlso] = useState(false);
   const [renaming, setRenaming] = useState(false);
@@ -175,7 +186,7 @@ function MemberBody({ data }: { data: ThreadData }) {
           />
         );
       case 'work':
-        return <WorkView items={item.items} tools={item.tools} thoughts={item.thoughts} quiet />;
+        return <WorkView items={item.items} ctx={ctx} live={!!member?.live} quiet />;
       case 'divider':
         return <DividerView at={item.at} where={item.where} />;
       case 'day':
@@ -255,7 +266,16 @@ function MemberBody({ data }: { data: ThreadData }) {
           </Text>
         </View>
       ) : null}
-      {built && built.lines.length === 0 ? <Empty text={t('Nothing here.')} /> : null}
+      {!thread && data.loading ? <SkeletonTimeline posts={3} /> : null}
+      {!thread && !data.loading && data.error ? (
+        <ErrorState error={data.error} onRetry={data.reload} />
+      ) : null}
+      {built && built.lines.length === 0 ? (
+        <Empty
+          icon="chatbubble-ellipses-outline"
+          text={t('Nothing has been said in this thread yet.')}
+        />
+      ) : null}
       <View style={{ flex: 1 }}>
         <FlatList
           ref={list}
@@ -264,8 +284,9 @@ function MemberBody({ data }: { data: ThreadData }) {
           renderItem={render}
           ListHeaderComponent={head}
           ListFooterComponent={foot}
-          contentContainerStyle={{ paddingBottom: 12 }}
+          contentContainerStyle={{ paddingBottom: 12, ...wide }}
           keyboardShouldPersistTaps="handled"
+          refreshControl={thread ? refreshControl : undefined}
           initialNumToRender={Math.max(30, replies.length)}
           onContentSizeChange={onContent}
           onLayout={(e) => {
@@ -291,6 +312,7 @@ function MemberBody({ data }: { data: ThreadData }) {
             }}
             accessibilityRole="button"
             accessibilityLabel={`${t('New replies')}: ${pending}`}
+            hitSlop={{ top: 4, bottom: 4 }}
             testID="new-replies"
             style={{
               position: 'absolute',
@@ -309,25 +331,34 @@ function MemberBody({ data }: { data: ThreadData }) {
           </Pressable>
         ) : null}
       </View>
-      <Composer
-        placeholder={t('Reply…')}
-        draftKey={`${active?.key ?? ''}|${id}|${name.toLowerCase()}`}
-        candidates={(q) => mentionCandidates(q, members, thread)}
-        also={{ label: t('Also send to the channel'), value: also, onChange: setAlso }}
-        onSend={async (text) => {
-          await api!.say(id, text, null, name);
-          if (also) {
-            await api!.send(id, `${name}: ${text}`);
-          }
-          setAlso(false);
-          setLastRead(null);
-          stick.current = true;
-          await Promise.all([
-            api!.ensureHost(id).catch(() => {}),
-            api!.seeMentions(id).then(() => data.reload()),
-          ]);
-        }}
-      />
+      {readOnly ? (
+        <ReadOnlyNote
+          at={data.cachedAt!}
+          safeArea={insets.bottom}
+          onRetry={() => Promise.all([data.reload(), refresh()])}
+        />
+      ) : null}
+      {readOnly || !thread ? null : (
+        <Composer
+          placeholder={t('Reply…')}
+          draftKey={draftKey(active?.key, id, name)}
+          candidates={(q) => mentionCandidates(q, members, thread)}
+          also={{ label: t('Also send to the channel'), value: also, onChange: setAlso }}
+          onSend={async (text) => {
+            await api!.say(id, text, null, name);
+            if (also) {
+              await api!.send(id, `${name}: ${text}`);
+            }
+            setAlso(false);
+            setLastRead(null);
+            stick.current = true;
+            await Promise.all([
+              api!.ensureHost(id).catch(() => {}),
+              api!.seeMentions(id).then(() => data.reload()),
+            ]);
+          }}
+        />
+      )}
       <Sheet
         visible={pressed !== null}
         title={pressed?.who}

@@ -1,5 +1,7 @@
 import React, { Profiler, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { FlatList, Platform, Pressable, RefreshControl, Text, View } from 'react-native';
+import { haptic } from '../../src/lib/haptics';
+import { FlatList, Platform, Pressable, RefreshControl, View } from 'react-native';
+import { Text } from '../../src/ui/Text';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   filterCounts,
@@ -313,6 +315,7 @@ export default function Office() {
                   setRefreshing(true);
                   await refreshAll();
                   setRefreshing(false);
+                  haptic.select();
                 }}
               />
             }

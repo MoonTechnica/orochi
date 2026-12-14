@@ -1,5 +1,7 @@
+import { haptic } from '../../lib/haptics';
 import React, { useState } from 'react';
-import { Pressable, Text, View } from 'react-native';
+import { Pressable, View } from 'react-native';
+import { Text } from '../Text';
 import { proposalWords, scheduleWords } from '@orochi/core';
 import type { RoutineRow } from '@orochi/protocol';
 import { usePrefs } from '../../state/prefs';
@@ -24,6 +26,11 @@ export function ProposalCard({
     setBusy(true);
     try {
       await onAnswer(allow);
+      if (allow) haptic.success();
+      else haptic.warning();
+    } catch {
+      // The card stays: the proposal is still open on the desktop.
+      haptic.error();
     } finally {
       setBusy(false);
     }

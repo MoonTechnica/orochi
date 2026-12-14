@@ -33,26 +33,30 @@ export interface DiffLine {
   text: string;
   /** Line number in the new file; what a review comment refers to. */
   line: number | null;
+  /** Line number in the old file. */
+  old: number | null;
 }
 
-/** A unified diff as lines with new-file line numbers. */
+/** A unified diff as lines with their old-file and new-file line numbers. */
 export function parseDiff(text: string): DiffLine[] {
   const out: DiffLine[] = [];
   let next = 0;
+  let was = 0;
   let inHunk = false;
   for (const raw of text.replace(/\n$/, '').split('\n')) {
-    const hunk = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(raw);
+    const hunk = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(raw);
     if (hunk) {
-      next = Number(hunk[1]);
+      was = Number(hunk[1]);
+      next = Number(hunk[2]);
       inHunk = true;
-      out.push({ kind: 'hunk', text: raw, line: null });
+      out.push({ kind: 'hunk', text: raw, line: null, old: null });
     } else if (!inHunk || /^(diff --git|index |--- |\+\+\+ )/.test(raw)) {
       if (/^diff --git/.test(raw)) inHunk = false;
-      out.push({ kind: 'meta', text: raw, line: null });
-    } else if (raw.startsWith('+')) out.push({ kind: 'add', text: raw, line: next++ });
-    else if (raw.startsWith('-')) out.push({ kind: 'del', text: raw, line: null });
-    else if (raw.startsWith('\\')) out.push({ kind: 'meta', text: raw, line: null });
-    else out.push({ kind: 'ctx', text: raw, line: next++ });
+      out.push({ kind: 'meta', text: raw, line: null, old: null });
+    } else if (raw.startsWith('+')) out.push({ kind: 'add', text: raw, line: next++, old: null });
+    else if (raw.startsWith('-')) out.push({ kind: 'del', text: raw, line: null, old: was++ });
+    else if (raw.startsWith('\\')) out.push({ kind: 'meta', text: raw, line: null, old: null });
+    else out.push({ kind: 'ctx', text: raw, line: next++, old: was++ });
   }
   return out;
 }

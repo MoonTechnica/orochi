@@ -1,5 +1,6 @@
 import React, { memo, useEffect, useMemo } from 'react';
-import { Pressable, Text, View } from 'react-native';
+import { Pressable, View } from 'react-native';
+import { Text } from '../Text';
 import Animated, {
   FadeInDown,
   FadeOut,

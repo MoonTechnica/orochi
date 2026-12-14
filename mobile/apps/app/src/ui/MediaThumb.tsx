@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
-import { Pressable, Text, View } from 'react-native';
+import { Pressable, View } from 'react-native';
+import { Text } from './Text';
 import { Image } from 'expo-image';
 import { useRouter } from 'expo-router';
 import { sourceId, type Resolved } from '@orochi/core';
@@ -8,6 +9,7 @@ import { useSession } from '../state/session';
 import { usePrefs } from '../state/prefs';
 import { Icon } from './Icon';
 import { AudioRow } from './Players';
+import { stage } from './theme';
 
 /** One media link in a message: an inline image, a video tile or an audio row. */
 export function MediaThumb({ resolved, thread }: { resolved: Resolved; thread: string | null }) {
@@ -67,13 +69,13 @@ export function MediaThumb({ resolved, thread }: { resolved: Resolved; thread: s
         maxWidth: '100%',
         height: 158,
         borderRadius: 10,
-        backgroundColor: '#111',
+        backgroundColor: stage.tile,
         alignItems: 'center',
         justifyContent: 'center',
       }}
     >
-      <Icon name="play-circle" size={52} color="#fff" />
-      <Text style={{ color: '#ddd', marginTop: 6, fontSize: 12 }} numberOfLines={1}>
+      <Icon name="play-circle" size={52} color={stage.ink} />
+      <Text style={{ color: stage.soft, marginTop: 6, fontSize: 12 }} numberOfLines={1}>
         {name}
       </Text>
     </Pressable>
@@ -97,7 +99,12 @@ export function MediaCard({
   if (!kept) return <Text style={{ color: colors.sub }}>{t('no longer kept')}</Text>;
   if (kind === 'audio') return <AudioRow url={url} name={name} />;
   return (
-    <Pressable onPress={onOpen} style={{ alignSelf: 'flex-start' }} accessibilityLabel={name}>
+    <Pressable
+      accessibilityRole="button"
+      onPress={onOpen}
+      style={{ alignSelf: 'flex-start' }}
+      accessibilityLabel={name}
+    >
       {kind === 'image' ? (
         <Image
           source={{ uri: url }}
@@ -116,12 +123,12 @@ export function MediaCard({
             width: 280,
             height: 158,
             borderRadius: 10,
-            backgroundColor: '#111',
+            backgroundColor: stage.tile,
             alignItems: 'center',
             justifyContent: 'center',
           }}
         >
-          <Icon name="play-circle" size={52} color="#fff" />
+          <Icon name="play-circle" size={52} color={stage.ink} />
         </View>
       )}
       <Text style={{ color: colors.sub, fontSize: 12, marginTop: 3 }}>{name}</Text>

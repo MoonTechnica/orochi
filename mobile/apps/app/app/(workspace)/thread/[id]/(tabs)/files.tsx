@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { FlatList, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
+import { FlatList, Pressable, ScrollView, View } from 'react-native';
+import { Text, TextInput } from '../../../../../src/ui/Text';
 import { useRouter } from 'expo-router';
 import { useConversationId } from '../../../../../src/state/conversationId';
 import { crumbs, parentDir, sizeLabel, sortTree } from '@orochi/core';
@@ -8,7 +9,10 @@ import { usePrefs } from '../../../../../src/state/prefs';
 import { useSession } from '../../../../../src/state/session';
 import { useData } from '../../../../../src/state/data';
 import { Icon } from '../../../../../src/ui/Icon';
-import { Empty, Header } from '../../../../../src/ui/Screen';
+import { ErrorState } from '../../../../../src/ui/Feedback';
+import { Empty, Header, useWide } from '../../../../../src/ui/Screen';
+import { useRefresh } from '../../../../../src/ui/useOverviewRefresh';
+import { SkeletonRows } from '../../../../../src/ui/Skeleton';
 import { KeepKeyboard } from '../../../../../src/ui/keyboard';
 
 type Mode = 'browse' | 'changed';
@@ -26,7 +30,7 @@ const STATE_MARK: Record<string, string> = {
 export default function Files() {
   const id = useConversationId();
   const { api } = useSession();
-  const { colors, t } = usePrefs();
+  const { colors, syntax, t } = usePrefs();
   const { onChanged } = useData();
   const router = useRouter();
   const [mode, setMode] = useState<Mode>('browse');
@@ -37,7 +41,10 @@ export default function Files() {
   const [query, setQuery] = useState('');
   const [by, setBy] = useState<'name' | 'content'>('name');
   const [hits, setHits] = useState<TreeHit[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<unknown>(null);
+  // What is on the screen belongs to this folder or scope; until it has been read, rows wait.
+  const [read, setRead] = useState<string | null>(null);
+  const want = mode === 'browse' ? `b:${dir}` : `c:${scope}`;
 
   const load = useCallback(async () => {
     if (!api) return;
@@ -45,8 +52,9 @@ export default function Files() {
       if (mode === 'browse') setEntries(sortTree(await api.treeList(id, dir)));
       else setChanged(await api.treeFiles(id, scope));
       setError(null);
-    } catch (e: any) {
-      setError(String(e?.message ?? e));
+      setRead(mode === 'browse' ? `b:${dir}` : `c:${scope}`);
+    } catch (e) {
+      setError(e);
     }
   }, [api, id, mode, dir, scope]);
   useEffect(() => {
@@ -75,8 +83,11 @@ export default function Files() {
       params: { thread: id, path, ...(line ? { line: String(line) } : {}), ...extra },
     });
 
+  const refreshControl = useRefresh(load);
+  const wide = useWide();
   const chip = (label: string, on: boolean, press: () => void) => (
     <Pressable
+      hitSlop={{ top: 5, bottom: 5 }}
       key={label}
       onPress={press}
       accessibilityRole="button"
@@ -139,6 +150,8 @@ export default function Files() {
               contentContainerStyle={{ gap: 6, alignItems: 'center' }}
             >
               <Pressable
+                accessibilityRole="button"
+                hitSlop={{ top: 4, bottom: 4, left: 8, right: 4 }}
                 onPress={() => setDir('')}
                 style={{ minHeight: 36, justifyContent: 'center' }}
               >
@@ -146,6 +159,8 @@ export default function Files() {
               </Pressable>
               {crumbs(dir).map((c) => (
                 <Pressable
+                  accessibilityRole="button"
+                  hitSlop={{ top: 4, bottom: 4 }}
                   key={c.path}
                   onPress={() => setDir(c.path)}
                   style={{ minHeight: 36, justifyContent: 'center' }}
@@ -161,14 +176,20 @@ export default function Files() {
           {SCOPES.map((s) => chip(t(s), scope === s, () => setScope(s)))}
         </View>
       )}
-      {error ? <Empty text={error} /> : null}
-      {mode === 'browse' && hits ? (
+      {error ? (
+        <ErrorState error={error} onRetry={load} />
+      ) : read !== want && !(mode === 'browse' && hits) ? (
+        <SkeletonRows rows={8} inset={4} />
+      ) : mode === 'browse' && hits ? (
         <FlatList
           data={hits}
           keyExtractor={(h, i) => `${h.path}:${h.line}:${i}`}
-          ListEmptyComponent={<Empty text={t('Nothing here.')} />}
+          contentContainerStyle={wide}
+          keyboardShouldPersistTaps="handled"
+          ListEmptyComponent={<Empty icon="search-outline" text={t('No file matches that.')} />}
           renderItem={({ item }) => (
             <Pressable
+              accessibilityRole="button"
               onPress={() => open(item.path, {}, item.line ?? undefined)}
               style={{
                 padding: 12,
@@ -197,7 +218,11 @@ export default function Files() {
               : entries
           }
           keyExtractor={(e) => `${e.path}-${e.name}`}
-          ListEmptyComponent={<Empty text={t('Nothing here.')} />}
+          refreshControl={refreshControl}
+          contentContainerStyle={wide}
+          ListEmptyComponent={
+            <Empty icon="folder-open-outline" text={t('This folder is empty.')} />
+          }
           renderItem={({ item }) => {
             const state = item.status ?? item.within;
             return (
@@ -253,11 +278,16 @@ export default function Files() {
         <FlatList
           data={changed}
           keyExtractor={(f, i) => `${f.path}-${i}`}
-          ListEmptyComponent={<Empty text={t('Nothing here.')} />}
+          refreshControl={refreshControl}
+          contentContainerStyle={wide}
+          ListEmptyComponent={
+            <Empty icon="git-compare-outline" text={t('No changed files in this scope.')} />
+          }
           renderItem={({ item }) => (
             <Pressable
               onPress={() => open(item.path, { scope })}
               accessibilityRole="button"
+              accessibilityLabel={`${item.path}, +${item.added} −${item.removed}`}
               style={{
                 minHeight: 52,
                 paddingHorizontal: 16,
@@ -272,8 +302,8 @@ export default function Files() {
               <Text style={{ color: colors.text, flex: 1 }} numberOfLines={1}>
                 {item.path}
               </Text>
-              <Text style={{ color: colors.text }}>+{item.added}</Text>
-              <Text style={{ color: colors.sub }}>−{item.removed}</Text>
+              <Text style={{ color: syntax.addInk, fontWeight: '600' }}>+{item.added}</Text>
+              <Text style={{ color: syntax.delInk, fontWeight: '600' }}>−{item.removed}</Text>
             </Pressable>
           )}
         />

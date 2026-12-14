@@ -1,16 +1,10 @@
 import React, { useEffect, useState } from 'react';
-import {
-  KeyboardAvoidingView,
-  Modal,
-  Platform,
-  Pressable,
-  Text,
-  TextInput,
-  View,
-} from 'react-native';
+import { KeyboardAvoidingView, Modal, Platform, Pressable, View } from 'react-native';
+import { Text, TextInput } from './Text';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { usePrefs } from '../state/prefs';
 import { DismissKeyboardOnTap, KeepKeyboard } from './keyboard';
+import { scrim } from './theme';
 
 export interface SheetAction {
   label: string;
@@ -38,7 +32,7 @@ export function Sheet({
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
       <View
         accessibilityViewIsModal
-        style={{ flex: 1, backgroundColor: '#0006', justifyContent: 'flex-end' }}
+        style={{ flex: 1, backgroundColor: scrim, justifyContent: 'flex-end' }}
       >
         <Pressable
           style={{ position: 'absolute', top: 0, bottom: 0, left: 0, right: 0 }}
@@ -163,6 +157,7 @@ export function TextPrompt({
       />
       <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 8 }}>
         <Pressable
+          accessibilityRole="button"
           onPress={onClose}
           style={{ minHeight: 44, justifyContent: 'center', padding: 10 }}
         >
@@ -188,7 +183,7 @@ export function TextPrompt({
       <DismissKeyboardOnTap>
         <KeyboardAvoidingView
           behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-          style={{ flex: 1, backgroundColor: '#0006', justifyContent: 'center', padding: 24 }}
+          style={{ flex: 1, backgroundColor: scrim, justifyContent: 'center', padding: 24 }}
         >
           {card}
         </KeyboardAvoidingView>

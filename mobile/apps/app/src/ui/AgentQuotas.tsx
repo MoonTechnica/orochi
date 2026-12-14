@@ -1,5 +1,6 @@
 import React from 'react';
-import { Text, View } from 'react-native';
+import { View } from 'react-native';
+import { Text } from './Text';
 import { toMs } from '@orochi/core';
 import type { AgentRow } from '@orochi/protocol';
 import { usePrefs } from '../state/prefs';

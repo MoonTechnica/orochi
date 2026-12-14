@@ -9,14 +9,15 @@ import {
   Platform,
   Pressable,
   ScrollView,
-  Text,
   View,
   useWindowDimensions,
 } from 'react-native';
+import { Text } from './Text';
 import { useReducedMotion } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { usePrefs } from '../state/prefs';
 import { HeaderButton } from './Screen';
+import { shadow } from './theme';
 
 const native = Platform.OS !== 'web';
 
@@ -114,7 +115,7 @@ export function Drawer({
             bottom: 0,
             left: 0,
             right: 0,
-            backgroundColor: '#000',
+            backgroundColor: shadow,
             opacity: dim,
           }}
         />

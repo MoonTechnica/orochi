@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { KeyboardAvoidingView, Platform, Pressable, ScrollView, Text, View } from 'react-native';
+import { KeyboardAvoidingView, Platform, Pressable, ScrollView, View } from 'react-native';
+import { Text } from '../../src/ui/Text';
 import { useLocalSearchParams } from 'expo-router';
 import { WebView as NativeWebView, type WebViewMessageEvent } from 'react-native-webview';
 
@@ -219,6 +220,8 @@ export default function TerminalViewer() {
                 onPress={again}
                 style={({ pressed }) => ({
                   alignSelf: 'flex-start',
+                  minHeight: 44,
+                  justifyContent: 'center',
                   paddingVertical: 8,
                   paddingHorizontal: 14,
                   borderRadius: 8,
@@ -246,6 +249,7 @@ export default function TerminalViewer() {
             const active = key.ctrl && ctrl;
             return (
               <Pressable
+                hitSlop={{ top: 4, bottom: 4 }}
                 key={key.label}
                 accessibilityRole="button"
                 accessibilityLabel={key.a11y ? t(key.a11y) : key.label}
@@ -290,6 +294,7 @@ export default function TerminalViewer() {
             { label: 'A+', by: 1, a11y: 'Larger text' },
           ].map((z) => (
             <Pressable
+              hitSlop={{ top: 4, bottom: 4 }}
               key={z.label}
               accessibilityRole="button"
               accessibilityLabel={t(z.a11y)}

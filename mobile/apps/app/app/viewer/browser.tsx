@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { Pressable, ScrollView, Text, useWindowDimensions, View } from 'react-native';
+import { Pressable, ScrollView, useWindowDimensions, View } from 'react-native';
+import { Text } from '../../src/ui/Text';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { pageName, readableUrl, useBrowserFrame, usePages } from '../../src/lib/live';
 import { usePrefs } from '../../src/state/prefs';
@@ -32,6 +33,8 @@ export default function BrowserViewer() {
         style={{
           alignSelf: 'center',
           marginBottom: 40,
+          minHeight: 44,
+          justifyContent: 'center',
           paddingVertical: 10,
           paddingHorizontal: 18,
           borderRadius: 10,
@@ -48,6 +51,8 @@ export default function BrowserViewer() {
           <View style={{ flexDirection: 'row', gap: 6, paddingHorizontal: 12, paddingBottom: 8 }}>
             {pages.map((p) => (
               <Pressable
+                accessibilityRole="button"
+                hitSlop={{ top: 10, bottom: 10 }}
                 key={p.scope}
                 onPress={() => setChosen(p.scope)}
                 style={{

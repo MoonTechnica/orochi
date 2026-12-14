@@ -1,8 +1,10 @@
 import React, { useRef, useState } from 'react';
-import { Modal, Pressable, Text, useWindowDimensions, View } from 'react-native';
+import { haptic } from '../lib/haptics';
+import { Modal, Pressable, useWindowDimensions, View } from 'react-native';
+import { Text } from './Text';
 import { usePrefs } from '../state/prefs';
 import { Icon, type IconName } from './Icon';
-import { radius } from './theme';
+import { radius, shadow } from './theme';
 
 /** Inset from the card's edge to a row's content, and to a separator after a leading icon. */
 export const INSET = 14;
@@ -278,7 +280,7 @@ export function Select<T extends string>({
               borderWidth: 1,
               borderColor: colors.line,
               backgroundColor: colors.card,
-              shadowColor: '#000',
+              shadowColor: shadow,
               shadowOpacity: 0.18,
               shadowRadius: 18,
               shadowOffset: { width: 0, height: 8 },
@@ -295,7 +297,9 @@ export function Select<T extends string>({
                   accessibilityLabel={c.label}
                   onPress={() => {
                     setMenu(null);
-                    if (!selected) onChange(c.value);
+                    if (selected) return;
+                    haptic.select();
+                    onChange(c.value);
                   }}
                   style={({ pressed }) => ({
                     minHeight: OPTION,

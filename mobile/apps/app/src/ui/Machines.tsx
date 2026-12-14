@@ -1,5 +1,6 @@
 import React, { useCallback, useState } from 'react';
-import { Alert, Platform, Pressable, ScrollView, Text, View } from 'react-native';
+import { Alert, Platform, Pressable, ScrollView, View } from 'react-native';
+import { Text } from './Text';
 import { useRouter } from 'expo-router';
 import { displayName, titleIn, type Machine } from '@orochi/core';
 import { useAttention, type MachineState } from '../state/attention';

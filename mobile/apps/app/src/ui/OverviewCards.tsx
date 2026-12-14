@@ -1,5 +1,6 @@
 import React from 'react';
-import { FlatList, Text, View, type ListRenderItem } from 'react-native';
+import { FlatList, View, type ListRenderItem } from 'react-native';
+import { Text } from './Text';
 import { displayName, type MachineSnapshot } from '@orochi/core';
 import { usePrefs } from '../state/prefs';
 import { useSession } from '../state/session';

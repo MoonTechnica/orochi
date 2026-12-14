@@ -1,10 +1,13 @@
 import React from 'react';
-import { Pressable, Text, View } from 'react-native';
+import { haptic } from '../lib/haptics';
+import { Pressable, View } from 'react-native';
+import { Text } from './Text';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { BottomTabBarProps } from 'expo-router/tabs';
 import { usePrefs } from '../state/prefs';
 import { BrainPortrait } from './BrainPortrait';
 import { Icon, type IconName } from './Icon';
+import { scaleCap } from './theme';
 
 const icons: Record<string, IconName> = {
   index: 'home-outline',
@@ -49,6 +52,7 @@ export function TabBar({ state, descriptors, emitter, navigateToTab }: BottomTab
               testID={`tab-${route.name}`}
               accessibilityRole="tab"
               aria-selected={selected}
+              accessibilityState={{ selected }}
               accessibilityLabel={`${title}, ${t('tab')}${badge ? `, ${brain ? `${t('Unread notifications')} ${badge}` : t('{n} awaiting your response').replace('{n}', String(badge))}` : ''}`}
               onPress={() => {
                 const event = emitter.emit({
@@ -56,6 +60,8 @@ export function TabBar({ state, descriptors, emitter, navigateToTab }: BottomTab
                   target: route.key,
                   canPreventDefault: true,
                 });
+                // Before the check: a conversation's tabs navigate themselves and prevent the default.
+                if (!selected) haptic.select();
                 if (!selected && !event.defaultPrevented) navigateToTab(route.key);
               }}
               style={({ pressed }) => ({
@@ -119,7 +125,11 @@ export function TabBar({ state, descriptors, emitter, navigateToTab }: BottomTab
                   />
                 ) : null}
               </View>
-              <Text style={{ color: ink, fontSize: 12, fontWeight: '600', textAlign: 'center' }}>
+              <Text
+                maxFontSizeMultiplier={scaleCap.dense}
+                numberOfLines={1}
+                style={{ color: ink, fontSize: 12, fontWeight: '600', textAlign: 'center' }}
+              >
                 {title}
               </Text>
             </Pressable>

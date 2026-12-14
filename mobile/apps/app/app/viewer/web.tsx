@@ -5,11 +5,10 @@ import {
   PanResponder,
   Platform,
   Pressable,
-  Text,
-  TextInput,
   View,
   type LayoutChangeEvent,
 } from 'react-native';
+import { Text, TextInput } from '../../src/ui/Text';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { addressOf, pagePoint } from '@orochi/core';
 import type { OwnTab, OwnTabTool } from '@orochi/protocol';
@@ -19,6 +18,7 @@ import { useSession } from '../../src/state/session';
 import { Icon, type IconName } from '../../src/ui/Icon';
 import { AvoidKeyboard, KeepKeyboard } from '../../src/ui/keyboard';
 import { Empty, Header, HeaderButton } from '../../src/ui/Screen';
+import { paper } from '../../src/ui/theme';
 
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -226,6 +226,7 @@ export default function WebViewer() {
 
   const bar = (icon: IconName, label: string, onPress: () => void, disabled = false) => (
     <Pressable
+      hitSlop={4}
       onPress={onPress}
       disabled={disabled}
       accessibilityRole="button"
@@ -327,11 +328,17 @@ export default function WebViewer() {
               ) : null}
               <View style={{ flexDirection: 'row', gap: 16, justifyContent: 'flex-end' }}>
                 {dialog.type !== 'alert' ? (
-                  <Pressable onPress={() => call('view_dialog', { accept: false, text: '' })}>
+                  <Pressable
+                    accessibilityRole="button"
+                    hitSlop={12}
+                    onPress={() => call('view_dialog', { accept: false, text: '' })}
+                  >
                     <Text style={{ color: colors.sub, fontWeight: '600' }}>{t('Cancel')}</Text>
                   </Pressable>
                 ) : null}
                 <Pressable
+                  accessibilityRole="button"
+                  hitSlop={12}
                   onPress={() => {
                     call('view_dialog', { accept: true, text: answer });
                     setAnswer('');
@@ -343,7 +350,7 @@ export default function WebViewer() {
             </KeepKeyboard>
           ) : null}
           <View
-            style={{ flex: 1, backgroundColor: '#fff' }}
+            style={{ flex: 1, backgroundColor: paper }}
             onLayout={(event: LayoutChangeEvent) => {
               const { width, height } = event.nativeEvent.layout;
               setBox((was) =>

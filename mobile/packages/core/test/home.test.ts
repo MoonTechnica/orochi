@@ -5,6 +5,7 @@ import {
   dismissMention,
   groupTrail,
   headCounts,
+  needsYou,
   type MachineSnapshot,
 } from '../src';
 
@@ -68,6 +69,66 @@ describe('home dashboard', () => {
       ['on', 'online', null],
     ]);
     expect(home.recent.every((r) => r.machineKey === 'on')).toBe(true);
+  });
+  it('offers what an unreachable desktop last listed as the past, never as something live', () => {
+    const off = snap('off', {
+      state: 'offline',
+      seenAt: 5000,
+      projects: [
+        {
+          id: 'p',
+          name: 'x',
+          threads: [
+            th('run', 'working', { updated_at: 9, doing: 'cargo test', running_since: 1 }),
+            th('ask', 'needs_you', { updated_at: 8, asking: 1, mentions: 2, unread: 3 }),
+            th('gone', 'working', { archived: true, updated_at: 99 }),
+            ...Array.from({ length: 6 }, (_, i) => th(`old${i}`, 'idle', { updated_at: i - 10 })),
+          ],
+        } as any,
+      ],
+      prompts: [{ id: 'a1', thread_id: 'ask', thread_title: 'Ask', project: 'x' } as any],
+      mentions: [{ message_id: 7, thread_id: 'ask', who: 'alice' } as any],
+      seats: [{ thread_id: 'run' } as any],
+    });
+    const home = buildHome([off, snap('on')]);
+    // Nothing of it is running, waiting or recent.
+    expect(home.agents).toEqual([]);
+    expect(home.needs).toEqual([]);
+    expect(home.recent).toEqual([]);
+    expect(home.activeConversations).toEqual([]);
+    expect(home.desktops[0]).toMatchObject({ active: 0, waiting: 0, seenAt: 5000 });
+    expect(home.desktops[0]!.bars).toEqual([0, 0, 0, 0, 0, 0]);
+    // What it listed is there to read: newest first, bounded, archived left out.
+    expect(home.lastSeen).toHaveLength(1);
+    const [seen] = home.lastSeen;
+    expect(seen).toMatchObject({ key: 'off', at: 5000 });
+    expect(seen!.threads.map((t) => t.id)).toEqual(['run', 'ask', 'old5', 'old4', 'old3']);
+    for (const row of seen!.threads) {
+      expect(row.status).toBe('idle');
+      expect(needsYou(row)).toBe(false);
+      expect([row.asking, row.unread, row.mentions, row.seats, row.doing]).toEqual([
+        0,
+        0,
+        0,
+        0,
+        null,
+      ]);
+    }
+  });
+  it('a desktop that answers has no last-seen list, and one in need of pairing has nothing kept', () => {
+    const on = snap('on', {
+      projects: [{ id: 'p', name: 'x', threads: [th('1', 'idle')] } as any],
+    });
+    const repair = snap('r', { state: 'repair', projects: [] });
+    const coming = snap('c', {
+      state: 'connecting',
+      projects: [{ id: 'p', name: 'x', threads: [th('2', 'working')] } as any],
+    });
+    const home = buildHome([on, repair, coming, snap('empty', { state: 'connecting' })]);
+    expect(home.lastSeen.map((l) => [l.key, l.at, l.threads.map((t) => t.status)])).toEqual([
+      ['c', null, ['idle']],
+    ]);
+    expect(home.desktops.find((d) => d.key === 'on')!.seenAt).toBeNull();
   });
   it('recent conversations: pinned first, then newest, archived left out', () => {
     const m = snap('a', {

@@ -1,9 +1,12 @@
-import React, { useCallback, useState } from 'react';
-import { Pressable, RefreshControl, ScrollView, Text, View } from 'react-native';
+import React, { useCallback, useEffect, useState } from 'react';
+import { haptic } from '../../src/lib/haptics';
+import { Pressable, RefreshControl, ScrollView, View } from 'react-native';
+import { Text } from '../../src/ui/Text';
 import { useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { RemoteClient, api, baseUrl } from '@orochi/protocol';
-import { dismissMention, STATE_LABELS, type NeedItem } from '@orochi/core';
+import { ago, dismissMention, STATE_LABELS, type NeedItem } from '@orochi/core';
+import { useNow } from '../../src/state/now';
 import { useAttention } from '../../src/state/attention';
 import { useOpenThread } from '../../src/state/open';
 import { usePrefs } from '../../src/state/prefs';
@@ -138,7 +141,8 @@ function Label({ children }: { children: string }) {
 }
 
 export default function Home() {
-  const { colors, t } = usePrefs();
+  const { colors, t, lang } = usePrefs();
+  const now = useNow();
   const { machines, switchTo } = useSession();
   const { home, refreshAll } = useAttention();
   const open = useOpenThread();
@@ -148,6 +152,27 @@ export default function Home() {
   const [seen, setSeen] = useState<string[]>([]);
   const [all, setAll] = useState(false);
   const stateLabel = useStateLabel();
+  // A desktop on its way up is given a moment before its last list is offered as the past:
+  // most connect at once, and a section that comes and goes is worse than a short wait.
+  const coming = home.lastSeen.some(
+    (seen) => home.desktops.find((d) => d.key === seen.key)?.state === 'connecting',
+  );
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    if (!coming) {
+      setSlow(false);
+      return;
+    }
+    const timer = setTimeout(() => setSlow(true), 2500);
+    return () => clearTimeout(timer);
+  }, [coming]);
+  const lastSeen = home.lastSeen.filter(
+    (seen) => slow || home.desktops.find((d) => d.key === seen.key)?.state === 'offline',
+  );
+  const seenLine = (at: number | null) =>
+    at === null
+      ? t('Not reachable now')
+      : t('Last seen {when}').replace('{when}', ago(at, now, lang, true));
 
   const clientFor = useCallback(
     (key: string) => {
@@ -160,6 +185,7 @@ export default function Home() {
     const c = clientFor(n.machineKey);
     if (!c || !n.prompt) throw new Error('no desktop');
     await c.answer(n.prompt.id, option, n.prompt.thread_id);
+    haptic.answered(option);
     await refreshAll();
   };
   const dismiss = async (n: NeedItem) => {
@@ -197,8 +223,12 @@ export default function Home() {
             tintColor={colors.text}
             onRefresh={async () => {
               setRefreshing(true);
-              await refreshAll();
-              setRefreshing(false);
+              try {
+                await refreshAll();
+              } finally {
+                setRefreshing(false);
+                haptic.select();
+              }
             }}
           />
         }
@@ -311,6 +341,65 @@ export default function Home() {
           </View>
         ) : null}
 
+        {lastSeen.length ? (
+          <View testID="home-last-seen">
+            <Label>{t('Unreachable desktops')}</Label>
+            <View style={{ marginHorizontal: 18, gap: 12 }}>
+              {lastSeen.map(({ key, name, at, threads }) => (
+                <View key={key}>
+                  <View
+                    accessible
+                    accessibilityRole="header"
+                    accessibilityLabel={`${name}, ${seenLine(at)}`}
+                    style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 6 }}
+                  >
+                    <Icon name="cloud-offline-outline" size={15} color={colors.sub} />
+                    <Text
+                      numberOfLines={1}
+                      style={{ color: colors.sub, fontSize: 13, fontWeight: '600', flexShrink: 1 }}
+                    >
+                      {name}
+                      <Text style={{ fontWeight: '400' }}>
+                        {' · '}
+                        {seenLine(at)}
+                      </Text>
+                    </Text>
+                  </View>
+                  <View
+                    style={{
+                      borderColor: colors.line,
+                      borderWidth: 1,
+                      borderStyle: 'dashed',
+                      borderRadius: radius.card,
+                      overflow: 'hidden',
+                    }}
+                  >
+                    {threads.map((thread, index) => (
+                      <View
+                        key={thread.id}
+                        style={{ borderTopWidth: index === 0 ? 0 : 1, borderTopColor: colors.line }}
+                      >
+                        <DisclosureRow
+                          title={thread.title || t('New conversation')}
+                          summary={[thread.project, ago(thread.updated_at, now, lang)]
+                            .filter(Boolean)
+                            .join(' · ')}
+                          icon="time-outline"
+                          testID={`last-seen-${thread.id}`}
+                          onPress={() => void open(key, thread.id)}
+                        />
+                      </View>
+                    ))}
+                  </View>
+                  <Text style={{ color: colors.sub, fontSize: 12, marginTop: 6 }}>
+                    {t('As this desktop last listed them. Nothing here is live.')}
+                  </Text>
+                </View>
+              ))}
+            </View>
+          </View>
+        ) : null}
+
         <Label>{t('Workspaces')}</Label>
         <View
           style={{
@@ -352,6 +441,11 @@ export default function Home() {
                       {t(
                         desktop.active === 1 ? '1 active conversation' : '{n} active conversations',
                       ).replace('{n}', String(desktop.active))}
+                    </Text>
+                  ) : null}
+                  {desktop.state === 'offline' && desktop.seenAt !== null ? (
+                    <Text style={{ color: colors.sub, fontSize: 12 }}>
+                      {seenLine(desktop.seenAt)}
                     </Text>
                   ) : null}
                 </View>

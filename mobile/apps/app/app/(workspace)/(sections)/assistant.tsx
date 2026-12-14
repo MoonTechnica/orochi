@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Pressable, ScrollView, Text, View } from 'react-native';
+import { Pressable, ScrollView, View } from 'react-native';
+import { Text } from '../../../src/ui/Text';
 import { useLocalSearchParams } from 'expo-router';
 import type { ResidentRow } from '@orochi/protocol';
 import { useData } from '../../../src/state/data';
@@ -20,7 +21,11 @@ const chosen = new Map<string, string>();
  * first one.
  */
 export default function Assistant() {
-  const { thread: asked, notice, target } = useLocalSearchParams<{
+  const {
+    thread: asked,
+    notice,
+    target,
+  } = useLocalSearchParams<{
     thread?: string;
     notice?: string;
     target?: string;

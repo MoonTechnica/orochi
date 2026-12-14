@@ -22,3 +22,8 @@ export * from './routines';
 export * from './chat';
 export * from './outgoing';
 export * from './address';
+export * from './highlight';
+export * from './cache';
+export * from './errors';
+export * from './drafts';
+export * from './tools';

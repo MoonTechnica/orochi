@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo } from 'react';
-import { Image, Text, View } from 'react-native';
+import { Image, View } from 'react-native';
+import { Text } from '../Text';
 import Svg, { Path } from 'react-native-svg';
 import Animated, {
   Easing,

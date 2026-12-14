@@ -1,5 +1,6 @@
 import React from 'react';
-import { Text, View } from 'react-native';
+import { View } from 'react-native';
+import { Text } from './Text';
 import { pageName, readableUrl, usePages, useSimulators } from '../lib/live';
 import { usePrefs } from '../state/prefs';
 import { Drawer, DrawerItem, DrawerSection } from './Drawer';

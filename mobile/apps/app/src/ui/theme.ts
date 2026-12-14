@@ -82,6 +82,83 @@ export const palette: { light: Colors; dark: Colors } = {
   },
 };
 
+/** Code: what a token is drawn in, and the tints of a diff's lines. */
+export interface CodeColors {
+  comment: string;
+  string: string;
+  number: string;
+  keyword: string;
+  type: string;
+  function: string;
+  property: string;
+  punct: string;
+  /** An added and a removed line: a tint under the code, and the ink of its `+`/`-` and number. */
+  addBg: string;
+  addInk: string;
+  delBg: string;
+  delInk: string;
+  hunkBg: string;
+  hunkInk: string;
+}
+
+/**
+ * The one place besides errors where the chrome has colour, and only inside code: a reader of
+ * code expects strings, keywords and a diff's two sides to differ at a glance. The hues are low
+ * in saturation so a code block stays part of a black-and-white page; a removed line is the
+ * diff's red by convention, never `danger`, and carries a `-` so colour is not the only sign.
+ * Every ink is AA (4.5:1) on every surface and tint it is drawn on (`theme.test.ts`).
+ */
+export const codePalette: { light: CodeColors; dark: CodeColors } = {
+  light: {
+    comment: '#525c55',
+    string: '#17633a',
+    number: '#8a4200',
+    keyword: '#7a2a9c',
+    type: '#075f6b',
+    function: '#1d4aa8',
+    property: '#6b4a00',
+    punct: '#555557',
+    addBg: '#dcefdf',
+    addInk: '#17633a',
+    delBg: '#f9dfdc',
+    delInk: '#a3170f',
+    hunkBg: '#e3e6ee',
+    hunkInk: '#3b4a7a',
+  },
+  dark: {
+    comment: '#8f9a92',
+    string: '#8fd19e',
+    number: '#e8b26a',
+    keyword: '#cba6f7',
+    type: '#6fd0d8',
+    function: '#8ab4f8',
+    property: '#e2c58a',
+    punct: '#9b9b9d',
+    addBg: '#15301f',
+    addInk: '#8fd19e',
+    delBg: '#3b1917',
+    delInk: '#ff8f86',
+    hunkBg: '#1f2533',
+    hunkInk: '#a9b8e8',
+  },
+};
+
+/** What dims the screen behind a sheet, a menu or a drawer, in both modes. */
+export const scrim = '#0006';
+export const shadow = '#000';
+/** A web page before it has drawn anything of its own. */
+export const paper = '#fff';
+/** The media viewer and a video's poster are a dark room whatever the mode. */
+export const stage = {
+  bg: '#000',
+  tile: '#111',
+  ink: '#fff',
+  soft: '#ddd',
+  sub: '#bbb',
+  bar: '#000a',
+  note: '#000c',
+};
+
 export type Tone = 'live' | 'ask' | 'ok' | 'warn' | 'danger' | 'muted';
 
 /** A status tone as a fill or mark. Only a failure is red. */
@@ -115,4 +192,8 @@ export const type = { caption: 12, body: 15, title: 17, headline: 24, display: 3
 export const tight = { fontWeight: '800' as const, letterSpacing: -0.6 };
 
 export const hit = { minHeight: 44, minWidth: 44 };
+/** Extends a mark of `size` to a 44 pt target without moving anything around it. */
+export const slopFor = (size: number) => Math.max(0, Math.ceil((44 - size) / 2));
+/** How far the system's text size may scale ours: dense rows stay rows, reading text grows more. */
+export const scaleCap = { dense: 1.3, body: 1.6 };
 export const mono = 'Menlo';

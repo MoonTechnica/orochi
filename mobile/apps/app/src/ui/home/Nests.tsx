@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
-import { Pressable, ScrollView, Text, View } from 'react-native';
+import { Pressable, ScrollView, View } from 'react-native';
+import { Text } from '../Text';
 import type { DesktopCard } from '@orochi/core';
 import { usePrefs } from '../../state/prefs';
 import { useStateColor, useStateInk, useStateLabel } from '../Machines';
@@ -181,6 +182,7 @@ export function Nests({
             </Text>
           ) : null}
           <Pressable
+            hitSlop={{ top: 2, bottom: 2 }}
             accessibilityRole="button"
             accessibilityLabel={pickedCard.state === 'repair' ? t('Pair again') : t('Retry')}
             onPress={() => (pickedCard.state === 'repair' ? onRepair(pickedCard) : onRetry())}

@@ -5,7 +5,8 @@ import { usePrefs } from '../state/prefs';
 import { useSession } from '../state/session';
 import { Drawer, DrawerItem, DrawerSection } from './Drawer';
 import { Sheet, TextPrompt, type SheetAction } from './Sheet';
-import { Text, View } from 'react-native';
+import { View } from 'react-native';
+import { Text } from './Text';
 
 /**
  * Rename, pin and archive one conversation. Orochi chooses the agent and model; the phone

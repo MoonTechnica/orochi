@@ -1,5 +1,6 @@
 import React, { useMemo } from 'react';
-import { Linking, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Linking, Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { Text } from './Text';
 import { useRouter } from 'expo-router';
 import {
   parseMarkdown,
@@ -10,6 +11,7 @@ import {
   type Resolved,
 } from '@orochi/core';
 import { usePrefs } from '../state/prefs';
+import { CodeBlock } from './Code';
 import { MediaThumb } from './MediaThumb';
 import { mono } from './theme';
 
@@ -78,17 +80,7 @@ function BlockView({ block, ctx, size }: { block: Block; ctx: MdContext; size: n
       );
     }
     case 'code':
-      return (
-        <ScrollView
-          horizontal
-          style={[styles.code, { backgroundColor: colors.code }]}
-          showsHorizontalScrollIndicator={false}
-        >
-          <Text selectable style={{ fontFamily: mono, fontSize: size - 2, color: colors.text }}>
-            {block.text}
-          </Text>
-        </ScrollView>
-      );
+      return <CodeBlock text={block.text} lang={block.lang} size={size - 2} />;
     case 'list': {
       const media: Resolved[] = [];
       return (
@@ -276,8 +268,3 @@ function Inlines({
     </>
   );
 }
-
-const styles = StyleSheet.create({
-  code: { borderRadius: 8, padding: 10, maxHeight: 360 },
-});
-export { Pressable };

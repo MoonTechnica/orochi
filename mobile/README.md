@@ -29,7 +29,7 @@ mise run mobile        # the same two, from the repository root
 ## Try it without the desktop
 
 ```sh
-node tools/mock-server.mjs          # prints a pairing link (--office: the desktop's recorded Office data, replayed; --office-large: 120 people in 36 rooms; --quiet: an empty office); code MOCK-1234, reusable (--once to burn it)
+node tools/mock-server.mjs          # prints a pairing link (--office: the desktop's recorded Office data, replayed; --office-large: 120 people in 36 rooms; --quiet: an empty office; --tokens FILE: keep pairings across restarts); code MOCK-1234, reusable (--once to burn it)
 npm run start -w @orochi/app        # then press w for the web build, or scan with Expo Go
 ```
 
@@ -167,11 +167,11 @@ is sent as `Authorization: Bearer` on `/me` and `/rpc/<command>`, and as `?token
 - Pairing: QR scan, paste a link, manual host/port/code form, and the `orochi://pair?...` deep link
   (a tapped link or `xcrun simctl openurl booted '<link>'` pairs at once, also re-pairing a paired
   app). A 401 (token revoked on the desktop) marks that desktop as needing pairing again (Home card,
-  switcher, a panel on its tabs); the others are untouched. Remove a desktop, language en/ja, theme follows the system.
+  switcher, a panel on its tabs); the others are untouched. Remove a desktop, language en/ja, and an appearance choice (System / Light / Dark).
 - Conversation list: pinned, projects, status marks, needs-you/unread, an Archived view, search,
   pull to refresh, new thread per project, live updates from WebSocket `changed` events (with
-  polling fallback). Long-press a row or tap its `...` for rename, pin, archive/unarchive, route
-  (agent/model from `insights` + `agents`, as the desktop's route menu) and effort.
+  polling fallback). Long-press a row or tap its `...` for the places inside it, rename, pin and
+  archive/unarchive. There is no route or effort picker: nobody picks a model in a menu.
   No swipe actions (long-press and the button instead). Project rename/pin/hide are not on the
   server whitelist and are not offered.
 - Conversation: messages grouped by speaker, Markdown, folded tool calls/notes, checks, assignment
@@ -230,8 +230,119 @@ is sent as `Authorization: Bearer` on `/me` and `/rpc/<command>`, and as `?token
   paired desktop and conversation. Settings also shows recent notifications. The app keeps the
   local Expo notification and badge path for connected desktops without push. See the
   [notification setup](../docs/notification-design.md#配信を有効にする).
-- Not remote, on purpose: memory settings, terminal, settings, sandbox, anything off the server
+- Terminal: a shell on the desktop in the conversation's folder (`app/viewer/terminal.tsx`, xterm
+  in a web view over the server's terminal socket), with the keys a phone keyboard lacks.
+- Not remote, on purpose: memory settings, the desktop's settings, sandbox, anything off the server
   whitelist.
+
+## Reading code, sending, waiting (2026-12-15)
+
+- **Code is coloured.** `packages/core/src/highlight.ts` is a small tokenizer with no dependency:
+  one spec-driven lexer (comment forms, string delimiters, keyword and type sets) for js/ts/jsx/tsx,
+  json, rust, python, go, java, kotlin, swift, c/c++, c#, shell, sql, toml, yaml, css, html/xml,
+  markdown and diff, chosen from a fence's language or a file's extension. It is linear, never
+  throws, and bounded: past `HIGHLIGHT_MAX_LINES` (2,000) lines or `HIGHLIGHT_MAX_COLUMNS` (400)
+  columns a line comes back plain. The colours are `codePalette` in `src/ui/theme.ts` (light and
+  dark, each AA on every surface code is drawn on, pinned by `test/theme.test.ts`) and reach a
+  component as `usePrefs().syntax`. A fenced block (`src/ui/Code.tsx`) has a header with its
+  language and a copy button, and folds past 28 lines; the file viewer colours whole files.
+- **Diffs** (`src/ui/DiffView.tsx`, from `diffRows` in core): one row per file in place of git's
+  four header lines, hunk headers set apart, old and new line numbers, a `+`/`−` column so colour is
+  never the only sign, a green or red tint, and the code inside coloured by the file's extension
+  (old and new sides are lexed apart, so a removed line cannot open a string in an added one).
+  Tapping a line to leave a review comment works as before.
+- **Composer.** The conversation's field keeps its draft per conversation (`src/state/drafts.ts`,
+  as member threads did). A message that could not be sent stays in the field with its
+  attachments, under a row that says why and offers Retry; there is no alert. While the agent
+  works the send button is a clock, a line says the message will wait, and after sending it says
+  it is queued. The desktop queues such a message as a turn in state `queued`; `buildTimeline`
+  marks it (`Voice.queued`, `queuedTurns`) and draws it after the running turn, captioned.
+- **Haptics** (`src/lib/haptics.ts`, a no-op on web that never throws): a sent message, an answered
+  request (success for an allow, a warning for anything else), a long-press menu, the end of a
+  pull to refresh, Stop, a switch or a choice in Settings, a tab, a copy.
+- **Waiting and failing.** `src/ui/Skeleton.tsx` draws placeholders with a slow pulse (still under
+  Reduce Motion) for the conversation list, the timeline, files, changes, work, Git, details and
+  Activity. `ErrorState` in `src/ui/Feedback.tsx` is the one way a failed load is shown: a sentence
+  from `explainError` in core (unreachable, needs pairing again, a desktop too old, anything else),
+  the server's own words underneath, and Retry. `ConnectionBanner` is the slim line under a
+  workspace screen's header while the socket is down: "Reconnecting…" (after 1.2 s, so a blip
+  shows nothing) or "Offline — showing the last update" with how old that is.
+- **Last-known lists.** After each successful refresh the projects, their conversations, the
+  residents and the mentions of a desktop are kept (`packages/core/src/cache.ts` packs them, at
+  most 200,000 characters, older conversations dropped first; `src/lib/cache.ts` writes a file in
+  the app's cache folder through `expo-file-system`, `localStorage` on web). A desktop's screens
+  start from that record, marked stale by the banner, until the desktop answers. Requests waiting
+  for an answer, seats and tasks are never kept: an old one would be answerable by mistake.
+  Removing a desktop or a revoked pairing deletes its record (see the next section for Home and
+  for a conversation's messages, which were not kept when this was written).
+- **Text size and touch.** Every screen draws text through `src/ui/Text.tsx`, which follows the
+  system's size up to a cap (`scaleCap`: 1.6 for reading text, 1.3 for fields and dense labels), so
+  the largest accessibility sizes do not clip rows; `test/typography.test.ts` refuses a direct
+  import of React Native's `Text`. Small controls carry a `hitSlop` to 44 points. The theme test's
+  colour check now also catches three-, four- and eight-digit hex and `rgb()`; overlays and the
+  media viewer's black stage are tokens (`scrim`, `shadow`, `paper`, `stage`).
+- The mock desktop queues messages as the desktop does: `--reply-ms N` sets how long a reply takes
+  (default 1200), and a message containing the word "code" is answered with a code block.
+
+## Offline reading, work cards, wide screens (2026-12-15)
+
+- **Drafts survive a restart.** `packages/core/src/drafts.ts` keeps the newest 50 drafts (one per
+  conversation and per member thread, keyed by desktop, 20,000 characters each) and
+  `src/state/drafts.ts` writes them, 600 ms after the last key and when the app leaves the
+  foreground, to a file in the app's document folder (`localStorage` on web) — not the cache
+  folder, which the system may empty. Sending clears a draft; removing a desktop or a revoked
+  pairing deletes that desktop's drafts.
+- **The conversations opened last read offline.** After a conversation loads, its thread is packed
+  (`packConversation` in `packages/core/src/cache.ts`: at most 400,000 characters, oldest items
+  dropped first, nothing kept if it still does not fit) and kept for the 6 conversations opened
+  most recently. Opening one draws that record at once, and if the desktop does not answer it stays
+  on the screen under the offline banner, with "Last known" in the header. **A kept conversation is
+  the past, not a state**: `settled()` removes the running turn, every seat's and member's live
+  state and what they are doing, when it is written and again when it is read; requests waiting for
+  an answer are not drawn from it; it is never marked as seen. In place of the composer a bar says
+  the desktop cannot be reached, how old the messages are, and offers Retry — nothing can be sent
+  or answered from it. Details hides pin, rename and archive meanwhile. A conversation never opened
+  on this phone, or one too large to keep, shows the ordinary error with Retry.
+- **Home shows an unreachable desktop's conversations as the past.** `buildHome` still gives a
+  desktop that is not online no agents, no requests, no recent posts and no active conversations.
+  What it adds is `Home.lastSeen`: for a desktop that is offline (or still connecting) and whose
+  list the phone has kept, its five newest conversations with status, counts and working agents
+  cleared (`pastRow`), drawn in a section of their own, "Unreachable desktops", under "Last seen …",
+  with a clock in place of a status and a line saying nothing there is live. A desktop that
+  needs pairing again contributes its card only, as before.
+- **An agent's work is a card.** A run of tool calls, thoughts and plans in a turn is one card
+  whose header counts them ("Plan · Thought · 6 tool calls"), names failed calls with an icon and a
+  number, and spins while the turn runs. Opened, each call is one row: an icon for its kind (read,
+  edit, search, run, fetch, agent, …, from ACP's `tool_kind`, else from the tool's name), its title,
+  its detail in one line, and how it ended as an icon with a spoken label (done, failed, running —
+  running only in the turn that is running, so an old call with no end is not shown as working).
+  A row opens to its output, folded at 12 lines with "Show more" (400 at most), and to its file
+  where the call named one inside the conversation's folder, which opens in the file viewer. Calls
+  an agent made inside a `Task` are indented under it. Only the newest plan of a run is drawn, with
+  each step's state as an icon and a word. Check results are a card of the same kind; a failed
+  check starts open. `toolRows`, `workSummary` and `foldOutput` in `packages/core/src/tools.ts`
+  decide all of it and draw nothing the desktop did not record.
+- **Loading, empty, failed.** The member thread, the Threads tab and the gallery now start from
+  a skeleton and fail into `ErrorState` like the other screens; every empty list says in one
+  sentence what would fill it (`Empty` in `src/ui/Screen.tsx`, with an icon and, for a filtered
+  conversation list, "Show all"). Work, Git, details, Changes, Threads, the gallery, the files tab
+  and a member thread have pull to refresh. The main timeline does not: it is an inverted list fed
+  by the socket, and a refresh control on it would sit at the bottom.
+- **Actions.** Allowing or declining a proposed routine, a failed answer to a request and stopping
+  a seat use the haptics wrapper. "Stop this seat" asks for a second tap within four seconds. A
+  request whose answer could not be sent says so on its card and stays answerable.
+- **Accessibility.** `test/a11y.test.ts` reads every `Pressable` in the app and fails where one has
+  no role or no name (a label, or text inside it). Tabs report `selected`; folds, work cards, tool
+  rows and check rows report expanded or collapsed; an answer in flight reports busy.
+- **Wide screens.** Conversation screens keep their content at most 760 points wide
+  (`useWide` in `src/ui/Screen.tsx`). From 900 points of window width an open conversation has the
+  desktop's conversation list beside it (`src/ui/SidePane.tsx`, placed in
+  `app/(workspace)/_layout.tsx` above the stack): the open one is marked, a tap replaces the
+  conversation, and search, filters and the row menu stay on the Conversations tab.
+- The mock's "Screenshots and recordings" conversation carries a plan, a thought and tool calls of
+  each kind (one failed with 40 lines of output, two inside a `Task`). `--tokens FILE` keeps issued
+  tokens across restarts, so stopping and starting the mock is a desktop that was unreachable, not
+  one that revoked the phone.
 
 ## iOS end-to-end
 
@@ -434,6 +545,19 @@ either way, worst frame about 86 ms in both (the first frame). After `windowSize
 end (not 120 and 238), 2.9k nodes, p95 20-21 ms, worst frame 38-45 ms. That is a software-rendered browser; a phone's frame rate was
 not measured (see "Verified here, and not").
 
+Offline reading, work cards and wide screens (2026-12-15): `npm run check` only, plus the web build
+with agent-browser against `tools/mock-server.mjs --tokens` (390x844, 1100x800 and 1440x900; dark
+and English, light and Japanese). Seen there: a draft back in the field after a reload; with the
+mock stopped, the kept conversation under the offline banner with the read-only bar, and the
+composer back with its draft after the mock returned and Retry; Home's "Unreachable desktops"
+section; an unkept conversation's error state; the work card closed, open, a plan, a failed call's
+output folded and unfolded, a file opened from a read; the empty Threads tab and gallery, files,
+details; the list beside a conversation and switching from it. **Not run on iOS or Android**: the
+document-folder file for drafts and the cache file for conversations (web uses `localStorage`),
+haptics, pull to refresh, VoiceOver and TalkBack, real touch-target sizes, the side pane on a real
+tablet or with a split-screen window, rotation. Git's list was not seen (the mock does not answer
+`git_overview`; its error state was).
+
 ## Known gaps
 
 - A phone paired by an older app version has no `device_id`; its row stays until revoked or until it
@@ -441,7 +565,12 @@ not measured (see "Verified here, and not").
 - Other desktops are polled, not subscribed; the combined view can lag by up to 20 s and is paused
   in the background.
 
-- No offline conversation cache or project-level actions.
+- Offline, the lists are the last known ones and only the 6 conversations opened most recently
+  can be read; images, audio and files in them are not kept, so they draw as empty frames. A
+  message cannot be written to send later. No project-level actions.
+- The side-by-side layout has no search or filters of its own, and screens outside a conversation
+  (lists, Home, Settings, Office) are not constrained in width.
+- Touch-target sizes are not checked by a test; `test/a11y.test.ts` checks roles and names only.
 - Dev dependencies include `react-native-gesture-handler`/`reanimated`/`worklets` only because the
   router stack expects them; the app's own gestures use the core PanResponder.
 
@@ -465,7 +594,7 @@ Pure logic is `packages/core/src/threads.ts` (tests: `packages/core/test/threads
 - Thread screen: header "Thread" with the conversation title under it; the parent post in full; "N replies" with a hairline; the
   replies as ordinary messages (with "Today" / "Yesterday" / date dividers); the member's live work as a quiet folded line and a quiet
   "working" row at the end; a sticky composer "Reply..." with the **"Also send to the channel" checkbox**, which applies to one message
-  and resets after sending. The draft is kept per thread while the app runs (`src/state/drafts.ts`). Opening lands on the first unread
+  and resets after sending. The draft is kept per thread, across restarts (`src/state/drafts.ts`). Opening lands on the first unread
   reply (or the bottom; or the top when almost everything is unread); a "New replies" pill appears when replies arrive while scrolled up.
 - Threads view (full screen): cards with the repliers' faces, the parent's first line, the latest reply and its time, the unread dot and
   "Needs you"; unread or needing you first, then by latest reply. Opened from the conversation menu’s "Threads (N)" entry (with a dot when something is

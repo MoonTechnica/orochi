@@ -635,6 +635,82 @@ const ja: Record<string, string> = {
   'Nobody is there when it runs: it reads, and asks you before it changes anything.':
     '誰もいないときに動きます。読み取りだけを行い、何かを変えるときは先にあなたに確認します。',
   'waiting for your answer': '承認待ち',
+  // code, diffs, loading and connection states
+  Code: 'コード',
+  Copy: 'コピー',
+  Copied: 'コピーしました',
+  'Copy code': 'コードをコピー',
+  'Show all {n} lines': '全 {n} 行を表示',
+  added: '追加',
+  removed: '削除',
+  line: '行',
+  'No changes.': '変更はありません。',
+  'Offline — showing the last update': 'オフライン — 前回の内容を表示しています',
+  'Reconnecting…': '再接続しています…',
+  'Connecting — showing the last update': '接続中 — 前回の内容を表示しています',
+  'Can’t reach this desktop.': 'このデスクトップに接続できません。',
+  'Check that it is on and that this phone is on the same Tailscale network.':
+    'デスクトップの電源が入っていること、このスマホが同じ Tailscale ネットワークにつながっていることを確認してください。',
+  'This phone needs pairing again.': 'このスマホをもう一度ペアリングする必要があります。',
+  'This desktop can’t do that yet.': 'このデスクトップはまだこの操作に対応していません。',
+  'Updating Orochi on the desktop usually fixes it.':
+    'デスクトップの Orochi を更新すると、たいてい解決します。',
+  'Something went wrong.': '問題が発生しました。',
+  // composer
+  'Not sent': '送信できませんでした',
+  'Your message is still here.': 'メッセージは入力欄に残っています。',
+  'Queued — sends when the agent finishes': '待機中 — エージェントの作業が終わると送信されます',
+  'The agent is working. This will wait in the queue.':
+    'エージェントが作業中です。このメッセージは順番を待ってから送信されます。',
+  // appearance
+  Appearance: '外観',
+  System: 'システムに合わせる',
+  Light: 'ライト',
+  Dark: 'ダーク',
+  // offline: what a desktop last said
+  'Not reachable now': '現在接続できません',
+  'Last seen {when}': '最終確認 {when}',
+  'Unreachable desktops': '接続できないデスクトップ',
+  'As this desktop last listed them. Nothing here is live.':
+    'このデスクトップが最後に知らせた一覧です。現在の状態ではありません。',
+  'Last known': '前回の内容',
+  'Read-only — this desktop can’t be reached': '閲覧のみ — このデスクトップに接続できません',
+  'These are the messages from {when}. You can write again once it answers.':
+    '{when}時点のメッセージです。接続が戻ると、また送信できます。',
+  'Pin, rename and archive work again once this desktop answers.':
+    'ピン留め・名前の変更・アーカイブは、このデスクトップに接続できると使えます。',
+  // empty lists
+  'Nothing matches this filter.': 'この条件に合う会話はありません。',
+  'No conversations yet. Start one with the + button.':
+    'まだ会話がありません。＋ボタンから始められます。',
+  'No files changed in this conversation yet.': 'この会話で変更されたファイルはまだありません。',
+  'No file matches that.': '一致するファイルはありません。',
+  'This folder is empty.': 'このフォルダは空です。',
+  'No changed files in this scope.': 'この範囲に変更されたファイルはありません。',
+  'No threads yet. Each helper the lead starts gets one.':
+    'まだスレッドがありません。リードがヘルパーを始めると、それぞれにスレッドができます。',
+  'No helpers yet. When the lead starts some, their work shows here.':
+    'まだヘルパーがいません。リードが始めると、ここに作業が表示されます。',
+  'This conversation is no longer on the desktop.': 'この会話はデスクトップにもうありません。',
+  'No images, video or audio in this conversation yet.':
+    'この会話には画像・動画・音声がまだありません。',
+  'No commits yet.': 'コミットはまだありません。',
+  'Nothing has been said in this thread yet.': 'このスレッドにはまだ発言がありません。',
+  'This file is not text, so it is not shown.': 'テキストではないため表示できません。',
+  // an agent's work in the conversation
+  'The rest is not shown here.': '続きはここには表示されません。',
+  Running: '実行中',
+  Checks: 'チェック',
+  'Not started': '未着手',
+  Thinking: '思考',
+  'more line': '行',
+  'more lines': '行',
+  'call inside': '件の内部呼び出し',
+  'calls inside': '件の内部呼び出し',
+  check: '件のチェック',
+  checks: '件のチェック',
+  passed: '成功',
+  'Tap again to stop it': 'もう一度タップすると停止します',
 };
 
 export function t(key: string, lang: Lang = 'en'): string {
