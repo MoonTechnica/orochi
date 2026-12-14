@@ -735,6 +735,7 @@ if log_path:
     with open(log_path + ".env", "a") as out:
         out.write(json.dumps({k: v for k, v in os.environ.items() if k.startswith("ORCA_") or k in named}) + "\n")
 
+opened_new_session = False
 for line in sys.stdin:
     request = json.loads(line)
     if log_path:
@@ -758,6 +759,11 @@ for line in sys.stdin:
             result(request, {"protocolVersion": 1, "agentCapabilities": capabilities,
                 "agentInfo": {"name": "fixture", "version": "1"}, "authMethods": []})
     elif method in ("session/new", "session/load"):
+        if method == "session/load" and os.environ.get("MOCK_LOAD_NEEDS_NEW") and not opened_new_session:
+            send({"id": request["id"], "error": {"code": -32602, "message": "session/new is required first"}})
+            continue
+        if method == "session/new":
+            opened_new_session = True
         root = Path(params["cwd"])
         mcp_servers = params.get("mcpServers", [])
         if method == "session/load":
