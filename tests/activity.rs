@@ -1101,7 +1101,7 @@ fn a_store_from_before_background_seats_gains_their_columns_once_and_keeps_its_r
                  DROP TRIGGER search_gone; DROP TABLE search;
                  ALTER TABLE seats DROP COLUMN title; ALTER TABLE seats DROP COLUMN background;
                  ALTER TABLE seats DROP COLUMN origin; ALTER TABLE seats DROP COLUMN result;
-                 DROP TRIGGER work_notice_prompt; DROP TRIGGER work_notice_turn;
+                 DROP TRIGGER work_notice_prompt; DROP TRIGGER work_notice_turn_ended;
                  DROP TABLE work_pushes; DROP TABLE work_notices;
                  ALTER TABLE turns DROP COLUMN origin;",
             )
@@ -2234,4 +2234,20 @@ fn work_notifications_follow_committed_prompts_and_terminal_turns_once() {
         .turn_state(&interrupted, TurnState::Interrupted)
         .unwrap();
     assert_eq!(activity.work_notices().unwrap().len(), 2);
+
+    // A turn ended by a writer that gave it no time is still ended, and noticed as of now:
+    // the notice rides on that write and must never be what refuses it.
+    let untimed = activity
+        .queue_turn(&thread, "ended without a time", &[], "solo", "desktop")
+        .unwrap();
+    activity
+        .connection()
+        .execute(
+            "UPDATE turns SET state='completed' WHERE id=?1",
+            rusqlite::params![untimed],
+        )
+        .unwrap();
+    let noticed = activity.work_notices().unwrap();
+    assert_eq!(noticed.len(), 3);
+    assert!(noticed.iter().all(|notice| notice.created_at > 0));
 }

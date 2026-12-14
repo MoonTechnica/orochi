@@ -33,13 +33,17 @@ BEGIN
   INSERT INTO work_notices(notice_id, target, kind) VALUES(last_insert_rowid(), NEW.id, 'action');
 END;
 
-CREATE TRIGGER IF NOT EXISTS work_notice_turn AFTER UPDATE OF state ON turns
+-- A notice rides on the write that ends a turn and must never fail it: a turn ended without a
+-- time is noticed at the moment it is seen. The first trigger took the time as given.
+DROP TRIGGER IF EXISTS work_notice_turn;
+CREATE TRIGGER IF NOT EXISTS work_notice_turn_ended AFTER UPDATE OF state ON turns
 WHEN NEW.state='completed' AND OLD.state IN ('running','queued')
   AND COALESCE(NEW.origin, '') NOT IN ('routine','greeting','background','merge','mail')
   AND NOT EXISTS (SELECT 1 FROM work_notices WHERE kind='completed' AND target=NEW.id)
 BEGIN
   INSERT INTO notices(kind, thread_id, title, mac, phone, created_at)
-  VALUES ('report', NEW.thread_id, 'Work completed', 'pending_work', 'pending_work', NEW.ended_at);
+  VALUES ('report', NEW.thread_id, 'Work completed', 'pending_work', 'pending_work',
+    COALESCE(NEW.ended_at, CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)));
   INSERT INTO work_notices(notice_id, target, kind) VALUES(last_insert_rowid(), NEW.id, 'completed');
 END;
 "#;
