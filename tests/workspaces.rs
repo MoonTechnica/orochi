@@ -405,7 +405,15 @@ fn a_conversations_leftover_worktrees_are_closed_and_dead_sessions_are_pruned_bu
     );
     assert_eq!(worktrees(&root), 2);
     drop(live);
-    orochi::workspaces::prune(&Default::default(), &root, &Tools::default()).unwrap();
+    // A `git` another test is starting at this moment holds a copy of the lock between its
+    // fork and its exec, so the session reads as held for an instant after its holder let go.
+    for _ in 0..100 {
+        orochi::workspaces::prune(&Default::default(), &root, &Tools::default()).unwrap();
+        if !kept.exists() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
     assert!(!kept.exists());
     assert!(
         !two.exists(),
