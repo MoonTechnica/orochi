@@ -13,6 +13,7 @@ const icons: Record<string, IconName> = {
   index: 'home-outline',
   'all-conversations': 'chatbubbles-outline',
   'all-activity': 'pulse-outline',
+  'all-usage': 'speedometer-outline',
   conversations: 'chatbubbles-outline',
   activity: 'pulse-outline',
 };

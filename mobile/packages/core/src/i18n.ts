@@ -401,6 +401,8 @@ const ja: Record<string, string> = {
   '{n}% left': '残り {n}%',
   'Estimated {n}% left': '推定残り {n}%',
   'Resets {time}': '{time} にリセット',
+  'Running low': '残りわずか',
+  Allowance: '利用枠',
   'Live conversations': '稼働中の会話',
   'All workspaces': '全ワークスペース',
   'Show all': 'すべて表示',

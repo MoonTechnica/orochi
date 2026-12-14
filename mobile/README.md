@@ -131,6 +131,9 @@ work (matched by host:port).
   colour, and WCAG AA (4.5:1) for every text colour on every surface. **The desktop window uses the same
   palette since 2026-11-19** (`desktop/src/app.css`, tokens only). Workspace tabs use equal-width slots and a short selection marker (`src/ui/TabBar.tsx`).
   Home shows the global directory. The Conversations tab has the new-conversation button.
+  Home's tab bar ends in **Usage** (`app/(overview)/all-usage.tsx`, 2026-12-15): per desktop and per agent, what is left
+  of each allowance window with its reset time, and the credit balance (`agentUsage` in core; it was a block inside
+  Activity before). A nearly spent window says "Running low" in words, since red is for failures.
   Project groups expand inline. The list has no filters (removed 2026-12-15: each row already says
   what needs you and what is unread); archived conversations are a row at the end of the list, and
   a long press on a row opens its menu.
