@@ -521,6 +521,51 @@ pub fn simulators(config: &Path) -> Result<serde_json::Value> {
     }
 }
 
+/// The simulators on this Mac, each with the folder of the agent session driving it
+/// (`driven_in`) and, given a conversation's folder, whether that session is the
+/// conversation's own (`mine`): an emulator some other project booted is listed, but it is
+/// not this conversation's to open a tab for.
+pub fn simulators_for(
+    config: &Path,
+    data: &Path,
+    root: Option<&Path>,
+) -> Result<serde_json::Value> {
+    let mut listed = simulators(config)?;
+    let root = root.map(|r| r.canonicalize().unwrap_or_else(|_| r.to_path_buf()));
+    if let Some(all) = listed.as_array_mut() {
+        for device in all.iter_mut() {
+            #[cfg(unix)]
+            let driven = device["udid"].as_str().and_then(|udid| {
+                if udid.starts_with("android") {
+                    orochi::emulator::driver(data, udid)
+                } else {
+                    orochi::simulator::lease::driver(data, udid)
+                }
+                .and_then(|(_, cwd)| cwd)
+            });
+            #[cfg(not(unix))]
+            let driven: Option<std::path::PathBuf> = {
+                let _ = data;
+                None
+            };
+            let mine = root
+                .as_deref()
+                .is_some_and(|r| belongs(driven.as_deref(), r));
+            device["driven_in"] = serde_json::json!(driven);
+            device["mine"] = serde_json::json!(mine);
+        }
+    }
+    Ok(listed)
+}
+
+/// Whether something an agent works on in `at` belongs to the conversation in `root`: the
+/// conversation's own folder, or a helper's worktree inside it.
+pub fn belongs(at: Option<&Path>, root: &Path) -> bool {
+    let Some(at) = at else { return false };
+    let at = at.canonicalize().unwrap_or_else(|_| at.to_path_buf());
+    at.starts_with(root)
+}
+
 /// Where to watch a booted simulator (its helper is started if none runs): looking only.
 pub fn simulator_watch(
     config: &Path,

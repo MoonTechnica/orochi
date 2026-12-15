@@ -4,7 +4,7 @@
 //! a library module so it is tested without a webview: every route ends in a call the window
 //! already makes on `view::Client`, behind a whitelist, after a device token has been checked.
 //! Off until the user turns it on in Settings → Mobile.
-use crate::view::{Client, Folder};
+use crate::view::{Client, Folder, belongs};
 use anyhow::{Context, Result, anyhow, bail};
 use axum::{
     Router,
@@ -1522,14 +1522,6 @@ async fn call_rpc(shared: Arc<Shared>, name: &str, args: Value) -> Result<Value,
 /// The phone's own scope at the broker, beside the window's `user:<thread>:<tab>` ones.
 const PHONE_SCOPE: &str = "user:phone:watch";
 
-/// Whether something an agent works on in `at` belongs to the conversation in `root`: the
-/// conversation's own folder, or a helper's worktree inside it.
-fn belongs(at: Option<&Path>, root: &Path) -> bool {
-    let Some(at) = at else { return false };
-    let at = at.canonicalize().unwrap_or_else(|_| at.to_path_buf());
-    at.starts_with(root)
-}
-
 fn watching(shared: &Shared, name: &str, args: &Value) -> Result<Value, Failure> {
     let (config_path, root) = {
         let client = locked(&shared.client);
@@ -1548,22 +1540,11 @@ fn watching(shared: &Shared, name: &str, args: &Value) -> Result<Value, Failure>
     let config = orochi::config::Config::load(&config_path).unwrap_or_default();
     match name {
         "simulators" => {
-            let listed = crate::view::simulators(&config_path)
+            let listed = crate::view::simulators_for(&config_path, &shared.data, root.as_deref())
                 .map_err(|e| Failure::bad(format!("{e:#}")))?;
             let mut devices: Vec<Value> = listed.as_array().cloned().unwrap_or_default();
-            #[cfg(unix)]
-            for device in &mut devices {
-                let driver = device["udid"].as_str().and_then(|udid| {
-                    if udid.starts_with("android") {
-                        orochi::emulator::driver(&shared.data, udid)
-                    } else {
-                        orochi::simulator::lease::driver(&shared.data, udid)
-                    }
-                });
-                device["driven_in"] = json!(driver.as_ref().and_then(|(_, cwd)| cwd.clone()));
-            }
-            if let Some(root) = &root {
-                devices.retain(|d| belongs(d["driven_in"].as_str().map(Path::new), root));
+            if root.is_some() {
+                devices.retain(|d| d["mine"].as_bool() == Some(true));
             }
             Ok(Value::Array(devices))
         }

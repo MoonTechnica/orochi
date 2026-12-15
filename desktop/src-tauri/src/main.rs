@@ -1404,12 +1404,21 @@ fn roster(open: State<'_, Open>) -> Result<orochi::roster::Listing, String> {
 
 /// The simulators on this Mac, for the Simulator tab.
 #[tauri::command]
-async fn simulator_devices(open: State<'_, Open>) -> Result<serde_json::Value, String> {
-    let (config, _) = open.0.lock().unwrap().paths();
-    tauri::async_runtime::spawn_blocking(move || orochi_desktop::view::simulators(&config))
-        .await
-        .map_err(|e| e.to_string())?
-        .map_err(fail)
+async fn simulator_devices(
+    open: State<'_, Open>,
+    thread: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let (config, data, root) = {
+        let client = open.0.lock().unwrap();
+        let (config, data) = client.paths();
+        (config, data, thread.and_then(|t| client.cwd(&t).ok()))
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        orochi_desktop::view::simulators_for(&config, &data, root.as_deref())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(fail)
 }
 
 /// The stream of a booted simulator, to look at; the window never sends it a touch.

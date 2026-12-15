@@ -6217,7 +6217,7 @@ test("enabling an assistant opens its tab and keeps its private folder out of pr
 test("a simulator that boots opens beside the tab being looked at, which stays where it is", async () => {
   const { el, intervals } = await open({
     ...tree(),
-    simulator_devices: [{ udid: "U-ON", name: "iPhone 18 Pro", state: "Booted", runtime: "iOS 27.0" }],
+    simulator_devices: [{ udid: "U-ON", name: "iPhone 18 Pro", state: "Booted", runtime: "iOS 27.0", mine: true }],
     simulator_watch: { udid: "U-ON", name: "iPhone 18 Pro", runtime: "iOS 27.0", stream: "http://127.0.0.1:3100/helper/U-ON/stream.mjpeg" },
   });
   await intervals.find((i) => i.ms === 4000).fn();
@@ -6230,6 +6230,44 @@ test("a simulator that boots opens beside the tab being looked at, which stays w
   await intervals.find((i) => i.ms === 4000).fn();
   await settle(30);
   assert.deepEqual(tabIds(el), ["chat", "s1"], "a tab closed or kept is not added twice");
+});
+
+test("a simulator another project's agents booted opens no tab here and is not shown unasked", async () => {
+  const devices = [
+    { udid: "android:emulator-5554", name: "NoHack Test", state: "Booted", runtime: "Android 17", platform: "android", mine: false, driven_in: "/elsewhere" },
+    { udid: "U-IDLE", name: "iPhone 17", state: "Booted", runtime: "iOS 27.2", mine: false, driven_in: null },
+  ];
+  const { el, intervals, calls } = await open({
+    ...tree(),
+    simulator_devices: devices,
+    simulator_watch: { screenshots: true, android: true },
+    simulator_screenshot: "data:image/png;base64,QQ==",
+  });
+  await intervals.find((i) => i.ms === 4000).fn();
+  await settle(30);
+  assert.deepEqual(tabIds(el), ["chat"], "nothing this conversation drives opens no tab");
+  assert.ok(calls.filter(([name]) => name === "simulator_devices").every(([, a]) => a?.thread),
+    "the window asks for this conversation's devices");
+
+  await newIn(el, 0, "simulator");
+  await settle(80);
+  const panel = el("doc-body");
+  const select = panel.querySelectorAll("select")[0];
+  assert.equal(select.value, "", "opened by hand, it shows none until one is chosen");
+  assert.deepEqual(calls.filter(([name]) => name === "simulator_watch"), []);
+  assert.match(panel.render(), /No simulator is in use in this conversation/);
+  const labels = panel.querySelectorAll("option").map((o) => o.textContent);
+  assert.ok(labels.some((l) => /NoHack Test .*in use elsewhere/.test(l)), labels.join(" | "));
+  assert.ok(labels.some((l) => l === "iPhone 17 (iOS 27.2)"), "a booted device nobody drives is just listed");
+
+  select.value = "android:emulator-5554";
+  select.dispatch("change");
+  await settle(80);
+  assert.deepEqual(calls.filter(([name]) => name === "simulator_watch").map(([, a]) => a.device), ["android:emulator-5554"],
+    "but it can be looked at when chosen");
+  await intervals.find((i) => i.ms === 4000).fn();
+  await settle(30);
+  assert.equal(select.value, "android:emulator-5554", "and the choice stays");
 });
 
 test("a simulator's frame is the hardware of its model: island, notch, home button, iPad, or none", async () => {
@@ -6246,7 +6284,7 @@ test("a simulator's frame is the hardware of its model: island, notch, home butt
   ];
   for (const [name, shape] of cases) {
     const { el } = await open({
-      simulator_devices: [{ udid: "U", name, state: "Booted", runtime: "iOS 27.0" }],
+      simulator_devices: [{ udid: "U", name, state: "Booted", runtime: "iOS 27.0", mine: true }],
       simulator_watch: { udid: "U", name, stream: "http://127.0.0.1:3100/helper/U/stream.mjpeg" },
     });
     await newIn(el, 0, "simulator");
@@ -6257,7 +6295,7 @@ test("a simulator's frame is the hardware of its model: island, notch, home butt
 
 test("an Android emulator is watched by screenshots in a phone's frame, and the window says nothing is missing", async () => {
   const devices = [
-    { udid: "U-ON", name: "iPhone 18 Pro", state: "Booted", runtime: "iOS 27.0", platform: "ios" },
+    { udid: "U-ON", name: "iPhone 18 Pro", state: "Booted", runtime: "iOS 27.0", platform: "ios", mine: true },
     { udid: "android:emulator-5554", name: "Medium Phone API 37.0", state: "Booted", runtime: "Android 16", platform: "android" },
     { udid: "android-avd:XR_Glasses_API34", name: "XR Glasses API34", state: "Shutdown", runtime: "Android", platform: "android" },
   ];
@@ -6290,7 +6328,7 @@ test("an Android emulator is watched by screenshots in a phone's frame, and the 
 test("the Simulator tab lists the simulators, streams a booted one and sends it nothing", async () => {
   const devices = [
     { udid: "U-OFF", name: "iPad mini", state: "Shutdown", runtime: "iOS 27.0" },
-    { udid: "U-ON", name: "iPhone 18 Pro", state: "Booted", runtime: "iOS 27.0" },
+    { udid: "U-ON", name: "iPhone 18 Pro", state: "Booted", runtime: "iOS 27.0", mine: true },
   ];
   const { el, calls } = await open({
     simulator_devices: devices,
@@ -6325,7 +6363,7 @@ test("an open simulator tab follows boot and shutdown, even without serve-sim", 
   const { el, intervals, calls } = await open({
     simulator_devices: () => [
       { udid: "VISION", name: "Apple Vision Pro", state: "Shutdown", runtime: "xrOS 27.2" },
-      { udid: "PHONE", name: "iPhone 17", state: booted ? "Booted" : "Shutdown", runtime: "iOS 27.2" },
+      { udid: "PHONE", name: "iPhone 17", state: booted ? "Booted" : "Shutdown", runtime: "iOS 27.2", mine: booted },
     ],
     simulator_watch: () => installed
       ? { stream: "http://127.0.0.1:3100/stream.mjpeg" }

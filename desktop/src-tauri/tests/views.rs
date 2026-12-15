@@ -2203,3 +2203,106 @@ fn the_issues_page_reads_the_projects_own_github_repository_and_drafts_a_convers
         refused.message
     );
 }
+
+/// The Simulator tab lists every device on this Mac, but only one this conversation's agents
+/// drive is the conversation's: an emulator another project booted opens no tab here.
+#[cfg(unix)]
+#[test]
+fn a_simulator_is_a_conversations_own_only_while_its_agents_drive_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let sim = dir.path().join("sim");
+    std::fs::create_dir_all(&sim).unwrap();
+    std::fs::write(
+        sim.join("state.json"),
+        r#"["AAAAAAAA-0000-0000-0000-000000000001","AAAAAAAA-0000-0000-0000-000000000002"]"#,
+    )
+    .unwrap();
+    // The fake reads its folder from the environment; a wrapper names it, so no test sets a
+    // variable in this process.
+    let xcrun = dir.path().join("xcrun");
+    std::fs::write(
+        &xcrun,
+        format!(
+            "#!/bin/sh\nFAKE_SIM_DIR='{}' exec python3 '{}' \"$@\"\n",
+            sim.display(),
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../tests/fixtures/fake_xcrun.py"
+            ),
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&xcrun, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let config = dir.path().join("config.toml");
+    let mut settings = orochi::config::Config::default();
+    settings.simulator.xcrun = Some(xcrun);
+    settings.android.enabled = false;
+    settings.save(&config).unwrap();
+    let repo = dir.path().join("repo");
+    let other = dir.path().join("other");
+    std::fs::create_dir_all(repo.join("helper")).unwrap();
+    std::fs::create_dir_all(&other).unwrap();
+    let root = repo.canonicalize().unwrap();
+
+    let listed = |root: Option<&std::path::Path>| {
+        view::simulators_for(&config, &data, root)
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .clone()
+    };
+    let mine = |devices: &[serde_json::Value]| -> Vec<String> {
+        devices
+            .iter()
+            .filter(|d| d["mine"] == true)
+            .map(|d| d["udid"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let before = listed(Some(&root));
+    assert_eq!(before.len(), 3, "every device is listed: {before:?}");
+    assert!(mine(&before).is_empty(), "nobody drives anything yet");
+
+    let first = "AAAAAAAA-0000-0000-0000-000000000001";
+    let second = "AAAAAAAA-0000-0000-0000-000000000002";
+    let ours = orochi::simulator::lease::take(
+        &data,
+        first,
+        &format!("lead-1234abcd\n{}", repo.join("helper").display()),
+    )
+    .unwrap();
+    let theirs = orochi::simulator::lease::take(
+        &data,
+        second,
+        &format!("lead-5678abcd\n{}", other.display()),
+    )
+    .unwrap();
+    let during = listed(Some(&root));
+    assert_eq!(
+        mine(&during),
+        vec![first.to_owned()],
+        "a helper's worktree inside it counts"
+    );
+    let elsewhere = during.iter().find(|d| d["udid"] == second).unwrap();
+    assert_eq!(elsewhere["state"], "Booted");
+    assert_eq!(
+        elsewhere["mine"], false,
+        "another project's device is not this one's"
+    );
+    assert!(
+        elsewhere["driven_in"].is_string(),
+        "but it is said to be in use"
+    );
+    assert!(
+        mine(&listed(None)).is_empty(),
+        "with no conversation nothing is anyone's"
+    );
+
+    drop(ours);
+    drop(theirs);
+    assert!(
+        mine(&listed(Some(&root))).is_empty(),
+        "a released device is nobody's"
+    );
+}

@@ -861,6 +861,9 @@ const WORDS = {
     "No simulator is booted.": "起動中のシミュレータなし",
     "No simulator is booted. An agent boots one when it needs it.": "起動中のシミュレータはありません。エージェントが必要なときに起動します。",
     "not booted": "未起動",
+    "in use elsewhere": "ほかで使用中",
+    "None in this conversation": "このスレッドの端末なし",
+    "No simulator is in use in this conversation. Choose one above to look at it.": "このスレッドのエージェントが使っているシミュレータはありません。ほかの端末は上で選ぶと見られます。",
     Watching: "表示中",
     "An agent's page": "エージェントのページ",
     "No agent has a page open yet.": "ページを開いているエージェントはまだいません。",
@@ -10401,8 +10404,9 @@ function addTabQuietly(prefix, tab) {
   return id;
 }
 
-/// A simulator that boots gets its tab, once per device: a tab the person closed stays closed
-/// until another one boots.
+/// A simulator this conversation's agents drive gets its tab, once per device: a tab the person
+/// closed stays closed until another one is taken. One some other project booted is listed in
+/// the tab but opens nothing.
 const seenSimulators = new Set();
 const simulatorPanels = new WeakMap();
 let askingSimulators = false;
@@ -10410,12 +10414,17 @@ setInterval(async () => {
   if (askingSimulators || !tabs.thread || document.hidden) return;
   askingSimulators = true;
   try {
-    const devices = await call("simulator_devices");
-    const booted = (devices || []).filter((d) => d.state === "Booted");
-    const live = new Set(booted.map((d) => d.udid));
-    for (const udid of [...seenSimulators]) if (!live.has(udid)) seenSimulators.delete(udid);
-    const fresh = booted.filter((d) => !seenSimulators.has(d.udid));
-    for (const d of fresh) seenSimulators.add(d.udid);
+    const thread = tabs.thread;
+    const devices = await call("simulator_devices", { thread });
+    if (thread !== tabs.thread) return;
+    const key = (d) => `${thread}\n${d.udid}`;
+    const ours = (devices || []).filter((d) => d.state === "Booted" && d.mine);
+    const live = new Set(ours.map(key));
+    for (const seen of [...seenSimulators]) {
+      if (seen.startsWith(`${thread}\n`) && !live.has(seen)) seenSimulators.delete(seen);
+    }
+    const fresh = ours.filter((d) => !seenSimulators.has(key(d)));
+    for (const d of fresh) seenSimulators.add(key(d));
     const id = tabs.order.find((id) => tabs.tabs[id]?.kind === "simulator");
     const panel = tabs.panels.get(id);
     if (panel && !panel.hidden) {
@@ -11179,6 +11188,7 @@ async function startSimulator(id, panel) {
   frame.addEventListener("load", fit);
   const alive = () => tabs.panels.get(id) === panel;
   let watching = "";
+  let elsewhere = false;
   let revision = 0;
   let list = "";
   let screenshots = false;
@@ -11216,7 +11226,9 @@ async function startSimulator(id, panel) {
     frame.onerror = null;
     frame.removeAttribute("src");
     if (!device) {
-      say("No simulator is booted. An agent boots one when it needs it.");
+      say(elsewhere
+        ? "No simulator is in use in this conversation. Choose one above to look at it."
+        : "No simulator is booted. An agent boots one when it needs it.");
       return;
     }
     say("Starting the stream…");
@@ -11247,7 +11259,10 @@ async function startSimulator(id, panel) {
       return;
     }
     const booted = devices.filter((device) => device.state === "Booted");
-    const chosen = booted.find((device) => device.udid === watching) || booted[0];
+    // What the person picked stays; otherwise only a device this conversation's agents drive
+    // is shown, never whichever another project happened to boot.
+    const chosen = booted.find((device) => device.udid === watching) || booted.find((device) => device.mine);
+    elsewhere = booted.length > 0;
     const next = chosen?.udid || "";
     if (chosen && deviceShape(chosen) !== shape) {
       shape = deviceShape(chosen);
@@ -11260,13 +11275,14 @@ async function startSimulator(id, panel) {
       if (!next) {
         const placeholder = document.createElement("option");
         placeholder.value = "";
-        placeholder.textContent = t("No simulator is booted.");
+        placeholder.textContent = t(booted.length ? "None in this conversation" : "No simulator is booted.");
         choose.append(placeholder);
       }
       for (const device of devices) {
         const option = document.createElement("option");
         option.value = device.udid;
-        option.textContent = `${device.name} (${device.runtime})${device.state === "Booted" ? "" : ` – ${t("not booted")}`}`;
+        const where = device.state !== "Booted" ? ` – ${t("not booted")}` : device.driven_in && !device.mine ? ` – ${t("in use elsewhere")}` : "";
+        option.textContent = `${device.name} (${device.runtime})${where}`;
         option.disabled = device.state !== "Booted";
         choose.append(option);
       }
@@ -11275,11 +11291,11 @@ async function startSimulator(id, panel) {
     if (force || next !== watching) await show(next);
     else await capture();
   };
-  const load = async () => update(await call("simulator_devices"), true);
+  const load = async () => update(await call("simulator_devices", { thread: tabs.thread }), true);
   simulatorPanels.set(panel, update);
   choose.addEventListener("change", async () => {
     if (!choose.value) return;
-    const picked = (await call("simulator_devices"))?.find((d) => d.udid === choose.value);
+    const picked = (await call("simulator_devices", { thread: tabs.thread }))?.find((d) => d.udid === choose.value);
     if (picked) shape = deviceShape(picked);
     show(choose.value);
   });
