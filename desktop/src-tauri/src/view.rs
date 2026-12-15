@@ -993,7 +993,8 @@ impl Client {
     /// from the file, never written as the word `[redacted]`.
     pub fn save_settings(&self, settings: &serde_json::Value) -> Result<()> {
         let mut config: orochi::config::Config = serde_json::from_value(settings.clone())?;
-        let current = orochi::config::Config::load(&self.config).unwrap_or_default();
+        // Unreadable, the file is left as it is: its secrets could not be put back.
+        let current = orochi::config::Config::load(&self.config)?;
         for agent in &mut config.agents {
             let Some(existing) = current.agents.iter().find(|a| a.id == agent.id) else {
                 continue;
@@ -1028,7 +1029,7 @@ impl Client {
 
     /// One place, from the Storage page; `None` puts it back to the default.
     pub fn set_place(&self, which: &str, path: Option<&str>, force: bool) -> Result<()> {
-        let mut config = orochi::config::Config::load(&self.config).unwrap_or_default();
+        let mut config = orochi::config::Config::load(&self.config)?;
         orochi::places::set(
             &mut config,
             &self.config,

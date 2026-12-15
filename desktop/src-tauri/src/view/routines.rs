@@ -402,16 +402,20 @@ impl Client {
         }))
     }
 
-    /// Writes one section of the configuration: `notify`, `routines` or `residents`.
+    /// Writes one section of the configuration: `notify`, `routines` or `residents`. A file
+    /// that is there and cannot be read is refused, never replaced: starting from the defaults
+    /// then wrote every other setting away with the one section saved (2026-12-13, when saving
+    /// Notifications reset the places, the rosters and the rest).
     pub fn save_section(&self, section: &str, value: &Value) -> Result<()> {
-        let mut config = Config::load(&self.config).unwrap_or_default();
-        match section {
-            "notify" => config.notify = serde_json::from_value(value.clone())?,
-            "routines" => config.routines = serde_json::from_value(value.clone())?,
-            "residents" => config.residents = serde_json::from_value(value.clone())?,
-            other => anyhow::bail!("no settings section called {other}"),
-        }
-        config.save(&self.config)
+        Config::edit(&self.config, &Config::default(), |config| {
+            match section {
+                "notify" => config.notify = serde_json::from_value(value.clone())?,
+                "routines" => config.routines = serde_json::from_value(value.clone())?,
+                "residents" => config.residents = serde_json::from_value(value.clone())?,
+                other => anyhow::bail!("no settings section called {other}"),
+            }
+            Ok(())
+        })
     }
 
     /// `set` (with the key), `forget`.

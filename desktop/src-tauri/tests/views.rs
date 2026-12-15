@@ -549,6 +549,52 @@ ANTHROPIC_API_KEY = "sk-secret-value"
 }
 
 #[test]
+fn a_configuration_that_cannot_be_read_is_refused_and_never_replaced_by_the_defaults() {
+    let dir = tempfile::tempdir().unwrap();
+    fixture(dir.path());
+    let config = dir.path().join("config.toml");
+    let vm = dir.path().join("lima");
+    // A field this build does not know, as a file written by another version has.
+    let written = format!(
+        "[sandbox]\nlima_home = {vm:?}\n[activity]\nretention_days = 7\n[from_another_version]\nx = 1\n"
+    );
+    std::fs::write(&config, &written).unwrap();
+    let client = Client::open(dir.path()).unwrap().with_config(&config);
+    let untouched = |what: &str| {
+        assert_eq!(
+            std::fs::read_to_string(&config).unwrap(),
+            written,
+            "{what} must leave a file it cannot read exactly as it was"
+        )
+    };
+
+    let notify = serde_json::to_value(orochi::config::Config::default().notify).unwrap();
+    let error = client.save_section("notify", &notify).unwrap_err();
+    assert!(format!("{error:#}").contains("invalid config"), "{error:#}");
+    untouched("saving a section");
+
+    let models = dir.path().join("models");
+    assert!(
+        client
+            .set_place("models", Some(models.to_str().unwrap()), false)
+            .is_err()
+    );
+    untouched("setting a place");
+
+    let settings = serde_json::to_value(orochi::config::Config::default()).unwrap();
+    assert!(client.save_settings(&settings).is_err());
+    untouched("saving the settings");
+
+    // Readable again, a section saved changes that section and nothing else.
+    let readable = written.replace("[from_another_version]\nx = 1\n", "");
+    std::fs::write(&config, &readable).unwrap();
+    client.save_section("notify", &notify).unwrap();
+    let kept = orochi::config::Config::load(&config).unwrap();
+    assert_eq!(kept.sandbox.lima_home.as_deref(), Some(vm.as_path()));
+    assert_eq!(kept.activity.retention_days, 7);
+}
+
+#[test]
 fn role_catalog_reflects_saved_custom_roles_and_builtin_overrides() {
     let dir = tempfile::tempdir().unwrap();
     fixture(dir.path());
