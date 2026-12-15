@@ -54,14 +54,25 @@ export default function Conversations() {
   const [searching, setSearching] = useState(false);
   const shown = useRef(new Animated.Value(0)).current;
   const [filter, setFilter] = useState<Filter>('all');
-  const [expandedProject, setExpandedProject] = useState<string | null>();
-  const { project: focusedProject } = useLocalSearchParams<{ project?: string }>();
+  // Per place and per project: what the person opened or closed. Archived starts all closed.
+  const [toggled, setToggled] = useState<Record<string, boolean>>({});
+  const { project: focusedProject, archived: archivedAsk } = useLocalSearchParams<{
+    project?: string;
+    archived?: string;
+  }>();
+  useEffect(() => {
+    if (archivedAsk) {
+      setSearching(false);
+      setQuery('');
+      setFilter('archived');
+    }
+  }, [archivedAsk]);
   useEffect(() => {
     if (focusedProject) {
       setSearching(false);
       setQuery('');
       setFilter('all');
-      setExpandedProject(focusedProject);
+      setToggled((m) => ({ ...m, [`all:${focusedProject}`]: true }));
     }
   }, [focusedProject]);
   const [refreshing, setRefreshing] = useState(false);
@@ -158,15 +169,16 @@ export default function Conversations() {
   }, [api, filter, term]);
 
   const open = (id: string) => router.push({ pathname: '/thread/[id]', params: { id } });
-  const showMatches = term !== '' || filter !== 'all';
-  const projectOpen =
-    expandedProject === undefined
+  const showMatches = term !== '';
+  const autoOpen =
+    filter === 'all'
       ? (
           filtered.find(
             (section) => section.kind === 'project' && section.threads.some(needsYou),
           ) ?? filtered.find((section) => section.kind === 'project' && section.threads.length > 0)
         )?.id
-      : expandedProject;
+      : undefined;
+  const isOpen = (id: string) => toggled[`${filter}:${id}`] ?? id === autoOpen;
 
   return (
     <View style={{ flex: 1, backgroundColor: colors.bg }}>
@@ -334,7 +346,7 @@ export default function Conversations() {
             title: s.kind === 'pinned' ? t('Pinned') : s.title,
             expandable: !showMatches && s.kind === 'project' && s.threads.length > 0,
             count: s.threads.length,
-            data: showMatches || s.kind === 'pinned' || s.id === projectOpen ? s.threads : [],
+            data: showMatches || s.kind === 'pinned' || isOpen(s.id) ? s.threads : [],
           }))}
           keyExtractor={(th) => th.id}
           refreshControl={
@@ -344,28 +356,6 @@ export default function Conversations() {
           keyboardShouldPersistTaps="handled"
           keyboardDismissMode="on-drag"
           stickySectionHeadersEnabled={false}
-          ListFooterComponent={
-            filter === 'all' && !searching ? (
-              <Pressable
-                accessibilityRole="button"
-                testID="conversations-archived"
-                onPress={() => setFilter('archived')}
-                style={({ pressed }) => ({
-                  minHeight: 48,
-                  marginTop: 12,
-                  marginHorizontal: 18,
-                  flexDirection: 'row',
-                  alignItems: 'center',
-                  gap: 10,
-                  opacity: pressed ? 0.6 : 1,
-                })}
-              >
-                <Icon name="archive-outline" size={18} color={colors.sub} />
-                <Text style={{ flex: 1, color: colors.sub, fontSize: 15 }}>{t('Archived')}</Text>
-                <Icon name="chevron-forward" size={16} color={colors.sub} />
-              </Pressable>
-            ) : undefined
-          }
           ListEmptyComponent={
             term ? (
               <Empty icon="search-outline" text={t('No matching conversations.')} />
@@ -389,19 +379,23 @@ export default function Conversations() {
             >
               {section.expandable ? (
                 <DisclosureRow
+                  icon={isOpen(section.key) ? 'folder-open-outline' : 'folder-outline'}
                   title={section.title}
                   summary={
-                    projectOpen === section.key
+                    isOpen(section.key)
                       ? undefined
                       : t(section.count === 1 ? '1 conversation' : '{n} conversations').replace(
                           '{n}',
                           String(section.count),
                         )
                   }
-                  expanded={projectOpen === section.key}
+                  expanded={isOpen(section.key)}
                   testID={`project-${section.title}`}
                   onPress={() =>
-                    setExpandedProject(projectOpen === section.key ? null : section.key)
+                    setToggled((m) => ({
+                      ...m,
+                      [`${filter}:${section.key}`]: !isOpen(section.key),
+                    }))
                   }
                 />
               ) : (
@@ -414,9 +408,10 @@ export default function Conversations() {
               )}
             </View>
           )}
-          renderItem={({ item, index }) => (
+          renderItem={({ item, index, section }) => (
             <ThreadRowView
               th={item}
+              nested={!showMatches && !!section.expandable}
               separated={index > 0}
               onPress={() => open(item.id)}
               onLongPress={() => setMenu(item.id)}
@@ -443,10 +438,12 @@ export default function Conversations() {
 function ThreadRowView({
   th,
   separated,
+  nested,
   onPress,
   onLongPress,
 }: {
   th: ThreadRow;
+  nested: boolean;
   separated: boolean;
   onPress: () => void;
   onLongPress: () => void;
@@ -464,11 +461,15 @@ function ThreadRowView({
   return (
     <View
       style={{
-        marginHorizontal: 18,
+        marginLeft: nested ? 30 : 18,
+        marginRight: 18,
         flexDirection: 'row',
         alignItems: 'center',
         borderTopWidth: separated ? 1 : 0,
         borderTopColor: colors.line,
+        // A guide line down the left, so a project's conversations read as its children.
+        borderLeftWidth: nested ? 2 : 0,
+        borderLeftColor: colors.line,
       }}
     >
       <Pressable

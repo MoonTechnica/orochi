@@ -7,6 +7,7 @@ import { usePrefs } from '../../src/state/prefs';
 import { SafeEdges } from '../../src/ui/keyboard';
 import { Empty, Header } from '../../src/ui/Screen';
 import { ZoomableImage } from '../../src/ui/Zoomable';
+import { TabsButton } from '../../src/ui/Tabs';
 
 /** One simulator, on its own: the window's Simulator tab, to look at. Pinch to zoom. */
 export default function SimulatorViewer() {
@@ -15,6 +16,10 @@ export default function SimulatorViewer() {
   const { width, height } = useWindowDimensions();
   const devices = useSimulators(thread);
   const [chosen, setChosen] = useState<string | null>(device ?? null);
+  // Another device chosen from the tabs arrives as this screen's own address changing.
+  useEffect(() => {
+    if (device) setChosen(device);
+  }, [device]);
   useEffect(() => {
     if (devices && !devices.some((d) => d.udid === chosen)) setChosen(devices[0]?.udid ?? null);
   }, [devices, chosen]);
@@ -60,6 +65,7 @@ export default function SimulatorViewer() {
     <View style={{ flex: 1, backgroundColor: colors.bg }}>
       <Header
         title={here?.name ?? t('Simulator')}
+        right={<TabsButton thread={thread} current={`simulator:${chosen ?? ''}`} />}
         subtitle={
           here?.platform === 'android'
             ? `${t('Android emulator')} · ${here.runtime ?? ''}`

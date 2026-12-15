@@ -8,6 +8,7 @@ import { BrowserTabs } from '../../src/ui/BrowserTabs';
 import { SafeEdges } from '../../src/ui/keyboard';
 import { Empty, Header } from '../../src/ui/Screen';
 import { ZoomableImage } from '../../src/ui/Zoomable';
+import { TabsButton } from '../../src/ui/Tabs';
 
 /** One agent's page, on its own: the window's browser tab, to look at. Pinch to zoom. */
 export default function BrowserViewer() {
@@ -17,6 +18,10 @@ export default function BrowserViewer() {
   const { width, height } = useWindowDimensions();
   const { pages, off } = usePages(thread);
   const [chosen, setChosen] = useState<string | null>(agent ?? null);
+  // Another page chosen from the tabs arrives as this screen's own address changing.
+  useEffect(() => {
+    if (agent) setChosen(agent);
+  }, [agent]);
   useEffect(() => {
     if (pages && !pages.some((p) => p.scope === chosen)) setChosen(pages[0]?.scope ?? null);
   }, [pages, chosen]);
@@ -64,6 +69,7 @@ export default function BrowserViewer() {
       <Header
         title={here ? pageName(here) : t('Browser')}
         subtitle={here ? `${t('view only')} · ${readableUrl(here.url) ?? ''}` : undefined}
+        right={<TabsButton thread={thread} current={`page:${chosen ?? ''}`} />}
       />
       <BrowserTabs
         thread={thread}

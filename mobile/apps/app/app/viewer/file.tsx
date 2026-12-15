@@ -3,7 +3,7 @@ import { FlatList, Pressable, ScrollView, View } from 'react-native';
 import { Text } from '../../src/ui/Text';
 import { Image } from 'expo-image';
 import { useLocalSearchParams } from 'expo-router';
-import { fileKind, highlightLines } from '@orochi/core';
+import { fileKind, fileTab, highlightLines } from '@orochi/core';
 import type { DiffScope, FileText } from '@orochi/protocol';
 import { usePrefs } from '../../src/state/prefs';
 import { SafeEdges } from '../../src/ui/keyboard';
@@ -17,6 +17,8 @@ import { AudioRow, VideoPlayerView } from '../../src/ui/Players';
 import { Empty, Header } from '../../src/ui/Screen';
 import { TextPrompt } from '../../src/ui/Sheet';
 import { mono, scaleCap } from '../../src/ui/theme';
+import { TabsButton } from '../../src/ui/Tabs';
+import { openTab, useTabScope } from '../../src/state/tabs';
 
 /**
  * Text, code, images, video, audio and diffs. `patch` shows one recorded change, `scope` the
@@ -44,6 +46,21 @@ export default function FileViewer() {
   const list = useRef<FlatList>(null);
   const name = path ?? commit?.slice(0, 8) ?? '';
   const kind = path ? fileKind(path) : 'text';
+  // A file read is a tab; one change or one commit looked at is not.
+  const scopeKey = useTabScope(thread);
+  const whole = path && !patch && !scope && !commit ? path : null;
+  useEffect(() => {
+    if (scopeKey && whole)
+      openTab(scopeKey, {
+        id: fileTab(whole),
+        kind: 'file',
+        title: whole.split('/').pop() ?? whole,
+        // The folder it is in; its name is already the title.
+        detail: whole.includes('/') ? whole.slice(0, whole.lastIndexOf('/')) : undefined,
+        path: whole,
+        shows: kind === 'image' || kind === 'video' || kind === 'audio' ? kind : 'text',
+      });
+  }, [scopeKey, whole, kind]);
 
   const load = useCallback(async () => {
     if (!api) return;
@@ -82,7 +99,11 @@ export default function FileViewer() {
 
   return (
     <View style={{ flex: 1, backgroundColor: colors.bg }}>
-      <Header title={name.split('/').pop() ?? name} subtitle={commit ? t('Commit') : path} />
+      <Header
+        title={name.split('/').pop() ?? name}
+        subtitle={commit ? t('Commit') : path}
+        right={<TabsButton thread={thread} current={whole ? fileTab(whole) : 'other'} />}
+      />
       <SafeEdges>
         {error ? <ErrorState error={error} onRetry={load} /> : null}
         {!error && loading && !file && !diff && kind === 'text' ? <SkeletonCode /> : null}

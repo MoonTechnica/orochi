@@ -1,0 +1,106 @@
+/**
+ * What the person has open inside one conversation, beside the chat itself: shells, their
+ * browser page, and the files, pictures and recordings they are looking at. The phone's answer to the window's tab strip — a list, since a strip
+ * does not fit a phone.
+ */
+export type TabKind = 'terminal' | 'browser' | 'file' | 'media';
+
+export interface Tab {
+  /** `browser` (one per conversation), `file:<path>`, `media:<id>`, or a shell's own id. */
+  id: string;
+  kind: TabKind;
+  /** A file's name or a page's title; a shell is named by its number. */
+  title: string;
+  detail?: string;
+  /** A shell's number within its conversation. */
+  n?: number;
+  path?: string;
+  /** The conversation's media item a `media` tab shows. */
+  media?: string;
+  /** What a file or media tab holds, for its mark. */
+  shows?: 'text' | 'image' | 'video' | 'audio';
+  /** When it was last opened. */
+  at: number;
+}
+
+/** Files and media accumulate by being looked at; only the most recent are worth a row. */
+export const FILE_TABS = 5;
+
+export const BROWSER_TAB = 'browser';
+export const fileTab = (path: string) => `file:${path}`;
+export const mediaTab = (id: string) => `media:${id}`;
+const looked = (t: Tab) => t.kind === 'file' || t.kind === 'media';
+
+const ORDER: Record<TabKind, number> = { terminal: 0, browser: 1, file: 2, media: 2 };
+
+/** Shells by number, then the browser, then files and media newest first. */
+export function orderTabs(tabs: readonly Tab[]): Tab[] {
+  return [...tabs].sort(
+    (a, b) =>
+      ORDER[a.kind] - ORDER[b.kind] ||
+      (a.kind === 'terminal' ? (a.n ?? 0) - (b.n ?? 0) : b.at - a.at),
+  );
+}
+
+/** Opens a tab, or brings what is already open up to date; the oldest files give way. */
+export function withTab(tabs: readonly Tab[], tab: Tab): Tab[] {
+  const next = [...tabs.filter((t) => t.id !== tab.id), tab];
+  const files = next.filter(looked).sort((a, b) => b.at - a.at);
+  const dropped = new Set(files.slice(FILE_TABS).map((t) => t.id));
+  return orderTabs(next.filter((t) => !dropped.has(t.id)));
+}
+
+export const withoutTab = (tabs: readonly Tab[], id: string): Tab[] =>
+  tabs.filter((t) => t.id !== id);
+
+/** The lowest number no open shell of the conversation has. */
+export function nextTerminal(tabs: readonly Tab[]): number {
+  const used = new Set(tabs.filter((t) => t.kind === 'terminal').map((t) => t.n));
+  let n = 1;
+  while (used.has(n)) n++;
+  return n;
+}
+
+/** Conversations whose tabs are remembered, per desktop: the most recently used. */
+export const TAB_THREADS = 40;
+
+const newest = (tabs: readonly Tab[]) => tabs.reduce((at, t) => Math.max(at, t.at), 0);
+
+/**
+ * One desktop's tabs by conversation, as written down. A shell lives only as long as the app
+ * does, so it is never kept; neither is a conversation with nothing open.
+ */
+export function packTabs(threads: ReadonlyMap<string, readonly Tab[]>): string | null {
+  const kept = [...threads]
+    .map(([thread, tabs]) => [thread, tabs.filter((t) => t.kind !== 'terminal')] as const)
+    .filter(([, tabs]) => tabs.length > 0)
+    .sort((a, b) => newest(b[1]) - newest(a[1]))
+    .slice(0, TAB_THREADS);
+  return kept.length ? JSON.stringify(Object.fromEntries(kept)) : null;
+}
+
+export function unpackTabs(text: string | null): Map<string, Tab[]> {
+  const out = new Map<string, Tab[]>();
+  if (!text) return out;
+  try {
+    const read: unknown = JSON.parse(text);
+    if (!read || typeof read !== 'object' || Array.isArray(read)) return out;
+    for (const [thread, tabs] of Object.entries(read)) {
+      if (!Array.isArray(tabs)) continue;
+      const good = tabs.filter(
+        (t): t is Tab =>
+          !!t &&
+          typeof t.id === 'string' &&
+          (t.kind === 'browser' || looked(t)) &&
+          typeof t.title === 'string' &&
+          typeof t.at === 'number',
+      );
+      if (good.length) out.set(thread, orderTabs(good));
+    }
+  } catch {
+    /* unreadable: nothing was open */
+  }
+  return out;
+}
+
+export const tabsSlot = (machineKey: string) => `tabs:${machineKey}`;

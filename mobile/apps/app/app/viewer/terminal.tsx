@@ -1,16 +1,29 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { KeyboardAvoidingView, Platform, Pressable, ScrollView, View } from 'react-native';
 import { Text } from '../../src/ui/Text';
-import { useLocalSearchParams } from 'expo-router';
+import { useLocalSearchParams, useRouter } from 'expo-router';
+import { nextTerminal } from '@orochi/core';
 import { WebView as NativeWebView, type WebViewMessageEvent } from 'react-native-webview';
 
 // The class's typings do not line up with this React's; the props are the documented ones.
 const WebView = NativeWebView as unknown as React.ComponentType<Record<string, unknown>>;
 type WebHandle = { injectJavaScript: (js: string) => void };
-import { bytesToBase64, terminalPage } from '../../src/lib/terminalPage';
+import { terminalPage } from '../../src/lib/terminalPage';
 import { usePrefs } from '../../src/state/prefs';
 import { useSession } from '../../src/state/session';
-import { Header } from '../../src/ui/Screen';
+import { Header, HeaderButton } from '../../src/ui/Screen';
+import { TabsButton } from '../../src/ui/Tabs';
+import { closeTab, openTab, tabsOf, useTabScope, useTabs } from '../../src/state/tabs';
+import {
+  endShell,
+  hasShell,
+  startShell,
+  tellShell,
+  unwatchShell,
+  useShellPhases,
+  watchShell,
+  type Phase,
+} from '../../src/state/terminals';
 import { AvoidKeyboard, useKeyboardShown } from '../../src/ui/keyboard';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -29,28 +42,37 @@ const KEYS: { label: string; send?: string; ctrl?: true; a11y?: string }[] = [
   { label: '-', send: '-' },
 ];
 
-type Phase =
-  | { kind: 'connecting' }
-  | { kind: 'open' }
-  | { kind: 'ended'; code: number | null }
-  | { kind: 'failed' };
+const CONNECTING: Phase = { kind: 'connecting' };
 
 /**
  * A shell on the desktop, in this conversation's folder, as the window's terminal tab is.
- * Leaving the screen ends it, as closing the tab does.
+ * It is a tab: leaving the screen keeps it running and coming back shows what it printed
+ * meanwhile; the cross ends it. Opened with no `tab`, it starts a new one.
  */
 export default function TerminalViewer() {
-  const { thread } = useLocalSearchParams<{ thread: string }>();
+  const { thread, tab } = useLocalSearchParams<{ thread: string; tab?: string }>();
+  const made = useRef(`term-${Date.now().toString(36)}`);
+  const id = tab ?? made.current;
+  return <Shell key={id} thread={thread} id={id} />;
+}
+
+function Shell({ thread, id }: { thread: string; id: string }) {
+  const router = useRouter();
+  const scope = useTabScope(thread);
+  const mine = useTabs(scope).find((t) => t.id === id);
+  useEffect(() => {
+    if (scope && !tabsOf(scope).some((t) => t.id === id))
+      openTab(scope, { id, kind: 'terminal', title: '', n: nextTerminal(tabsOf(scope)) });
+  }, [scope, id]);
   const { t, colors } = usePrefs();
   const insets = useSafeAreaInsets();
   const keyboard = useKeyboardShown();
   const { client } = useSession();
   const web = useRef<WebHandle>(null);
-  const socket = useRef<WebSocket | null>(null);
   const size = useRef({ cols: 80, rows: 24 });
   const pending = useRef<string[]>([]);
   const flushing = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const [phase, setPhase] = useState<Phase>({ kind: 'connecting' });
+  const phase = useShellPhases()[id] ?? CONNECTING;
   const [ctrl, setCtrl] = useState(false);
   const [font, setFont] = useState(12);
   const [attempt, setAttempt] = useState(0);
@@ -67,10 +89,7 @@ export default function TerminalViewer() {
   );
 
   const run = useCallback((js: string) => web.current?.injectJavaScript(`${js};true;`), []);
-  const send = useCallback((data: string) => {
-    const s = socket.current;
-    if (s && s.readyState === 1) s.send(JSON.stringify({ type: 'input', data }));
-  }, []);
+  const send = useCallback((data: string) => tellShell(id, { type: 'input', data }), [id]);
 
   // Output comes in bursts; one injection per frame keeps a long listing quick.
   const feed = useCallback(
@@ -86,46 +105,27 @@ export default function TerminalViewer() {
     [run],
   );
 
-  const connect = useCallback(() => {
-    if (!client || !thread) return;
+  // The page is ready (again): the shell is started if this tab has none, and whatever it has
+  // printed so far is drawn before what comes next.
+  const attach = useCallback(() => {
+    if (!client || !scope) return;
     const { cols, rows } = size.current;
-    const s = new WebSocket(client.terminalUrl(thread, cols, rows));
-    s.binaryType = 'arraybuffer';
-    let opened = false;
-    s.onopen = () => {
-      opened = true;
-      setPhase({ kind: 'open' });
-      run('window.focusTerm()');
-    };
-    s.onmessage = (event) => {
-      if (typeof event.data === 'string') {
-        try {
-          const said = JSON.parse(event.data);
-          if (said.type === 'exit') setPhase({ kind: 'ended', code: said.code ?? null });
-        } catch {
-          /* not ours */
-        }
-      } else {
-        feed(bytesToBase64(event.data as ArrayBuffer));
-      }
-    };
-    s.onclose = () => {
-      socket.current = null;
-      setPhase((p) =>
-        p.kind === 'ended' ? p : opened ? { kind: 'ended', code: null } : { kind: 'failed' },
-      );
-    };
-    socket.current = s;
-  }, [client, thread, feed, run]);
+    if (!hasShell(id)) startShell(id, scope.machine, client.terminalUrl(thread, cols, rows));
+    else tellShell(id, { type: 'resize', cols, rows });
+    for (const chunk of watchShell(id, feed)) feed(chunk);
+  }, [client, thread, id, feed, scope]);
 
   useEffect(
     () => () => {
-      socket.current?.close();
-      socket.current = null;
+      unwatchShell(id, feed);
       if (flushing.current) clearTimeout(flushing.current);
     },
-    [],
+    [id, feed],
   );
+  const live = phase.kind === 'open';
+  useEffect(() => {
+    if (live) run('window.focusTerm()');
+  }, [live, run]);
 
   const onMessage = (event: WebViewMessageEvent) => {
     let said: { type: string; data?: string; cols?: number; rows?: number; on?: boolean };
@@ -136,11 +136,10 @@ export default function TerminalViewer() {
     }
     if (said.type === 'ready') {
       size.current = { cols: said.cols ?? 80, rows: said.rows ?? 24 };
-      connect();
+      attach();
     } else if (said.type === 'size' && said.cols && said.rows) {
       size.current = { cols: said.cols, rows: said.rows };
-      const s = socket.current;
-      if (s && s.readyState === 1) s.send(JSON.stringify({ type: 'resize', ...size.current }));
+      tellShell(id, { type: 'resize', ...size.current });
     } else if (said.type === 'input' && said.data) {
       send(said.data);
     } else if (said.type === 'ctrl') {
@@ -149,11 +148,15 @@ export default function TerminalViewer() {
   };
 
   const again = () => {
-    socket.current?.close();
-    socket.current = null;
+    endShell(id);
     setCtrl(false);
-    setPhase({ kind: 'connecting' });
     setAttempt((n) => n + 1);
+  };
+
+  const close = () => {
+    endShell(id);
+    if (scope) closeTab(scope, id);
+    if (router.canGoBack()) router.back();
   };
 
   const zoom = (by: number) => {
@@ -174,8 +177,14 @@ export default function TerminalViewer() {
   return (
     <AvoidKeyboard style={{ flex: 1, backgroundColor: colors.bg }}>
       <Header
-        title={t('Terminal')}
+        title={`${t('Terminal')} ${mine?.n ?? ''}`.trim()}
         subtitle={t('A shell on the desktop, in this conversation’s folder')}
+        right={
+          <>
+            <HeaderButton icon="close" label={t('Close the tab')} onPress={close} />
+            <TabsButton thread={thread} current={id} />
+          </>
+        }
       />
       <View style={{ flex: 1 }}>
         <WebView

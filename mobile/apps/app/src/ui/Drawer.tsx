@@ -33,6 +33,7 @@ export function Drawer({
   label,
   side = 'right',
   title,
+  footer,
 }: {
   visible: boolean;
   onClose: () => void;
@@ -40,6 +41,8 @@ export function Drawer({
   label?: string;
   side?: 'left' | 'right';
   title?: string;
+  /** Kept at the bottom of the panel, under what scrolls: where a thumb already is. */
+  footer?: React.ReactNode;
 }) {
   const { colors, t } = usePrefs();
   const insets = useSafeAreaInsets();
@@ -187,6 +190,7 @@ export function Drawer({
             >
               {children}
             </ScrollView>
+            {footer}
           </KeyboardAvoidingView>
         </Animated.View>
       </View>

@@ -28,3 +28,4 @@ export * from './errors';
 export * from './drafts';
 export * from './tools';
 export * from './usage';
+export * from './tabs';

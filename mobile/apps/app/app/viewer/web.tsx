@@ -10,7 +10,7 @@ import {
 } from 'react-native';
 import { Text, TextInput } from '../../src/ui/Text';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { addressOf, pagePoint } from '@orochi/core';
+import { BROWSER_TAB, addressOf, pagePoint } from '@orochi/core';
 import type { OwnTab, OwnTabTool } from '@orochi/protocol';
 import { readableUrl } from '../../src/lib/live';
 import { usePrefs } from '../../src/state/prefs';
@@ -20,6 +20,8 @@ import { BrowserTabs } from '../../src/ui/BrowserTabs';
 import { AvoidKeyboard, KeepKeyboard, SafeEdges } from '../../src/ui/keyboard';
 import { Empty, Header, HeaderButton } from '../../src/ui/Screen';
 import { paper } from '../../src/ui/theme';
+import { TabsButton } from '../../src/ui/Tabs';
+import { closeTab, openTab, useTabScope } from '../../src/state/tabs';
 
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -220,8 +222,18 @@ export default function WebViewer() {
     setTyped('');
   };
 
+  // The page is a tab of the conversation for as long as it is open on the desktop.
+  const scope = useTabScope(thread);
+  const off = Boolean(state?.off);
+  const title = state?.title ?? '';
+  const where = readableUrl(state?.url);
+  useEffect(() => {
+    if (scope && !off) openTab(scope, { id: BROWSER_TAB, kind: 'browser', title, detail: where });
+  }, [scope, off, title, where]);
+
   const close = async () => {
     await call('view_close');
+    if (scope) closeTab(scope, BROWSER_TAB);
     if (router.canGoBack()) router.back();
   };
 
@@ -259,7 +271,12 @@ export default function WebViewer() {
       <Header
         title={state?.title || t('Browser')}
         subtitle={readableUrl(state?.url)}
-        right={<HeaderButton icon="close" label={t('Close the tab')} onPress={close} />}
+        right={
+          <>
+            <HeaderButton icon="close" label={t('Close the tab')} onPress={close} />
+            <TabsButton thread={thread} current={BROWSER_TAB} />
+          </>
+        }
       />
       {state?.off ? (
         <Empty text={t('The browser is off in the desktop settings.')} />

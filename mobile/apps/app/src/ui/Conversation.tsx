@@ -51,7 +51,7 @@ import {
   WorkView,
 } from './Entries';
 import { ErrorState, ReadOnlyNote } from './Feedback';
-import { Empty, Header, HeaderButton, useWide } from './Screen';
+import { Empty, Header, useWide } from './Screen';
 import { SkeletonTimeline } from './Skeleton';
 import { EdgeOpen } from './Drawer';
 import { PeopleProvider } from './people/People';
@@ -59,7 +59,8 @@ import { Sheet } from './Sheet';
 import { ThreadFooter } from './Threads';
 import { useNow } from '../state/now';
 import { useThreadSeen } from '../state/threadSeen';
-import { ToolsDrawer } from './ToolsDrawer';
+import { TabsBadge, TabsDrawer } from './Tabs';
+import { useTabScope, useTabs } from '../state/tabs';
 import { ProposalCard } from './assistant/Bubbles';
 import { AvoidKeyboard } from './keyboard';
 
@@ -121,6 +122,7 @@ function ConversationBody({
   const router = useRouter();
   const openThread = useOpenThread();
   const [menu, setMenu] = useState(false);
+  const openTabs = useTabs(useTabScope(id));
   const [pressed, setPressed] = useState<Voice | null>(null);
   const { thread, said, members } = data;
   const unreadNotifications = thread?.thread.unread_notifications ?? 0;
@@ -503,9 +505,8 @@ function ConversationBody({
         }
         titleHint={t('Conversation details')}
         right={
-          <HeaderButton
-            icon="grid-outline"
-            label={t('Tools')}
+          <TabsBadge
+            count={openTabs.length}
             testID="conversation-menu"
             onPress={() => setMenu(true)}
           />
@@ -666,15 +667,11 @@ function ConversationBody({
             : []
         }
       />
-      <ToolsDrawer
+      <TabsDrawer
         visible={menu}
         onClose={() => setMenu(false)}
         thread={id}
-        running={{
-          web: () => router.push({ pathname: '/viewer/web', params: { thread: id } }),
-          simulator: () => router.push({ pathname: '/viewer/simulator', params: { thread: id } }),
-          terminal: () => router.push({ pathname: '/viewer/terminal', params: { thread: id } }),
-        }}
+        current="chat"
         look={
           assistant
             ? []

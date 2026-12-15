@@ -1,6 +1,6 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { View } from 'react-native';
-import { Tabs, useRouter } from 'expo-router';
+import { Tabs, useRouter, useSegments } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { usePrefs } from '../../../src/state/prefs';
 import { useSession } from '../../../src/state/session';
@@ -9,6 +9,7 @@ import { isBrain } from '../../../src/ui/BrainPortrait';
 import { ConnectionBanner, WorkspaceScreens } from '../../../src/ui/Feedback';
 import { MachineSwitcher, RepairPanel } from '../../../src/ui/Machines';
 import { HeaderButton } from '../../../src/ui/Screen';
+import { Sheet } from '../../../src/ui/Sheet';
 import { TabBar } from '../../../src/ui/TabBar';
 
 export const unstable_settings = { initialRouteName: 'conversations' };
@@ -24,6 +25,8 @@ export default function WorkspaceSections() {
   );
   const insets = useSafeAreaInsets();
   const router = useRouter();
+  const onChats = (useSegments() as string[]).includes('conversations');
+  const [menu, setMenu] = useState(false);
   return (
     <View style={{ flex: 1, backgroundColor: colors.bg }}>
       <View
@@ -46,7 +49,34 @@ export default function WorkspaceSections() {
           onPress={() => router.dismissTo('/')}
         />
         <MachineSwitcher />
+        <View style={{ flex: 1 }} />
+        {onChats ? (
+          <HeaderButton
+            testID="conversations-menu"
+            icon="ellipsis-horizontal"
+            label={t('More')}
+            onPress={() => setMenu(true)}
+          />
+        ) : null}
       </View>
+      <Sheet
+        visible={menu}
+        onClose={() => setMenu(false)}
+        actions={[
+          {
+            id: 'archived',
+            label: t('Archived'),
+            onPress: () => {
+              setMenu(false);
+              // A fresh value each time, so choosing it again after leaving still counts.
+              router.navigate({
+                pathname: '/conversations',
+                params: { archived: String(Date.now()) },
+              });
+            },
+          },
+        ]}
+      />
       {active?.needsRepair ? null : <ConnectionBanner />}
       {active?.needsRepair ? (
         <RepairPanel />

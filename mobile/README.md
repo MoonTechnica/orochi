@@ -149,8 +149,18 @@ work (matched by host:port).
   Its list shows the current selection, connection status and address. Switch, rename, remove,
   pair again or add a desktop from the list. Settings has the same list. Close the drawer with
   its close button, by tapping outside or by swiping it to the left.
-- The conversation's "..." opens a right-hand drawer (`src/ui/Drawer.tsx`, reusable: 80% width,
-  dimmed backdrop, close by tap, swipe right or back; a strip on the right edge opens it).
+- **Tabs** (2026-12-16, `src/ui/Tabs.tsx`, `packages/core/src/tabs.ts`): the square in a conversation's
+  header holds how many tabs are open and opens a right-hand drawer (`src/ui/Drawer.tsx`, reusable: 80% width,
+  dimmed backdrop, close by tap, swipe right or back; a strip on the right edge opens it). The drawer lists
+  the chat, the person's own tabs (shells, their browser page, the five files, pictures and recordings last looked at), each with a
+  cross, then what the agents have on a screen now (view only), then Git and the gallery; "New tab" at the
+  bottom starts a terminal, the browser or the simulator screen (a file is picked in the Files tab of the bar, and is a tab once open). Every tab's own screen carries the same square, and
+  choosing another tab there replaces the screen, so Back always returns to the conversation. A shell
+  belongs to its tab (`src/state/terminals.ts`): leaving its screen keeps it running and coming back replays
+  what it printed (the last ~1.5 MB); closing the tab, or the app, ends it. The list is kept per desktop
+  (`src/state/tabs.ts`, shells never written down) and goes when the desktop is removed. No agent or model is
+  chosen from here. Tried on the web build against the mock (open, switch, close, back); **not on a phone
+  yet: a shell kept across screens, and what iOS does to its connection in the background**.
 - A desktop that needs pairing again covers the screens with a "Pair again" panel (switcher, Pair again
   and "Remove this desktop" on it) but **never the tab bar**, and not Settings: the other desktops
   stay reachable.

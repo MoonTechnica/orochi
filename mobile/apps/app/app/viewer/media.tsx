@@ -1,9 +1,9 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, FlatList, Platform, Pressable, View, useWindowDimensions } from 'react-native';
 import { Text } from '../../src/ui/Text';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { galleryOf } from '@orochi/core';
+import { galleryOf, mediaTab } from '@orochi/core';
 import { saveMedia, shareMedia, sourceUrl } from '../../src/lib/media';
 import { usePrefs } from '../../src/state/prefs';
 import { useSession } from '../../src/state/session';
@@ -12,6 +12,7 @@ import { Icon } from '../../src/ui/Icon';
 import { AudioRow, VideoPlayerView } from '../../src/ui/Players';
 import { ZoomableImage } from '../../src/ui/Zoomable';
 import { stage } from '../../src/ui/theme';
+import { closeTab, openTab, tabsOf, useTabScope } from '../../src/state/tabs';
 
 /** Full-screen media: swipe through the conversation's media, pinch to zoom, save or share. */
 export default function MediaViewer() {
@@ -38,6 +39,28 @@ export default function MediaViewer() {
   const current = index ?? initial;
   const item = items[current];
   const url = item ? sourceUrl(client, item.source, id) : null;
+
+  // What is being looked at is a tab of the conversation. Swiping on moves that one tab along
+  // with it, so a walk through the gallery does not leave a tab for every picture passed.
+  const scope = useTabScope(id);
+  const passing = useRef<string | null>(null);
+  const shown = item ? { id: item.id, name: item.name, kind: item.kind } : null;
+  const shownKey = shown ? `${shown.id}\n${shown.name}\n${shown.kind}` : null;
+  useEffect(() => {
+    if (!scope || !shown) return;
+    const tab = mediaTab(shown.id);
+    if (passing.current && passing.current !== tab) closeTab(scope, passing.current);
+    passing.current = tabsOf(scope).some((t) => t.id === tab) ? null : tab;
+    openTab(scope, {
+      id: tab,
+      kind: 'media',
+      title: shown.name,
+      media: shown.id,
+      shows: shown.kind,
+    });
+    // `shownKey` is `shown` by value.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scope, shownKey]);
 
   const say = (message: string) => {
     setNote(message);

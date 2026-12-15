@@ -31,6 +31,7 @@ import {
 import { titleIn } from '@orochi/core';
 import { forgetConversations, writeLastKnown } from '../lib/cache';
 import { forgetDrafts } from './drafts';
+import { forgetTabs } from './tabs';
 import { getSecret, setSecret } from '../lib/storage';
 
 interface SessionValue {
@@ -188,6 +189,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
       // Nothing a desktop said stays on the phone once it is gone.
       await writeLastKnown(key, null);
       await forgetConversations(key);
+      await forgetTabs(key);
       forgetDrafts(key);
       if (machine) void syncRemovedPush(machine).catch(() => {});
     },
@@ -200,6 +202,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
       // The desktop took this phone's access back: what it had said goes with it.
       void writeLastKnown(target, null);
       void forgetConversations(target);
+      void forgetTabs(target);
       forgetDrafts(target);
       return update((s) => markRepair(s, target));
     },
