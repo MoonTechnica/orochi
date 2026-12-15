@@ -554,6 +554,22 @@ export function AsideView({ notes, label }: { notes: ItemRow[]; label: string | 
   );
 }
 
+/** A turn that failed before anything could answer: its reason, never folded away. */
+export function TroubleView({ text }: { text: string }) {
+  const { colors } = usePrefs();
+  return (
+    <View
+      accessibilityRole="alert"
+      style={{ flexDirection: 'row', gap: 8, paddingHorizontal: 14, paddingVertical: 6 }}
+    >
+      <Icon name="close-circle" size={16} color={colors.dangerInk} />
+      <Text selectable style={{ flex: 1, color: colors.dangerInk, fontSize: 13 }}>
+        {text}
+      </Text>
+    </View>
+  );
+}
+
 function CheckLine({ check }: { check: { name: string; passed: boolean; tail?: string } }) {
   const { colors, t } = usePrefs();
   // What a failed check said is why it is being read; a passed one keeps its output folded.

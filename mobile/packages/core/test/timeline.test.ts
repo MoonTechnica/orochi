@@ -315,3 +315,35 @@ describe('turn footers with overlapping turns', () => {
     expect(foots.map((f) => (f.type === 'foot' ? f.ms : 0))).toEqual([2000, 3000]);
   });
 });
+
+describe('a turn that failed before anything could answer', () => {
+  it('says why in the open, apart from the routing notes', () => {
+    const base = structuredClone(input());
+    const like = base.thread.items[0]!;
+    const note = (seq: number, text: string, status: string | null) => ({
+      ...like,
+      seq,
+      turn: 'failed-turn',
+      lane: null,
+      role: null,
+      kind: 'note',
+      status,
+      text,
+      data: null,
+      failed: false,
+      member: null,
+    });
+    const why = 'the sandbox VM sbx-host does not exist; `orochi sandbox up` creates it';
+    base.thread.items = [
+      { ...note(1, 'draw something', null), kind: 'user_message' },
+      note(2, 'classified as creative / normal', null),
+      note(3, why, 'failed'),
+    ];
+    const entries = buildTimeline({ ...base, said: [], members: [] });
+    expect(entries.filter((e) => e.type === 'trouble')).toEqual([
+      { type: 'trouble', key: 'x3', text: why },
+    ]);
+    const folded = entries.flatMap((e) => (e.type === 'aside' ? e.notes.map((n) => n.text) : []));
+    expect(folded).toEqual(['classified as creative / normal']);
+  });
+});

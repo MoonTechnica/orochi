@@ -39,6 +39,7 @@ import { bytesOf } from '../lib/attach';
 import {
   AskCard,
   AsideView,
+  TroubleView,
   ChecksView,
   DayRow,
   EntryMedia,
@@ -450,6 +451,8 @@ function ConversationBody({
         );
       case 'aside':
         return <AsideView notes={item.notes} label={item.label} />;
+      case 'trouble':
+        return <TroubleView text={item.text} />;
       case 'checks':
         return <ChecksView entry={item} />;
       case 'media':

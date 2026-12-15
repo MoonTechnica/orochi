@@ -88,6 +88,8 @@ export type Entry =
   | { type: 'route'; key: string; text: string; resumed: boolean }
   | { type: 'work'; key: string; items: ItemRow[]; tools: number; thoughts: number }
   | { type: 'aside'; key: string; notes: ItemRow[]; label: string | null }
+  /** Why a turn ended without its work, said in the open. */
+  | { type: 'trouble'; key: string; text: string }
   | {
       type: 'checks';
       key: string;
@@ -331,6 +333,13 @@ export function buildTimeline(input: TimelineInput): Entry[] {
     }
     if (item.kind === 'thought' || item.kind === 'tool_call' || item.kind === 'plan') {
       pending.push(item);
+      continue;
+    }
+    // Why a turn ended without its work is not a note on how the route was chosen.
+    if (item.kind === 'note' && item.status === 'failed') {
+      flush();
+      push({ type: 'trouble', key: `x${item.seq}`, text: item.text });
+      voice = null;
       continue;
     }
     if (item.kind === 'note' || item.kind === 'unavailable') {

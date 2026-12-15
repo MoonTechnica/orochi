@@ -2412,6 +2412,13 @@ function work(items) {
   return node;
 }
 
+/// A turn that failed before anything could answer, in its own words.
+function trouble(item) {
+  const node = text("div", "trouble", `✗ ${item.text}`);
+  node.setAttribute("role", "alert");
+  return node;
+}
+
 /// How a route was chosen — an agent that could not be reached, an account cooling down, the
 /// label the classifier settled on. Worth keeping and not worth reading: four of them beside
 /// one reply drowned it.
@@ -2903,6 +2910,16 @@ function drawTimeline(thread, said = []) {
     }
     if (item.kind === "thought" || item.kind === "tool_call") {
       pending.push(item);
+      continue;
+    }
+    // Why a turn ended without its work is not a note on how the route was chosen: it is said
+    // in the open, where the reply would have been.
+    if (item.kind === "note" && item.status === "failed") {
+      flush();
+      fresh(item);
+      end();
+      turn.append(trouble(item));
+      voice = null;
       continue;
     }
     if (item.kind === "note" || item.kind === "unavailable") {

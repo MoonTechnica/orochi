@@ -1053,6 +1053,27 @@ test("the route, its notes, the tools and the thinking behind a reply are one li
   assert.equal(timeline.querySelectorAll(".post").at(-1).dataset.who, "lead", "spoken by the lead, not its role");
 });
 
+test("why a turn failed is said in the open, not folded among the routing notes", async () => {
+  const thread = structuredClone(recorded.thread);
+  const note = (seq, text, over = {}) => ({
+    seq, turn: "t1", turn_ordinal: 1, lane: null, role: null, agent: null,
+    model: null, kind: "note", status: null, text, data: null, truncated: false,
+    patches: 0, at: 100 + seq, ...over,
+  });
+  thread.items = [
+    note(1, "draw something", { kind: "user_message" }),
+    note(2, "classified as creative / normal"),
+    note(3, "the sandbox VM sbx-host does not exist; `orochi sandbox up` creates it", { status: "failed" }),
+  ];
+  const { el } = await open({ thread });
+  const timeline = el("timeline");
+  const said = timeline.querySelectorAll(".trouble");
+  assert.equal(said.length, 1, `the reason has a line of its own: ${timeline.render()}`);
+  assert.match(said[0].render(), /✗ the sandbox VM sbx-host does not exist/);
+  for (const fold of timeline.querySelectorAll("details"))
+    assert.doesNotMatch(fold.render(), /does not exist/, "and no fold holds it");
+});
+
 test("the routing notes are folded away, and the route itself is not", async () => {
   const thread = structuredClone(recorded.thread);
   const note = (seq, text) => ({

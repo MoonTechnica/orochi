@@ -285,6 +285,7 @@ body.resizing { cursor: col-resize; user-select: none; -webkit-user-select: none
 .aside summary { cursor: pointer; }
 .aside div { padding-left: 14px; }
 .note { color: var(--muted); font-size: 12px; }
+.trouble { color: var(--danger); font-size: 13px; margin: 0 0 6px; white-space: pre-wrap; user-select: text; }
 .checks { font-size: 12px; }
 .checks .fail { color: var(--danger); }
 .checks .pass { color: var(--ok); }
@@ -517,7 +518,7 @@ body.resizing { cursor: col-resize; user-select: none; -webkit-user-select: none
 }
 .post[data-mine="true"] .who .name { color: var(--brand); }
 /* Anything a voice produced sits under it, at the body's own indent. */
-.turn .work, .turn .aside, .turn .route, .turn .checks { margin-left: 32px; }
+.turn .work, .turn .aside, .turn .trouble, .turn .route, .turn .checks { margin-left: 32px; }
 
 .said.system {
   display: block; color: var(--muted); font-size: 12px;
