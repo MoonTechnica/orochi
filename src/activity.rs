@@ -397,6 +397,14 @@ pub struct AgentUse {
     /// the lead started itself, which the chart hangs from the lead.
     #[serde(default)]
     pub manager: Option<String>,
+    /// When it last led a turn, if it ever did. A turn's lead seat is named for that turn's work
+    /// (`design`, `tester`, …), so one lead is several members over a conversation; the Office
+    /// draws only the latest of them, as the one lead.
+    pub led_at: Option<i64>,
+    /// Lead seats it is filling right now.
+    pub led_live: i64,
+    /// It has also sat beside a lead, as a member or a helper.
+    pub beside: bool,
 }
 
 /// A project section of the sidebar, with the threads under it.
@@ -1357,7 +1365,8 @@ impl Activity {
         let mut statement = self.connection.prepare(
             "SELECT tn.thread_id, s.role, a.agent, a.provider, a.model, count(*),
                     sum(s.ended_at IS NULL), max(s.lead), max(s.background), max(s.started_at),
-                    max(s.manager)
+                    max(s.manager), max(CASE WHEN s.lead THEN s.started_at END),
+                    sum(s.lead AND s.ended_at IS NULL), max(NOT s.lead)
              FROM seats s
              JOIN turns tn ON tn.id=s.turn_id
              JOIN attempts a ON a.seat_id=s.id
@@ -1380,6 +1389,9 @@ impl Activity {
                     background: r.get::<_, i64>(8)? != 0,
                     last_at: r.get(9)?,
                     manager: r.get(10)?,
+                    led_at: r.get(11)?,
+                    led_live: r.get(12)?,
+                    beside: r.get::<_, i64>(13)? != 0,
                 },
             ))
         })? {

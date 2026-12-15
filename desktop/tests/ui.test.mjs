@@ -4455,6 +4455,52 @@ test("the office draws a team as an organization: the lead on top, each member u
   assert.deepEqual(roles(server), ["server-lead", "api-engineer"], "and a lead of leads has its own reports one level further down");
 });
 
+test("the office draws one lead, whatever role each turn gave it, with the members who sat beside it under it", async () => {
+  const project = structuredClone(recorded.sidebar[0]);
+  const [first] = project.threads;
+  first.status = "working";
+  const use = (role, model, { led_at = null, led_live = 0, live = 0, beside = false, manager = null } = {}) => ({
+    role, agent: "codex", provider: "openai", model, seats: 1, live, lead: led_at !== null, background: false,
+    last_at: led_at || 1, manager, led_at, led_live, beside,
+  });
+  // A conversation as it is recorded: each turn's lead seat named for that turn's work.
+  first.agents = [
+    use("design", "sol", { led_at: 100 }),
+    use("implementer", "sol", { led_at: 500 }),
+    use("reviewer", "luna", { led_at: 300, beside: true }),
+    use("tester", "sol", { led_at: 700 }),
+    use("creator", "sol", { led_at: 900, led_live: 1, live: 1 }),
+    use("reviewer", "opus", { beside: true }),
+    use("partner", "luna", { beside: true, manager: "reviewer" }),
+  ];
+  const live = [{ seat_id: "c", thread_id: first.id, role: "creator", lead: true, doing: "Starting the web app", started_at: Date.now() - 5000 }];
+  const { el } = await open({ sidebar: [project], live_seats: live });
+  const body = el("office-body");
+  const leads = body.querySelectorAll(".desk").filter((d) => d.dataset.lead === "true");
+  assert.equal(leads.length, 1, "one lead, not one per role it took");
+  assert.equal(leads[0].dataset.role, "creator", "the one leading now");
+  assert.equal(leads[0].querySelectorAll(".who")[0].textContent, "lead", "and it is called the lead");
+  assert.match(leads[0].render(), /creator/, "with this turn's role beside it");
+  assert.match(leads[0].render(), /Starting the web app/);
+  const top = body.querySelectorAll(".branch")[0];
+  assert.equal(top.querySelectorAll(".desk")[0], leads[0], "the lead heads the chart");
+  const kids = top.querySelectorAll(".kids")[0];
+  assert.deepEqual(kids.querySelectorAll(".desk").map((d) => `${d.dataset.role}:${d.querySelectorAll(".model")[0]?.textContent}`),
+    ["reviewer:luna", "partner:luna", "reviewer:opus"], "who sat beside it hangs from it, and a hire from its hirer");
+  const reviewer = top.querySelectorAll(".branch").find((b) => b.querySelectorAll(".desk")[0]?.dataset.role === "reviewer"
+    && b.querySelectorAll(".model")[0]?.textContent === "luna");
+  assert.deepEqual(reviewer.querySelectorAll(".desk").map((d) => d.dataset.role), ["reviewer", "partner"]);
+  assert.ok(!body.querySelectorAll(".desk").some((d) => ["design", "implementer", "tester"].includes(d.dataset.role)),
+    "earlier turns' leads are the same lead, not more people");
+
+  // Between turns nobody leads: the latest lead is still the lead.
+  first.agents[4].led_live = 0;
+  first.agents[4].live = 0;
+  const idle = await open({ sidebar: [project] });
+  const idleLeads = idle.el("office-body").querySelectorAll(".desk").filter((d) => d.dataset.lead === "true");
+  assert.deepEqual(idleLeads.map((d) => d.dataset.role), ["creator"]);
+});
+
 test("the office draws who speaks to whom, across rooms, and what is addressed to a seat marks it", async () => {
   const project = structuredClone(recorded.sidebar[0]);
   const [first, second] = project.threads;

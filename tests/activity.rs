@@ -1333,6 +1333,14 @@ fn a_thread_whose_helpers_outlive_its_turn_reads_as_working_in_the_background() 
             ("spec".to_owned(), "codex".to_owned(), 1, false),
         ]
     );
+    // What the Office needs to draw one lead: when each led, whether it leads now, and whether it
+    // also sat beside a lead.
+    let shape: Vec<(bool, i64, bool)> = waiting
+        .agents
+        .iter()
+        .map(|m| (m.led_at.is_some(), m.led_live, m.beside))
+        .collect();
+    assert_eq!(shape, vec![(true, 0, false), (false, 0, true)]);
 
     let live = activity.live_seats().unwrap();
     assert_eq!(live.len(), 1);

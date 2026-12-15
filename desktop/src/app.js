@@ -12118,10 +12118,11 @@ function person(m, portrait) {
 }
 
 function desk(thread, m) {
-  const seat = state.live.find((s) => s.thread_id === thread.id && s.role === m.role);
+  const seat = state.live.find((s) => s.thread_id === thread.id && (m.lead ? s.lead : !s.lead && s.role === m.role))
+    || state.live.find((s) => s.thread_id === thread.id && s.role === m.role);
   const working = m.live > 0;
   const asking = thread.status === "needs_you" && m.lead;
-  const key = `${thread.id}:${lowered(m.role)}`;
+  const key = `${thread.id}:${deskKey(m)}`;
   const leaving = state.officeLeaving.has(key);
   if (!working && !leaving && !m.lead && state.officeHidden.has(key)) return null;
   const node = text("div", "desk");
@@ -12135,8 +12136,8 @@ function desk(thread, m) {
   const what = (seat?.doing || seat?.title || "").split("\n")[0].replace(/^Task:\s*/, "");
   const lines = state.talk || [];
   const finished = thread.wrap === "done";
-  const talk = finished ? null : lines.find((line) => line.from_thread === thread.id && sameRole(line.from_role, m.role));
-  const heard = finished ? null : lines.find((line) => addressees(line).some((o) => o.thread === thread.id && sameRole(o.role, m.role)) && line !== talk);
+  const talk = finished ? null : lines.find((line) => line.from_thread === thread.id && speaks(m, line.from_role));
+  const heard = finished ? null : lines.find((line) => addressees(line).some((o) => o.thread === thread.id && speaks(m, o.role)) && line !== talk);
   // The envelope stays only until what it carries has been looked at: the one it was sent to read
   // it, or the person opened it by pointing at or choosing that seat. It never blinks.
   const unopened = heard && heard.read !== true && Date.now() - heard.at < UNREAD_MS && !state.mailSeen.has(heard.seq);
@@ -12193,8 +12194,10 @@ function desk(thread, m) {
   badge.classList?.add?.("badge");
   avatar.append(badge);
   node.append(avatar);
-  node.append(text("div", "who", m.role || (m.lead ? t("lead") : m.agent)));
+  node.append(text("div", "who", m.lead ? t("lead") : m.role || m.agent));
   const meta = text("div", "meta");
+  // What the lead is doing this turn is the role its seat was given.
+  if (m.lead && m.role && !sameRole(m.role, "lead")) meta.append(text("span", "role", m.role));
   if (working && seat?.started_at) {
     const clock = text("span", "since", span(Date.now() - seat?.started_at));
     clock.dataset.at = String(seat?.started_at);
@@ -12218,19 +12221,41 @@ function desk(thread, m) {
   return node;
 }
 
+/// Who the Office seats for a conversation: one lead and everyone who sat beside one. A turn's
+/// lead seat is named for that turn's work (`design`, `tester`, `creator`…), so over a
+/// conversation the one lead is many members; drawing each as somebody put a dozen "leads" in a
+/// row and the real one at the end of it. The lead is the one leading now, else the latest.
+function staff(thread) {
+  const all = members(thread);
+  const ledAt = (m) => m.led_at ?? (m.lead ? m.last_at : 0) ?? 0;
+  const leading = (m) => m.led_live ?? (m.lead ? m.live : 0);
+  const leads = all.filter((m) => m.lead);
+  const lead = leads.find((m) => leading(m) > 0)
+    || leads.reduce((best, m) => (best && ledAt(best) >= ledAt(m) ? best : m), null);
+  const out = lead ? [{ ...lead, live: leading(lead), lead: true, manager: null, key: "lead" }] : [];
+  for (const m of all) {
+    if (!(m.beside ?? !m.lead)) continue;
+    out.push({ ...m, live: Math.max(0, m.live - (m.led_live ?? (m.lead ? m.live : 0))), lead: false });
+  }
+  return out;
+}
+
+const deskKey = (m) => m.key || lowered(m.role);
+/// A line said by or to `role` is this desk's: the lead answers to its own name and to "lead".
+const speaks = (m, role) => sameRole(role, m.role) || (m.lead && sameRole(role, "lead"));
+
 /// The conversation's agents as an organization: the lead on top, each member under the lead that
 /// hired it, to any depth. A helper nobody is named as hiring hangs from the lead; a manager that
 /// is not (or no longer) there leaves its reports under the lead too, and a loop is cut.
 function chart(thread) {
-  const all = members(thread);
-  const heads = all.filter((m) => m.lead && !m.manager);
-  const root = heads[0];
+  const all = staff(thread);
+  const root = all.find((m) => m.lead);
   const under = new Map();
   const roots = [];
   const taken = new Set();
   for (const m of all) {
-    let boss = m.manager && all.find((o) => o !== m && sameRole(o.role, m.manager));
-    if (!boss && !heads.includes(m) && root) boss = root;
+    let boss = m.manager && all.find((o) => o !== m && !o.lead && sameRole(o.role, m.manager));
+    if (!boss && m !== root && root) boss = root;
     if (boss) {
       if (!under.has(boss)) under.set(boss, []);
       under.get(boss).push(m);
@@ -12346,7 +12371,8 @@ function drawWires() {
     const box = (d.querySelector(".avatar") || d).getBoundingClientRect();
     return [box.left - base.left + host.scrollLeft + box.width / 2, box.top - base.top + host.scrollTop + box.height / 2];
   };
-  const find = (thread, role) => desks.find((d) => d.dataset.thread === thread && sameRole(d.dataset.role, role));
+  const find = (thread, role) => desks.find((d) => d.dataset.thread === thread && sameRole(d.dataset.role, role))
+    || (sameRole(role, "lead") && desks.find((d) => d.dataset.thread === thread && d.dataset.lead === "true"));
   const NS = "http://www.w3.org/2000/svg";
   const svg = document.createElementNS(NS, "svg");
   svg.setAttribute("class", "wires");
@@ -12427,9 +12453,9 @@ function stepOffice(all, active) {
   if (!state.officeLast && !all.length) return;
   const cur = new Map(active.map((th) => [th.id, {
     thread: th,
-    live: new Set(members(th).filter((m) => m.live > 0).map((m) => lowered(m.role))),
-    roles: new Set(members(th).map((m) => lowered(m.role))),
-    lead: new Set(members(th).filter((m) => m.lead).map((m) => lowered(m.role))),
+    live: new Set(staff(th).filter((m) => m.live > 0).map(deskKey)),
+    roles: new Set(staff(th).map(deskKey)),
+    lead: new Set(staff(th).filter((m) => m.lead).map(deskKey)),
   }]));
   const last = state.officeLast;
   if (last) {
@@ -12498,9 +12524,12 @@ function drawOffice() {
   // Only what can be drawn is counted: a message whose sender has left the office has no one to say it.
   const seated = new Set();
   for (const th of [...active, ...wrapped]) {
-    for (const m of members(th)) {
-      const key = `${th.id}:${lowered(m.role)}`;
-      if (m.live > 0 || m.lead || !state.officeHidden.has(key)) seated.add(key);
+    for (const m of staff(th)) {
+      const key = `${th.id}:${deskKey(m)}`;
+      if (m.live > 0 || m.lead || !state.officeHidden.has(key)) {
+        seated.add(`${th.id}:${lowered(m.role)}`);
+        if (m.lead) seated.add(`${th.id}:lead`);
+      }
     }
   }
   const stats = el("office-stats");
