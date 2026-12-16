@@ -52,6 +52,7 @@ pub mod process {
 pub mod projects;
 pub mod quota_sources;
 pub mod reclaim;
+pub mod research;
 pub mod resident;
 pub mod roster;
 pub mod router;
@@ -63,6 +64,7 @@ pub mod skills;
 pub mod storage;
 pub mod surface;
 pub mod types;
+pub mod versions;
 
 pub mod workspaces;
 pub mod worktrees;

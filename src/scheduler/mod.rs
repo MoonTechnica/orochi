@@ -200,14 +200,13 @@ async fn discover_agents(
             Ok(client) => {
                 save_quota(store, &client)?;
                 if model.is_none() {
-                    let models: Vec<String> = client
-                        .capabilities
-                        .models
-                        .iter()
-                        .map(|m| m.model.clone())
-                        .collect();
-                    let _ =
-                        discovery::remember(store.data_dir(), &client.config.id, &models, now());
+                    let _ = discovery::remember(
+                        store.data_dir(),
+                        &client.config.id,
+                        &client.capabilities.models,
+                        now(),
+                    );
+                    crate::research::spawn_if_due(config, store.data_dir());
                 }
                 clients.push(client);
             }

@@ -26,6 +26,13 @@ pub struct Selector {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModelCapabilities {
     pub model: String,
+    /// The name the agent shows for it (`Fable 5.2`): Claude advertises its newest models
+    /// only under an alias (`fable`), and this is where the alias's version is written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// What the agent says the model is for, in its own words (`For your toughest challenges`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     pub reasoning: Option<Selector>,
     pub modes: Option<Selector>,
 }
@@ -49,6 +56,21 @@ pub struct Capabilities {
     /// that does not fill this in is not thereby an agent that cannot.
     #[serde(default)]
     pub declared: crate::types::Abilities,
+}
+
+/// The display name of each value of a select, groups flattened.
+fn option_names(value: &Value, names: &mut std::collections::BTreeMap<String, (Value, Value)>) {
+    for v in value.as_array().into_iter().flatten() {
+        match v["value"].as_str() {
+            Some(value) => {
+                names.insert(
+                    value.to_owned(),
+                    (v["name"].clone(), v["description"].clone()),
+                );
+            }
+            None => option_names(&v["options"], names),
+        }
+    }
 }
 
 /// Flatten ACP select groups without losing opaque IDs.
@@ -533,6 +555,32 @@ impl Client {
             false,
             vec![],
             meta,
+            None,
+        )
+        .await
+    }
+    /// Like `start_isolated`, but a read-only seat: searching and fetching are allowed, writing
+    /// is refused, and a command is asked about through `events` — which an adviser answers
+    /// with no — so the session can read the web and nothing else.
+    pub async fn start_researcher(
+        config: AgentConfig,
+        root: &Path,
+        timeout: Duration,
+        events: Option<EventSink>,
+        model: Option<&str>,
+    ) -> Result<Self, AgentError> {
+        Self::start_inner(
+            config,
+            root,
+            PermissionMode::Ask,
+            timeout,
+            events,
+            model,
+            true,
+            None,
+            true,
+            vec![],
+            None,
             None,
         )
         .await
@@ -1243,6 +1291,24 @@ impl Client {
                 "agent advertised too many models",
             ));
         }
+        let mut names = std::collections::BTreeMap::new();
+        if let Some(s) = &model_selector {
+            for option in state["configOptions"].as_array().into_iter().flatten() {
+                if option["id"].as_str() == Some(s.id.as_str()) {
+                    option_names(&option["options"], &mut names);
+                }
+            }
+        } else {
+            for v in state["models"]["availableModels"]
+                .as_array()
+                .into_iter()
+                .flatten()
+            {
+                if let Some(id) = v["modelId"].as_str() {
+                    names.insert(id.to_owned(), (v["name"].clone(), v["description"].clone()));
+                }
+            }
+        }
         let mut discovered = Vec::new();
         let mut limited: Option<AgentError> = None;
         for model in models
@@ -1269,6 +1335,12 @@ impl Client {
                 return Err(error);
             }
             discovered.push(ModelCapabilities {
+                name: names
+                    .get(&model)
+                    .and_then(|(n, _)| n.as_str().map(String::from)),
+                description: names
+                    .get(&model)
+                    .and_then(|(_, d)| d.as_str().map(String::from)),
                 model,
                 reasoning: selector(&self.state(), "thought_level"),
                 modes: self.mode_selector(),

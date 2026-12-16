@@ -128,7 +128,20 @@ pub fn candidates(
         }
         let policy = cx.policies.get(agent.provider);
         let key = context::cache_key(cx.root, &cx.store.salt()?, &serde_json::to_string(agent)?);
+        // Within a family only the newest number the agent advertises right now is run: read
+        // from what it lists each time, so a new release needs no update here. Taken over the
+        // roster's models, so an older one the user named outright is still theirs to run.
+        let superseded = crate::versions::superseded(
+            capabilities
+                .models
+                .iter()
+                .filter(|m| agent.admits(&m.model))
+                .map(|m| (m.model.as_str(), m.name.as_deref())),
+        );
         for model in &capabilities.models {
+            if overrides.model.is_none() && superseded.contains(&model.model) {
+                continue;
+            }
             if overrides.model.as_ref().is_some_and(|m| m != &model.model)
                 || !quota::available(cx.runtime, &agent.id, &model.model, cx.time)
             {

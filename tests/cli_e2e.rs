@@ -33,6 +33,8 @@ impl Workspace {
         config.discovery.auto_add = false;
         config.evaluator.auto = false;
         config.classifier.enabled = false;
+        // Looking models up starts an agent with the web; never from a test.
+        config.research.enabled = false;
         // Chosen, so a console on a pty is not stopped by the first-run question.
         config.decision.backend = Some(orochi::config::DecisionBackend::Off);
         // A test never touches the keychain of the machine it runs on.

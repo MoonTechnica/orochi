@@ -15,6 +15,7 @@ pub struct Config {
     pub evaluator: EvaluatorConfig,
     pub router: Option<RouterConfig>,
     pub classifier: ClassifierConfig,
+    pub research: ResearchConfig,
     pub decision: DecisionConfig,
     pub roles: RolesConfig,
     pub manager: ManagerConfig,
@@ -63,6 +64,7 @@ impl Default for Config {
             evaluator: EvaluatorConfig::default(),
             router: None,
             classifier: ClassifierConfig::default(),
+            research: ResearchConfig::default(),
             decision: DecisionConfig::default(),
             roles: RolesConfig::default(),
             manager: ManagerConfig::default(),
@@ -1112,6 +1114,30 @@ impl ClassifierConfig {
             max_output_tokens: self.max_output_tokens,
             session_overhead_tokens: self.session_overhead_tokens,
             fallbacks: vec![],
+        }
+    }
+}
+
+/// Looking models up on the web (`research.rs`): every model an agent advertises that has no
+/// note yet is looked up once, in the background, by an agent that can search.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ResearchConfig {
+    pub enabled: bool,
+    /// A note older than this is looked up again.
+    pub refresh_days: u64,
+    /// How long one look-up may take, session start included.
+    pub timeout_secs: u64,
+    /// The agent asked first; unset, the agents that can search, in configured order.
+    pub agent: Option<String>,
+}
+impl Default for ResearchConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            refresh_days: 30,
+            timeout_secs: 900,
+            agent: None,
         }
     }
 }

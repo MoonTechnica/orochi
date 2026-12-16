@@ -66,6 +66,9 @@ pub struct Selection<'a> {
     /// instead of it, so an agent from any vendor — one no policy tells apart — still settles
     /// on its fastest model. Untimed models keep the scorer's order: it is how they get timed.
     pub timed: Option<&'static str>,
+    /// The session may search and fetch from the web (and still write and run nothing): for
+    /// looking a model up (`research`), which a session with no tools cannot do.
+    pub web: bool,
 }
 
 /// Without an explicit model, score the agent's advertised models like execution candidates
@@ -167,15 +170,26 @@ impl Session {
                 crate::discovery::lean(&mut launch, workspace.path(), instruction, &lean)
             });
             let (tx, events) = unbounded_channel();
-            let client = Client::start_isolated(
-                launch,
-                workspace.path(),
-                timeout,
-                Some(tx),
-                config.model.as_deref(),
-                meta,
-            )
-            .await?;
+            let client = if selection.web {
+                Client::start_researcher(
+                    launch,
+                    workspace.path(),
+                    timeout,
+                    Some(tx),
+                    config.model.as_deref(),
+                )
+                .await?
+            } else {
+                Client::start_isolated(
+                    launch,
+                    workspace.path(),
+                    timeout,
+                    Some(tx),
+                    config.model.as_deref(),
+                    meta,
+                )
+                .await?
+            };
             let (model, reasoning) = match &config.model {
                 Some(model) => (model.clone(), config.reasoning.clone()),
                 None => choose(&client, agent, config, selection, workspace.path())?,

@@ -63,9 +63,49 @@ impl Bridge {
 pub struct Known {
     pub models: Vec<String>,
     pub at: i64,
+    /// The name and description each model was shown with, where the agent gave them: what a
+    /// model no policy names is for, in the agent's words, is read from here by the classifier
+    /// before this run has started any agent.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub shown: std::collections::BTreeMap<String, Shown>,
+}
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Shown {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
 }
 fn known_path(data: &Path) -> PathBuf {
     data.join("discovered.json")
+}
+impl Known {
+    /// The models of this agent worth telling apart: on the roster, the newest number of their
+    /// family, and not an alias whose description is another listed model's name (`default`
+    /// shown as `Opus 5.5`), which is that model again.
+    pub fn current(&self, agent: &AgentConfig) -> Vec<(&str, Option<&Shown>)> {
+        let admitted: Vec<&String> = self.models.iter().filter(|m| agent.admits(m)).collect();
+        let shown = |m: &str| self.shown.get(m);
+        let superseded = crate::versions::superseded(
+            admitted
+                .iter()
+                .map(|m| (m.as_str(), shown(m).and_then(|s| s.name.as_deref()))),
+        );
+        let names: Vec<&str> = admitted
+            .iter()
+            .filter_map(|m| shown(m).and_then(|s| s.name.as_deref()))
+            .collect();
+        admitted
+            .into_iter()
+            .filter(|m| !superseded.contains(m.as_str()))
+            .filter(|m| {
+                shown(m)
+                    .and_then(|s| s.description.as_deref())
+                    .is_none_or(|d| !names.contains(&d.trim()))
+            })
+            .map(|m| (m.as_str(), shown(m)))
+            .collect()
+    }
 }
 pub fn known(data: &Path) -> std::collections::BTreeMap<String, Known> {
     std::fs::read(known_path(data))
@@ -73,13 +113,31 @@ pub fn known(data: &Path) -> std::collections::BTreeMap<String, Known> {
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .unwrap_or_default()
 }
-pub fn remember(data: &Path, agent: &str, models: &[String], at: i64) -> anyhow::Result<()> {
+pub fn remember(
+    data: &Path,
+    agent: &str,
+    models: &[crate::acp::ModelCapabilities],
+    at: i64,
+) -> anyhow::Result<()> {
     let mut all = known(data);
     all.insert(
         agent.to_owned(),
         Known {
-            models: models.to_vec(),
+            models: models.iter().map(|m| m.model.clone()).collect(),
             at,
+            shown: models
+                .iter()
+                .filter(|m| m.name.is_some() || m.description.is_some())
+                .map(|m| {
+                    (
+                        m.model.clone(),
+                        Shown {
+                            name: m.name.clone(),
+                            description: m.description.clone(),
+                        },
+                    )
+                })
+                .collect(),
         },
     );
     std::fs::create_dir_all(data)?;

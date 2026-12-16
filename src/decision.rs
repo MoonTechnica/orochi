@@ -805,7 +805,7 @@ pub async fn refine(
                 .iter()
                 .any(|scope| listing[scope].as_array().is_some_and(|l| !l.is_empty()))
         });
-    let models = classifier::catalog(config, policies);
+    let models = classifier::catalog(config, policies, Some(store.data_dir()));
     let agents: Vec<String> = config
         .agents
         .iter()

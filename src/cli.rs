@@ -496,6 +496,19 @@ pub enum RosterCommand {
         model: String,
         text: Vec<String>,
     },
+    /// Look each current model up on the web — its benchmarks and how people use it — and
+    /// keep what was found; without --all only models with no note yet (or a stale one).
+    Research {
+        /// Look every current model up again.
+        #[arg(long)]
+        all: bool,
+        /// Show the notes kept and look nothing up.
+        #[arg(long)]
+        show: bool,
+        /// Started by Orochi itself: print nothing.
+        #[arg(long, hide = true)]
+        background: bool,
+    },
     /// Ask an agent to propose a roster from what each model is for and what it has measured
     /// here, write it down as the decision, and show it; adjust it with `set` afterwards.
     Suggest {
@@ -948,6 +961,7 @@ pub async fn execute(mut cli: Cli) -> Result<u8> {
     {
         let leases = paths.data.join("processes");
         crate::process::enable(std::env::current_exe()?, leases.clone())?;
+        crate::research::launch(&paths.config, &paths.data);
         let reaped = crate::process::reap(&leases);
         if reaped > 0 {
             eprintln!(
@@ -2119,6 +2133,44 @@ pub async fn execute(mut cli: Cli) -> Result<u8> {
         Some(Command::Roster(command)) => {
             let policies = Registry::load(&paths.data)?;
             match command {
+                RosterCommand::Research {
+                    all,
+                    show,
+                    background,
+                } => {
+                    if !show {
+                        let store = Store::open(&paths.data)?;
+                        let ran = crate::research::run(&config, &policies, &store, all, |looked| {
+                            if background {
+                                return;
+                            }
+                            match &looked.result {
+                                Ok(note) => {
+                                    println!("{}/{}: {}", looked.agent, looked.model, note.line())
+                                }
+                                Err(error) => eprintln!(
+                                    "{}/{}: not looked up: {error:#}",
+                                    looked.agent, looked.model
+                                ),
+                            }
+                        })
+                        .await?;
+                        if background {
+                            return Ok(0);
+                        }
+                        match ran {
+                            None => eprintln!("another Orochi is already looking models up"),
+                            Some(done) if done.is_empty() => {
+                                eprintln!("every current model has a note")
+                            }
+                            Some(_) => {}
+                        }
+                    }
+                    let notes = crate::research::notes(&paths.data);
+                    if cli.json || show {
+                        println!("{}", serde_json::to_string_pretty(&notes)?);
+                    }
+                }
                 RosterCommand::Show => {
                     let listing = crate::roster::listing(&config, &policies, &paths.data);
                     if cli.json {

@@ -190,7 +190,12 @@ pub fn request(task: &str, remembered: &serde_json::Value, models: &serde_json::
 /// could run the work, and never the `*` rule, which is a prior and not a model. A provider
 /// that gains a model gains a line without anyone writing one, because `describe` falls back
 /// to what the rule already says — so a policy update is all a new model needs.
-pub fn catalog(config: &Config, policies: &Registry) -> serde_json::Value {
+///
+/// A model no policy names (a family released after the policy was written) is listed under
+/// its own ID in the words the agent shows it with on `/model`, as `discovery::remember` kept
+/// them (`data`): its newest number only, and never an alias whose description is another
+/// listed model's name (`default` shown as `Opus 5.5`), which is that model again.
+pub fn catalog(config: &Config, policies: &Registry, data: Option<&Path>) -> serde_json::Value {
     let mut providers: Vec<_> = config
         .agents
         .iter()
@@ -205,6 +210,50 @@ pub fn catalog(config: &Config, policies: &Registry) -> serde_json::Value {
             if rule.pattern != "*" {
                 models.insert(rule.pattern.clone(), json!(rule.describe()));
             }
+        }
+    }
+    let known = data.map(crate::discovery::known).unwrap_or_default();
+    let research = data.map(crate::research::notes).unwrap_or_default();
+    for agent in config
+        .agents
+        .iter()
+        .filter(|a| a.enabled && !a.routing_only)
+    {
+        let Some(known) = known.get(&agent.id) else {
+            continue;
+        };
+        let policy = policies.get(agent.provider);
+        for (model, shown) in known.current(agent) {
+            let researched = research.get(&crate::research::key(&agent.id, model));
+            let name = shown.and_then(|s| s.name.as_deref());
+            let named = |text: &str| policy.model_rule(text).pattern != "*";
+            let key = model.to_lowercase();
+            if let Some(note) = researched {
+                // What was found out about it, under its own ID; where a policy line has the
+                // same name (`opus`), the finding is added to the provider's words.
+                let line = match models.get(&key).and_then(|v| v.as_str()) {
+                    Some(policy_line) => format!("{policy_line}; {}", note.line()),
+                    None => format!("{}: {}", name.unwrap_or(model), note.line()),
+                };
+                models.insert(key, json!(line));
+                continue;
+            }
+            let Some(description) = shown.and_then(|s| s.description.as_deref()) else {
+                continue;
+            };
+            if named(model) || name.is_some_and(named) || models.contains_key(&key) {
+                continue;
+            }
+            let said: String = description
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(160)
+                .collect();
+            let line = match name {
+                Some(name) => format!("{name}: {said} (the agent's own description)"),
+                None => format!("{said} (the agent's own description)"),
+            };
+            models.insert(key, json!(line));
         }
     }
     // What the user wants a model for, in their words, under the model's own name: `suited`
@@ -388,7 +437,7 @@ pub async fn refine(
         .as_ref()
         .map(|(memory, repository)| memory.listing(repository, now()))
         .unwrap_or_else(|| json!({}));
-    let models = catalog(config, policies);
+    let models = catalog(config, policies, Some(store.data_dir()));
     // A preference is read from what is remembered and a fit from what the models say they
     // are for, so a cached answer is only good for the memory and the catalog it was given:
     // remembering something new, or updating a policy, asks again.
@@ -581,6 +630,7 @@ async fn consult(
             .lean
             .then(|| ledger.instruction.to_owned()),
         timed: Some(ledger.purpose),
+        web: false,
     };
     // Timed from before the session starts: starting it is most of the wait, and the wait is
     // what `agents` orders the answerers by.
