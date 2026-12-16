@@ -61,6 +61,7 @@ pub mod scheduler;
 pub mod setup;
 pub mod skills;
 pub mod storage;
+pub mod surface;
 pub mod types;
 
 pub mod workspaces;

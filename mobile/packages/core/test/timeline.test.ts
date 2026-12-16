@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { SeatRow } from '@orochi/protocol';
 import {
+  appLink,
   buildMemberThread,
   buildTimeline,
   activeMembers,
@@ -345,5 +346,40 @@ describe('a turn that failed before anything could answer', () => {
     ]);
     const folded = entries.flatMap((e) => (e.type === 'aside' ? e.notes.map((n) => n.text) : []));
     expect(folded).toEqual(['classified as creative / normal']);
+  });
+});
+
+describe('a link to a place in the app', () => {
+  it('names a conversation or a project, and nothing else', () => {
+    expect(appLink('orochi://thread/9fa60c37-33d3-443e-b790-16a528ab4a5e')).toEqual({
+      kind: 'thread',
+      id: '9fa60c37-33d3-443e-b790-16a528ab4a5e',
+    });
+    expect(appLink('orochi://project/p_1')).toEqual({ kind: 'project', id: 'p_1' });
+    expect(appLink('orochi://settings/x')).toBeNull();
+    expect(appLink('orochi://thread/a/../b')).toBeNull();
+    expect(appLink('https://example.com/thread/1')).toBeNull();
+  });
+
+  it('is on the card of work Brain handed over as soon as the conversation exists', () => {
+    const base = structuredClone(input());
+    const like = base.thread.items[0]!;
+    base.thread.items = [
+      {
+        ...like,
+        seq: 1,
+        kind: 'brain_action',
+        status: 'running',
+        text: '',
+        lane: null,
+        member: null,
+        failed: false,
+        data: { title: 'Assign work', detail: 'app', thread: 'th-1', project: 'pr-1' },
+      },
+    ];
+    const card = buildTimeline({ ...base, said: [], members: [] }).find(
+      (e) => e.type === 'project',
+    );
+    expect(card).toMatchObject({ thread: 'th-1', project: 'pr-1' });
   });
 });

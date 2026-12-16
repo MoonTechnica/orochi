@@ -5289,20 +5289,19 @@ fn a_push_goes_to_the_paired_phones_with_only_what_the_chosen_level_allows() {
             sent["include_aliases"]["external_id"],
             serde_json::json!(["3f9a1c0de2b74a65b3c1d0e9f8a7b6c5"])
         );
-        assert_eq!(sent["contents"]["en"], "Test from Orochi");
-        assert!(
-            !body.contains("If you can read this"),
-            "at the title level the body never leaves the machine"
+        // A test is words Orochi wrote, the same at every level; what a level lets through
+        // of a real notice is `tests/notify.rs`.
+        assert_eq!(sent["headings"]["en"], "Test from Orochi");
+        assert_eq!(
+            sent["contents"]["en"],
+            "Notifications are enabled on this device."
         );
-        assert!(!body.contains("secret-key"), "and nor does the key");
+        assert!(!body.contains("secret-key"), "the key is never in the body");
     }
 
     workspace.config.notify.level = "full".into();
     assert_eq!(test(&workspace, Some("secret-key"))["phone"], "sent");
-    assert!(
-        seen.lock().unwrap()[1].1.contains("If you can read this"),
-        "a user who chose full gets the text through"
-    );
+    assert_eq!(seen.lock().unwrap().len(), 2);
 
     // Every notice is a row, whether or not it arrived.
     let rows = serde_json::from_slice::<serde_json::Value>(

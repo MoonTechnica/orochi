@@ -4,6 +4,7 @@ export * from './status';
 export * from './list';
 export * from './markdown';
 export * from './mentions';
+export * from './surface';
 export * from './timeline';
 export * from './media';
 export * from './activity';

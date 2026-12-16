@@ -276,6 +276,8 @@ pub enum ItemKind {
     /// A picture, a sound or a video the conversation produced; its bytes are a file
     /// (`media.rs`) and this row says which and where it came from.
     Media,
+    /// An interface an agent composed from the catalog (`surface.rs`), as checked.
+    Surface,
 }
 impl ItemKind {
     pub fn key(self) -> &'static str {
@@ -300,6 +302,7 @@ impl ItemKind {
             Self::BrainCheckReport => "brain_check_report",
             Self::Acp => "acp",
             Self::Media => "media",
+            Self::Surface => "surface",
         }
     }
     /// Kinds that exist once per attempt and are replaced rather than appended: a plan, the
@@ -2946,6 +2949,17 @@ impl Activity {
 
     /// Finds an attempt's tool-call row by its ACP id, so an update merges into the call it
     /// belongs to instead of appending a second line for the same call.
+    /// Puts a row's words and data in place of what it had: an interface shown again under
+    /// the same name is the same row, where an update to a tool call is merged.
+    pub fn replace_item(&self, item: i64, text: &str, data: &str) -> Result<()> {
+        let (text, truncated) = bounded_tail(text, MAX_TEXT);
+        self.connection.execute(
+            "UPDATE items SET text=?2, data=?3, truncated=?4, updated_at=?5 WHERE id=?1",
+            params![item, text, data, i64::from(truncated), millis()],
+        )?;
+        Ok(())
+    }
+
     pub fn tool_item(&self, attempt: &str, key: &str) -> Result<Option<i64>> {
         Ok(self
             .connection

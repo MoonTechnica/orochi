@@ -9,6 +9,7 @@ import type {
   Thread,
 } from '@orochi/protocol';
 import { memberState, type MemberState } from './status';
+import { A2UI, surfaceOf, type Surface } from './surface';
 import { toMs } from './time';
 
 const lowered = (v: unknown) => String(v ?? '').toLowerCase();
@@ -97,6 +98,8 @@ export type Entry =
       checks: { name: string; passed: boolean; tail?: string }[];
     }
   | { type: 'media'; key: string; media: MediaData; at: number }
+  /** An interface an agent composed; `live` until the person has said something after it. */
+  | { type: 'surface'; key: string; surface: Surface; live: boolean }
   | { type: 'reports'; key: string; origin: string; names: string[] }
   | { type: 'foot'; key: string; ms: number; endedAt: number; files: number }
   | {
@@ -225,6 +228,16 @@ export function buildTimeline(input: TimelineInput): Entry[] {
     thread.seats.filter((s) => s.origin === 'user-channel').map((s) => `${s.turn}/${s.ordinal}`),
   );
   let voice: string | null = null;
+  const lastSaid = Math.max(
+    0,
+    ...thread.items.filter((i) => i.kind === 'user_message').map((i) => i.seq),
+  );
+  // A surface is one thing however often it was updated: its newest row is the one drawn.
+  const shownAt = new Map<string, number>();
+  for (const item of thread.items) {
+    const surface = surfaceOf(item);
+    if (surface) shownAt.set(surface.surfaceId, item.seq);
+  }
   const post = (v: Voice, run: boolean, key: string) =>
     push({ type: 'post', key, voice: v, run, turn: tagNow });
 
@@ -319,7 +332,8 @@ export function buildTimeline(input: TimelineInput): Entry[] {
           provider: null,
           model: null,
           at: item.at,
-          text: item.text,
+          // A press of a surface's button is the person's message with the action under it.
+          text: A2UI.spoken(item.text),
           mine: who === 'you',
           mentions: [],
           mentionsYou: false,
@@ -367,7 +381,7 @@ export function buildTimeline(input: TimelineInput): Entry[] {
         name: item.data.title,
         path: item.data.detail?.split('\n', 1)[0] ?? '',
         repository: null,
-        thread: item.status === 'running' ? null : item.data.thread,
+        thread: item.data.thread ?? null,
         project: item.data.project ?? undefined,
         status: brainActionLabels[item.status ?? ''] ?? '',
         error: item.text,
@@ -444,6 +458,10 @@ export function buildTimeline(input: TimelineInput): Entry[] {
       });
     } else if (item.kind === 'media' && item.data?.sha) {
       push({ type: 'media', key: `md${item.seq}`, media: item.data as MediaData, at: item.at });
+    } else if (item.kind === 'surface') {
+      const surface = surfaceOf(item);
+      if (surface && !surface.deleted && shownAt.get(surface.surfaceId) === item.seq)
+        push({ type: 'surface', key: `sf${item.seq}`, surface, live: item.seq > lastSaid });
     }
   }
   flush();

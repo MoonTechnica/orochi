@@ -529,6 +529,17 @@ const WORDS = {
     "Name shown on the phone": "スマートフォンに表示する名前",
     "Copy link": "リンクをコピー",
     "Copied": "コピーしました",
+    "yes": "はい",
+    "Required": "必須です",
+    "Does not match": "形式が違います",
+    "Too short": "短すぎます",
+    "Too long": "長すぎます",
+    "Not a number": "数値を入力してください",
+    "Too small": "小さすぎます",
+    "Too large": "大きすぎます",
+    "Not an email address": "メールアドレスの形式ではありません",
+    "Not valid": "正しくありません",
+    "no": "いいえ",
     "Or enter by hand in the app: ": "QR を使えない場合はアプリに手入力してください：",
     Host: "ホスト",
     Port: "ポート",
@@ -1091,6 +1102,7 @@ const WORDS = {
     "Ask Orochi Brain to check progress, direct a team, or start work in any project.": "進捗の確認、チームへの指示、プロジェクトの立ち上げをOrochi Brainに頼めます。",
     "Could not complete the action": "操作を完了できませんでした",
     "Open project": "プロジェクトを開く",
+    "That project is not here any more": "そのプロジェクトはもうありません",
     "In progress": "実行中",
     "Completed": "完了",
     "Declined": "見送り",
@@ -2419,6 +2431,362 @@ function trouble(item) {
   return node;
 }
 
+/// What the person has entered into the surfaces an agent drew, and which tab or dialog of one
+/// is open, by surface: the timeline is redrawn whenever anything changes, and what was typed
+/// must not go with it.
+const surfaceEntries = new Map();
+const surfaceOpen = new Map();
+let surfaceFocus = null;
+
+/// A2UI's icon names as this window's own drawings.
+const SURFACE_ICONS = {
+  accountCircle: "user", add: "plus", arrowBack: "arrowBack", arrowForward: "arrowForward", attachFile: "paperclip",
+  calendarToday: "calendar", call: "phone", camera: "camera", check: "check", close: "x", delete: "trash",
+  download: "download", edit: "pencil", event: "calendar", error: "alert", fastForward: "fastForward",
+  favorite: "heart", favoriteOff: "heartOff", folder: "folder", help: "help", home: "home", info: "info",
+  locationOn: "mapPin", lock: "lock", lockOpen: "lockOpen", mail: "mail", menu: "menu", moreVert: "moreVert",
+  moreHoriz: "ellipsis", notificationsOff: "bellOff", notifications: "bell", pause: "pause", payment: "card",
+  person: "user", phone: "phone", photo: "image", play: "play", print: "print", refresh: "refresh",
+  rewind: "rewind", search: "search", send: "send", settings: "settings", share: "share", shoppingCart: "cart",
+  skipNext: "skipNext", skipPrevious: "skipPrevious", star: "star", starHalf: "star", starOff: "starOff",
+  stop: "stop", upload: "upload", visibility: "eye", visibilityOff: "eyeOff", volumeDown: "volumeDown",
+  volumeMute: "volumeMute", volumeOff: "volumeOff", volumeUp: "volumeUp", warning: "alert",
+};
+
+/// A surface an agent composed in A2UI v1.0 (`surface.rs` checked it; `a2ui.js` reads it, as
+/// it does on the phone), drawn with this window's own components. `live` is whether the
+/// person may still answer through it: once they have said something after it, its inputs and
+/// its event buttons are a record of what was offered, and only its ways to another screen
+/// still work.
+function surface(item, live) {
+  const shown = item.data;
+  const key = `${item.thread_id || state.thread}:${shown.surfaceId}`;
+  const source = JSON.stringify(shown.dataModel || {});
+  // A model the agent sent anew replaces what was entered into the one before it.
+  if (surfaceEntries.get(key)?.source !== source) {
+    surfaceEntries.set(key, { source, data: structuredClone(shown.dataModel || {}) });
+  }
+  const entry = surfaceEntries.get(key);
+  const options = { locale: document.documentElement?.lang || undefined, t };
+  const host = text("section", "surface");
+  host.dataset.live = String(live);
+  host.dataset.surface = shown.surfaceId;
+  let tree = null;
+  const paint = () => {
+    tree = A2UI.view(shown, entry.data, options);
+    const drawn = tree && draw(tree);
+    host.replaceChildren(...(drawn ? [drawn] : []));
+  };
+  const write = (node, value, redraw = true) => {
+    entry.data = A2UI.set(entry.data, node.path, value);
+    if (redraw) paint();
+  };
+  const press = async (node) => {
+    const pressed = A2UI.press(shown, entry.data, node, options);
+    if (pressed.open !== undefined) {
+      const place = A2UI.place(pressed.open);
+      if (place) goTo(place);
+      return;
+    }
+    if (!pressed.event || !live || !state.thread || host.dataset.live !== "true") return;
+    const words = A2UI.compose(pressed.words, A2UI.answers(tree, options), pressed.event, pressed.metadata);
+    host.dataset.live = "false";
+    for (const tag of ["button", "input", "textarea", "select"]) {
+      host.querySelectorAll(tag).forEach((control) => { control.disabled = control.dataset.goes !== "true"; });
+    }
+    state.since = null;
+    state.sent = true;
+    await call("send", { thread: state.thread, text: words });
+    await call("ensure_host", { thread: state.thread });
+    await refresh(true);
+  };
+  const field = (node, control) => {
+    const id = `${key}:${node.key}`;
+    control.dataset.surfaceField = id;
+    control.disabled = !live;
+    if (node.accessibilityLabel) control.setAttribute("aria-label", node.accessibilityLabel);
+    if (node.errors?.length) control.setAttribute("aria-invalid", "true");
+    control.addEventListener("focus", () => { surfaceFocus = id; });
+    control.addEventListener("blur", () => { if (surfaceFocus === id) surfaceFocus = null; });
+    if (surfaceFocus === id) {
+      queueMicrotask(() => {
+        control.focus?.();
+        if (typeof control.value === "string") control.setSelectionRange?.(control.value.length, control.value.length);
+      });
+    }
+    return control;
+  };
+  const wrong = (node, made) => {
+    if (live) for (const error of node.errors || []) made.append(text("div", "sf-error", error));
+    return made;
+  };
+  const labelled = (node, className, tag = "label") => {
+    const made = text(tag, `sf-${className}`);
+    if (node.label) made.append(text("span", "sf-label", node.label));
+    return made;
+  };
+  const flex = (node, made) => {
+    if (typeof node.weight === "number") made.style.flex = `${node.weight} 1 0`;
+    return made;
+  };
+  function draw(node) {
+    const made = flex(node, component(node));
+    if (node.accessibilityLabel && !made.getAttribute("aria-label")) made.setAttribute("aria-label", node.accessibilityLabel);
+    return made;
+  }
+  function component(node) {
+    switch (node.component) {
+      case "Row": case "Column": case "List": {
+        const made = text("div", `sf-${node.component.toLowerCase()}`);
+        if (node.justify) made.dataset.justify = node.justify;
+        made.dataset.align = node.align;
+        if (node.direction) made.dataset.direction = node.direction;
+        for (const child of node.children) made.append(draw(child));
+        return made;
+      }
+      case "Card": {
+        const made = text("div", "sf-card");
+        for (const child of node.children) made.append(draw(child));
+        return made;
+      }
+      case "Tabs": {
+        const made = text("div", "sf-tabs");
+        const id = `${key}:${node.key}`;
+        const at = Math.min(surfaceOpen.get(id) || 0, Math.max(0, node.tabs.length - 1));
+        const strip = text("div", "sf-tab-strip");
+        strip.setAttribute("role", "tablist");
+        node.tabs.forEach((tab, index) => {
+          const button = text("button", "sf-tab", tab.title);
+          button.type = "button";
+          button.dataset.goes = "true";
+          button.setAttribute("role", "tab");
+          button.setAttribute("aria-selected", String(index === at));
+          button.addEventListener("click", () => { surfaceOpen.set(id, index); paint(); });
+          strip.append(button);
+        });
+        made.append(strip);
+        if (node.tabs[at]) made.append(draw(node.tabs[at].child));
+        return made;
+      }
+      case "Modal": {
+        const made = text("div", "sf-modal");
+        const id = `${key}:${node.key}`;
+        if (node.trigger) {
+          const opener = text("div", "sf-modal-trigger");
+          opener.append(draw(node.trigger));
+          // The trigger's own button does nothing else; pressing anywhere on it opens.
+          opener.addEventListener("click", () => { surfaceOpen.set(id, 1); paint(); }, true);
+          made.append(opener);
+        }
+        if (surfaceOpen.get(id) && node.content) {
+          const sheet = text("div", "sf-modal-sheet");
+          sheet.setAttribute("role", "dialog");
+          const close = text("button", "sf-modal-close", "×");
+          close.type = "button";
+          close.dataset.goes = "true";
+          close.setAttribute("aria-label", t("Close"));
+          close.addEventListener("click", () => { surfaceOpen.delete(id); paint(); });
+          sheet.append(close, draw(node.content));
+          made.append(sheet);
+        }
+        return made;
+      }
+      case "Divider": {
+        const made = document.createElement("hr");
+        made.className = "sf-divider";
+        made.dataset.axis = node.axis;
+        return made;
+      }
+      case "Text": {
+        const made = markdown(node.text);
+        made.classList.add("sf-text");
+        made.dataset.variant = node.variant;
+        return made;
+      }
+      case "Icon": {
+        if (!node.svgPath) return drawn(SURFACE_ICONS[node.name] || "circle", "sf-icon");
+        const made = text("span", "sf-icon");
+        const svg = svgNode("svg", { viewBox: "0 0 24 24", fill: "currentColor" });
+        svg.append(svgNode("path", { d: node.svgPath }));
+        made.append(svg);
+        return made;
+      }
+      case "Image": case "Video": case "AudioPlayer": {
+        const made = text("figure", `sf-media sf-${node.component.toLowerCase()}`);
+        if (node.variant) made.dataset.variant = node.variant;
+        if (node.fit) made.dataset.fit = node.fit;
+        if (!node.media?.sha) {
+          made.append(text("p", "empty", node.description || t("no longer kept")));
+          return made;
+        }
+        const body = mediaElement({ ...node.media, kept: true }, item.thread_id || state.thread);
+        if (node.description) body.setAttribute(body.tagName === "IMG" ? "alt" : "aria-label", node.description);
+        made.append(body);
+        return made;
+      }
+      case "Button": {
+        const made = text("button", "sf-button");
+        made.type = "button";
+        made.dataset.variant = node.variant;
+        for (const child of node.children) made.append(draw(child));
+        // Going somewhere stays possible in a record; telling the agent does not.
+        const goes = Boolean(node.action?.functionCall);
+        if (goes) made.dataset.goes = "true";
+        made.disabled = (!goes && !live) || node.errors.length > 0;
+        if (node.errors.length) made.title = node.errors.join("\n");
+        made.addEventListener("click", () => press(node));
+        return made;
+      }
+      case "TextField": {
+        const made = labelled(node, "field");
+        const control = field(node, document.createElement(node.variant === "longText" ? "textarea" : "input"));
+        if (node.variant === "obscured") control.type = "password";
+        if (node.variant === "number") control.setAttribute("inputmode", "decimal");
+        control.value = node.value;
+        if (node.placeholder) control.placeholder = node.placeholder;
+        // Kept as it is typed, and the surface redrawn only when the field is left: replacing
+        // a field under the cursor would end an input method's composition.
+        control.addEventListener("input", () => write(node, control.value, false));
+        control.addEventListener("change", () => paint());
+        made.append(control);
+        return wrong(node, made);
+      }
+      case "CheckBox": {
+        const made = text("label", "sf-check");
+        const control = field(node, document.createElement("input"));
+        control.type = "checkbox";
+        control.checked = node.value;
+        control.addEventListener("change", () => write(node, control.checked));
+        made.append(control, text("span", null, node.label));
+        return wrong(node, made);
+      }
+      case "ChoicePicker": {
+        const made = labelled(node, "choice", "div");
+        const many = node.variant === "multipleSelection";
+        made.setAttribute("role", many ? "group" : "radiogroup");
+        made.dataset.display = node.displayStyle;
+        const options = text("div", "sf-options");
+        for (const option of node.options) {
+          const button = text("button", "sf-option", option.label);
+          button.type = "button";
+          button.dataset.value = option.value;
+          button.disabled = !live;
+          button.setAttribute("aria-pressed", String(node.value.includes(option.value)));
+          button.addEventListener("click", () => {
+            const on = node.value.includes(option.value);
+            const next = many
+              ? (on ? node.value.filter((one) => one !== option.value) : [...node.value, option.value])
+              : [option.value];
+            write(node, next);
+          });
+          options.append(button);
+        }
+        made.append(options);
+        return wrong(node, made);
+      }
+      case "Slider": {
+        const made = labelled(node, "slider");
+        const control = field(node, document.createElement("input"));
+        control.type = "range";
+        control.min = String(node.min);
+        control.max = String(node.max);
+        control.step = node.steps ? String((node.max - node.min) / node.steps) : "any";
+        control.value = String(node.value);
+        const value = text("span", "sf-slider-value", String(node.value));
+        control.addEventListener("input", () => {
+          value.textContent = control.value;
+          write(node, Number(control.value), false);
+        });
+        control.addEventListener("change", () => paint());
+        made.append(control, value);
+        return wrong(node, made);
+      }
+      case "DateTimeInput": {
+        const made = labelled(node, "field");
+        const control = field(node, document.createElement("input"));
+        control.type = node.enableDate && node.enableTime ? "datetime-local" : node.enableTime ? "time" : "date";
+        // An ISO 8601 value as this kind of field takes it: the date, the time, or both.
+        const fit = (value) => control.type === "date" ? value.slice(0, 10)
+          : control.type === "time" ? (value.includes("T") ? value.slice(11, 16) : value.slice(0, 5))
+          : value.slice(0, 16);
+        control.value = fit(node.value);
+        if (node.min) control.min = fit(node.min);
+        if (node.max) control.max = fit(node.max);
+        control.addEventListener("change", () => write(node, control.value));
+        made.append(control);
+        return wrong(node, made);
+      }
+      case "Code": {
+        const pre = text("pre", "code");
+        const code = text("code", null, node.text);
+        if (node.language) code.dataset.lang = node.language;
+        pre.append(code);
+        return codeBlock(pre, node.text, node.language);
+      }
+      case "Badge": {
+        const made = text("span", "sf-badge", node.text);
+        made.dataset.tone = node.tone;
+        return made;
+      }
+      case "Stat": {
+        const made = text("div", "sf-stat");
+        made.dataset.tone = node.tone;
+        made.append(text("div", "sf-stat-value", node.value), text("div", "sf-stat-label", node.label));
+        return made;
+      }
+      case "Progress": {
+        const made = text("div", "sf-progress");
+        const percent = Math.round(node.value * 100);
+        const bar = text("div", "sf-progress-bar");
+        bar.setAttribute("role", "progressbar");
+        bar.setAttribute("aria-valuenow", String(percent));
+        const fill = text("div", "sf-progress-fill");
+        fill.style.width = `${percent}%`;
+        bar.append(fill);
+        const head = text("div", "sf-progress-head");
+        head.append(text("span", null, node.label || ""), text("span", "sf-progress-value", `${percent}%`));
+        made.append(head, bar);
+        return made;
+      }
+      case "Steps": {
+        const made = text("ul", "sf-steps");
+        for (const step of node.items) {
+          const row = text("li", "sf-step");
+          row.dataset.state = step.state;
+          row.append(
+            text("span", "sf-step-mark", { done: "✓", active: "●", failed: "✗" }[step.state] || "○"),
+            text("span", "sf-step-text", step.text),
+          );
+          made.append(row);
+        }
+        return made;
+      }
+      case "Table": {
+        const wrap = text("div", "sf-table-wrap");
+        const table = document.createElement("table");
+        const head = document.createElement("tr");
+        for (const column of node.columns) head.append(text("th", null, column));
+        table.append(head);
+        for (const cells of node.rows) {
+          const row = document.createElement("tr");
+          for (const cell of cells) {
+            const made = document.createElement("td");
+            inline(cell, made);
+            row.append(made);
+          }
+          table.append(row);
+        }
+        wrap.append(table);
+        return wrap;
+      }
+      // A component a newer Orochi checked and this window does not know: its words, plainly.
+      default: return text("p", "sf-text", node.text || "");
+    }
+  }
+  paint();
+  return host;
+}
+
 /// How a route was chosen — an agent that could not be reached, an account cooling down, the
 /// label the classifier settled on. Worth keeping and not worth reading: four of them beside
 /// one reply drowned it.
@@ -2619,7 +2987,7 @@ function brainPortrait(className, source = "orochi-brain-team.png") {
 
 function brainActionCard(item) {
   const { title, detail, project } = item.data;
-  const thread = item.status === "running" ? null : item.data.thread;
+  const thread = item.data.thread;
   const label = {
     awaiting_approval: "Waiting for approval",
     queued: "Queued",
@@ -2805,6 +3173,12 @@ function drawTimeline(thread, said = []) {
     typed.some((i) => i.text?.trim() === item.text?.trim() && Math.abs((i.at ?? 0) - (item.at ?? 0)) < 120000);
   let voice = null;
   const turns = new Map();
+  const lastSaid = Math.max(0, ...thread.items.filter((i) => i.kind === "user_message").map((i) => i.seq));
+  // A surface is one thing however often it was updated: its newest row is the one drawn.
+  const surfaceAt = new Map();
+  for (const one of thread.items) {
+    if (one.kind === "surface" && one.data?.surfaceId) surfaceAt.set(one.data.surfaceId, one.seq);
+  }
   for (const item of stream) {
     if (item.kind === "said") {
       if (alsoTurn(item)) continue;
@@ -2887,7 +3261,8 @@ function drawTimeline(thread, said = []) {
       const brainHandoff = ["project_launch", "brain_dispatch", "brain_team"].includes(origin);
       const who = brainHandoff ? "Orochi Brain" : "you";
       turn.append(
-        post({ who, at: item.at, text: item.text, mine: who === "you" }, false),
+        // A press of a surface's button is the person's message with the action under it.
+        post({ who, at: item.at, text: A2UI.spoken(item.text), mine: who === "you" }, false),
       );
       host.append(turn);
       voice = who;
@@ -2977,6 +3352,10 @@ function drawTimeline(thread, said = []) {
       fresh(item);
       end();
       turn.append(mediaFigure(item, thread.thread.id));
+    } else if (item.kind === "surface" && item.data?.components && surfaceAt.get(item.data.surfaceId) === item.seq) {
+      fresh(item);
+      end();
+      turn.append(surface(item, item.seq > lastSaid));
     }
 
   }
@@ -3132,6 +3511,42 @@ function liveClock(node) {
 /// nobody here has one. What is drawn is the job: a terminal for the one doing the work, an
 /// eye for the one reading it, a compass for the one shaping it.
 const ICONS = {
+  arrowBack: ["m12 19-7-7 7-7", "M19 12H5"],
+  arrowForward: ["M5 12h14", "m12 5 7 7-7 7"],
+  calendar: ["rect:3,4,18,18", "M16 2v4", "M8 2v4", "M3 10h18"],
+  camera: ["M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3z", "circle:12,13,3"],
+  download: ["M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4", "m7 10 5 5 5-5", "M12 15V3"],
+  upload: ["M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4", "m17 8-5-5-5 5", "M12 3v12"],
+  heart: ["M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1-1.1a5.5 5.5 0 0 0-7.8 7.8l1 1L12 21.2l7.8-7.8 1-1a5.5 5.5 0 0 0 0-7.8z"],
+  heartOff: ["M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1-1.1a5.5 5.5 0 0 0-7.8 7.8l1 1L12 21.2l7.8-7.8 1-1a5.5 5.5 0 0 0 0-7.8z", "M3 3l18 18"],
+  help: ["circle:12,12,10", "M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3", "M12 17h.01"],
+  home: ["m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z", "M9 22V12h6v10"],
+  info: ["circle:12,12,10", "M12 16v-4", "M12 8h.01"],
+  mapPin: ["M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0z", "circle:12,10,3"],
+  lock: ["rect:3,11,18,11", "M7 11V7a5 5 0 0 1 10 0v4"],
+  lockOpen: ["rect:3,11,18,11", "M7 11V7a5 5 0 0 1 9.9-1"],
+  mail: ["rect:2,4,20,16", "m22 7-10 5L2 7"],
+  menu: ["M4 6h16", "M4 12h16", "M4 18h16"],
+  moreVert: ["M12 5h.01", "M12 12h.01", "M12 19h.01"],
+  bellOff: ["M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9", "M10 21h4", "M3 3l18 18"],
+  card: ["rect:2,5,20,14", "M2 10h20"],
+  play: ["m6 3 14 9-14 9z"],
+  stop: ["rect:5,5,14,14"],
+  print: ["M6 9V2h12v7", "M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2", "rect:6,14,12,8"],
+  rewind: ["m11 19-9-7 9-7z", "m22 19-9-7 9-7z"],
+  fastForward: ["m13 19 9-7-9-7z", "m2 19 9-7-9-7z"],
+  skipNext: ["m5 4 10 8-10 8z", "M19 5v14"],
+  skipPrevious: ["m19 20-10-8 10-8z", "M5 19V5"],
+  send: ["m22 2-7 20-4-9-9-4z", "M22 2 11 13"],
+  share: ["circle:18,5,3", "circle:6,12,3", "circle:18,19,3", "m8.6 13.5 6.8 4", "m15.4 6.5-6.8 4"],
+  cart: ["circle:8,21,1", "circle:19,21,1", "M2 2h3l2.7 12.4a2 2 0 0 0 2 1.6h7.7a2 2 0 0 0 2-1.6L21 6H6"],
+  star: ["m12 2 3.1 6.3 6.9 1-5 4.9 1.2 6.8-6.2-3.2-6.2 3.2L7 14.2 2 9.3l6.9-1z"],
+  starOff: ["m12 2 3.1 6.3 6.9 1-5 4.9 1.2 6.8-6.2-3.2-6.2 3.2L7 14.2 2 9.3l6.9-1z", "M3 3l18 18"],
+  eyeOff: ["M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z", "circle:12,12,3", "M3 3l18 18"],
+  volumeMute: ["M11 5 6 9H2v6h4l5 4z"],
+  volumeDown: ["M11 5 6 9H2v6h4l5 4z", "M15.5 8.5a5 5 0 0 1 0 7"],
+  volumeUp: ["M11 5 6 9H2v6h4l5 4z", "M15.5 8.5a5 5 0 0 1 0 7", "M19 5a9 9 0 0 1 0 14"],
+  volumeOff: ["M11 5 6 9H2v6h4l5 4z", "m22 9-6 6", "m16 9 6 6"],
   bell: ["M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9", "M10 21h4"],
   user: ["M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2", "circle:12,7,4"],
   terminal: ["m4 17 6-6-6-6", "M12 19h8"],
@@ -5253,7 +5668,27 @@ function enlargeImage(src, label, trigger) {
   close.focus?.();
 }
 
+/// A place in the window a message links to: `orochi://thread/<id>`, `orochi://project/<id>`.
+function appLink(target) {
+  const match = /^orochi:\/\/(thread|project)\/([A-Za-z0-9_-]{1,80})$/.exec(target.trim());
+  return match ? { kind: match[1], id: match[2] } : null;
+}
+
+function goTo(place) {
+  if (place.kind === "thread") return select(place.id);
+  const project = state.navigationProjects.find((row) => row.id === place.id);
+  if (project) return openWorkspace(project);
+  report(t("That project is not here any more"));
+}
+
 function link(label, target, imageSyntax = false) {
+  const place = appLink(target);
+  if (place) {
+    const open = text("button", "app-link", `${label || target} ›`);
+    open.type = "button";
+    open.addEventListener("click", () => goTo(place));
+    return open;
+  }
   const file = fileTarget(target);
   const kind = imageSyntax ? "image" : mediaKind(target);
   const thread = state.thread;
@@ -6519,6 +6954,8 @@ async function drawMember(thread) {
       body.append(checks(line));
     } else if (line.kind === "media") {
       body.append(mediaFigure(line, thread.thread.id));
+    } else if (line.kind === "surface" && line.data?.components) {
+      body.append(surface(line, false));
     }
   }
   flush();

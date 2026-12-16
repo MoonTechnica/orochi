@@ -275,6 +275,16 @@ const ja: Record<string, string> = {
   // media
   'Preview unavailable': 'プレビューできません',
   'no longer kept': '保存されていません',
+  // what a surface's checks say when the agent gave no words of its own
+  Required: '必須です',
+  'Does not match': '形式が違います',
+  'Too short': '短すぎます',
+  'Too long': '長すぎます',
+  'Not a number': '数値を入力してください',
+  'Too small': '小さすぎます',
+  'Too large': '大きすぎます',
+  'Not an email address': 'メールアドレスの形式ではありません',
+  'Not valid': '正しくありません',
   Save: '保存',
   Share: '共有',
   Close: '閉じる',

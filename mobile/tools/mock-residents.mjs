@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 // Orochi Brain on the mock desktop, with a routine's wake and a user's scheduled news briefing.
 
 const item = (now, seq, over) => ({
@@ -120,6 +121,200 @@ export function installResidents({ projects, threads, changed, sync, rpc }) {
       ),
       item(now - 120_000, 8, { turn: 'a3', text: '毎朝7時半にニュースをまとめて教えて' }),
       said(now - 110_000, 9, 'a3', '毎朝7:30にニュースを5本にまとめてお届けするよう設定しました。'),
+      // Work handed to a project: named as a link in the reply, and as the card's own link.
+      item(now - 60_000, 10, { turn: 'a4', text: 'パーサーの分割を進めておいて' }),
+      item(now - 55_000, 11, {
+        turn: 'a4',
+        kind: 'brain_action',
+        status: 'completed',
+        data: {
+          title: 'Assign work',
+          detail: projects[0].name,
+          thread: projects[0].threads[0].id,
+          project: projects[0].id,
+        },
+      }),
+      said(
+        now - 50_000,
+        12,
+        'a4',
+        `[${projects[0].threads[0].title}](orochi://thread/${projects[0].threads[0].id}) に依頼しました。プロジェクトは [${projects[0].name}](orochi://project/${projects[0].id}) です。`,
+      ),
+      // A surface Brain composed in A2UI v1.0: still answerable, nothing said after it.
+      item(now - 40_000, 13, { turn: 'a5', text: 'リリースの状況を見せて' }),
+      item(now - 35_000, 14, {
+        turn: 'a5',
+        kind: 'surface',
+        status: 'completed',
+        text: '',
+        // MOCK_SURFACE=<file> draws a surface a real agent made in place of this one.
+        data: process.env.MOCK_SURFACE
+          ? JSON.parse(readFileSync(process.env.MOCK_SURFACE, 'utf8'))
+          : {
+              surfaceId: 'release',
+              catalogId: 'https://orochi.dev/a2ui/catalogs/chat/v1/catalog.json',
+              sendDataModel: true,
+              dataModel: {
+                done: 2,
+                channel: ['beta'],
+                tag: true,
+                memo: '',
+                wait: 30,
+                builds: [
+                  { name: 'macOS', state: '署名済み', tone: 'success' },
+                  { name: 'Linux', state: 'ビルド中', tone: 'info' },
+                  { name: 'Windows', state: '失敗', tone: 'danger' },
+                ],
+              },
+              components: [
+                {
+                  id: 'root',
+                  component: 'Column',
+                  children: ['head', 'stats', 'progress', 'tabs', 'form', 'actions'],
+                },
+                { id: 'head', component: 'Text', text: '### リリース 0.2.0' },
+                { id: 'stats', component: 'Row', children: ['s1', 's2', 's3'] },
+                { id: 's1', component: 'Stat', label: 'テスト', value: '412', tone: 'success' },
+                { id: 's2', component: 'Stat', label: '失敗', value: 1, tone: 'danger' },
+                {
+                  id: 's3',
+                  component: 'Stat',
+                  label: '完了',
+                  value: { '@call': 'formatString', args: { value: '${/done} / 3' } },
+                },
+                { id: 'progress', component: 'Progress', value: 0.66, label: '全体の進み' },
+                {
+                  id: 'tabs',
+                  component: 'Tabs',
+                  tabs: [
+                    { title: '手順', child: 'steps' },
+                    { title: 'ビルド', child: 'builds' },
+                    { title: '検査', child: 'table' },
+                  ],
+                },
+                {
+                  id: 'steps',
+                  component: 'Steps',
+                  items: [
+                    { text: 'ビルド', state: 'done' },
+                    { text: '署名', state: 'active' },
+                    { text: '公開', state: 'todo' },
+                  ],
+                },
+                {
+                  id: 'builds',
+                  component: 'List',
+                  children: { componentId: 'build', path: '/builds' },
+                },
+                {
+                  id: 'build',
+                  component: 'Row',
+                  justify: 'spaceBetween',
+                  align: 'center',
+                  children: ['build-name', 'build-state'],
+                },
+                {
+                  id: 'build-name',
+                  component: 'Text',
+                  text: {
+                    '@call': 'formatString',
+                    args: { value: '${@index(offset:1)}. ${name}' },
+                  },
+                },
+                { id: 'build-state', component: 'Badge', text: { '@path': 'state' } },
+                {
+                  id: 'table',
+                  component: 'Table',
+                  columns: ['検査', '結果'],
+                  rows: [
+                    ['単体テスト', '通過'],
+                    ['E2E', '1 件失敗'],
+                  ],
+                },
+                { id: 'form', component: 'Card', child: 'fields' },
+                {
+                  id: 'fields',
+                  component: 'Column',
+                  children: ['channel', 'tag', 'wait', 'memo'],
+                },
+                {
+                  id: 'channel',
+                  component: 'ChoicePicker',
+                  label: 'チャンネル',
+                  displayStyle: 'chips',
+                  options: [
+                    { label: 'ベータ', value: 'beta' },
+                    { label: '安定版', value: 'stable' },
+                  ],
+                  value: { '@path': '/channel' },
+                },
+                {
+                  id: 'tag',
+                  component: 'CheckBox',
+                  label: 'タグを付ける',
+                  value: { '@path': '/tag' },
+                },
+                {
+                  id: 'wait',
+                  component: 'Slider',
+                  label: '公開までの待ち時間（分）',
+                  min: 0,
+                  max: 60,
+                  steps: 12,
+                  value: { '@path': '/wait' },
+                },
+                {
+                  id: 'memo',
+                  component: 'TextField',
+                  label: 'メモ',
+                  placeholder: '公開の理由',
+                  value: { '@path': '/memo' },
+                  '@checks': [
+                    {
+                      condition: { '@call': 'required', args: { value: { '@path': '/memo' } } },
+                      message: '公開の理由を書いてください',
+                    },
+                  ],
+                },
+                { id: 'actions', component: 'Row', children: ['go', 'open'] },
+                { id: 'go-label', component: 'Text', text: '公開する' },
+                {
+                  id: 'go',
+                  component: 'Button',
+                  child: 'go-label',
+                  variant: 'primary',
+                  action: {
+                    event: {
+                      name: 'publish',
+                      userMessage: '公開してください',
+                      context: { channel: { '@path': '/channel' }, wait: { '@path': '/wait' } },
+                    },
+                  },
+                  '@checks': [
+                    {
+                      condition: { '@call': 'required', args: { value: { '@path': '/memo' } } },
+                      message: 'メモを書くと押せます',
+                    },
+                  ],
+                },
+                { id: 'open-icon', component: 'Icon', name: 'folder' },
+                { id: 'open-label', component: 'Text', text: '作業を見る' },
+                { id: 'open-inner', component: 'Row', children: ['open-icon', 'open-label'] },
+                {
+                  id: 'open',
+                  component: 'Button',
+                  child: 'open-inner',
+                  action: {
+                    functionCall: {
+                      '@call': 'openUrl',
+                      args: { url: `orochi://thread/${projects[0].threads[0].id}` },
+                    },
+                  },
+                },
+              ],
+            },
+      }),
+      said(now - 30_000, 15, 'a5', '署名が終わりしだい公開できます。'),
     ],
   });
 

@@ -7,7 +7,7 @@
 //! existed.
 use super::{Activity, ItemKind, SeatState, Shared};
 use crate::acp::{EventSink, ExecutionEvent, Progress, ToolUpdate};
-use serde_json::json;
+use serde_json::{Value, json};
 use std::{
     path::Path,
     sync::{Arc, Mutex},
@@ -349,7 +349,68 @@ impl Recorder {
             }
             references.extend(self.named_files(db, &words));
         }
-        self.media(db, &references)
+        self.media(db, &references)?;
+        if update.status.as_deref() == Some("completed") {
+            self.surface(db, &attempt, update)?;
+        }
+        Ok(())
+    }
+
+    /// An interface the call showed (`surface.rs`) is a row of its own, where it was shown;
+    /// shown again under the same name in this attempt, it is that row.
+    fn surface(&self, db: &Activity, attempt: &str, update: &ToolUpdate) -> anyhow::Result<()> {
+        let messages =
+            crate::surface::in_result(update.output.as_deref(), update.raw_output.as_ref());
+        for message in messages {
+            // A media path becomes what was kept of the file, which is what the clients load;
+            // a file that is gone, or outside where an agent's words may point, shows nothing.
+            let mut files = |named: &str| -> Option<Value> {
+                let cwd = db.thread_cwd(&self.place.thread)?;
+                let roots = [std::env::temp_dir(), db.data_dir().to_path_buf()];
+                let kept = crate::media::find_paths(named, Path::new(&cwd), &roots)
+                    .into_iter()
+                    .next()
+                    .and_then(|path| {
+                        let reference = crate::media::MediaRef {
+                            name: path.file_name().map_or_else(
+                                || "file".into(),
+                                |n| n.to_string_lossy().into_owned(),
+                            ),
+                            source: crate::media::Source::Path(path),
+                        };
+                        crate::media::keep(db.data_dir(), &self.place.thread, &reference)
+                            .ok()
+                            .flatten()
+                    })
+                    .filter(|kept| db.keep_media(&self.place.thread, kept).is_ok());
+                Some(kept.map_or(Value::Null, |kept| json!({ "media": kept })))
+            };
+            let Ok(shown) = crate::surface::settle(&message, &mut files) else {
+                continue;
+            };
+            let key = format!(
+                "surface:{}",
+                shown["surfaceId"].as_str().unwrap_or_default()
+            );
+            let text = crate::surface::plain(&shown);
+            let data = shown.to_string();
+            match db.tool_item(attempt, &key)? {
+                Some(item) => db.replace_item(item, &text, &data)?,
+                None => {
+                    db.item(
+                        &self.place.thread,
+                        &self.place.turn,
+                        Some(attempt),
+                        ItemKind::Surface,
+                        Some("completed"),
+                        Some(&key),
+                        &text,
+                        Some(&data),
+                    )?;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Media files a piece of text names, inside the places an agent's words may point.

@@ -12,7 +12,7 @@ export type Block =
   | { t: 'p'; lines: Inline[][] }
   | { t: 'heading'; level: number; inline: Inline[] }
   | { t: 'code'; lang: string; text: string }
-  | { t: 'list'; ordered: boolean; items: Inline[][] }
+  | { t: 'list'; ordered: boolean; start?: number; items: Inline[][] }
   | { t: 'quote'; blocks: Block[] }
   | { t: 'rule' }
   | { t: 'table'; head: Inline[][]; rows: Inline[][][] };
@@ -145,12 +145,16 @@ function blocks(lines: string[], known?: Set<string>): Block[] {
     if ((m = line.match(ITEM))) {
       flush();
       const ordered = /\d/.test(m[2]!);
+      // A list that begins at 3 is numbered from 3, as the window draws it.
+      const first = ordered ? parseInt(m[2]!, 10) : 1;
       const items: Inline[][] = [];
       while (i < lines.length && (m = lines[i]!.match(ITEM))) {
         items.push(parseInline(m[3]!, known));
         i++;
       }
-      out.push({ t: 'list', ordered, items });
+      out.push(
+        first > 1 ? { t: 'list', ordered, start: first, items } : { t: 'list', ordered, items },
+      );
       continue;
     }
     paragraph.push(line);
@@ -176,6 +180,17 @@ export type MediaSource =
   | { type: 'file'; path: string; line: number | null }
   | { type: 'orochi-media'; thread: string; sha: string }
   | { type: 'url'; url: string };
+
+/** A place in the app a message links to: `orochi://thread/<id>`, `orochi://project/<id>`. */
+export interface AppLink {
+  kind: 'thread' | 'project';
+  id: string;
+}
+
+export function appLink(target: string): AppLink | null {
+  const m = /^orochi:\/\/(thread|project)\/([A-Za-z0-9_-]{1,80})$/.exec(target.trim());
+  return m ? { kind: m[1] as AppLink['kind'], id: m[2]! } : null;
+}
 
 /** What a link in a message points at, and how to show it. */
 export interface Resolved {

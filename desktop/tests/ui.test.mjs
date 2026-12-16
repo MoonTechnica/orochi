@@ -21,6 +21,8 @@ const recorded = {
 /// The window's script, read once and given a fresh scope per test. Importing it again would
 /// not do: an ES module is evaluated once per URL, so every test after the first would be
 /// looking at the first one's screen.
+// `a2ui.js` is a script the page loads before the app: it leaves `A2UI` on the global.
+await import("../src/a2ui.js");
 const source = readFileSync(join(here, "../src/app.js"), "utf8");
 const markup = readFileSync(join(here, "../src/index.html"), "utf8");
 const css = readFileSync(join(here, "../src/app.css"), "utf8");
@@ -6765,6 +6767,126 @@ test("an assistant's project card survives its turn and opens the development co
 
 });
 
+
+test("a conversation named in a reply is a link that opens it, and so is work still starting", async () => {
+  const sourceId = recorded.thread.thread.id;
+  const developmentId = "development-thread";
+  const request = recorded.thread.items.find((item) => item.kind === "user_message");
+  const reply = {
+    ...request, seq: request.seq + 1000, at: request.at + 1, kind: "agent_message", lane: 0,
+    role: "lead", text: `The work is in [Develop recipe-organizer](orochi://thread/${developmentId}) and [not a place](orochi://settings/x).`,
+  };
+  const action = {
+    ...request, seq: reply.seq + 1, at: reply.at + 1, kind: "brain_action", status: "running", text: "",
+    data: { title: "Assign work", detail: "recipe-organizer", thread: developmentId },
+  };
+  const { calls, el } = await open({
+    residents: [{ thread_id: sourceId, name: "Assistant", home: recorded.thread.thread.cwd }],
+    thread: ({ id }) => id === developmentId
+      ? { ...recorded.thread, thread: { ...recorded.thread.thread, id: developmentId }, items: [{ ...request, text: "Build a recipe organizer." }] }
+      : { ...recorded.thread, items: [request, reply, action], running_turn: null },
+  });
+  el("assistant-btn").dispatch("click");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const links = el("timeline").querySelectorAll(".app-link");
+  assert.equal(links.length, 1, "only a conversation or a project is a place to go");
+  assert.match(links[0].textContent, /Develop recipe-organizer/);
+  const card = el("timeline").querySelectorAll(".brain-action")[0];
+  assert.equal(card.querySelectorAll("button").length, 1, "the card links to the conversation before its host is up");
+  links[0].dispatch("click");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.ok(calls.some(([name, args]) => name === "thread" && args.id === developmentId));
+  assert.match(el("timeline").textContent, /Build a recipe organizer/);
+});
+
+test("an A2UI surface is drawn from the catalog, tells the agent what was pressed and goes quiet once answered", async () => {
+  const request = recorded.thread.items.find((item) => item.kind === "user_message");
+  const row = (seq, data) => ({ ...request, seq, at: request.at + seq, kind: "surface", status: "completed", text: "", data });
+  const surface = (title) => ({
+    surfaceId: "release", catalogId: "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json", sendDataModel: true,
+    dataModel: { notes: "", channel: ["beta"], builds: [{ name: "mac" }, { name: "linux" }] },
+    components: [
+      { id: "root", component: "Column", children: ["head", "steps", "table", "builds", "notes", "pick", "later", "tabs", "go", "open"] },
+      { id: "head", component: "Text", text: title },
+      { id: "steps", component: "Steps", items: [{ text: "Build", state: "done" }, { text: "Sign", state: "active" }] },
+      { id: "table", component: "Table", columns: ["Check", "Result"], rows: [["unit", "**pass**"]] },
+      { id: "builds", component: "List", children: { componentId: "build", path: "/builds" } },
+      { id: "build", component: "Badge", text: { "@call": "formatString", args: { value: "${@index(offset:1)} ${name}" } } },
+      { id: "notes", component: "TextField", label: "Notes", value: { "@path": "/notes" },
+        "@checks": [{ condition: { "@call": "required", args: { value: { "@path": "/notes" } } }, message: "Say something" }] },
+      { id: "pick", component: "ChoicePicker", label: "Channel", value: { "@path": "/channel" },
+        options: [{ label: "Beta", value: "beta" }, { label: "Stable", value: "stable" }] },
+      { id: "later", component: "Hologram", text: "from a newer Orochi" },
+      { id: "tabs", component: "Tabs", tabs: [{ title: "Mac", child: "tab-a" }, { title: "Linux", child: "tab-b" }] },
+      { id: "tab-a", component: "Text", text: "signed and notarized" },
+      { id: "tab-b", component: "Text", text: "built on the runner" },
+      { id: "go-label", component: "Text", text: "Publish" },
+      { id: "go", component: "Button", child: "go-label", variant: "primary",
+        action: { event: { name: "publish", context: { channel: { "@path": "/channel" } } } },
+        "@checks": [{ condition: { "@call": "required", args: { value: { "@path": "/notes" } } }, message: "Notes first" }] },
+      { id: "open-label", component: "Text", text: "The build" },
+      { id: "open", component: "Button", child: "open-label",
+        action: { functionCall: { "@call": "openUrl", args: { url: "orochi://thread/build-thread" } } } },
+    ],
+  });
+  // The same surface shown twice is one thing: only its newest row is drawn.
+  const first = row(request.seq + 1000, surface("Release 1.1"));
+  const shown = row(request.seq + 1001, surface("Release 1.2"));
+  const gone = row(request.seq + 1002, { surfaceId: "scratch", deleted: true });
+  let items = [request, first, shown, gone];
+  const { calls, el } = await open({
+    thread: ({ id }) => ({ ...recorded.thread, thread: { ...recorded.thread.thread, id }, items, running_turn: null }),
+  });
+  const all = () => el("timeline").querySelectorAll(".surface");
+  const drawn = () => all()[0];
+  assert.equal(all().length, 1);
+  assert.match(drawn().textContent, /Release 1\.2/);
+  assert.equal(drawn().querySelectorAll(".sf-step").length, 2);
+  assert.equal(drawn().querySelectorAll("strong").length, 1, "a cell is inline Markdown");
+  assert.deepEqual(drawn().querySelectorAll(".sf-badge").map((badge) => badge.textContent), ["1 mac", "2 linux"], "a template draws each item");
+  assert.match(drawn().textContent, /from a newer Orochi/, "an unknown component is its words");
+  assert.match(drawn().textContent, /signed and notarized/);
+  drawn().querySelectorAll(".sf-tab")[1].dispatch("click");
+  assert.match(drawn().textContent, /built on the runner/);
+  assert.doesNotMatch(drawn().textContent, /signed and notarized/);
+  // A check holds the button back, and says why, until what it asks for is there.
+  assert.equal(drawn().querySelectorAll(".sf-button")[0].disabled, true);
+  assert.match(drawn().textContent, /Say something/);
+  const field = drawn().querySelectorAll("input")[0];
+  field.value = "ship before noon";
+  field.dispatch("input");
+  field.dispatch("change");
+  assert.doesNotMatch(drawn().textContent, /Say something/);
+  assert.equal(drawn().querySelectorAll(".sf-button")[0].disabled, false);
+  drawn().querySelectorAll(".sf-option")[1].dispatch("click");
+  // What they send is in the conversation by the time the window reads it again.
+  drawn().querySelectorAll(".sf-button")[0].dispatch("click");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const sent = calls.find(([name]) => name === "send");
+  const [words, block] = sent[1].text.split("\n\n```a2ui\n");
+  assert.equal(words, "Publish\n- Notes: ship before noon\n- Channel: Stable");
+  const [action, metadata] = block.replace(/\n```$/, "").split("\n").map((line) => JSON.parse(line));
+  assert.equal(action.version, "1.0");
+  assert.deepEqual(
+    { ...action.action, timestamp: "" },
+    { name: "publish", surfaceId: "release", sourceComponentId: "go", timestamp: "", context: { channel: ["stable"] } },
+  );
+  assert.deepEqual(metadata.a2uiRendererDataModel.surfaces.release.channel, ["stable"]);
+  items = [request, first, shown, gone, { ...request, seq: shown.seq + 10, at: shown.at + 10, text: sent[1].text }];
+  drawn().querySelectorAll(".sf-button")[1].dispatch("click");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.ok(calls.some(([name, args]) => name === "thread" && args.id === "build-thread"), "going somewhere stays possible");
+});
+
+test("the person's message after a press shows their words, not the action under them", async () => {
+  const request = recorded.thread.items.find((item) => item.kind === "user_message");
+  const pressed = { ...request, text: 'Publish\n- Channel: Stable\n\n```a2ui\n{"version":"1.0","action":{"name":"publish"}}\n```' };
+  const { el } = await open({
+    thread: ({ id }) => ({ ...recorded.thread, thread: { ...recorded.thread.thread, id }, items: [pressed], running_turn: null }),
+  });
+  assert.match(el("timeline").textContent, /Publish/);
+  assert.doesNotMatch(el("timeline").textContent, /sourceComponentId|a2ui|"action"/);
+});
 
 test("Brain shows a project check report with a conversation link and its own pause button", async () => {
   const sourceId = recorded.thread.thread.id;

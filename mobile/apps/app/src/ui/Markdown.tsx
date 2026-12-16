@@ -3,6 +3,7 @@ import { Linking, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { Text } from './Text';
 import { useRouter } from 'expo-router';
 import {
+  appLink,
   parseMarkdown,
   resolveLink,
   sourceId,
@@ -10,6 +11,7 @@ import {
   type Inline,
   type Resolved,
 } from '@orochi/core';
+import { useFollow } from '../state/open';
 import { usePrefs } from '../state/prefs';
 import { CodeBlock } from './Code';
 import { MediaThumb } from './MediaThumb';
@@ -88,7 +90,7 @@ function BlockView({ block, ctx, size }: { block: Block; ctx: MdContext; size: n
           {block.items.map((item, i) => (
             <View key={i} style={{ flexDirection: 'row', gap: 6 }}>
               <Text style={{ color: colors.sub, fontSize: size }}>
-                {block.ordered ? `${i + 1}.` : '•'}
+                {block.ordered ? `${(block.start ?? 1) + i}.` : '•'}
               </Text>
               <Text
                 style={{ color: colors.text, fontSize: size, lineHeight: size * 1.4, flex: 1 }}
@@ -169,6 +171,7 @@ function Inlines({
 }) {
   const { colors } = usePrefs();
   const router = useRouter();
+  const follow = useFollow();
   return (
     <>
       {nodes.map((n, i) => {
@@ -218,6 +221,24 @@ function Inlines({
             );
           }
           case 'link': {
+            const place = appLink(n.target);
+            if (place) {
+              return (
+                <Text
+                  key={i}
+                  accessibilityRole="link"
+                  style={{
+                    color: colors.primary,
+                    fontWeight: '600',
+                    textDecorationLine: 'underline',
+                  }}
+                  onPress={() => follow(place)}
+                >
+                  {n.label || n.target}
+                  {' ›'}
+                </Text>
+              );
+            }
             const r = resolveLink(n.label, n.target, n.image, ctx);
             if (r.media && r.source) {
               media.push(r);

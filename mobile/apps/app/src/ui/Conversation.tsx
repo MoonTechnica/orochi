@@ -24,10 +24,12 @@ import {
   withNewLine,
   type Entry,
   type Voice,
+  type AppLink,
 } from '@orochi/core';
 import type { ResidentRow, RoutineRow, WorkNotice } from '@orochi/protocol';
 import * as Clipboard from 'expo-clipboard';
-import { useOpenThread } from '../state/open';
+import { useFollow } from '../state/open';
+import { Icon } from './Icon';
 import { useData } from '../state/data';
 import { usePrefs } from '../state/prefs';
 import { useSession } from '../state/session';
@@ -56,6 +58,7 @@ import { Empty, Header, useWide } from './Screen';
 import { SkeletonTimeline } from './Skeleton';
 import { EdgeOpen } from './Drawer';
 import { PeopleProvider } from './people/People';
+import { SurfaceView } from './Surface';
 import { Sheet } from './Sheet';
 import { ThreadFooter } from './Threads';
 import { useNow } from '../state/now';
@@ -121,7 +124,7 @@ function ConversationBody({
   const wide = useWide();
   const { colors, t, lang } = usePrefs();
   const router = useRouter();
-  const openThread = useOpenThread();
+  const follow = useFollow();
   const [menu, setMenu] = useState(false);
   const openTabs = useTabs(useTabScope(id));
   const [pressed, setPressed] = useState<Voice | null>(null);
@@ -367,7 +370,7 @@ function ConversationBody({
                 <View key={`${update.thread}/${index}`}>
                   <Pressable
                     accessibilityRole="link"
-                    onPress={() => void openThread(active?.key, update.thread)}
+                    onPress={() => follow({ kind: 'thread', id: update.thread })}
                     style={{ justifyContent: 'center', minHeight: 44 }}
                   >
                     <Text style={{ color: colors.primary, fontWeight: '700' }}>
@@ -383,62 +386,69 @@ function ConversationBody({
             </View>
           </View>
         );
-      case 'project':
-        return (
-          <View
-            style={{
-              padding: 12,
-              marginVertical: 6,
-              gap: 5,
-              borderRadius: 10,
-              borderWidth: 1,
-              borderColor: colors.line,
-            }}
-          >
-            <Text style={{ color: colors.text, fontWeight: '700' }}>
-              {item.action ? t(item.name) : item.name}
-            </Text>
+      case 'project': {
+        // A card with somewhere to go is a link, whole: the conversation the work went to, or
+        // the project where there is no conversation yet.
+        const to: AppLink | null = item.thread
+          ? { kind: 'thread', id: item.thread }
+          : item.project
+            ? { kind: 'project', id: item.project }
+            : null;
+        const body = (
+          <>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+              <Text style={{ flex: 1, color: colors.text, fontWeight: '700' }}>
+                {item.action ? t(item.name) : item.name}
+              </Text>
+              {to ? <Icon name="chevron-forward" size={18} color={colors.primary} /> : null}
+            </View>
             <Text style={{ color: colors.sub, fontSize: 13 }}>{t(item.status)}</Text>
-            <Text selectable style={{ color: colors.sub, fontSize: 12 }}>
+            <Text selectable={!to} style={{ color: colors.sub, fontSize: 12 }}>
               {item.path}
             </Text>
             {item.repository ? (
-              <Text selectable style={{ color: colors.sub, fontSize: 12 }}>
+              <Text selectable={!to} style={{ color: colors.sub, fontSize: 12 }}>
                 {item.repository}
               </Text>
             ) : null}
             {item.error ? (
-              <Text selectable style={{ color: colors.text }}>
+              <Text selectable={!to} style={{ color: colors.text }}>
                 {item.error}
               </Text>
             ) : null}
-            {item.thread ? (
-              <Pressable
-                accessibilityRole="button"
-                onPress={() => {
-                  if (item.thread) void openThread(active?.key, item.thread);
-                }}
-                style={{ minHeight: 44, alignSelf: 'flex-start', justifyContent: 'center' }}
-              >
-                <Text style={{ color: colors.primary, fontWeight: '700' }}>
-                  {t(item.action ? 'Open conversation' : 'Open development conversation')}
-                </Text>
-              </Pressable>
-            ) : item.project ? (
-              <Pressable
-                accessibilityRole="button"
-                onPress={() =>
-                  router.navigate({ pathname: '/conversations', params: { project: item.project } })
-                }
-                style={{ minHeight: 44, alignSelf: 'flex-start', justifyContent: 'center' }}
-              >
-                <Text style={{ color: colors.primary, fontWeight: '700' }}>
-                  {t('Open project')}
-                </Text>
-              </Pressable>
+            {to ? (
+              <Text style={{ color: colors.primary, fontWeight: '700', marginTop: 4 }}>
+                {t(
+                  to.kind === 'project'
+                    ? 'Open project'
+                    : item.action
+                      ? 'Open conversation'
+                      : 'Open development conversation',
+                )}
+              </Text>
             ) : null}
-          </View>
+          </>
         );
+        const frame = {
+          padding: 12,
+          marginVertical: 6,
+          gap: 5,
+          borderRadius: 10,
+          borderWidth: 1,
+          borderColor: to ? colors.primary : colors.line,
+        };
+        return to ? (
+          <Pressable
+            accessibilityRole="link"
+            onPress={() => follow(to)}
+            style={({ pressed }) => [frame, pressed ? { opacity: 0.6 } : null]}
+          >
+            {body}
+          </Pressable>
+        ) : (
+          <View style={frame}>{body}</View>
+        );
+      }
       case 'route':
         return <RouteChip text={item.text} resumed={item.resumed} />;
       case 'work':
@@ -457,6 +467,21 @@ function ConversationBody({
         return <ChecksView entry={item} />;
       case 'media':
         return <EntryMedia entry={item} thread={id} onOpen={openMedia} />;
+      case 'surface':
+        return (
+          <SurfaceView
+            surface={item.surface}
+            thread={id}
+            live={item.live}
+            ctx={ctx}
+            onReply={async (text) => {
+              setSince(null);
+              toLatest();
+              await api!.send(id, text, []);
+              await Promise.all([api!.ensureHost(id).catch(() => {}), data.reload()]);
+            }}
+          />
+        );
       case 'reports':
         return <ReportsLine entry={item} onMember={member} />;
       case 'foot':

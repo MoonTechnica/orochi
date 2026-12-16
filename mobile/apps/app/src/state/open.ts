@@ -1,5 +1,6 @@
 import { useCallback } from 'react';
-import { useRouter } from 'expo-router';
+import { useGlobalSearchParams, useRouter, useSegments } from 'expo-router';
+import type { AppLink } from '@orochi/core';
 import type { WorkNotice } from '@orochi/protocol';
 import { useSession } from './session';
 
@@ -30,6 +31,38 @@ export function useOpenThread() {
       } else router.push({ pathname: '/thread/[id]', params }, { withAnchor: true });
     },
     [active?.key, switchTo, router],
+  );
+}
+
+/**
+ * Follows a link in a message to a conversation or a project. What Back then returns to is the
+ * place the destination belongs under, not always the place the link was: from Brain or
+ * Activity a conversation opens over the list of conversations, since Brain is where it was
+ * handed over and not where it lives; from one conversation to another the first stays under
+ * the second, because a reference is read and come back from.
+ */
+export function useFollow() {
+  const router = useRouter();
+  const segments = useSegments() as string[];
+  const { id: here } = useGlobalSearchParams<{ id?: string }>();
+  const { active } = useSession();
+  const openThread = useOpenThread();
+  return useCallback(
+    (to: AppLink) => {
+      if (to.kind === 'project') {
+        router.navigate({ pathname: '/conversations', params: { project: to.id } });
+        return;
+      }
+      const reading = segments.includes('thread');
+      if (reading && here === to.id) return;
+      if (reading) {
+        void openThread(active?.key, to.id);
+        return;
+      }
+      router.navigate('/conversations');
+      setTimeout(() => void openThread(active?.key, to.id), 120);
+    },
+    [router, segments, here, active?.key, openThread],
   );
 }
 

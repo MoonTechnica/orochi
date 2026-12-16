@@ -258,7 +258,8 @@ fn mcp_server_exposes_the_mailbox_tools_to_one_peer() {
             "post",
             "read_channel",
             "read_thread",
-            "share_file"
+            "share_file",
+            "show"
         ]
     );
     let (error, peers) = server.tool("list_peers", json!({}));
@@ -2244,6 +2245,93 @@ fn an_agent_can_hand_over_a_picture_but_not_a_file_elsewhere_or_of_another_kind(
             "{why}"
         );
     }
+}
+
+/// `show` takes A2UI v1.0 messages: what it returns is each changed surface as it now stands,
+/// which the recorder reads; the session keeps the surface so a later call can update it, and
+/// what the catalog does not hold comes back as an error the agent can correct.
+#[test]
+fn an_agent_shows_and_updates_an_a2ui_surface_and_is_told_why_another_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let mailbox = Mailbox::open(dir.path(), &MailboxConfig::default()).unwrap();
+    let alice = mailbox
+        .register("repo", "alice", dir.path(), None, me())
+        .unwrap();
+    let mut server = Server::start(dir.path(), &alice.id);
+    let create = |components: Value| {
+        json!({"messages": [{"version": "1.0", "createSurface": {
+            "surfaceId": "choice",
+            "catalogId": orochi::surface::BASIC,
+            "components": components,
+            "dataModel": {"count": 1},
+        }}]})
+    };
+    let components = json!([
+        {"id": "root", "component": "Column", "children": ["ask", "yes"]},
+        {"id": "ask", "component": "Text", "text": "Ship it today?"},
+        {"id": "label", "component": "Text", "text": "Ship"},
+        {"id": "yes", "component": "Button", "child": "label",
+         "action": {"event": {"name": "ship", "context": {"count": {"@path": "/count"}}}}}
+    ]);
+    let (error, shown) = server.tool("show", create(components.clone()));
+    assert!(!error, "{shown}");
+    let messages = orochi::surface::in_result(Some(&shown.to_string()), None);
+    assert_eq!(
+        Value::from(messages.clone()),
+        shown[orochi::surface::MARK],
+        "the recorder reads this result"
+    );
+    assert_eq!(messages[0]["createSurface"]["surfaceId"], "choice");
+    assert_eq!(messages[0]["createSurface"]["dataModel"]["count"], 1);
+
+    // The surface is the session's: a later call changes it, and the result is the whole of it.
+    let (error, updated) = server.tool(
+        "show",
+        json!({"messages": [
+            {"version": "1.0", "updateDataModel": {"surfaceId": "choice", "path": "/count", "value": 2}},
+            {"version": "1.0", "updateComponents": {"surfaceId": "choice", "components": [
+                {"id": "ask", "component": "Text", "text": "Ship it now?"}]}}
+        ]}),
+    );
+    assert!(!error, "{updated}");
+    let whole = &updated[orochi::surface::MARK][0]["createSurface"];
+    assert_eq!(whole["dataModel"]["count"], 2);
+    assert_eq!(whole["components"].as_array().unwrap().len(), 4);
+    assert!(whole.to_string().contains("Ship it now?"), "{whole}");
+
+    let (error, why) = server.tool(
+        "show",
+        json!({"messages": [{"version": "1.0", "updateDataModel": {"surfaceId": "gone", "value": {}}}]}),
+    );
+    assert!(error);
+    assert!(why.as_str().unwrap().contains("INTEGRITY_ERROR"), "{why}");
+    let refused = |server: &mut Server, change: &dyn Fn(&mut Value), expect: &str| {
+        let mut asked = create(components.clone());
+        asked["messages"][0]["createSurface"]["surfaceId"] = "other".into();
+        change(&mut asked["messages"][0]["createSurface"]["components"]);
+        let (error, why) = server.tool("show", asked);
+        assert!(error, "{expect}");
+        assert!(why.as_str().unwrap().contains(expect), "{why}");
+    };
+    refused(
+        &mut server,
+        &|c| c[1]["component"] = "WebView".into(),
+        "the catalog is",
+    );
+    refused(
+        &mut server,
+        &|c| c[3]["action"] = json!({"approve": "the merge"}),
+        "INVALID_ACTION",
+    );
+    let (error, gone) = server.tool(
+        "show",
+        json!({"messages": [{"version": "1.0", "deleteSurface": {"surfaceId": "choice"}}]}),
+    );
+    assert!(!error, "{gone}");
+    assert_eq!(
+        gone[orochi::surface::MARK][0]["deleteSurface"]["surfaceId"],
+        "choice"
+    );
 }
 
 #[test]

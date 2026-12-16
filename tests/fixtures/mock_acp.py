@@ -62,7 +62,7 @@ def mailbox_tools():
     lead = ["start_agent", "finish_workspace", "list_roles", "save_role"]
     sublead = ["start_agent", "finish_workspace"]
     if names[:1] == ["list_peers"]:
-        assert names[4:8] == ["post", "read_channel", "read_thread", "share_file"], names
+        assert names[4:9] == ["post", "read_channel", "read_thread", "share_file", "show"], names
     team = ["list_work", "stop_agent"]
     link = ["list_projects", "message_project"]
     schedule = ["schedule", "list_schedules", "cancel_schedule", "pause_schedule", "resume_schedule"]
@@ -71,7 +71,7 @@ def mailbox_tools():
     workspace = ["orochi_workspace", "orochi_conversation"]
     ranks += [[*r, *workspace, *writes] for r in ranks
               for writes in ([], ["orochi_action", "find_project_templates", "start_project"])]
-    assert names[8:] in [*ranks, *[[*r, *link] for r in ranks]], names
+    assert names[9:] in [*ranks, *[[*r, *link] for r in ranks]], names
 
     def tool(tool_name, **arguments):
         reply = rpc("tools/call", {"name": tool_name, "arguments": arguments})["result"]
