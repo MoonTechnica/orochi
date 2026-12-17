@@ -10,6 +10,9 @@ import uuid
 
 behavior = os.environ.get("MOCK_BEHAVIOR", "success")
 log_path = os.environ.get("MOCK_LOG")
+# An agent that keeps state in the folder it was started in, as some real ones do.
+if os.environ.get("MOCK_TOUCH"):
+    open(os.environ["MOCK_TOUCH"], "w").close()
 adviser_turns = 0
 adviser_ids = []
 models = os.environ.get("MOCK_MODELS", "sol-test,astra-test").split(",")

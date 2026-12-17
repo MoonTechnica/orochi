@@ -42,6 +42,8 @@ pub mod simulator;
 /// taken to be alive.
 #[cfg(not(unix))]
 pub mod process {
+    /// Read by the supervisor, which only Unix has.
+    pub const LAUNCH_DIR: &str = "OROCHI_LAUNCH_DIR";
     pub fn owner_identity() -> anyhow::Result<(i64, i64)> {
         Ok((i64::from(std::process::id()), 0))
     }

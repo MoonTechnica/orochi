@@ -217,7 +217,15 @@ pub fn supervise(args: &[OsString]) -> ExitCode {
     };
     // Record the lease before the agent exists, so no agent can outlive an unrecorded owner.
     write(&lease_path, &lease);
-    let mut child = match std::process::Command::new(command).args(rest).spawn() {
+    let mut launch = std::process::Command::new(command);
+    launch.args(rest).env_remove(LAUNCH_DIR);
+    // An agent asked a question of its own (an adviser, a check) is started in the empty
+    // folder its session is in: some keep state wherever they are started, and that must
+    // not be the folder Orochi happened to be run from.
+    if let Some(dir) = std::env::var_os(LAUNCH_DIR).filter(|dir| Path::new(dir).is_dir()) {
+        launch.current_dir(dir);
+    }
+    let mut child = match launch.spawn() {
         Ok(child) => child,
         Err(error) => {
             eprintln!(
@@ -287,6 +295,9 @@ pub fn enable(executable: PathBuf, leases: PathBuf) -> std::io::Result<()> {
     let _ = SUPERVISION.set(Supervision { executable, leases });
     Ok(())
 }
+
+/// Names the folder a supervised agent is started in, where it is not the caller's own.
+pub const LAUNCH_DIR: &str = "OROCHI_LAUNCH_DIR";
 
 /// Wrap an agent command when supervision is enabled. Returns the lease to release on stop.
 pub fn wrap(command: &mut String, args: &mut Vec<String>) -> Option<PathBuf> {

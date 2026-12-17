@@ -423,6 +423,7 @@ fn a_check_reads_what_an_agent_advertises_and_says_what_orochi_does_about_each_a
         &[
             ("MOCK_MCP_HTTP", "1"),
             ("MOCK_EFFORT", "low,medium,persistent"),
+            ("MOCK_TOUCH", "left-by-the-agent"),
         ],
     );
     w.fixture(
@@ -433,8 +434,19 @@ fn a_check_reads_what_an_agent_advertises_and_says_what_orochi_does_about_each_a
             ("MOCK_NO_IMAGE", "1"),
         ],
     );
-    let output = w.run(&["--json", "agents", "check"]);
+    let here = w.dir.path().join("repo");
+    let output = w
+        .command()
+        .args(["--json", "agents", "check"])
+        .current_dir(&here)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
     assert!(output.status.success(), "{}", text(&output));
+    // The agent is started in the empty folder its session is in, never where Orochi was
+    // run from: one that keeps state beside itself (measured: fast-agent) left a folder in
+    // the repository.
+    assert!(!here.join("left-by-the-agent").exists());
     let reports: Vec<serde_json::Value> = serde_json::from_slice(&output.stdout).unwrap();
     let (bare, full) = (&reports[0], &reports[1]);
     assert_eq!(

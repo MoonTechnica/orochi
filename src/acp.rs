@@ -663,7 +663,13 @@ impl Client {
             AcpAgentConfig::new(command)
                 .args(args)
                 .envs(crate::pane::quiet_hooks())
-                .envs(config.env.clone()),
+                .envs(config.env.clone())
+                .envs(
+                    isolated
+                        .then(|| root.to_str())
+                        .flatten()
+                        .map(|root| (crate::process::LAUNCH_DIR.to_owned(), root.to_owned())),
+                ),
         )
         .with_debug(move |line, direction| {
             if direction != LineDirection::Stdout {

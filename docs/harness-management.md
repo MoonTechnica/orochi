@@ -80,6 +80,10 @@ codex — Codex 1.10.0
   gap  its token figure covers one model request: a turn's cost is a lower bound
 ```
 
+The agent's process is started in that empty folder too, as every agent Orochi asks a question
+of its own is (advisers, the classifier): one that keeps state wherever it is started —
+measured: fast-agent leaves `.fast-agent/` — must not leave it in the folder Orochi was run from.
+
 `--prompt` spends a little of the account: a one-word question (does it answer, how long, what
 usage it reports and in how many updates), a long answer cancelled at its first text (does
 `session/cancel` end the turn as `cancelled`), and the same session loaded by a fresh process.
