@@ -2116,13 +2116,21 @@ button.link { background: none; border: 0; color: var(--accent, #3b82f6); cursor
 .as-start:has(.brain-start-face) { align-items: flex-start; gap: 12px; }
 .as-start:has(.brain-start-face) p { margin: 0 0 8px; color: var(--muted); line-height: 1.55; }
 .as-start:has(.brain-start-face) .as-start-head { width: 100%; }
+/* A quiet bar, as Dot's: no band of colour or rule under it, a small face and name, and the
+   controls as plain icons on the right. */
 #app[data-brain="true"] #thread-head {
   align-items: center;
-  background: linear-gradient(108deg, color-mix(in srgb, #426f9a 14%, var(--panel)), var(--panel) 56%);
+  gap: 8px;
+  padding: 6px var(--gutter);
+  background: transparent;
+  border-bottom: 0;
 }
-#app[data-brain="true"] .brain-header-face { display: block; }
+#app[data-brain="true"] .brain-header-face { display: block; width: 22px; height: 22px; }
 #app[data-brain="true"] #thread-where { display: none; }
-#app[data-brain="true"] #thread-title { font-size: 16px; letter-spacing: .015em; }
+#app[data-brain="true"] #thread-title { font-size: 13px; font-weight: 600; color: var(--text); }
+#app[data-brain="true"] #thread-status { font-size: 12px; }
+#app[data-brain="true"] #threads-ctl { border-color: transparent; background: transparent; }
+#app[data-brain="true"] #threads-ctl:hover { background: var(--raised); }
 #app[data-brain="true"] #timeline > .turn, #app[data-brain="true"] #timeline > .ask,
 #app[data-brain="true"] #timeline > .resident-proposals,
 #app[data-brain="true"] #timeline > .resident-bar,
@@ -2488,3 +2496,10 @@ button.branch-line:hover { background: var(--raised); color: var(--text); }
 #level-menu .row { display: flex; gap: 8px; align-items: baseline; }
 #level-menu .tick { margin-left: auto; color: var(--brand); }
 #level-menu .where { color: var(--muted); font-size: 11px; }
+
+/* Orochi Brain: the chat stays put and a panel opens beside it from the header. */
+#panel-toggle { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 26px; padding: 0; color: var(--muted); background: transparent; border: 1px solid transparent; border-radius: 6px; }
+#panel-toggle[hidden] { display: none; }
+#panel-toggle:hover { color: var(--text); background: var(--raised); }
+#panel-toggle[aria-pressed="true"] { color: var(--text); border-color: var(--line); background: var(--raised); }
+#app[data-brain="true"] #group-1 { border-left: 1px solid var(--line); }

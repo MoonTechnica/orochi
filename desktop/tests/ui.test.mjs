@@ -5427,6 +5427,41 @@ test("splitting sends the tab in view to a side of its own, with a row of tabs o
   await closeBrowsers(el);
 });
 
+test("Orochi Brain's chat is no tab: what is opened goes to a panel beside it, shown and hidden from the header", async () => {
+  const { el } = await open({
+    ...offBrowser,
+    residents: [{ thread_id: recorded.thread.thread.id, name: "orochi-brain" }],
+  });
+  assert.equal(el("app").dataset.brain, "true");
+  assert.equal(el("doc-tabs").hidden, true, "no row of tabs above the chat");
+  assert.equal(el("group-1").hidden, true, "and no panel until something is opened");
+  const toggle = el("panel-toggle");
+  assert.equal(toggle.hidden, false);
+  assert.equal(toggle.getAttribute("aria-pressed"), "false");
+  toggle.dispatch("click");
+  el("doc-menu").querySelectorAll(".doc-item").find((r) => r.dataset.item === "browser").dispatch("click");
+  await settle(60);
+  assert.equal(el("group-1").hidden, false, "the panel opens beside the chat");
+  assert.deepEqual(idsIn(el, 1), ["b1"]);
+  assert.equal(el("split").parentNode, el("doc-body"), "the chat stays where it was");
+  assert.equal(el("split").hidden, false);
+  assert.equal(strip(el, 1).querySelectorAll(".doc-move").length, 0, "nothing is sent across");
+  assert.equal(strip(el, 1).querySelectorAll(".doc-split").length, 0);
+  assert.equal(toggle.getAttribute("aria-pressed"), "true");
+  await newIn(el, 1);
+  assert.deepEqual(idsIn(el, 1), ["b1", "b2"], "the panel's + opens another tab in it");
+  toggle.dispatch("click");
+  assert.equal(el("group-1").hidden, true, "the header hides the panel");
+  assert.equal(el("split").hidden, false);
+  toggle.dispatch("click");
+  assert.equal(el("group-1").hidden, false, "and shows it again with its tabs");
+  assert.deepEqual(idsIn(el, 1), ["b1", "b2"]);
+  for (const id of ["b1", "b2"]) tabIn(el, 1, id).querySelectorAll(".doc-close")[0].dispatch("click");
+  await settle(10);
+  assert.equal(el("group-1").hidden, true, "the panel closes with its last tab");
+  assert.equal(el("doc-tabs").hidden, true);
+});
+
 test("each side keeps its own tabs: a + opens on its own side, and choosing a tab changes only that side", async () => {
   const { el } = await open(offBrowser);
   await newBrowser(el);

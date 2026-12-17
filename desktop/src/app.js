@@ -885,6 +885,8 @@ const WORDS = {
     "No agent has a page open yet.": "ページを開いているエージェントはまだいません。",
     "a blank page": "空のページ",
     "Split view": "画面を分割",
+    "Show the side panel": "サイドパネルを表示",
+    "Hide the side panel": "サイドパネルを隠す",
     "Join the two sides": "分割をまとめる",
     "Move to the other side": "反対側へ移す",
     "Resize the split": "分割の幅を変える",
@@ -5337,6 +5339,11 @@ const JOB_NAMES = {
 
 el("folder").addEventListener("click", () => {
   el("folder-menu").hidden ? openFolders() : closeFolders();
+});
+el("panel-toggle").append(drawn("columns"));
+el("panel-toggle").addEventListener("click", (event) => {
+  event.stopPropagation();
+  togglePanel();
 });
 el("level").addEventListener("click", () => {
   el("level-menu").hidden ? openLevels() : closeLevels();
@@ -11233,6 +11240,43 @@ const tabs = {
   groups: [{ ids: ["chat"], active: "chat" }], focus: 0, ratio: 0.5, wantSplit: 0, target: null,
 };
 const stripOf = (g) => el(g === 0 ? "doc-tabs" : "doc-tabs-2");
+
+/// Orochi Brain is a conversation, not a workspace: its chat is no tab, it stays where it is, and
+/// whatever is opened goes to a panel beside it that closes with its last tab (the user's word,
+/// 2026-12-17, pointing at Dot). A thread keeps the editor's tabs and sides.
+const chatPinned = () => el("app")?.dataset?.brain === "true" && !inWorkspace();
+
+function pinChat() {
+  if (!chatPinned()) return;
+  const right = tabs.groups[1]?.ids || [];
+  const others = tabs.order.filter((id) => id !== "chat");
+  const ids = [...right.filter((id) => others.includes(id)), ...others.filter((id) => !right.includes(id))];
+  const was = [tabs.groups[1]?.active, tabs.groups[0]?.active].find((id) => ids.includes(id));
+  tabs.groups = [{ ids: ["chat"], active: "chat" }];
+  if (ids.length) tabs.groups.push({ ids, active: was ?? ids[0] });
+  const g = groupOf(tabs.active);
+  tabs.focus = g >= 0 ? g : 0;
+  tabs.active = tabs.groups[tabs.focus].active;
+}
+
+/// The Brain's panel: shown and hidden from the header, and with nothing in it, the button asks
+/// what to open there.
+function togglePanel() {
+  if (!tabs.thread) return;
+  if (tabs.groups.length < 2) {
+    tabs.target = { g: 1, at: Date.now() };
+    openNewMenu(el("panel-toggle"));
+    return;
+  }
+  tabs.panelHidden = !tabs.panelHidden;
+  if (tabs.panelHidden) {
+    tabs.focus = 0;
+    tabs.active = "chat";
+  }
+  layoutGroups();
+  persistTabs();
+  drawTabs();
+}
 const bodyOf = (g) => el(g === 0 ? "doc-body" : "doc-body-2");
 const groupOf = (id) => tabs.groups.findIndex((group) => group.ids.includes(id));
 
@@ -11249,7 +11293,7 @@ function persistTabs() {
   if (!tabs.thread) return;
   remember(`tabs:${tabs.thread}`, {
     order: tabs.order, active: tabs.active, tabs: tabs.tabs, seq: tabs.seq,
-    groups: tabs.groups, focus: tabs.focus, ratio: tabs.ratio,
+    groups: tabs.groups, focus: tabs.focus, ratio: tabs.ratio, panelHidden: Boolean(tabs.panelHidden),
   });
 }
 function syncTabs(thread) {
@@ -11293,6 +11337,7 @@ function syncTabs(thread) {
     tabs.focus = Math.max(0, Math.min(Number(saved.focus) || 0, groups.length - 1));
     tabs.ratio = clampRatio(Number(saved.ratio) || 0.5);
   }
+  tabs.panelHidden = Boolean(saved?.panelHidden);
   tabs.wantSplit = 0;
   tabs.target = null;
   tabs.active = tabs.groups[tabs.focus].active;
@@ -11334,7 +11379,8 @@ function drawStrip(g) {
   const group = tabs.groups[g];
   strip.replaceChildren();
   if (!group) return;
-  strip.hidden = !tabs.thread;
+  strip.hidden = !tabs.thread || (chatPinned() && g === 0);
+  if (strip.hidden) return;
   for (const id of group.ids) {
     const tab = tabs.tabs[id];
     const button = text("div", "doc-tab");
@@ -11405,7 +11451,7 @@ function drawStrip(g) {
       moveTab(id, g === 0 ? 1 : 0);
     });
     // The last tab of a side cannot be sent over a split that would only empty it.
-    if (!(tabs.groups.length === 1 && group.ids.length < 2)) button.append(away);
+    if (!chatPinned() && !(tabs.groups.length === 1 && group.ids.length < 2)) button.append(away);
     if (id !== "chat") {
       const close = text("button", "doc-close", "×");
       close.type = "button";
@@ -11429,7 +11475,7 @@ function drawStrip(g) {
     openNewMenu(add);
   });
   strip.append(add);
-  if (g === tabs.groups.length - 1) {
+  if (g === tabs.groups.length - 1 && !chatPinned()) {
     const split = text("button", "doc-split");
     split.type = "button";
     if (g === 0) split.id = "doc-split";
@@ -11452,7 +11498,21 @@ const elementOf = (id) => (id === "chat" && !inWorkspace() ? el("split") : tabs.
 
 /// Puts each side's tab on screen, in its own body, the left side a share of the width.
 function layoutGroups() {
-  const two = tabs.groups.length === 2;
+  pinChat();
+  const pinned = chatPinned();
+  if (pinned && tabs.panelHidden && tabs.focus === 1) {
+    tabs.focus = 0;
+    tabs.active = "chat";
+  }
+  const toggle = el("panel-toggle");
+  if (toggle) {
+    toggle.hidden = !pinned || !tabs.thread;
+    const open = tabs.groups.length === 2 && !tabs.panelHidden;
+    toggle.setAttribute("aria-pressed", String(open));
+    toggle.title = t(open ? "Hide the side panel" : "Show the side panel");
+    toggle.setAttribute("aria-label", toggle.title);
+  }
+  const two = tabs.groups.length === 2 && !(pinned && tabs.panelHidden);
   el("group-1").hidden = !two;
   el("pane-handle").hidden = !two;
   // With no conversation there is no chat to show: the base tab is a shell.
@@ -11500,6 +11560,7 @@ function focusGroup(g) {
 function moveTab(id, to) {
   const from = groupOf(id);
   if (from < 0 || to === from || to > 1) return;
+  if (chatPinned()) return;
   if (!tabs.groups[to]) {
     if (tabs.groups[from].ids.length < 2) return;
     tabs.groups.push({ ids: [], active: null });
@@ -11524,6 +11585,10 @@ function moveTab(id, to) {
 /// joins them again.
 function toggleSplit() {
   if (!tabs.thread) return;
+  if (chatPinned()) {
+    togglePanel();
+    return;
+  }
   if (tabs.groups.length === 2) {
     const [left, right] = tabs.groups;
     left.ids.push(...right.ids);
@@ -11551,7 +11616,10 @@ function showTab(id) {
     // A new tab: on the side asked for with its `+`, beside the chat when a split was asked
     // for, else where the keys are.
     const target = tabs.target;
-    if (tabs.wantSplit && Date.now() - tabs.wantSplit < 30000 && tabs.groups.length === 1) {
+    if (chatPinned() && id !== "chat") {
+      if (tabs.groups.length === 1) tabs.groups.push({ ids: [], active: null });
+      g = 1;
+    } else if (tabs.wantSplit && Date.now() - tabs.wantSplit < 30000 && tabs.groups.length === 1) {
       tabs.groups.push({ ids: [], active: null });
       g = 1;
     } else if (target && Date.now() - target.at < 30000 && tabs.groups[target.g]) {
@@ -11563,6 +11631,7 @@ function showTab(id) {
   }
   tabs.wantSplit = 0;
   tabs.target = null;
+  if (chatPinned() && g === 1) tabs.panelHidden = false;
   tabs.groups[g].active = id;
   tabs.focus = g;
   tabs.active = id;
@@ -13792,6 +13861,7 @@ async function refresh(full) {
   if (state.workspace) {
     el("app").dataset.resident = "false";
     el("app").dataset.brain = "false";
+    el("panel-toggle").hidden = true;
     if (full) await drawWorkspace();
     return;
   }
@@ -13799,6 +13869,7 @@ async function refresh(full) {
   if (!state.thread) {
     el("app").dataset.resident = "false";
     el("app").dataset.brain = "false";
+    el("panel-toggle").hidden = true;
     el("thread-title").textContent = "Nothing selected";
     el("timeline").replaceChildren(
       text("p", "empty", t("Choose a folder below to start working in it.")),
@@ -13812,7 +13883,12 @@ async function refresh(full) {
   state.resident = state.residents.find((resident) => resident.thread_id === thread.thread.id) || null;
   el("app").dataset.resident = String(Boolean(state.resident));
   const brain = isBrain(state.resident?.name);
+  const wasPinned = chatPinned();
   el("app").dataset.brain = String(brain);
+  if (wasPinned !== chatPinned()) {
+    layoutGroups();
+    drawTabs();
+  }
   el("message").placeholder = t(brain ? "Message Orochi Brain…" : "Message…");
   state.where = state.resident ? "" : `${thread.thread.project} · ${thread.thread.branch || "—"}`;
   el("thread-where").textContent = state.where;
