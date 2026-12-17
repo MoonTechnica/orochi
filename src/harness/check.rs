@@ -105,6 +105,9 @@ pub struct Report {
     pub start_ms: u64,
     pub auth_methods: Vec<String>,
     pub load_session: bool,
+    /// `_meta.steering.supported`: a message can be handed to a turn that is running.
+    #[serde(default)]
+    pub steers: bool,
     pub prompt_image: bool,
     pub prompt_audio: bool,
     pub prompt_embedded: bool,
@@ -186,6 +189,7 @@ fn advertised(report: &mut Report, client: &Client) {
     report.auth_methods = strings(&client.advertised["authMethods"]);
     let capabilities = &client.advertised["agentCapabilities"];
     report.load_session = client.capabilities.load_session;
+    report.steers = client.steers();
     report.prompt_image = client.capabilities.image;
     report.prompt_embedded = client.capabilities.embedded;
     report.prompt_audio = capabilities["promptCapabilities"]["audio"]
@@ -257,6 +261,23 @@ fn findings(report: &Report, agent: &AgentConfig) -> Vec<Finding> {
         })
     };
     let harness = super::of(agent);
+    if report.steers {
+        say(
+            Level::Ok,
+            "steering",
+            "takes a message into a turn that is running: what is said to it while it works \
+             reaches it then"
+                .into(),
+        );
+    } else {
+        say(
+            Level::Note,
+            "steering",
+            "does not take a message into a running turn: what the person sends waits for the \
+             turn's end, and mail for the agent to read it"
+                .into(),
+        );
+    }
     if report.load_session {
         say(
             Level::Ok,

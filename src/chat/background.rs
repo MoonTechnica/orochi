@@ -306,6 +306,7 @@ impl<'a> Background<'a> {
             answerer: answerer(env.permission, env.headless),
             background: true,
             persist: false,
+            steering: None,
         };
         let run_root = workspace.clone().unwrap_or_else(|| env.root.to_path_buf());
         let left = seat.clone();

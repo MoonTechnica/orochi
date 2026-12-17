@@ -140,7 +140,7 @@ headless browser, each session in its own context.
 | [OpenCode](https://opencode.ai/docs/) | `opencode acp` — also the way to run **local models** (LM Studio, Ollama, llama.cpp) |
 | Anything else that speaks ACP | `orochi agents add <id>` from the [ACP registry](https://agentclientprotocol.com/registry), or an `[[agents]]` entry with its command |
 
-`orochi agents check` asks each agent what it supports over ACP and says what Orochi does about each answer; see [Harness management](docs/harness-management.md).
+A turn that breaks off on an API error is retried after a short wait in the session it broke off in, and a conversation whose agent keeps failing goes on with another. A message sent while an agent works — yours, or another agent's — is handed to the turn that is running where the agent takes one (Claude Code and Codex do), instead of waiting for its end. `orochi agents check` asks each agent what it supports over ACP and says what Orochi does about each answer; see [Harness management](docs/harness-management.md).
 
 ---
 

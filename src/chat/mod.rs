@@ -267,6 +267,9 @@ enum Steps {
     Solo,
 }
 
+/// How long a model that kept breaking off is left out of routing once its work was handed on.
+const BROKEN_REST_SECS: i64 = 600;
+
 /// Every prompt Orochi writes is English, whatever the user writes in; without this the seats
 /// answer in different languages.
 const LANGUAGE: &str = "Language: write your answer, and every message you send to another agent, in the \
@@ -3190,12 +3193,11 @@ impl Session<'_> {
             let mut handovers = self.config.agents.len();
             while handovers > 0
                 && matches!(&result, Ok((code, _)) if *code != 0 && *code != 130)
-                && let Some(agent) = self.spent_in_last_run()
-                && self.account_spent(&agent)
+                && let Some((agent, why)) = self.gave_out()
             {
                 handovers -= 1;
                 self.view.note(&format!(
-                    "{agent} hit its usage limit · carrying the request on with another agent"
+                    "{agent} {why} · carrying the request on with another agent"
                 ));
                 self.handover_from = Some(agent);
                 result = self
@@ -4521,11 +4523,10 @@ impl Session<'_> {
             }
             if code != 0
                 && handovers < self.config.agents.len()
-                && let Some(agent) = self.spent_in_last_run()
-                && self.account_spent(&agent)
+                && let Some((agent, why)) = self.gave_out()
             {
                 self.view.note(&format!(
-                    "{agent} hit its usage limit · carrying this step on with another agent"
+                    "{agent} {why} · carrying this step on with another agent"
                 ));
                 handovers += 1;
                 self.handover_from = Some(agent);
@@ -4727,6 +4728,31 @@ impl Session<'_> {
         }
     }
 
+    /// The agent that could not go on with the latest run, and why, when handing the work to
+    /// another is what is left: its account has no room, or the run kept breaking off on an
+    /// error after the scheduler's own retries (an API error, a dropped stream, a crash). The
+    /// model that broke is rested for a while, so the next route is not the same one.
+    fn gave_out(&self) -> Option<(String, &'static str)> {
+        if let Some(agent) = self.spent_in_last_run() {
+            return self
+                .account_spent(&agent)
+                .then_some((agent, "hit its usage limit"));
+        }
+        let run = self.store.recent_runs(1).ok()?.into_iter().next()?;
+        if !matches!(run.error_kind.as_deref(), Some("other" | "timeout")) {
+            return None;
+        }
+        let (agent, model) = (run.candidate.agent, run.candidate.model);
+        let until = now() + BROKEN_REST_SECS;
+        let _ = self.store.update_runtime(&agent, &model, |state| {
+            if state.cooldown_until.is_none_or(|at| at < until) {
+                state.cooldown_until = Some(until);
+                state.status = crate::types::RuntimeStatus::Cooldown;
+            }
+        });
+        Some((agent, "kept breaking off"))
+    }
+
     /// The agent whose latest run ended on its account (a usage limit, a rejected sign-in or an
     /// outage), if it did. The run's own record names it, so this is the agent that failed.
     fn spent_in_last_run(&self) -> Option<String> {
@@ -4771,6 +4797,7 @@ impl Session<'_> {
         classified: Option<TaskDescriptor>,
     ) -> Result<(u8, String)> {
         let retry_from = self.handover_from.take();
+        let handed_on = retry_from.is_some();
         let mut execution_config = self.config.clone();
         let directory = self.env().workspace;
         if crate::sandbox::placement(self.data, self.root, self.config.sandbox.force)?.is_some() {
@@ -4917,6 +4944,11 @@ impl Session<'_> {
                 .current
                 .as_ref()
                 .is_some_and(|c| self.account_spent(&c.session.agent));
+        // The same when its last run kept breaking off: the retry is another route's.
+        if handed_on && own_session && !spent {
+            resume = None;
+            overrides = Overrides::default();
+        }
         if spent {
             let agent = self
                 .conversation
@@ -4969,7 +5001,7 @@ impl Session<'_> {
             .conversation
             .current
             .as_ref()
-            .filter(|_| own_session && !outgrown && !spent)
+            .filter(|_| own_session && !outgrown && !spent && !handed_on)
         {
             let session = &current.session;
             overrides = Overrides {
@@ -5206,6 +5238,16 @@ impl Session<'_> {
             ));
         }
         let (events, mut received) = mpsc::unbounded_channel();
+        // What is typed while the lead works is offered to its turn as well as queued; one
+        // the agent took (`Progress::Steered`) leaves the queue.
+        let steering = std::sync::Arc::new(crate::acp::Steering::default());
+        // What was typed while this turn was being set up is waiting already.
+        let mut offers: Vec<(u64, String)> = self
+            .queue
+            .iter()
+            .filter(|message| steerable(message))
+            .map(|message| (steering.offer(&message.text), message.text.clone()))
+            .collect();
         let mut continuation = None;
         let mut finished: BTreeSet<&'static str> = BTreeSet::new();
         let mut reply = String::new();
@@ -5312,6 +5354,7 @@ impl Session<'_> {
                     answerer: answerer(approval.confirm, headless),
                     background: false,
                     persist,
+                    steering: Some(steering.clone()),
                 },
                 Some(events),
                 &mut continuation,
@@ -5349,6 +5392,7 @@ impl Session<'_> {
                                 answerer: answerer(PermissionMode::Allow, headless),
                                 background: false,
                                 persist: false,
+                                steering: None,
                             },
                             Some(sender),
                             slot,
@@ -5365,178 +5409,212 @@ impl Session<'_> {
             tokio::pin!(run, interrupt, others);
             loop {
                 tokio::select! {
-                    biased;
-                    Some(event) = received.recv() => {
-                        // The lead has asked for what it wanted and starts to answer: the
-                        // helpers it started are announced as one block, above its words.
-                        if matches!(event, ExecutionEvent::Text(..))
-                            && let Some(started) = helpers.announcement(true)
-                        {
-                            let line = launch_line(screen.view, started);
-                            screen.interject(line);
-                        }
-                        handle(event, &mut screen, &mut reply, &mut pending, &mut withhold);
-                    }
-                    Some((name, event)) = next_aside(&mut asides), if !asides.is_empty() => {
-                        announced.heard(&event);
-                        match event {
-                            ExecutionEvent::Permission(mut request, answer) => {
-                                announced.fill(&mut request);
-                                queue_ask(asks, trusted, screen.view.term.tty, name, request, answer);
-                                if pending.is_none() {
-                                    show_ask(screen.view, asks);
-                                }
-                            }
-                            event => aside(event, &mut screen, name),
-                        }
-                    }
-                    Some(name) = others.next(), if !others.is_empty() => {
-                        finished.insert(name);
-                        screen.view.pane.seat_state(name, crate::pane::SeatState::Idle);
-                        screen.view.report();
-                        let text = screen
-                            .view
-                            .paint(MUTED, &format!("finished · {}", span(screen.started.elapsed())));
-                        screen.aside(name, &text);
-                    }
-                    _ = &mut interrupt, if !signalled => {
-                        signalled = true;
-                        screen.phase = "Stopping".into();
-                    }
-                    key = keyboard.next(), if listening => {
-                        let Some(key) = key else { listening = false; continue };
-                        if pending.is_some() {
-                            answer(key, &mut pending, &mut screen);
-                            // The lead's question is answered; a seat's may be waiting behind it.
-                            if pending.is_none() {
-                                show_ask(screen.view, asks);
-                            }
-                        } else if let Key::Stop(name) = &key {
-                            match name {
-                                Some(name) => {
-                                    helpers.stop(name);
-                                }
-                                None => helpers.stop_all(),
-                            }
-                        } else if let Some(said) = match chord.feed(&key) {
-                            Chord::Pass => None,
-                            Chord::Held => Some(None),
-                            Chord::Arm => Some(Some(if helpers.is_empty() {
-                                "No background agents running"
-                            } else {
-                                "Press ctrl+x ctrl+k again to stop background agents"
-                            })),
-                            Chord::Fire => {
-                                helpers.stop_all();
-                                Some(None)
-                            }
-                        } {
-                            if let Some(said) = said {
-                                screen.result(MUTED, said);
-                            }
-                        } else if !asks.is_empty() {
-                            if let Some(line) = answer_ask(key, asks, trusted, screen.view) {
-                                screen.view.pane.report.state = crate::pane::State::Working;
-                                screen.view.report();
-                                screen.interject(line);
-                            }
-                            show_ask(screen.view, asks);
-                        } else if matches!(key, Key::Up) && !queue.is_empty() {
-                            // As in Claude Code, Up takes back what is queued, to edit or drop.
-                            take_back(queue, &mut screen);
-                        } else {
-                            let action = press(&mut screen.view.term, key, root);
-                            let first_exit = exiting.take();
-                            match action {
-                                Action::Send(message) => enqueue(message, queue, approval, &mut screen),
-                                Action::Cycle => approval.cycle(),
-                                // Both stop the turn and keep what is typed; what is queued is
-                                // sent next, as in Claude Code.
-                                Action::Escape | Action::Interrupt => {
-                                    screen.phase = "Stopping".into();
-                                    raise_interrupt();
-                                }
-                                Action::Exit => {
-                                    exiting = first_exit;
-                                    if Twice::again(&mut exiting) {
-                                        stopping = true;
-                                        screen.phase = "Stopping".into();
-                                        raise_interrupt();
-                                    } else {
-                                        screen.result(MUTED, "Press Ctrl-D again to exit");
-                                    }
-                                }
-                                // A closed pipe or terminal just means no more input.
-                                Action::Quit => {
-                                    if screen.view.term.tty {
-                                        stopping = true;
-                                    } else {
-                                        listening = false;
-                                    }
-                                }
-                                Action::None => {}
-                            }
-                        }
-                        screen.set_status(&approval.label(), queue.len());
-                    }
-                    _ = ticker.tick(), if screen.view.term.tty => {
-                        screen.tick();
-                        screen.set_status(&approval.label(), queue.len());
-                    }
-                    _ = mail.tick(), if feed.is_some() => {
-                        screen.mail(feed.as_mut().expect("feed"));
-                        let started = grant(
-                            feed.as_ref().expect("feed"),
-                            helpers,
-                            env.clone(),
-                            recorded,
-                            Some(&descriptor),
-                            beside.len(),
-                            lead_read_only,
-                            Decide { manager, asks, tty, headless: is_headless, lead: lead_name.clone(), by_person, said: said.clone(), unattended: routine_turn, lead_reads_project_mail },
-                        );
-                        if !started.is_empty() {
-                            helpers.launched(started);
-                            sync_pane(screen.view, helpers, results);
-                        }
-                        if let Some(started) = helpers.announcement(false) {
-                            let line = launch_line(screen.view, started);
-                            screen.interject(line);
-                        }
-                    }
-                    event = helpers.next(), if !helpers.is_empty() => {
-                        if let background::Event::Ended(name, _) = &event {
-                            manager.helper_ended(name, env.clone());
-                        }
-                        for line in on_helper(event, helpers, results, asks, trusted, announced, screen.view) {
-                            screen.interject(line);
-                        }
-                        for (name, answer) in std::mem::take(&mut helpers.answered) {
-                            manager.later_note(answered_note(&name, &answer));
-                        }
-                        if pending.is_none() {
-                            show_ask(screen.view, asks);
-                        }
-                    }
-                    done = manager.next(), if manager.is_busy() => {
-                        for line in settle(done, manager, helpers, env.clone(), recorded, &lead_name, Some(descriptor.clone()), screen.view) {
-                            screen.interject(line);
-                        }
-                        if pending.is_none() {
-                            show_ask(screen.view, asks);
-                        }
-                    }
-                    _ = resized.recv() => screen.view.term.resized(),
-                    result = &mut run => {
-                        // The one leading has stopped. The prompts ask it to say so itself,
-                        // and one that was refused, failed or simply forgot never does — and
-                        // everyone else waits out a read for a voice that has gone.
-                        if !finished.is_empty() || !asides.is_empty() {
-                            let _ = crate::mailbox::closing_note(lead, None);
-                        }
-                        break result;
-                    }
-                }
+                                                    biased;
+                                                    Some(event) = received.recv() => {
+                                                        // The lead has asked for what it wanted and starts to answer: the
+                                                        // helpers it started are announced as one block, above its words.
+                                                        if matches!(event, ExecutionEvent::Text(..))
+                                                            && let Some(started) = helpers.announcement(true)
+                                                        {
+                                                            let line = launch_line(screen.view, started);
+                                                            screen.interject(line);
+                                                        }
+                                                        if let ExecutionEvent::Progress(Progress::Steered { offer, from, text }) = event {
+                                                            let line = match (offer, from) {
+                                                                (Some(offer), _) => {
+                                                                    if let Some(at) = offers.iter().position(|(id, _)| *id == offer) {
+                                                                        let (_, said) = offers.remove(at);
+                                                                        if let Some(at) = queue.iter().position(|m| m.text == said) {
+                                                                            // A message a client queued is a turn row; it
+                                                                            // was said in this turn instead.
+                                                                            if let Some(message) = queue.remove(at)
+                                                                                && let (Some(turn), Some(recorded)) = (message.queued, recorded)
+                                                                            {
+                                                                                let _ = recorded.activity.lock().expect("activity store").absorb_queued(&turn);
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                    screen.view.handed(&text)
+                                                                }
+                                                                (None, from) => screen.view.paint(
+                                                                    MUTED,
+                                                                    &format!("⎿ handed a message from {}", from.unwrap_or_default()),
+                                                                ),
+                                                            };
+                                                            screen.interject(line);
+                                                            continue;
+                                                        }
+                                                        handle(event, &mut screen, &mut reply, &mut pending, &mut withhold);
+                                                    }
+                                                    Some((name, event)) = next_aside(&mut asides), if !asides.is_empty() => {
+                                                        announced.heard(&event);
+                                                        match event {
+                                                            ExecutionEvent::Permission(mut request, answer) => {
+                                                                announced.fill(&mut request);
+                                                                queue_ask(asks, trusted, screen.view.term.tty, name, request, answer);
+                                                                if pending.is_none() {
+                                                                    show_ask(screen.view, asks);
+                                                                }
+                                                            }
+                                                            event => aside(event, &mut screen, name),
+                                                        }
+                                                    }
+                                                    Some(name) = others.next(), if !others.is_empty() => {
+                                                        finished.insert(name);
+                                                        screen.view.pane.seat_state(name, crate::pane::SeatState::Idle);
+                                                        screen.view.report();
+                                                        let text = screen
+                                                            .view
+                                                            .paint(MUTED, &format!("finished · {}", span(screen.started.elapsed())));
+                                                        screen.aside(name, &text);
+                                                    }
+                                                    _ = &mut interrupt, if !signalled => {
+                                                        signalled = true;
+                                                        screen.phase = "Stopping".into();
+                                                    }
+                                                    key = keyboard.next(), if listening => {
+                                                        let Some(key) = key else { listening = false; continue };
+                                                        if pending.is_some() {
+                                                            answer(key, &mut pending, &mut screen);
+                                                            // The lead's question is answered; a seat's may be waiting behind it.
+                                                            if pending.is_none() {
+                                                                show_ask(screen.view, asks);
+                                                            }
+                                                        } else if let Key::Stop(name) = &key {
+                                                            match name {
+                                                                Some(name) => {
+                                                                    helpers.stop(name);
+                                                                }
+                                                                None => helpers.stop_all(),
+                                                            }
+                                                        } else if let Some(said) = match chord.feed(&key) {
+                                                            Chord::Pass => None,
+                                                            Chord::Held => Some(None),
+                                                            Chord::Arm => Some(Some(if helpers.is_empty() {
+                                                                "No background agents running"
+                                                            } else {
+                                                                "Press ctrl+x ctrl+k again to stop background agents"
+                                                            })),
+                                                            Chord::Fire => {
+                                                                helpers.stop_all();
+                                                                Some(None)
+                                                            }
+                                                        } {
+                                                            if let Some(said) = said {
+                                                                screen.result(MUTED, said);
+                                                            }
+                                                        } else if !asks.is_empty() {
+                                                            if let Some(line) = answer_ask(key, asks, trusted, screen.view) {
+                                                                screen.view.pane.report.state = crate::pane::State::Working;
+                                                                screen.view.report();
+                                                                screen.interject(line);
+                                                            }
+                                                            show_ask(screen.view, asks);
+                                                        } else if matches!(key, Key::Up) && !queue.is_empty() {
+                                                            // As in Claude Code, Up takes back what is queued, to edit or drop.
+                                                            steering.withdraw();
+                                                            offers.clear();
+                                                            take_back(queue, &mut screen);
+                                                        } else {
+                                                            let action = press(&mut screen.view.term, key, root);
+                                                            let first_exit = exiting.take();
+                                                            match action {
+                                                                Action::Send(message) => {
+                                                                    let plain = steerable(&message);
+                let said = message.text.clone();
+                                                                    enqueue(message, queue, approval, &mut screen);
+                                                                    if plain {
+                                                                        offers.push((steering.offer(&said), said));
+                                                                    }
+                                                                }
+                                                                Action::Cycle => approval.cycle(),
+                                                                // Both stop the turn and keep what is typed; what is queued is
+                                                                // sent next, as in Claude Code.
+                                                                Action::Escape | Action::Interrupt => {
+                                                                    screen.phase = "Stopping".into();
+                                                                    raise_interrupt();
+                                                                }
+                                                                Action::Exit => {
+                                                                    exiting = first_exit;
+                                                                    if Twice::again(&mut exiting) {
+                                                                        stopping = true;
+                                                                        screen.phase = "Stopping".into();
+                                                                        raise_interrupt();
+                                                                    } else {
+                                                                        screen.result(MUTED, "Press Ctrl-D again to exit");
+                                                                    }
+                                                                }
+                                                                // A closed pipe or terminal just means no more input.
+                                                                Action::Quit => {
+                                                                    if screen.view.term.tty {
+                                                                        stopping = true;
+                                                                    } else {
+                                                                        listening = false;
+                                                                    }
+                                                                }
+                                                                Action::None => {}
+                                                            }
+                                                        }
+                                                        screen.set_status(&approval.label(), queue.len());
+                                                    }
+                                                    _ = ticker.tick(), if screen.view.term.tty => {
+                                                        screen.tick();
+                                                        screen.set_status(&approval.label(), queue.len());
+                                                    }
+                                                    _ = mail.tick(), if feed.is_some() => {
+                                                        screen.mail(feed.as_mut().expect("feed"));
+                                                        let started = grant(
+                                                            feed.as_ref().expect("feed"),
+                                                            helpers,
+                                                            env.clone(),
+                                                            recorded,
+                                                            Some(&descriptor),
+                                                            beside.len(),
+                                                            lead_read_only,
+                                                            Decide { manager, asks, tty, headless: is_headless, lead: lead_name.clone(), by_person, said: said.clone(), unattended: routine_turn, lead_reads_project_mail },
+                                                        );
+                                                        if !started.is_empty() {
+                                                            helpers.launched(started);
+                                                            sync_pane(screen.view, helpers, results);
+                                                        }
+                                                        if let Some(started) = helpers.announcement(false) {
+                                                            let line = launch_line(screen.view, started);
+                                                            screen.interject(line);
+                                                        }
+                                                    }
+                                                    event = helpers.next(), if !helpers.is_empty() => {
+                                                        if let background::Event::Ended(name, _) = &event {
+                                                            manager.helper_ended(name, env.clone());
+                                                        }
+                                                        for line in on_helper(event, helpers, results, asks, trusted, announced, screen.view) {
+                                                            screen.interject(line);
+                                                        }
+                                                        for (name, answer) in std::mem::take(&mut helpers.answered) {
+                                                            manager.later_note(answered_note(&name, &answer));
+                                                        }
+                                                        if pending.is_none() {
+                                                            show_ask(screen.view, asks);
+                                                        }
+                                                    }
+                                                    done = manager.next(), if manager.is_busy() => {
+                                                        for line in settle(done, manager, helpers, env.clone(), recorded, &lead_name, Some(descriptor.clone()), screen.view) {
+                                                            screen.interject(line);
+                                                        }
+                                                        if pending.is_none() {
+                                                            show_ask(screen.view, asks);
+                                                        }
+                                                    }
+                                                    _ = resized.recv() => screen.view.term.resized(),
+                                                    result = &mut run => {
+                                                        // The one leading has stopped. The prompts ask it to say so itself,
+                                                        // and one that was refused, failed or simply forgot never does — and
+                                                        // everyone else waits out a read for a voice that has gone.
+                                                        if !finished.is_empty() || !asides.is_empty() {
+                                                            let _ = crate::mailbox::closing_note(lead, None);
+                                                        }
+                                                        break result;
+                                                    }
+                                                }
             }
         };
         while let Ok(event) = received.try_recv() {
@@ -5672,6 +5750,15 @@ impl Session<'_> {
         };
         Ok((code, reply))
     }
+}
+
+/// Whether a waiting message may be said into the turn that is running: words only. A command
+/// is Orochi's, files go with a turn of their own, and Orochi's own reports wait for theirs.
+fn steerable(message: &Message) -> bool {
+    command(&message.text).is_none()
+        && message.attachments.is_empty()
+        && !message.from_helpers
+        && message.origin.is_none()
 }
 
 /// A message typed while the agent works waits its turn; `/confirm` still applies at once.
@@ -8647,6 +8734,13 @@ impl View {
         );
         self.line(&line);
     }
+    fn handed(&self, text: &str) -> String {
+        let limit = self.width().saturating_sub(16).max(20);
+        self.paint(
+            MUTED,
+            &format!("↳ sent to the running turn: {}", fit(text, limit)),
+        )
+    }
     fn queued(&self, text: &str, position: usize) -> String {
         let limit = self.width().saturating_sub(16).max(20);
         let text = format!("⏸ queued ({position}): {}", fit(text, limit));
@@ -9409,6 +9503,7 @@ impl<'v> Screen<'v> {
             // context gauge, a command list or a title it did not ask for; they are recorded
             // for a client that does have room.
             Progress::Mode(_)
+            | Progress::Steered { .. }
             | Progress::Context { .. }
             | Progress::Commands(_)
             | Progress::Info(_)

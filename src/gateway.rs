@@ -539,7 +539,7 @@ pub async fn serve(config: Config, config_path: PathBuf, data: PathBuf) -> anyho
                         // conversation is, so gateway work appears beside terminal work.
                         let recorded = open_turn(&config, &store, &root, thread, &prompt_text);
                         let _ = opened_tx.send(recorded.as_ref().map(|(_, seat, _)| seat.thread.clone()));
-                        let options = RunOptions { task, descriptor: None, difficulty: None, overrides: Overrides { agent: pinned, ..Overrides::default() }, dry_run: false, json: false, resume: None, permission: config.scheduler.permission, interactive: false, attachments, peer: None, verify: true, read_only: false, place: None, seat: recorded.as_ref().map(|(_, seat, _)| seat.clone()), answerer: crate::activity::recorder::Answerer::Local(config.scheduler.permission), background: false, persist: false };
+                        let options = RunOptions { task, descriptor: None, difficulty: None, overrides: Overrides { agent: pinned, ..Overrides::default() }, dry_run: false, json: false, resume: None, permission: config.scheduler.permission, interactive: false, attachments, peer: None, verify: true, read_only: false, place: None, seat: recorded.as_ref().map(|(_, seat, _)| seat.clone()), answerer: crate::activity::recorder::Answerer::Local(config.scheduler.permission), background: false, persist: false, steering: None };
                         let code = tokio::select! {
                             result = scheduler::run_with_events(&config, &policies, &store, &root, options, Some(events)) => result,
                             _ = worker_cancel.wait_for(|v| *v) => Ok(130),

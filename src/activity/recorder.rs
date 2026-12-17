@@ -186,6 +186,33 @@ impl Recorder {
             Progress::Note(text) => {
                 self.item(db, ItemKind::Note, None, None, text, None)?;
             }
+            // The person's words, said into the turn that was running: theirs, where they
+            // landed. Another agent's are its own thread's, so only that they came is kept.
+            Progress::Steered {
+                from: None, text, ..
+            } => {
+                self.finish_streams(db);
+                self.item(
+                    db,
+                    ItemKind::UserMessage,
+                    None,
+                    None,
+                    text,
+                    Some(&serde_json::json!({"steered": true})),
+                )?;
+            }
+            Progress::Steered {
+                from: Some(from), ..
+            } => {
+                self.item(
+                    db,
+                    ItemKind::Note,
+                    None,
+                    None,
+                    &format!("handed a message from {from} while working"),
+                    None,
+                )?;
+            }
             Progress::Checking => self.seat_state(db, SeatState::Checking)?,
             Progress::Attempt {
                 outcome,

@@ -322,6 +322,8 @@ pub struct RunOptions {
     /// model offers one, and stopped only when it has gone quiet for `persist_idle_secs`, or
     /// at `persist_total_secs`, never at `prompt_timeout_secs` after it began.
     pub persist: bool,
+    /// What the person sends while this turn runs, handed to an agent that takes it.
+    pub steering: Option<std::sync::Arc<crate::acp::Steering>>,
 }
 #[derive(Debug, Serialize)]
 pub struct RoutePlan {
@@ -611,6 +613,9 @@ async fn run_recorded(
     let mut execution_servers_attached = BTreeSet::new();
     let mut attempted = BTreeSet::new();
     let mut retryable = BTreeSet::new();
+    // The session an attempt broke off in, by agent: a retry on that agent carries on in it
+    // where the agent can load one, with what it had read and done, instead of starting over.
+    let mut carry: Option<(String, String, &'static str)> = None;
     let mut envelope = TaskEnvelope::new(&options.task, root);
     let task_id = uuid::Uuid::new_v4().to_string();
     let mut last_failure = None;
@@ -665,6 +670,22 @@ async fn run_recorded(
             ranked.retain(|c| !attempted.contains(&c.id));
         } else {
             ranked.retain(|c| retryable.contains(&c.id));
+            let wait = config
+                .scheduler
+                .retry_wait_secs
+                .saturating_mul(attempt as u64);
+            if !ranked.is_empty() && wait > 0 {
+                let note = format!("the attempt broke off · trying again in {wait}s");
+                if loud {
+                    eprintln!("{note}");
+                } else {
+                    report(Progress::Note(note));
+                }
+                tokio::select! {
+                    _ = tokio::time::sleep(Duration::from_secs(wait)) => {}
+                    _ = since.wait() => return Ok(130),
+                }
+            }
             for candidate in &mut ranked {
                 candidate.reasons.push(
                     "bounded retry with a fresh TaskEnvelope after an unfinished or failed attempt"
@@ -809,8 +830,13 @@ async fn run_recorded(
             .position(|c| c.config.id == candidate.agent)
             .expect("candidate's live client");
         let resume = options.resume.take();
-        // A resumed session already carries what was remembered when it began.
-        let fresh = resume.is_none();
+        let carried = carry
+            .as_ref()
+            .filter(|(agent, _, _)| *agent == candidate.agent)
+            .map(|(_, session, _)| session.clone());
+        // A resumed session already carries what was remembered when it began, and so does
+        // one that is carried on.
+        let fresh = resume.is_none() && carried.is_none();
         // The place and the keys of the notes this run was shown, for `Memory::withdraw_worse`.
         let mut noted: Option<(String, Vec<String>)> = None;
         if resume.is_some() {
@@ -926,7 +952,19 @@ async fn run_recorded(
         };
         let setup = tokio::select! {
             result = async {
-                if !execution_servers_attached.contains(&candidate.agent) {
+                let mut carried_on = false;
+                if let Some(session) = &carried {
+                    clients[index].attach_execution_servers(mcp.clone());
+                    carried_on = clients[index].load_session(session, root).await.is_ok();
+                    if carried_on {
+                        execution_servers_attached.insert(candidate.agent.clone());
+                    }
+                }
+                if !carried_on {
+                    carry = None;
+                }
+                if carried_on {
+                } else if !execution_servers_attached.contains(&candidate.agent) {
                     let already_resumed = clients[index].resumed_at_start;
                     let changed = !already_resumed && clients[index].attach_execution_servers(mcp.clone());
                     for (name, reason) in clients[index].mcp_skipped() {
@@ -968,6 +1006,14 @@ async fn run_recorded(
             Ok(()) => {
                 let mut text = if options.interactive && attempt == 0 {
                     options.task.clone()
+                } else if let Some((_, _, kind)) = carry
+                    .as_ref()
+                    .filter(|(agent, _, _)| *agent == candidate.agent)
+                {
+                    format!(
+                        "Your last turn in this session was cut off before it finished (the cause was reported as: {kind}). Nothing is wrong with the request. Look at what you had already done, carry on from where it stopped and finish; do not start over.\n\nThe request was:\n{}",
+                        options.task
+                    )
                 } else {
                     envelope.prompt(attempt > 0)
                 };
@@ -1030,6 +1076,7 @@ async fn run_recorded(
                     clients[index].quiet = None;
                     config.scheduler.prompt_timeout_secs
                 };
+                clients[index].steering = options.steering.clone();
                 clients[index]
                     .prompt_with(text, &options.attachments, Duration::from_secs(timeout))
                     .await
@@ -1226,6 +1273,17 @@ async fn run_recorded(
                 execution_servers_attached.remove(&candidate.agent);
                 let mut failed_client = clients.remove(index);
                 let failed_config = failed_client.config.clone();
+                carry = (!finished
+                    && matches!(error.kind, ErrorKind::Other | ErrorKind::Timeout)
+                    && failed_client.capabilities.load_session
+                    && !failed_client.capabilities.session_id.is_empty())
+                .then(|| {
+                    (
+                        candidate.agent.clone(),
+                        failed_client.capabilities.session_id.clone(),
+                        error.kind.key(),
+                    )
+                });
                 failed_client.stop().await;
                 if attempt + 1 < config.scheduler.max_attempts
                     && (matches!(error.kind, ErrorKind::Other | ErrorKind::Configuration)

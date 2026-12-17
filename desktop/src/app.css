@@ -1671,10 +1671,12 @@ kbd { font: 11px/1 ui-sans-serif, -apple-system, system-ui, sans-serif; color: v
 .setup-pages .mark .icon { width: 12px; height: 12px; }
 
 /* Where a new thread runs: two fields side by side, the list of places beneath the second. */
-.field-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }
-.field { min-width: 0; display: grid; gap: 4px; align-content: start; }
+/* The place names are the longer ones, so that column is the wider; a name too long for it is
+   cut with an ellipsis and never pushes the select out of the dialog. */
+.field-row { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 12px; }
+.field { min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; align-content: start; }
 .field .place-label { margin-top: 0; }
-#spawn-picker, #spawn-project-picker { position: relative; }
+#spawn-picker, #spawn-project-picker { position: relative; min-width: 0; }
 #spawn-place[aria-expanded="true"] { border-color: var(--brand); }
 #spawn-menu, #spawn-project-menu {
   position: absolute; left: 0; top: calc(100% + 4px); z-index: 10; width: max(100%, 320px);
@@ -1718,7 +1720,7 @@ button:disabled { opacity: .5; cursor: default; }
 #composer-hint { flex: 1 1 140px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #send, #interrupt { flex: none; white-space: nowrap; }
 #folder { white-space: nowrap; flex: none; }
-#spawn { overflow: visible; }
+#spawn { overflow: visible; width: min(640px, calc(100vw - 32px)); }
 #newproject-go:disabled { cursor: default; }
 #spawn-menu { left: auto; right: 0; width: max(100%, min(340px, calc(100vw - 80px))); }
 #spawn-menu .option .name { white-space: normal; }

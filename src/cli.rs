@@ -169,8 +169,9 @@ pub enum Command {
     Peers {
         #[arg(long)]
         messages: bool,
-        /// Leave a note in the room. The agents find it when they next read their messages,
-        /// so it is a note on the table rather than an interruption.
+        /// Leave a note in the room. An agent that is working and takes messages into a running
+        /// turn is handed it within a few seconds; any other finds it when it next reads its
+        /// messages.
         #[arg(long, value_name = "TEXT")]
         say: Option<String>,
         /// Leave it for one agent instead of everyone.
@@ -1265,7 +1266,7 @@ pub async fn execute(mut cli: Cli) -> Result<u8> {
             if let Some(text) = say {
                 let sent = mailbox.speak(&channel, to.as_deref(), &text, None)?;
                 println!(
-                    "Left for {}; they will see it when they next read their messages.",
+                    "Left for {}; a working agent that takes messages mid-turn is handed it, any other sees it when it next reads its messages.",
                     sent.to
                 );
                 return Ok(0);
@@ -2661,6 +2662,7 @@ pub async fn execute(mut cli: Cli) -> Result<u8> {
                     answerer: crate::activity::recorder::Answerer::Local(permission),
                     background: false,
                     persist: cli_persist,
+                    steering: None,
                 },
             )
             .await;

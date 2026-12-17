@@ -171,6 +171,13 @@ pub enum ExecutionEvent {
 
 #[derive(Debug, Clone)]
 pub enum Progress {
+    /// A message handed to the agent in the turn it is in (`_session/steering`): the
+    /// person's (`offer` names which of theirs) or another agent's (`from`).
+    Steered {
+        offer: Option<u64>,
+        from: Option<String>,
+        text: String,
+    },
     /// A chunk of the agent's reasoning text.
     Thinking(String),
     /// A picture or sound the agent put in its reply.
@@ -411,6 +418,52 @@ fn progress(update: &Value) -> Option<Progress> {
 
 pub type EventSink = tokio::sync::mpsc::UnboundedSender<ExecutionEvent>;
 
+/// Messages for a turn that is already running. ACP has no request for one, but the adapters
+/// share an extension, `_session/steering`, advertised as `_meta.steering.supported` on
+/// `initialize` (read 2026-12-18 in claude-agent-acp 0.77.0 and codex-acp 1.10.0): the agent
+/// takes the message into the turn in hand at a point of its own choosing. Orochi hands over
+/// what the person sends meanwhile and what other agents send it, and decides nothing more.
+#[derive(Default)]
+pub struct Steering {
+    offered: Mutex<(u64, std::collections::VecDeque<(u64, String)>)>,
+    arrived: tokio::sync::Notify,
+}
+impl Steering {
+    /// Offers a message to the running turn. It is taken only by an agent that steers; the
+    /// caller keeps its own copy until `Progress::Steered` names this offer.
+    pub fn offer(&self, text: &str) -> u64 {
+        let mut offered = self.offered.lock().expect("steering mutex");
+        offered.0 += 1;
+        let id = offered.0;
+        offered.1.push_back((id, text.to_owned()));
+        drop(offered);
+        self.arrived.notify_one();
+        id
+    }
+    /// Takes back every offer not yet handed over.
+    pub fn withdraw(&self) {
+        self.offered.lock().expect("steering mutex").1.clear();
+    }
+    async fn next(&self) -> (u64, String) {
+        loop {
+            if let Some(next) = self.offered.lock().expect("steering mutex").1.pop_front() {
+                return next;
+            }
+            self.arrived.notified().await;
+        }
+    }
+}
+const STEER_METHOD: &str = "_session/steering";
+/// How often a working agent's mail is looked for, and how long after one delivery before the
+/// next: each delivery interrupts what it was generating, so a talkative peer is heard in
+/// batches, while a single message arrives within a few seconds.
+const MAIL_LOOK: Duration = Duration::from_secs(3);
+const MAIL_EVERY: Duration = Duration::from_secs(20);
+const STEER_TIMEOUT: Duration = Duration::from_secs(60);
+const STEER_TRIES: u32 = 4;
+const STEER_SETTLE: Duration = Duration::from_secs(5);
+const STEER_AGAIN: Duration = Duration::from_secs(2);
+
 #[derive(Clone, Copy)]
 pub(crate) struct ResumeSession<'a> {
     pub id: &'a str,
@@ -441,6 +494,8 @@ pub struct Client {
     /// Set for a turn that keeps going (the persistent level): the prompt is stopped once the
     /// agent has been quiet this long, and its own timeout is then the whole budget.
     pub quiet: Option<Duration>,
+    /// What the person sends while the turn runs, where the caller has a way to send it.
+    pub steering: Option<Arc<Steering>>,
     /// Sent as `_meta` on `session/new`: what an isolated session is for, in the words its
     /// adapter reads (`discovery::lean`). An agent that does not know the keys ignores them,
     /// as ACP requires of `_meta`.
@@ -908,6 +963,7 @@ impl Client {
             advertised: Value::Null,
             resumed_at_start: false,
             quiet: None,
+            steering: None,
             capabilities: Capabilities {
                 session_id: String::new(),
                 models: vec![],
@@ -1533,6 +1589,8 @@ impl Client {
             blocks.push(self.attachment_block(attachment));
         }
         let request = PromptRequest::new(self.capabilities.session_id.clone(), blocks);
+        let (deliver, handing) = self.deliver();
+        tokio::pin!(deliver);
         let observations = self.observations.clone();
         let quiet = self.quiet;
         // Resolves once the agent has said and done nothing for `quiet` with no question open.
@@ -1553,6 +1611,7 @@ impl Client {
             }
         };
         let result = tokio::select! {
+            _ = &mut deliver => unreachable!("delivery never ends on its own"),
             _ = gone_quiet => { self.cancel(); Err(AgentError::new(ErrorKind::Timeout, "agent went quiet and was stopped")) }
             result = tokio::time::timeout(timeout, self.connection.send_request(request).block_task()) => match result {
                 Ok(Ok(response)) if response.stop_reason == StopReason::Cancelled => Err(AgentError::new(ErrorKind::Cancelled, "agent cancelled the turn")),
@@ -1562,6 +1621,17 @@ impl Client {
             },
             _ = tokio::signal::ctrl_c() => { self.cancel(); Err(AgentError::new(ErrorKind::Cancelled, "interrupted")) }
         };
+        // A message being handed over as the turn ends has an answer on its way: without it
+        // the message would be said again as the next turn.
+        let _ = tokio::time::timeout(STEER_SETTLE, async {
+            while handing.load(std::sync::atomic::Ordering::Relaxed) {
+                tokio::select! {
+                    _ = &mut deliver => {}
+                    _ = tokio::time::sleep(Duration::from_millis(20)) => {}
+                }
+            }
+        })
+        .await;
         let denied = {
             let mut state = self.observations.lock().expect("observation mutex");
             state.stream = false;
@@ -1624,6 +1694,126 @@ impl Client {
             },
             (false, _) => link(),
         }
+    }
+
+    /// Whether the agent takes a message into a turn that is running.
+    pub fn steers(&self) -> bool {
+        self.advertised
+            .pointer("/_meta/steering/supported")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    }
+    /// Hands the running turn what arrives for it: the person's messages (`steering`) and this
+    /// session's mail. Never resolves; it is dropped with the turn. An agent that does not
+    /// steer is handed nothing, so the person's message waits for the turn's end and mail for
+    /// the agent to read it, as before.
+    fn deliver(
+        &self,
+    ) -> (
+        impl Future<Output = ()> + use<>,
+        Arc<std::sync::atomic::AtomicBool>,
+    ) {
+        let handing = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let busy = handing.clone();
+        let supported = self.steers();
+        let connection = self.connection.clone();
+        let session = self.capabilities.session_id.to_string();
+        let events = self.events.clone();
+        let offered = self.steering.clone();
+        let peer = self.peer.as_ref().map(|peer| peer.id.clone());
+        let delivery = async move {
+            if !supported {
+                return std::future::pending().await;
+            }
+            let mut mail_due = tokio::time::Instant::now() + MAIL_LOOK;
+            loop {
+                let person = async {
+                    match &offered {
+                        Some(offered) => offered.next().await,
+                        None => std::future::pending().await,
+                    }
+                };
+                let (offer, from, text, last) = tokio::select! {
+                    (offer, text) = person => (Some(offer), None, text, None),
+                    _ = tokio::time::sleep_until(mail_due), if peer.is_some() => {
+                        mail_due = tokio::time::Instant::now() + MAIL_LOOK;
+                        let mail = crate::mailbox::waiting(peer.as_deref().unwrap_or_default());
+                        let Some(last) = mail.last().map(|message| message.id) else {
+                            continue;
+                        };
+                        mail_due = tokio::time::Instant::now() + MAIL_EVERY;
+                        let mut from: Vec<&str> = mail.iter().map(|m| m.from.as_str()).collect();
+                        from.dedup();
+                        let said: Vec<String> = mail
+                            .iter()
+                            .map(|m| format!("From {}:\n{}", m.from, m.body))
+                            .collect();
+                        let text = format!(
+                            "While you work, this arrived for you. Take it into account and carry on with what you were doing; answer with send_message only if it asks for an answer.\n\n{}",
+                            said.join("\n\n")
+                        );
+                        (None, Some(from.join(", ")), text, Some(last))
+                    }
+                };
+                // `promptRequired` is no turn to take it: this one has not begun on the agent's
+                // side yet (asked again shortly), or has ended underneath, and then the message
+                // stays where it was for the next turn or the agent's own reading.
+                let mut taken = false;
+                busy.store(true, std::sync::atomic::Ordering::Relaxed);
+                for attempt in 0..STEER_TRIES {
+                    if attempt > 0 {
+                        tokio::time::sleep(STEER_AGAIN).await;
+                    }
+                    let Ok(request) = agent_client_protocol::UntypedMessage::new(
+                        STEER_METHOD,
+                        json!({
+                            "sessionId": session,
+                            "prompt": [{"type": "text", "text": text}],
+                            "_meta": {"steering": {"idleBehavior": "promptRequired"}},
+                        }),
+                    ) else {
+                        break;
+                    };
+                    let answered = tokio::time::timeout(
+                        STEER_TIMEOUT,
+                        connection.send_request(request).block_task(),
+                    )
+                    .await;
+                    match answered {
+                        Ok(Ok(answer)) => match answer["outcome"].as_str() {
+                            Some("injected" | "startedNewTurn") => {
+                                taken = true;
+                                break;
+                            }
+                            Some("promptRequired") => {}
+                            _ => break,
+                        },
+                        _ => break,
+                    }
+                }
+                if !taken {
+                    busy.store(false, std::sync::atomic::Ordering::Relaxed);
+                    continue;
+                }
+                if let (Some(peer), Some(last)) = (&peer, last) {
+                    crate::mailbox::taken(peer, last);
+                }
+                // What an agent said is its own thread's; the person's words are shown as theirs.
+                let shown = match &from {
+                    Some(_) => String::new(),
+                    None => text,
+                };
+                if let Some(events) = &events {
+                    let _ = events.send(ExecutionEvent::Progress(Progress::Steered {
+                        offer,
+                        from,
+                        text: shown,
+                    }));
+                }
+                busy.store(false, std::sync::atomic::Ordering::Relaxed);
+            }
+        };
+        (delivery, handing)
     }
 
     pub fn cancel(&self) {

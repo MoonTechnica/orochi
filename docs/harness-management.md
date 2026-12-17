@@ -149,6 +149,54 @@ hand is ever replaced or removed. `discovery.detect = false` turns the look off;
 | `session/load` is optional | a conversation continues in its session where offered, else from a bounded transcript |
 | Remote MCP transports are optional | the session's server list is settled from `mcpCapabilities` |
 | Images and embedded files in a prompt are optional | an agent that takes neither is given a link |
+| Only some harnesses take a message into a turn that is running | `_meta.steering.supported`; where absent the message waits, as below |
+
+## Saying something to an agent that is working
+
+A turn can run for hours. ACP has `session/prompt` and `session/cancel` and nothing for a turn
+already under way, but the adapters share an extension: `_session/steering`, advertised on
+`initialize` as `_meta.steering.supported`. The agent takes the message into the turn it is in,
+at a point of its own choosing, and carries on. Orochi hands the message over and decides nothing
+else — there is no "urgent" mark, no approval and no extra seat watching the work.
+
+| What is said | To an agent that steers | To one that does not |
+|---|---|---|
+| A message the person sends while the lead works (terminal, window, phone, `orochi threads send`) | handed to the running turn; it leaves the queue and is kept as the person's message in that turn | queued, and sent as the next turn when this one ends |
+| A message from another agent, or a post that mentions the agent (`send_message`, `post`) | handed to the running turn within a few seconds; after a delivery the next is at least 20 seconds later, several messages at once; it is then read | waits until the agent calls `read_messages` |
+
+Details that matter:
+
+- Only words are handed over. A `/command` is Orochi's own, and a message with files attached is
+  sent as a turn of its own.
+- The request is sent with `idleBehavior: "promptRequired"`, so a turn that ended a moment before
+  is never answered by starting a turn nobody is running: the message stays queued, or unread.
+- Up, which takes queued messages back into the input, also takes back what has not been handed
+  over yet. Esc still stops the turn.
+- A helper and a seat beside the lead are reached the same way through their mail; a sandboxed
+  agent has no mailbox and is not.
+- `orochi agents check` reports it under `steering`.
+
+## When an agent stops on an error
+
+An API error, a dropped stream or a crashed CLI ends a turn with an error rather than an answer.
+What Orochi does, in order:
+
+1. **Another candidate at once**, where the route is free to change (a first turn, a one-shot
+   run): the next model or agent that passed every gate takes the task.
+2. **The same agent again, after a wait**, where there is no other candidate (a conversation
+   keeps its agent and model): `scheduler.retry_wait_secs` × the attempts made (5 s, then 10 s),
+   up to `scheduler.max_attempts` (3). Where the agent loads sessions the retry runs in the
+   session that broke off and is told to carry on from where it stopped; otherwise it gets the
+   task again with a note that an attempt failed.
+3. **Another agent**, in a console conversation whose agent still failed: the model that broke is
+   left out of routing for ten minutes and the request goes on with whoever is picked next, from
+   the conversation's transcript — the same path an account that ran out takes.
+
+A usage limit, a rejected sign-in and an unreachable provider cool the account down and skip
+step 2. A turn the agent *finished* is never retried in a conversation, whatever its checks said.
+
+Tested against the fixture (`tests/mailbox.rs`). Not measured against a real provider error:
+none could be produced on demand.
 
 ## One agent to an editor: `orochi serve`
 
@@ -226,6 +274,24 @@ download now gets 15 minutes.
 **Detection on this Mac (2026-12-17), real registry, scratch data folder:** nothing found — none
 of the registry's other agents is installed here, so a real agent found this way has not been
 seen; the fixture test finds one, lists it off, turns it on and opens a session on it.
+
+**Steering (2026-12-18).** Read in the installed adapters' source: `claude-agent-acp` 0.77.0 and
+`codex-acp` 1.10.0 both implement `_session/steering` and advertise it; `orochi agents check`
+without `--prompt` reports it for both real agents and reports its absence for OpenCode 2.0.30.
+Tested against the fixture through the real binary (`tests/mailbox.rs`): a message typed during a
+turn, a message a client queues during a turn under `orochi host`, mail for a working agent, and
+an agent that does not steer.
+
+**Measured on real agents (2026-12-18), scratch data folder, one Mac:** while Claude (`haiku`) and
+then Codex (`gpt-6-luna`) were each writing a 500-word answer, a second message typed into the
+console ("end your whole reply with the exact word BANANA") was handed to the running turn — one
+`session/prompt`, one turn in the store holding both messages — and both replies ended with the
+word. A note left with `orochi peers --say … --to` for a Codex session that was writing reached
+its running turn the same way (the reply ended with the word asked for). The first try of that
+one missed: mail was then looked for only every 20 seconds and the turn ended first, which is why
+it is now looked for every 3. **Not run:** steering during a tool call or an open permission
+question, a turn of hours, the `persistent` level, Antigravity, and the window or a phone as the
+sender (the fixture test covers the row a client writes).
 
 **Not run:** `agents check --prompt` against a real account; a turn on any of the three agents
 above; `orochi serve` with a real editor after these changes; the window's screen in the real

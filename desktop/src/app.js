@@ -486,7 +486,7 @@ const WORDS = {
     "Sandbox · VM": "サンドボックス · VM",
     "This computer · runs in sandbox": "このコンピューター · 実行はサンドボックス",
     "The agents run here, signed in as they are; tests, servers, Docker and Supabase run in a Linux sandbox of its own.":
-      "エージェントはこのコンピューター でいつものサインインのまま動き、テスト・サーバー・Docker・Supabase は専用の Linux サンドボックスで動きます。",
+      "エージェントはこのコンピューターでいつものサインインのまま動き、テスト・サーバー・Docker・Supabase は専用の Linux サンドボックスで動きます。",
     "The agents run on this machine, as they always have.": "エージェントはこのマシン上で、これまでどおり動きます。",
     "A Linux container of its own with a Docker daemon inside. The folder is mounted, not copied.":
       "専用の Linux コンテナで動き、中で Docker デーモンが使えます。フォルダはコピーせずマウントします。",
@@ -718,11 +718,11 @@ const WORDS = {
     "Agent sign-in": "エージェントのサインイン",
     "stored key": "保存したキー",
     config: "設定",
-    "this Mac's environment": "このコンピューター の環境変数",
+    "this Mac's environment": "このコンピューターの環境変数",
     "nothing carried": "引き継ぐものなし",
     "Get a token": "トークンを取得",
     "Renew token": "トークンを更新",
-    "localhost inside reaches this Mac on": "中の localhost からこのコンピューター に届くポート:",
+    "localhost inside reaches this Mac on": "中の localhost からこのコンピューターに届くポート:",
     value: "値",
     "Store key": "キーを保存",
     "No one is seated yet.": "まだ誰も席に着いていません。",
@@ -4348,6 +4348,7 @@ function askSpawn(root, found, worktree, pinned = false) {
     });
     const [, label, about] = PLACES.find(([key]) => key === choice);
     trigger.replaceChildren(row(choice, label), drawn("chevron-down", "fold"));
+    trigger.setAttribute("title", t(label));
     el("spawn-about").replaceChildren(text("span", null, t(about)));
     if (!ready().includes(choice)) el("spawn-about").append(text("span", "later", later()));
     el("spawn-worktree").setAttribute("aria-checked", String(useWorktree));

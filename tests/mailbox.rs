@@ -2846,3 +2846,425 @@ fn brain_checks_changed_projects_and_reports_a_milestone_once() {
     jump(&mut at, 1800);
     db.control(&brain, "stop", None).unwrap();
 }
+
+fn steering_config(dir: &Path, steers: bool) -> std::path::PathBuf {
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mock_acp.py");
+    let mut agent = AgentConfig::preset("test", Provider::OPENAI, "python3", &[]);
+    agent.args = vec![script.display().to_string()];
+    agent.env.insert("MOCK_MODELS".into(), "sol-test".into());
+    if steers {
+        agent.env.insert("MOCK_STEERING".into(), "20".into());
+    }
+    agent.env.insert(
+        "MOCK_LOG".into(),
+        dir.join("agent.jsonl").display().to_string(),
+    );
+    let mut config = Config::default();
+    config.discovery.auto_add = false;
+    config.discovery.detect = false;
+    config.evaluator.auto = false;
+    config.classifier.enabled = false;
+    config.research.enabled = false;
+    config.extensions.machine = false;
+    config.decision.backend = Some(orochi::config::DecisionBackend::Off);
+    config.scheduler.discovery_timeout_secs = 10;
+    config.scheduler.prompt_timeout_secs = 40;
+    config.agents = vec![agent];
+    let path = dir.join("steer.toml");
+    std::fs::write(&path, toml::to_string(&config).unwrap()).unwrap();
+    path
+}
+fn asked(dir: &Path, method: &str) -> Vec<serde_json::Value> {
+    std::fs::read_to_string(dir.join("agent.jsonl"))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|request| request["method"] == method)
+        .collect()
+}
+
+/// ACP has no request for a turn that is already running, so what is typed meanwhile used to
+/// wait for its end — hours, on a model that keeps working. An agent that advertises the
+/// adapters' `_session/steering` is handed it in the turn it is in; one that does not gets it
+/// as the next turn, as before.
+#[test]
+fn what_is_typed_while_the_agent_works_is_handed_to_the_turn_it_is_in() {
+    use std::io::Write;
+    for steers in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("repo")).unwrap();
+        let config = steering_config(dir.path(), steers);
+        let mut chat = Command::new(env!("CARGO_BIN_EXE_orochi"))
+            .arg("--config")
+            .arg(&config)
+            .arg("--data-dir")
+            .arg(dir.path().join("data"))
+            .arg("-C")
+            .arg(dir.path().join("repo"))
+            .arg("chat")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        chat.stdin
+            .take()
+            .unwrap()
+            .write_all(b"Write the greeting\nand keep it to one line\n")
+            .unwrap();
+        let output = chat.wait_with_output().unwrap();
+        let (stdout, stderr) = (
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
+        assert!(output.status.success(), "{stderr}");
+        let steered = asked(dir.path(), "_session/steering");
+        let prompts = asked(dir.path(), "session/prompt");
+        let said = |connection: &rusqlite::Connection| -> Vec<(String, String)> {
+            connection
+                .prepare("SELECT turn_id, text FROM items WHERE kind='user_message' ORDER BY id")
+                .unwrap()
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap()
+        };
+        let activity = orochi::activity::Activity::open(&dir.path().join("data"), 30).unwrap();
+        let said = said(activity.connection());
+        assert_eq!(said.len(), 2, "each message is kept once: {said:?}");
+        if steers {
+            assert_eq!(prompts.len(), 1, "one turn: {stdout}{stderr}");
+            assert_eq!(steered.len(), 1);
+            assert_eq!(
+                steered[0]["params"]["prompt"][0]["text"],
+                "and keep it to one line"
+            );
+            assert_eq!(
+                steered[0]["params"]["_meta"]["steering"]["idleBehavior"], "promptRequired",
+                "a turn that ended underneath must not become a turn nobody runs"
+            );
+            assert!(
+                stdout.contains("steered: and keep it to one line"),
+                "{stdout}"
+            );
+            assert_eq!(
+                said[0].0, said[1].0,
+                "it was said in the turn that was running"
+            );
+        } else {
+            assert!(
+                steered.is_empty(),
+                "an agent that does not steer is not asked to"
+            );
+            assert_eq!(prompts.len(), 2, "{stdout}{stderr}");
+            assert_ne!(said[0].0, said[1].0);
+        }
+    }
+}
+
+/// An agent reads its mail when it thinks to, and one that works for hours may not: a message
+/// for a session whose turn is running is handed to that turn, and is then read.
+#[test]
+fn mail_for_an_agent_that_is_working_is_handed_to_its_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("repo")).unwrap();
+    let config = steering_config(dir.path(), true);
+    let data = dir.path().join("data");
+    let worker = Command::new(env!("CARGO_BIN_EXE_orochi"))
+        .arg("--config")
+        .arg(&config)
+        .arg("--data-dir")
+        .arg(&data)
+        .arg("-C")
+        .arg(dir.path().join("repo"))
+        .args(["--peer-name", "worker", "Implement the greeting"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let peer = || -> Option<(String, String, String)> {
+        let connection = rusqlite::Connection::open(data.join("activity.sqlite3")).ok()?;
+        connection
+            .query_row(
+                "SELECT project_id, name, id FROM peers WHERE name LIKE 'worker%' AND left_at IS NULL",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .ok()
+    };
+    let started = std::time::Instant::now();
+    let (channel, name, id) = loop {
+        if let Some(found) = peer() {
+            break found;
+        }
+        assert!(started.elapsed().as_secs() < 15, "the worker never joined");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    let mailbox = Mailbox::open(&data, &MailboxConfig::default()).unwrap();
+    mailbox
+        .speak(&channel, Some(&name), "use the simpler shape", None)
+        .unwrap();
+    let output = worker.wait_with_output().unwrap();
+    let (stdout, stderr) = (
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    assert!(output.status.success(), "{stderr}");
+    let steered = asked(dir.path(), "_session/steering");
+    assert_eq!(steered.len(), 1, "{stdout}{stderr}");
+    let text = steered[0]["params"]["prompt"][0]["text"].as_str().unwrap();
+    assert!(text.contains("From user:\nuse the simpler shape"), "{text}");
+    assert!(stdout.contains("use the simpler shape"), "{stdout}");
+    // Handed over is read: it is not waiting again when the agent next looks.
+    let unread: i64 = rusqlite::Connection::open(data.join("activity.sqlite3"))
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM messages m JOIN peers p ON p.id=?1 WHERE m.id > p.last_read",
+            [&id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(unread, 0);
+}
+
+/// A window or a phone sends a message by queueing a turn. Sent while a turn runs, it is said
+/// into that turn, and the row that queued it goes: the message is in the conversation once.
+#[test]
+fn a_message_a_client_sends_while_a_turn_runs_is_said_into_that_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    let config = steering_config(dir.path(), true);
+    let orochi = |args: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_orochi"));
+        command
+            .arg("--config")
+            .arg(&config)
+            .arg("--data-dir")
+            .arg(dir.path().join("data"))
+            .arg("-C")
+            .arg(&repo)
+            .args(args);
+        command
+    };
+    let done = |output: std::process::Output| {
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output.stdout
+    };
+    let new = done(orochi(&["threads", "new", "--json"]).output().unwrap());
+    let thread = serde_json::from_slice::<Value>(&new).unwrap()["thread"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    done(
+        orochi(&[
+            "threads",
+            "send",
+            "--no-host",
+            &thread,
+            "Write the greeting",
+        ])
+        .output()
+        .unwrap(),
+    );
+    let mut host = orochi(&["host", "--thread", &thread])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let wait = |what: &str, met: &dyn Fn() -> bool| {
+        while !met() {
+            assert!(std::time::Instant::now() < deadline, "never: {what}");
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    };
+    wait("the agent was prompted", &|| {
+        !asked(dir.path(), "session/prompt").is_empty()
+    });
+    done(
+        orochi(&[
+            "threads",
+            "send",
+            "--no-host",
+            &thread,
+            "and keep it to one line",
+        ])
+        .output()
+        .unwrap(),
+    );
+    wait("the message was handed over", &|| {
+        !asked(dir.path(), "_session/steering").is_empty()
+    });
+    let activity = orochi::activity::Activity::attach(&dir.path().join("data"), 30).unwrap();
+    let rows = || -> Vec<(String, String, String)> {
+        activity
+            .connection()
+            .prepare(
+                "SELECT i.text, t.state, t.id FROM items i JOIN turns t ON t.id=i.turn_id
+                 WHERE i.kind='user_message' ORDER BY i.id",
+            )
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    };
+    wait("the turn ended", &|| {
+        let rows = rows();
+        rows.len() == 2 && rows.iter().all(|row| row.1 == "completed")
+    });
+    done(orochi(&["threads", "stop", &thread]).output().unwrap());
+    let _ = host.wait();
+    let rows = rows();
+    assert_eq!(rows[1].0, "and keep it to one line");
+    assert_eq!(rows[0].2, rows[1].2, "one turn holds both: {rows:?}");
+    assert_eq!(asked(dir.path(), "session/prompt").len(), 1);
+    let turns: i64 = activity
+        .connection()
+        .query_row("SELECT count(*) FROM turns", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(turns, 1, "the queued row went with the message it carried");
+}
+
+fn breaking_config(dir: &Path, agents: &[(&str, &[(&str, &str)])]) -> std::path::PathBuf {
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mock_acp.py");
+    let listed = agents
+        .iter()
+        .map(|(id, env)| {
+            let mut agent = AgentConfig::preset(id, Provider::OPENAI, "python3", &[]);
+            agent.args = vec![script.display().to_string()];
+            agent.env.insert("MOCK_MODELS".into(), "sol-test".into());
+            agent.env.insert(
+                "MOCK_LOG".into(),
+                dir.join(format!("{id}.jsonl")).display().to_string(),
+            );
+            for (key, value) in env.iter() {
+                agent.env.insert((*key).into(), (*value).into());
+            }
+            agent
+        })
+        .collect();
+    let mut config = Config {
+        agents: listed,
+        ..Config::default()
+    };
+    config.discovery.auto_add = false;
+    config.discovery.detect = false;
+    config.evaluator.auto = false;
+    config.classifier.enabled = false;
+    config.research.enabled = false;
+    config.extensions.machine = false;
+    config.decision.backend = Some(orochi::config::DecisionBackend::Off);
+    config.scheduler.discovery_timeout_secs = 10;
+    config.scheduler.prompt_timeout_secs = 40;
+    config.scheduler.retry_wait_secs = 0;
+    let path = dir.join("breaking.toml");
+    std::fs::write(&path, toml::to_string(&config).unwrap()).unwrap();
+    path
+}
+fn requests(dir: &Path, agent: &str, method: &str) -> Vec<serde_json::Value> {
+    std::fs::read_to_string(dir.join(format!("{agent}.jsonl")))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|request| request["method"] == method)
+        .collect()
+}
+
+/// An error that ends a turn is usually the provider's of the moment. The retry used to open a
+/// fresh session and be told the whole task again; it carries on in the session that broke off,
+/// with what the agent had read and done there.
+#[test]
+fn a_turn_that_broke_off_is_carried_on_in_the_session_it_broke_off_in() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("repo")).unwrap();
+    let config = breaking_config(
+        dir.path(),
+        &[(
+            "test",
+            &[("MOCK_BREAK_ON", "greeting"), ("MOCK_BREAK_TIMES", "1")],
+        )],
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_orochi"))
+        .arg("--config")
+        .arg(&config)
+        .arg("--data-dir")
+        .arg(dir.path().join("data"))
+        .arg("-C")
+        .arg(dir.path().join("repo"))
+        .arg("Implement the greeting")
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    let prompts = requests(dir.path(), "test", "session/prompt");
+    assert_eq!(prompts.len(), 2, "{stderr}");
+    let broke_in = prompts[0]["params"]["sessionId"].as_str().unwrap();
+    let loaded = requests(dir.path(), "test", "session/load");
+    assert!(
+        loaded
+            .iter()
+            .any(|load| load["params"]["sessionId"] == broke_in),
+        "the retry loads the session that broke off: {loaded:?}"
+    );
+    assert_eq!(prompts[1]["params"]["sessionId"], broke_in);
+    let again = prompts[1]["params"]["prompt"][0]["text"].as_str().unwrap();
+    assert!(again.contains("cut off before it finished"), "{again}");
+    assert!(again.contains("Implement the greeting"), "{again}");
+}
+
+/// A conversation keeps its agent, so an agent that keeps breaking off used to end the turn
+/// with nothing done. Once the retries are spent the request goes on with another agent, as
+/// it does when an account runs out.
+#[test]
+fn a_conversation_whose_agent_keeps_breaking_off_goes_on_with_another() {
+    use std::io::Write;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("repo")).unwrap();
+    let config = breaking_config(
+        dir.path(),
+        &[("first", &[("MOCK_BREAK_ON", "louder")]), ("second", &[])],
+    );
+    let mut chat = Command::new(env!("CARGO_BIN_EXE_orochi"))
+        .arg("--config")
+        .arg(&config)
+        .arg("--data-dir")
+        .arg(dir.path().join("data"))
+        .arg("-C")
+        .arg(dir.path().join("repo"))
+        .args(["--agent", "first", "chat"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    chat.stdin
+        .take()
+        .unwrap()
+        .write_all(b"Write the greeting\nnow make it louder\n")
+        .unwrap();
+    let output = chat.wait_with_output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("first kept breaking off · carrying the request on with another agent"),
+        "{stderr}"
+    );
+    let asked_of = |agent: &str| {
+        requests(dir.path(), agent, "session/prompt")
+            .iter()
+            .filter(|prompt| {
+                prompt["params"]["prompt"][0]["text"]
+                    .as_str()
+                    .is_some_and(|text| text.contains("louder"))
+            })
+            .count()
+    };
+    assert_eq!(asked_of("first"), 3, "the scheduler's own tries come first");
+    assert_eq!(asked_of("second"), 1, "{stderr}");
+}

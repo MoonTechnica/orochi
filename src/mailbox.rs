@@ -1307,6 +1307,42 @@ impl Mailbox {
         Ok(messages)
     }
 
+    /// What `read` would return, without marking it read: a look before a delivery that may
+    /// not be taken.
+    pub fn unread(&self, id: &str, limit: usize) -> Result<Vec<Message>> {
+        let channel = self.channel_of(id)?;
+        let (last_read, name): (i64, String) = self.connection.query_row(
+            "SELECT last_read, name FROM peers WHERE id = ?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let mut stmt = self.connection.prepare(&format!(
+            "SELECT {} FROM messages
+            WHERE project_id = ?1 AND id > ?2 AND sender != ?3
+              AND (recipient = ?3 OR recipient = '*'
+                   OR (mentions IS NOT NULL AND EXISTS
+                       (SELECT 1 FROM json_each(messages.mentions) WHERE lower(value)=lower(?5))))
+            ORDER BY id LIMIT ?4",
+            Self::COLUMNS
+        ))?;
+        let messages = stmt
+            .query_map(
+                params![channel, last_read, id, limit as i64, name],
+                Self::message_from_row,
+            )?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(messages)
+    }
+    /// Marks everything up to `last` read, never moving back: the agent may have read past it
+    /// itself in the meantime.
+    pub fn mark_read(&self, id: &str, last: i64) -> Result<()> {
+        self.connection.execute(
+            "UPDATE peers SET last_read = max(last_read, ?2) WHERE id = ?1",
+            params![id, last],
+        )?;
+        Ok(())
+    }
+
     /// What was posted to the channel — not what was said in threads — that this peer was not
     /// pushed, for an agent that wants to know what the room has been saying. Nothing is marked
     /// read: it is a look, not a delivery.
@@ -1546,6 +1582,24 @@ impl Drop for Inbox {
         if let Ok(mailbox) = Mailbox::open(&active.data, &active.config) {
             let _ = mailbox.unregister(&self.id);
         }
+    }
+}
+
+/// What is waiting for a session that is working, for handing to it in the turn it is in
+/// (`acp::Client::prompt_with`); `taken` marks it read once the agent has it.
+pub fn waiting(peer: &str) -> Vec<Message> {
+    let Some(active) = ACTIVE.get() else {
+        return vec![];
+    };
+    Mailbox::open(&active.data, &active.config)
+        .and_then(|mailbox| mailbox.unread(peer, 20))
+        .unwrap_or_default()
+}
+pub fn taken(peer: &str, last: i64) {
+    if let Some(active) = ACTIVE.get()
+        && let Ok(mailbox) = Mailbox::open(&active.data, &active.config)
+    {
+        let _ = mailbox.mark_read(peer, last);
     }
 }
 

@@ -2111,6 +2111,19 @@ impl Activity {
         )? == 1)
     }
 
+    /// A queued message that was said into the turn already running instead: the row goes,
+    /// with its text, which the running turn now holds as an item of its own.
+    pub fn absorb_queued(&self, turn: &str) -> Result<()> {
+        // A host has claimed the row by the time the console holds the message; nothing has
+        // run under it while it has no seat.
+        self.connection.execute(
+            "DELETE FROM turns WHERE id=?1 AND state IN ('queued','running')
+               AND NOT EXISTS (SELECT 1 FROM seats WHERE turn_id=?1)",
+            [turn],
+        )?;
+        Ok(())
+    }
+
     pub fn turn_state(&self, turn: &str, state: TurnState) -> Result<()> {
         let done = !matches!(state, TurnState::Queued | TurnState::Running);
         self.connection.execute(

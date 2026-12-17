@@ -839,6 +839,10 @@ pub struct SchedulerConfig {
     pub max_attempts: usize,
     pub discovery_timeout_secs: u64,
     pub prompt_timeout_secs: u64,
+    /// Before the same agent and model are tried again after an attempt that broke off: this
+    /// long, times the number of attempts made. An error that ends a turn is often the
+    /// provider's of the moment, and a retry at once meets it again.
+    pub retry_wait_secs: u64,
     pub cache_ttl_secs: i64,
     pub permission: PermissionMode,
     /// Let several Orochi runs share one working directory (shared instead of exclusive lock).
@@ -859,6 +863,7 @@ impl Default for SchedulerConfig {
             max_attempts: 3,
             discovery_timeout_secs: 30,
             prompt_timeout_secs: 1800,
+            retry_wait_secs: 5,
             cache_ttl_secs: 1800,
             permission: PermissionMode::Ask,
             shared_workspace: false,
@@ -1656,6 +1661,10 @@ impl Config {
         ensure!(
             (1..=10).contains(&s.max_attempts),
             "max_attempts must be in 1..=10"
+        );
+        ensure!(
+            s.retry_wait_secs <= 600,
+            "retry_wait_secs must be at most 600"
         );
         ensure!(
             s.persist_idle_secs >= 60 && s.persist_total_secs >= s.persist_idle_secs,

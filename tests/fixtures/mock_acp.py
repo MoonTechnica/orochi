@@ -28,8 +28,11 @@ root = None
 
 
 mcp_servers = []
+broken = []
+if log_path and os.path.exists(log_path + ".broken"):
+    broken = list(open(log_path + ".broken").read())
 offered = []
-if behavior == "permission_persist" or os.environ.get("MOCK_CANCELLABLE"):
+if behavior == "permission_persist" or os.environ.get("MOCK_CANCELLABLE") or os.environ.get("MOCK_STEERING"):
     # Unbuffered, so waiting on the descriptor sees a line that has already arrived.
     sys.stdin = open(0, "rb", buffering=0)
 
@@ -779,8 +782,12 @@ for line in sys.stdin:
                 # ACP has no field for browsing, web access or image generation; an agent that
                 # can says so in `_meta`, the way Orochi's other extensions do.
                 capabilities["_meta"] = {"orochi.dev/capabilities": json.loads(os.environ["MOCK_ABILITIES"])}
-            result(request, {"protocolVersion": 1, "agentCapabilities": capabilities,
-                "agentInfo": {"name": "fixture", "version": "1"}, "authMethods": []})
+            answer = {"protocolVersion": 1, "agentCapabilities": capabilities,
+                "agentInfo": {"name": "fixture", "version": "1"}, "authMethods": []}
+            if os.environ.get("MOCK_STEERING"):
+                # The adapters' extension: a message taken into the turn that is running.
+                answer["_meta"] = {"steering": {"supported": True}}
+            result(request, answer)
     elif method in ("session/new", "session/load"):
         if method == "session/load" and os.environ.get("MOCK_LOAD_NEEDS_NEW") and not opened_new_session:
             send({"id": request["id"], "error": {"code": -32602, "message": "session/new is required first"}})
@@ -1036,6 +1043,19 @@ for line in sys.stdin:
         elif behavior == "retry_once" and not (root / "partial.txt").exists():
             (root / "partial.txt").write_text("unfinished work\n")
             result(request, {"stopReason": "max_tokens"})
+        elif os.environ.get("MOCK_BREAK_ON") and os.environ["MOCK_BREAK_ON"] in request["params"]["prompt"][0]["text"] \
+                and (os.environ.get("MOCK_BREAK_TIMES") is None or len(broken) < int(os.environ["MOCK_BREAK_TIMES"])):
+            # A turn that breaks off the way a provider's failure of the moment does: some of the
+            # answer, then the bridge's generic error. MOCK_BREAK_TIMES bounds how often, counted
+            # across restarts in a file beside the log.
+            broken.append(1)
+            if log_path:
+                with open(log_path + ".broken", "a") as out:
+                    out.write("x")
+            send({"method": "session/update", "params": {"sessionId": session, "update": {
+                "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "partial\n"}}}})
+            send({"id": request["id"], "error": {"code": -32603, "message": "Internal error",
+                "data": {"details": "API Error: 529 Overloaded"}}})
         elif behavior == "rate_when_asked" and os.environ.get("MOCK_RATE_ON", "") in request["params"]["prompt"][0]["text"]:
             # Refused with a rate limit (agent scope) on the prompts that contain MOCK_RATE_ON.
             send({"id": request["id"], "error": {"code": 429, "message": "rate limit exceeded", "data": {
@@ -1112,6 +1132,32 @@ for line in sys.stdin:
                 "options": [{"optionId": "deny", "name": "Deny", "kind": "reject_once"}, {"optionId": "allow", "name": "Allow", "kind": "allow_once"}]}})
         elif behavior == "incomplete":
             result(request, {"stopReason": "max_tokens"})
+        elif os.environ.get("MOCK_STEERING") and "You are a task classifier" not in request["params"]["prompt"][0]["text"]:
+            # A turn that stays open MOCK_STEERING seconds for `_session/steering`: each
+            # message is taken into it and said back, and the first ends the turn.
+            import select as wait
+            send({"method": "session/update", "params": {"sessionId": session, "update": {
+                "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "working\n"}}}})
+            until = time.time() + float(os.environ["MOCK_STEERING"])
+            while time.time() < until and wait.select([sys.stdin], [], [], max(0, until - time.time()))[0]:
+                heard = json.loads(sys.stdin.readline())
+                if log_path:
+                    with open(log_path, "a") as log:
+                        log.write(json.dumps(heard) + "\n")
+                if heard.get("method") == "_session/steering":
+                    result(heard, {"outcome": "injected"})
+                    send({"method": "session/update", "params": {"sessionId": session, "update": {
+                        "sessionUpdate": "agent_message_chunk", "content": {"type": "text",
+                            "text": "steered: " + heard["params"]["prompt"][0]["text"] + "\n"}}}})
+                    break
+                if heard.get("method") == "session/cancel":
+                    result(request, {"stopReason": "cancelled"})
+                    break
+            else:
+                finish(request)
+                continue
+            if heard.get("method") == "_session/steering":
+                finish(request)
         elif os.environ.get("MOCK_CANCELLABLE") and "Count from 1 to" in request["params"]["prompt"][0]["text"]:
             # A turn that can be stopped in the middle: it begins to answer, then ends as
             # cancelled when `session/cancel` arrives, as the protocol asks of an agent.
@@ -1128,6 +1174,8 @@ for line in sys.stdin:
             result(request, {"stopReason": "cancelled" if stopped else "end_turn"})
         else:
             finish(request)
+    elif method == "_session/steering":
+        result(request, {"outcome": "promptRequired", "reason": "noRunningTurn"})
     elif method == "session/cancel":
         sys.exit(0)
     elif request.get("id") == "permission-1":
