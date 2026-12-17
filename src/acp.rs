@@ -130,6 +130,11 @@ struct Observation {
     denied: bool,
     /// `usage_update` notifications seen since the turn began.
     requests: u32,
+    /// When the agent last said or did anything in this session, and how many of its
+    /// permission questions are waiting for an answer: a turn told to keep going is stopped
+    /// for going quiet, never for waiting on the person.
+    heard: Option<std::time::Instant>,
+    waiting: u32,
 }
 
 struct Lifecycle(Option<JoinHandle<()>>);
@@ -432,6 +437,9 @@ pub struct Client {
     pub capabilities: Capabilities,
     pub(crate) resumed_at_start: bool,
     timeout: Duration,
+    /// Set for a turn that keeps going (the persistent level): the prompt is stopped once the
+    /// agent has been quiet this long, and its own timeout is then the whole budget.
+    pub quiet: Option<Duration>,
     /// Sent as `_meta` on `session/new`: what an isolated session is for, in the words its
     /// adapter reads (`discovery::lean`). An agent that does not know the keys ignores them,
     /// as ACP requires of `_meta`.
@@ -662,6 +670,7 @@ impl Client {
                         if value["sessionId"] != state.session["sessionId"] {
                             return Ok(());
                         }
+                        state.heard = Some(std::time::Instant::now());
                         let update = &value["update"];
                         if update["sessionUpdate"] == "config_option_update" {
                             state.session["configOptions"] = update["configOptions"].clone();
@@ -711,7 +720,8 @@ impl Client {
                     async move |request: RequestPermissionRequest, responder, _connection| {
                         let value = serde_json::to_value(&request).unwrap_or_default();
                         let active = {
-                            let state = permission_state.lock().expect("observation mutex");
+                            let mut state = permission_state.lock().expect("observation mutex");
+                            state.waiting += 1;
                             state.stream && value["sessionId"] == state.session["sessionId"]
                         };
                         // A read-only session may look at anything and change nothing.
@@ -793,6 +803,11 @@ impl Client {
                         } else {
                             None
                         };
+                        {
+                            let mut state = permission_state.lock().expect("observation mutex");
+                            state.waiting = state.waiting.saturating_sub(1);
+                            state.heard = Some(std::time::Instant::now());
+                        }
                         let outcome = if let Some(id) = decision {
                             RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(id))
                         } else {
@@ -844,6 +859,7 @@ impl Client {
             lifecycle,
             shutdown: Some(shutdown_tx),
             resumed_at_start: false,
+            quiet: None,
             capabilities: Capabilities {
                 session_id: String::new(),
                 models: vec![],
@@ -1460,13 +1476,35 @@ impl Client {
             o.requests = 0;
             o.last_error = Value::Null;
             o.reply.clear();
+            o.heard = Some(std::time::Instant::now());
+            o.waiting = 0;
         }
         let mut blocks = vec![ContentBlock::Text(TextContent::new(prompt))];
         for attachment in attachments {
             blocks.push(self.attachment_block(attachment));
         }
         let request = PromptRequest::new(self.capabilities.session_id.clone(), blocks);
+        let observations = self.observations.clone();
+        let quiet = self.quiet;
+        // Resolves once the agent has said and done nothing for `quiet` with no question open.
+        let gone_quiet = async move {
+            let Some(quiet) = quiet else {
+                return std::future::pending::<()>().await;
+            };
+            loop {
+                let wait = {
+                    let o = observations.lock().expect("observation mutex");
+                    let since = o.heard.map_or(Duration::ZERO, |h| h.elapsed());
+                    if o.waiting == 0 && since >= quiet {
+                        return;
+                    }
+                    quiet.saturating_sub(since).max(Duration::from_secs(1))
+                };
+                tokio::time::sleep(wait).await;
+            }
+        };
         let result = tokio::select! {
+            _ = gone_quiet => { self.cancel(); Err(AgentError::new(ErrorKind::Timeout, "agent went quiet and was stopped")) }
             result = tokio::time::timeout(timeout, self.connection.send_request(request).block_task()) => match result {
                 Ok(Ok(response)) if response.stop_reason == StopReason::Cancelled => Err(AgentError::new(ErrorKind::Cancelled, "agent cancelled the turn")),
                 Ok(Ok(response)) => Ok(response.stop_reason == StopReason::EndTurn),

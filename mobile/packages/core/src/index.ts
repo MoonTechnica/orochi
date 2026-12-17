@@ -28,5 +28,6 @@ export * from './cache';
 export * from './errors';
 export * from './drafts';
 export * from './tools';
+export * from './levels';
 export * from './usage';
 export * from './tabs';

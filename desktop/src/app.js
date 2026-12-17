@@ -453,6 +453,11 @@ const WORDS = {
     Send: "送信",
     Stop: "停止",
     "Message…": "メッセージ…",
+    "How far should Orochi take each request?": "Orochi が各依頼をどこまで進めるか",
+    "One agent, one pass: quick answers and small changes": "一人で一回。すぐ答える質問や小さな変更に",
+    "As much as the request calls for": "依頼の規模に合わせて自動",
+    "Always plan, do and review, with a reviewer alongside": "必ず設計・実装・レビュー。レビュー役も付ける",
+    "Keep the team working until everything asked is done": "頼んだことが全部終わるまでチームが続ける",
     "Message the team…": "チームにメモ…",
     "Delivered when the agent next checks.": "エージェントが次に確認したときに届きます。",
     "Starting the agent…": "エージェントを起動しています…",
@@ -3761,6 +3766,53 @@ function folderLabel() {
   el("folder-name").textContent = thread ? thread.project : t("No folder");
 }
 
+/// How far the conversation takes each request (`types::Level`): the console's `/level`.
+/// Its names stay English in every language, as Codex's own picker keeps them; what each one
+/// does is said in the window's language.
+const LEVELS = [
+  ["light", "Light", "One agent, one pass: quick answers and small changes"],
+  ["standard", "Standard", "As much as the request calls for"],
+  ["thorough", "Thorough", "Always plan, do and review, with a reviewer alongside"],
+  ["persistent", "Persistent", "Keep the team working until everything asked is done"],
+];
+const levelName = (name) => name;
+
+function showLevel(level) {
+  const [key, label] = LEVELS.find(([k]) => k === level) || LEVELS[1];
+  el("level-picker").dataset.level = key;
+  el("level-name").textContent = levelName(label);
+}
+
+function closeLevels() {
+  el("level-menu").hidden = true;
+  el("level").setAttribute("aria-expanded", "false");
+}
+
+function openLevels() {
+  const menu = el("level-menu");
+  menu.replaceChildren(text("div", "head", t("How far should Orochi take each request?")));
+  const current = el("level-picker").dataset.level || "standard";
+  for (const [index, [key, label, describe]] of LEVELS.entries()) {
+    const row = document.createElement("button");
+    row.type = "button";
+    row.setAttribute("role", "menuitemradio");
+    row.setAttribute("aria-checked", String(key === current));
+    const line = text("span", "row");
+    line.append(text("span", "name", `${index + 1}. ${levelName(label)}`));
+    if (key === current) line.append(drawn("check", "tick"));
+    row.append(line, text("span", "where", t(describe)));
+    row.addEventListener("click", async () => {
+      closeLevels();
+      if (!state.thread) return;
+      showLevel(key);
+      await call("set_level", { thread: state.thread, level: key });
+    });
+    menu.append(row);
+  }
+  menu.hidden = false;
+  el("level").setAttribute("aria-expanded", "true");
+}
+
 function closeFolders() {
   el("folder-menu").hidden = true;
   el("folder").setAttribute("aria-expanded", "false");
@@ -5286,8 +5338,12 @@ const JOB_NAMES = {
 el("folder").addEventListener("click", () => {
   el("folder-menu").hidden ? openFolders() : closeFolders();
 });
+el("level").addEventListener("click", () => {
+  el("level-menu").hidden ? openLevels() : closeLevels();
+});
 document.addEventListener("click", (event) => {
   if (!el("folder-picker").contains?.(event.target)) closeFolders();
+  if (!el("level-picker").contains?.(event.target)) closeLevels();
 });
 
 // Notifications -------------------------------------------------------------
@@ -13093,6 +13149,7 @@ async function drawWorkspace() {
   el("thread-status").textContent = "";
   el("threads-ctl").hidden = true;
   el("interrupt").hidden = true;
+  el("level-picker").hidden = true;
   state.cwd = project.root;
   state.where = `${project.name} · ${branch || "—"}`;
   state.view = view;
@@ -13767,6 +13824,8 @@ async function refresh(full) {
   el("thread-status").textContent = brain ? t(STATES[thread.thread.status] || thread.thread.status) : thread.thread.status;
   state.cwd = thread.thread.cwd;
   el("interrupt").hidden = thread.thread.status !== "working";
+  el("level-picker").hidden = false;
+  if (el("level-menu").hidden) showLevel(thread.level);
   // A host can stop while this window stays open — its machine sleeps, it is killed, it
   // crashes — and nothing else here would notice: the turn would claim to be running for ever
   // under an agent that is not there. Looked at on every pass.

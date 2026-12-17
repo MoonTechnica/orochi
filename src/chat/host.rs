@@ -118,8 +118,17 @@ pub async fn run(
             None
         }
     };
+    // The level a client chose for the thread is where its session starts; a later choice is
+    // read by `feed` and typed as `/level`.
+    let level = activity
+        .lock()
+        .expect("activity store")
+        .level(thread)
+        .ok()
+        .flatten();
     let (keys, keyboard) = crate::chat::term::Keyboard::channel();
     let typist = tokio::spawn(feed(
+        level.clone(),
         activity.clone(),
         thread.to_owned(),
         host.clone(),
@@ -139,6 +148,8 @@ pub async fn run(
             permission,
             config_path: Some(config_path.to_path_buf()),
             thread: Some(thread.to_owned()),
+            level: level.as_deref().and_then(crate::types::Level::parse),
+            request: None,
         },
         Some(keyboard),
     )
@@ -151,6 +162,7 @@ pub async fn run(
 /// command the same request is at a terminal, so both ends reach the one implementation of
 /// what each means. Letting the sender drop ends the session, which is how a host leaves.
 async fn feed(
+    mut level: Option<String>,
     activity: Shared,
     thread: String,
     host: String,
@@ -165,6 +177,21 @@ async fn feed(
         keys.send(Key::Paste(text.to_owned())).is_ok() && keys.send(Key::Enter).is_ok()
     };
     loop {
+        let chosen = activity
+            .lock()
+            .expect("activity store")
+            .level(&thread)
+            .ok()
+            .flatten();
+        if chosen.is_some() && chosen != level {
+            level = chosen;
+            if !line(
+                &keys,
+                &format!("/level {}", level.as_deref().unwrap_or_default()),
+            ) {
+                return;
+            }
+        }
         let control = activity
             .lock()
             .expect("activity store")

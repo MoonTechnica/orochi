@@ -75,6 +75,14 @@ impl Keyboard {
     }
     /// A keyboard someone else types at: `orochi host` feeds it from the store. Dropping the
     /// sender ends the session, which is how a host leaves when it has been idle long enough.
+    /// One message and the end of input, as a pipe carrying that one line would give.
+    pub fn scripted(text: String) -> Self {
+        let (sender, keys) = mpsc::unbounded_channel();
+        for key in [Key::Paste(text), Key::Enter, Key::Eof] {
+            let _ = sender.send(key);
+        }
+        Self { keys }
+    }
     pub fn channel() -> (mpsc::UnboundedSender<Key>, Self) {
         let (sender, keys) = mpsc::unbounded_channel();
         (sender, Self { keys })

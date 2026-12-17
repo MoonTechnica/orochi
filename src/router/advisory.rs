@@ -208,6 +208,7 @@ async fn turn(
                 lean: None,
                 timed: None,
                 web: false,
+                judge: false,
             };
             let started = Session::start(choice, &selection).await;
             match started {

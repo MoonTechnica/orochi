@@ -223,6 +223,7 @@ impl AgentAdapter for ProviderAdapter {
         } else if text.contains("connection closed")
             || text.contains("broken pipe")
             || text.contains("failed to spawn")
+            || unreachable(&text)
         {
             ErrorKind::Unavailable
         } else {
@@ -360,4 +361,18 @@ impl AgentAdapter for ProviderAdapter {
             serde_json::from_value(payload.pointer("/_meta/orochi.dev~1quota")?.clone()).ok()?;
         (quota.remaining.is_finite() && (0.0..=1.0).contains(&quota.remaining)).then_some(quota)
     }
+}
+
+/// A server that is not there: OpenCode's `ConnectionRefused: Unable to connect` for an LM Studio
+/// that is not running (measured 2026-12-17: three local models tried in turn, 85 s each).
+pub fn unreachable(text: &str) -> bool {
+    let text = text.to_ascii_lowercase();
+    [
+        "connectionrefused",
+        "connection refused",
+        "econnrefused",
+        "unable to connect",
+    ]
+    .iter()
+    .any(|phrase| text.contains(phrase))
 }

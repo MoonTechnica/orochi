@@ -325,6 +325,7 @@ fn frontier_selected_first_for_extreme_work_and_overrides_obey_hard_constraints(
                 busy,
                 taken: &[],
                 difficulty: None,
+                persist: false,
                 root: dir.path(),
                 time: now(),
             },
@@ -345,6 +346,7 @@ fn frontier_selected_first_for_extreme_work_and_overrides_obey_hard_constraints(
                 busy: &[],
                 taken: &[],
                 difficulty: None,
+                persist: false,
                 root: dir.path(),
                 time: now(),
             },
@@ -731,6 +733,7 @@ fn one_failed_turn_does_not_rule_out_the_only_model_but_several_do() {
                 busy: &[],
                 taken: &[],
                 difficulty: None,
+                persist: false,
                 root: dir.path(),
                 time: now(),
             },
@@ -962,6 +965,7 @@ fn a_seat_beside_another_takes_a_model_of_its_own_while_one_is_left() {
             &ScoringContext {
                 task: &task,
                 difficulty: None,
+                persist: false,
                 overrides: &overrides,
                 config: &config,
                 policies: &registry,
@@ -2504,6 +2508,7 @@ mod preferences {
                     busy: &[],
                     taken: &[],
                     difficulty: None,
+                    persist: false,
                     root: dir.path(),
                     time: now(),
                 },
@@ -2611,6 +2616,7 @@ mod fit {
             scorer::candidates(
                 &[(&agent, &capabilities)],
                 &ScoringContext {
+                    persist: false,
                     task: &task,
                     overrides: &Overrides::default(),
                     config: &config,
@@ -2681,6 +2687,7 @@ mod fit {
                 busy: &[],
                 taken: &[],
                 difficulty: None,
+                persist: false,
                 root: dir.path(),
                 time: now(),
             },
@@ -2730,6 +2737,7 @@ mod fit {
                     busy: &[],
                     taken: &[],
                     difficulty: None,
+                    persist: false,
                     root: dir.path(),
                     time: now(),
                 },
@@ -2960,6 +2968,7 @@ fn a_small_task_goes_where_a_session_has_measured_cheaper() {
                 busy: &[],
                 taken: &[],
                 difficulty: None,
+                persist: false,
                 root: dir.path(),
                 time: now(),
             },
@@ -3247,6 +3256,7 @@ fn the_predicted_tokens_include_what_opening_the_session_costs() {
             busy: &[],
             taken: &[],
             difficulty: None,
+            persist: false,
             root: dir.path(),
             time: now(),
         },
@@ -3898,6 +3908,7 @@ mod effort {
                     busy: &[],
                     taken: &[],
                     difficulty: None,
+                    persist: false,
                     root: dir.path(),
                     time: now(),
                 },
@@ -3983,6 +3994,7 @@ mod providers {
                 busy: &[],
                 taken: &[],
                 difficulty: None,
+                persist: false,
                 root: dir.path(),
                 time: now(),
             },
@@ -4038,6 +4050,7 @@ mod capabilities {
                 busy: &[],
                 taken: &[],
                 difficulty: None,
+                persist: false,
                 root: dir,
                 time: now(),
             },
@@ -4345,6 +4358,7 @@ fn a_local_model_through_opencode_takes_small_work_and_is_not_offered_hard_work(
         scorer::candidates(
             &[(&agent, &capabilities)],
             &ScoringContext {
+                persist: false,
                 task: &task,
                 difficulty,
                 overrides: &overrides,
@@ -4394,6 +4408,28 @@ fn a_local_model_through_opencode_takes_small_work_and_is_not_offered_hard_work(
         !through_claude.model_scoped,
         "one account's limit is the agent's"
     );
+
+    // Measured 2026-12-17: LM Studio not running, and three of its models were tried in turn.
+    let refused = json!({"code": -32603, "message": "Internal error",
+        "data": {"details": "ConnectionRefused: Unable to connect. Is the computer able to access the url?"}});
+    let down = ProviderAdapter(Provider::OPENCODE).classify_error(&refused, "", 100);
+    assert_eq!(down.kind, ErrorKind::Unavailable);
+    assert!(down.model_scoped);
+    let mut map = orochi::types::RuntimeMap::new();
+    let mut state = orochi::types::RuntimeState::new("opencode", "upstream:lmstudio");
+    orochi::scheduler::quota::fail(&mut state, &down, 100);
+    map.insert(("opencode".into(), "upstream:lmstudio".into()), state);
+    assert!(!orochi::scheduler::quota::available(
+        &map,
+        "opencode",
+        "lmstudio/qwen/qwen3-coder-30b",
+        101
+    ));
+    assert!(
+        orochi::scheduler::quota::available(&map, "opencode", "opencode/claude-sonnet-5-5", 101),
+        "the agent's other upstreams are still there"
+    );
+    assert_eq!(orochi::scheduler::quota::upstream("claude-opus-5"), None);
 }
 
 /// The roster is a hard gate before scoring, and the mirror of a preference is a tilt after
@@ -4418,6 +4454,7 @@ fn the_roster_keeps_the_scheduler_to_the_models_the_user_chose_and_a_dislike_onl
             &ScoringContext {
                 task,
                 difficulty: None,
+                persist: false,
                 overrides,
                 config: &config,
                 policies: &registry,
@@ -4532,6 +4569,7 @@ fn a_fit_the_user_wrote_down_goes_before_price_and_a_fit_the_provider_wrote_is_a
             &ScoringContext {
                 task: &task,
                 difficulty: None,
+                persist: false,
                 overrides: &overrides,
                 config: &config,
                 policies: &registry,
@@ -4706,6 +4744,7 @@ fn a_short_account_loses_the_work_to_an_account_with_room_for_the_same_model() {
             busy: &[],
             taken: &[],
             difficulty: None,
+            persist: false,
             root: dir.path(),
             time: now(),
         },
@@ -4757,6 +4796,7 @@ fn the_most_capable_models_are_kept_for_complex_work() {
                 busy: &[],
                 taken: &[],
                 difficulty: None,
+                persist: false,
                 root: dir.path(),
                 time: now(),
             },
@@ -4813,6 +4853,7 @@ fn a_handover_the_decision_model_picked_comes_first_and_the_agent_that_ran_out_i
             busy: &[],
             taken: &[],
             difficulty: None,
+            persist: false,
             root: dir.path(),
             time: now(),
         },
@@ -5099,6 +5140,7 @@ fn only_the_newest_number_of_each_family_an_agent_advertises_is_routed_to() {
             &ScoringContext {
                 task: &task,
                 difficulty: None,
+                persist: false,
                 overrides,
                 config: &config,
                 policies: &registry,
@@ -5256,4 +5298,283 @@ fn a_model_with_no_note_is_looked_up_once_and_what_the_web_said_is_bounded() {
             && line.ends_with("(looked up on the web)"),
         "{line}"
     );
+}
+
+/// Where the decision model read the work as needing deep thought, the reasoning level is
+/// raised above what its size asks for: a short, subtle task is given more thought, priced at
+/// that level, and the prior stays the size's. It never lowers, and a phase's own difficulty
+/// still decides.
+#[test]
+fn the_effort_the_decision_model_read_chooses_the_reasoning_level_and_its_price() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let registry = Registry::bundled().unwrap();
+    let agent = AgentConfig::preset("codex", Provider::OPENAI, "test", &[]);
+    let capabilities = caps(&["gpt-sol"]);
+    let mut task = profiler::profile("fix the off-by-one in the pager", dir.path());
+    task.complexity = Complexity::Simple;
+    let mut config = Config::default();
+    // Extreme work is ranked below the floor on this model; the floor is not what is tested.
+    config.scheduler.required_success = 0.01;
+    let runtime = RuntimeMap::new();
+    let rank = |task: &TaskDescriptor, difficulty: Option<Complexity>| {
+        scorer::candidates(
+            &[(&agent, &capabilities)],
+            &ScoringContext {
+                persist: false,
+                task,
+                difficulty,
+                overrides: &Overrides::default(),
+                config: &config,
+                policies: &registry,
+                store: &store,
+                runtime: &runtime,
+                sessions: &[],
+                busy: &[],
+                taken: &[],
+                root: dir.path(),
+                time: now(),
+            },
+        )
+        .unwrap()
+        .remove(0)
+    };
+    let plain = rank(&task, None);
+    let mut deep = task.clone();
+    deep.effort = Some(Complexity::Complex);
+    let thought = rank(&deep, None);
+    assert_ne!(plain.reasoning_level, thought.reasoning_level);
+    assert!(
+        thought.expected_cost > plain.expected_cost,
+        "the higher rung is priced"
+    );
+    assert!(
+        thought.reasons.iter().any(|r| r.contains("deep thought")),
+        "{:?}",
+        thought.reasons
+    );
+    assert_eq!(
+        plain.success_probability, thought.success_probability,
+        "the prior stays the size's"
+    );
+    assert_eq!(
+        rank(&deep, Some(Complexity::Simple)).reasoning_level,
+        plain.reasoning_level,
+        "a phase's own difficulty decides over the read effort"
+    );
+    // It raises and never lowers: extreme work read as light keeps its rung.
+    let mut big = task.clone();
+    big.complexity = Complexity::Extreme;
+    let mut big_read_light = big.clone();
+    big_read_light.effort = Some(Complexity::Complex);
+    assert_eq!(
+        rank(&big, None).reasoning_level,
+        rank(&big_read_light, None).reasoning_level
+    );
+}
+
+/// Codex offers `persistent` ("Keep working on long-running tasks") beside its depth levels. It
+/// is no rung of depth: never chosen for a hard task, never stepped into by "think harder",
+/// and chosen only where the person picked the persistent level, priced as the deepest rung.
+#[test]
+fn a_level_that_keeps_working_is_chosen_only_for_the_persistent_level_and_never_for_depth() {
+    let levels: Vec<String> = [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max",
+        "ultra",
+        "persistent",
+    ]
+    .iter()
+    .map(|l| l.to_string())
+    .collect();
+    assert_eq!(orochi::effort::persistent(&levels), Some("persistent"));
+    assert!(orochi::effort::persistent(&levels[..6]).is_none());
+    let ladder = orochi::effort::Ladder::new(&levels);
+    assert_eq!(ladder.placed("persistent"), None, "not a rung");
+    assert_eq!(ladder.placed("ultra"), Some(4));
+    assert_eq!(
+        orochi::effort::step(&levels, Some("ultra"), orochi::types::Pace::Deeper),
+        None,
+        "thinking harder from the top goes to another model, not to persistence"
+    );
+    assert!(ladder.factor("persistent") >= ladder.factor("ultra"));
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let registry = Registry::bundled().unwrap();
+    let agent = AgentConfig::preset("codex", Provider::OPENAI, "test", &[]);
+    let words: Vec<&str> = levels.iter().map(String::as_str).collect();
+    let capabilities = caps_speaking(&["gpt-6.3-astra"], &words, "medium");
+    let mut config = Config::default();
+    config.scheduler.required_success = 0.01;
+    let runtime = RuntimeMap::new();
+    let rank = |task: &TaskDescriptor, persist: bool| {
+        scorer::candidates(
+            &[(&agent, &capabilities)],
+            &ScoringContext {
+                task,
+                difficulty: None,
+                persist,
+                overrides: &Overrides::default(),
+                config: &config,
+                policies: &registry,
+                store: &store,
+                runtime: &runtime,
+                sessions: &[],
+                busy: &[],
+                taken: &[],
+                root: dir.path(),
+                time: now(),
+            },
+        )
+        .unwrap()
+    };
+    for complexity in [
+        Complexity::Simple,
+        Complexity::Normal,
+        Complexity::Complex,
+        Complexity::Extreme,
+    ] {
+        let mut task = profiler::profile("migrate every service to the new queue", dir.path());
+        task.complexity = complexity;
+        task.long_horizon = true;
+        assert!(
+            rank(&task, false)
+                .iter()
+                .all(|c| c.reasoning_level.as_deref() != Some("persistent")),
+            "{complexity:?}: never for depth, nor for long work the person did not ask to persist"
+        );
+        let kept = rank(&task, true).remove(0);
+        assert_eq!(kept.reasoning_level.as_deref(), Some("persistent"));
+        assert!(kept.reasons.iter().any(|r| r.contains("persistent level")));
+    }
+
+    // A model with no such level is still in the field, but the one that has it goes first.
+    let mut both = caps_speaking(&["gpt-6.3-astra"], &words, "medium");
+    let mut plain = caps(&["gpt-6-luna"]);
+    both.models.append(&mut plain.models);
+    let mut task = profiler::profile("write the quarterly report", dir.path());
+    task.complexity = Complexity::Normal;
+    let field = scorer::candidates(
+        &[(&agent, &both)],
+        &ScoringContext {
+            task: &task,
+            difficulty: None,
+            persist: true,
+            overrides: &Overrides::default(),
+            config: &config,
+            policies: &registry,
+            store: &store,
+            runtime: &runtime,
+            sessions: &[],
+            busy: &[],
+            taken: &[],
+            root: dir.path(),
+            time: now(),
+        },
+    )
+    .unwrap();
+    assert!(field.iter().any(|c| c.model == "gpt-6-luna"));
+    let first = &field[0];
+    assert_eq!(
+        (first.model.as_str(), first.reasoning_level.as_deref()),
+        ("gpt-6.3-astra", Some("persistent")),
+        "{:?}",
+        field
+            .iter()
+            .map(|c| (&c.model, &c.reasoning_level, c.expected_cost))
+            .collect::<Vec<_>>()
+    );
+}
+
+/// The persistent level wakes the lead while its plan has open steps, for any kind of work,
+/// and stops by itself: plan done, the lead's `STATUS: done`, two rounds that moved nothing,
+/// or the whole budget spent.
+#[test]
+fn the_persistent_level_carries_a_request_on_until_its_plan_is_done_and_stops_by_itself() {
+    use orochi::chat::manager::{Manager, Plan};
+    use orochi::chat::persist::{Persisting, Round};
+    use std::time::Duration;
+    let dir = tempfile::tempdir().unwrap();
+    let request = "Research the three main competitors and write a comparison report";
+    let task = profiler::profile(request, dir.path());
+    let hour = Duration::from_secs(3600);
+    let mut manager = Manager::default();
+    let plan = |m: &mut Manager, steps: serde_json::Value| -> Plan {
+        m.set_plan(&serde_json::json!({ "plan": steps })).unwrap()
+    };
+
+    // Statuses come as objects, as `[status]` prefixes or as Markdown checkboxes.
+    let p = plan(
+        &mut manager,
+        serde_json::json!([
+            {"step": "list the competitors", "status": "done"},
+            "[doing] gather pricing and features",
+            "- [x] agree the report's outline",
+            "write the report"
+        ]),
+    );
+    assert_eq!(p.status, ["done", "doing", "done", "todo"]);
+    assert_eq!(
+        p.open(),
+        ["gather pricing and features", "write the report"]
+    );
+
+    // Open steps after the first turn: the lead is woken with them and the request.
+    let mut persisting = Persisting::new(request, &task, dir.path());
+    let Round::Go(text) = persisting.next(Some(&p), None, hour) else {
+        panic!("open work carries on")
+    };
+    assert!(text.contains("2. write the report") && text.contains(request));
+    assert!(text.contains("STATUS: done"));
+
+    // A round that moved the plan carries on; two that moved nothing stop.
+    let mut moved = p.clone();
+    moved.status[1] = "done".into();
+    assert!(matches!(
+        persisting.next(Some(&moved), None, hour),
+        Round::Go(_)
+    ));
+    assert!(matches!(
+        persisting.next(Some(&moved), None, hour),
+        Round::Go(_)
+    ));
+    let Round::Stop(why) = persisting.next(Some(&moved), None, hour) else {
+        panic!("two rounds moved nothing")
+    };
+    assert!(why.contains("changed neither"), "{why}");
+
+    // Everything done or blocked ends it.
+    let mut finished = moved.clone();
+    finished.status[3] = "blocked".into();
+    let mut persisting = Persisting::new(request, &task, dir.path());
+    assert!(matches!(
+        persisting.next(Some(&finished), None, hour),
+        Round::Stop(_)
+    ));
+
+    // The lead's own word ends it, whatever the plan says.
+    let mut persisting = Persisting::new(request, &task, dir.path());
+    persisting.heard("The report is in report.md.\n\nSTATUS: done\n");
+    assert!(matches!(
+        persisting.next(Some(&p), None, hour),
+        Round::Stop(_)
+    ));
+
+    // No plan at all: one wake asks for one.
+    let mut persisting = Persisting::new(request, &task, dir.path());
+    let Round::Go(text) = persisting.next(None, Some("changed".into()), hour) else {
+        panic!("a lead with no plan is asked for one")
+    };
+    assert!(text.contains("set_plan"));
+
+    // The whole budget.
+    let mut persisting = Persisting::new(request, &task, dir.path());
+    let Round::Stop(why) = persisting.next(Some(&p), None, Duration::ZERO) else {
+        panic!("the budget is spent")
+    };
+    assert!(why.contains("persist_total_secs"), "{why}");
 }

@@ -238,7 +238,73 @@ pub fn chosen(config: &DecisionConfig) -> bool {
 }
 
 /// Bumped whenever the questions change, so a cached answer to other questions is not reused.
-const QUESTIONS_VERSION: u32 = 4;
+const QUESTIONS_VERSION: u32 = 6;
+
+/// What the model list may take of a decision model's context. A local model runs at
+/// llama-server's default, 8,192 tokens a slot (read from `server.log`, 2026-12-17), which the
+/// request (up to `MAX_TASK_CHARS`, a token a character in Japanese) and the other questions
+/// share, and every criterion is read as a choice: a list that grows with each model looked up
+/// must not crowd the request out. Each line is cut to a line's worth, and lines are
+/// shortened further when there are many.
+const CATALOG_CHARS: usize = 2400;
+const CATALOG_LINE_CHARS: usize = 140;
+const CATALOG_LINE_FLOOR: usize = 40;
+
+const EFFORT_QUESTION: &str = "How much careful reasoning does getting this right take, regardless of how much there is to do?";
+
+/// Where the effort answer's expected depth (light 0, moderate 1, deep 2, weighted by the
+/// probabilities) says the work needs deep thought. Measured on laya (2026-12-17, eight
+/// requests in Japanese and English): routine work — a typo, a rename, a button — read 0.56 to
+/// 0.81, and subtle work — a lock-free queue losing items, a flaky test, a proof — 1.14 to
+/// 1.42. The same question as a 0–3 score did not separate them (a typo read deeper than the
+/// queue), nor could it tell deep from deepest, so the answer only ever raises the rung, by one
+/// level to `Complex`'s, and never lowers what the work's size asks for.
+const EFFORT_DEEP: f64 = 1.0;
+
+fn read_effort(answers: &Value) -> Option<Complexity> {
+    let p = |k: &str| {
+        answers["effort"]["probabilities"][k]
+            .as_f64()
+            .unwrap_or(0.0)
+    };
+    let total = p("light") + p("moderate") + p("deep");
+    if !total.is_finite() || total <= 0.0 {
+        return None;
+    }
+    let depth = (p("moderate") + 2.0 * p("deep")) / total;
+    (depth >= EFFORT_DEEP).then_some(Complexity::Complex)
+}
+
+/// Every description cut to fit `total` characters, none longer than `line`, at a word where
+/// one is near. The names are never cut: a choice must be copied back exactly.
+pub fn fit(models: Value, line: usize, total: usize) -> Value {
+    let Value::Object(map) = models else {
+        return models;
+    };
+    let names: usize = map.keys().map(|k| k.chars().count() + 4).sum();
+    let room = total.saturating_sub(names) / map.len().max(1);
+    let limit = room.clamp(CATALOG_LINE_FLOOR, line);
+    Value::Object(
+        map.into_iter()
+            .map(|(name, text)| {
+                let text = text.as_str().unwrap_or_default();
+                (name, json!(cut(text, limit)))
+            })
+            .collect(),
+    )
+}
+
+fn cut(text: &str, limit: usize) -> String {
+    if text.chars().count() <= limit {
+        return text.to_owned();
+    }
+    let kept: String = text.chars().take(limit.saturating_sub(1)).collect();
+    let at = kept
+        .rfind([' ', ';', ',', '、', '。'])
+        .filter(|&i| kept[..i].chars().count() > limit / 2)
+        .unwrap_or(kept.len());
+    format!("{}…", kept[..at].trim_end_matches([' ', ';', ',']))
+}
 const MAX_TASK_CHARS: usize = 4000;
 /// A `noul` raises a capability need or a flag only above this: raising one narrows the field
 /// or seats another agent, and an uncalibrated threshold should err towards the heuristic.
@@ -246,6 +312,64 @@ const RAISE: f64 = 0.8;
 /// A name in `suited`, `prefer` or `avoid` is taken only where the model is this sure of it.
 const NAME: f64 = 0.6;
 const NONE: &str = "none";
+
+/// Whether the request says how far to take it (`types::Level`), apart from what it asks.
+const LEVEL_QUESTION: &str =
+    "Besides what is asked, does the message say how far the work should be taken?";
+
+/// The decision model only screens a level, as it does a pace: a level it reads as more likely
+/// than not goes to an agent (`confirm_level`), whose answer decides. One level must reach
+/// `SCREEN` on its own, not the levels together: measured 2026-12-17 on 24 requests labelled
+/// beforehand, laya spread every plain request over the three levels (summing past 0.5 on all
+/// six), which would have asked an agent about every message; with one level alone it flagged
+/// none of them, and lev went from 22/24 to 22/24.
+fn read_level(answers: &Value) -> Option<crate::types::Level> {
+    use crate::types::Level;
+    let probabilities = &answers["level"]["probabilities"];
+    let p = |choice: &str| probabilities[choice].as_f64().unwrap_or(0.0);
+    let said = [
+        (Level::Light, p("quick")),
+        (Level::Thorough, p("thorough")),
+        (Level::Persistent, p("until_done")),
+    ];
+    said.into_iter()
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .filter(|(_, p)| *p >= SCREEN)
+        .map(|(level, _)| level)
+}
+
+/// What an agent is asked when the decision model reads a level in a request.
+pub const CONFIRM_LEVEL: &str = "You read one message a person sent to a team of AI agents. Do not read files, run commands or use any tool. Decide whether the message, besides what it asks for, says how far the work should be taken: only something quick (\"light\"), extra care such as planning, review and double-checking (\"thorough\"), or carried all the way through without stopping or checking in until everything is done (\"persistent\"). What the work is about does not count: a request to review code is work, not \"thorough\", and a request for a fast program is work, not \"light\". A message that says nothing about how far to take it is \"none\". Reply ONLY with a JSON object: {\"level\": \"light\" | \"thorough\" | \"persistent\" | \"none\"}.\n\nThe message:\n";
+
+/// An agent's word on a level the decision model screened. No agent answering moves nothing.
+pub async fn confirm_level(
+    config: &Config,
+    policies: &Registry,
+    store: &Store,
+    root: &Path,
+    said: &str,
+) -> Result<Option<crate::types::Level>> {
+    let text: String = said.chars().take(MAX_TASK_CHARS).collect();
+    let question = format!("{CONFIRM_LEVEL}{text}");
+    let reply = classifier::consult_as(
+        config,
+        policies,
+        store,
+        root,
+        "level",
+        CONFIRM_LEVEL,
+        &question,
+    )
+    .await?;
+    let start = reply
+        .find('{')
+        .context("the agent did not answer with JSON")?;
+    let end = reply
+        .rfind('}')
+        .context("the agent did not answer with JSON")?;
+    let value: Value = serde_json::from_str(&reply[start..=end])?;
+    Ok(value["level"].as_str().and_then(crate::types::Level::parse))
+}
 
 /// What a message may ask of the work under way. Asked as what the message asks *for*, since
 /// a small model reads "faster" and "careful" as a change of pace wherever they appear
@@ -456,6 +580,15 @@ pub fn questions(models: &Value, agents: &[String], remembered: bool) -> Value {
         "requires_image": {"type": "noul", "instructions": "Must an image be generated, not just read?"},
         "collaborative": {"type": "noul", "instructions": "Does the user ask for several agents, a team or everyone, to take this on or talk it over together, rather than for one answer?"},
         "pace": pace_question(PACE_IN_REQUEST),
+        "level": {"type": "choice", "instructions": LEVEL_QUESTION, "criteria": {
+            "as_usual": "nothing about how far to take it: just the request",
+            "quick": "only something quick: a fast answer or a small change, nothing more",
+            "thorough": "extra care over it: plan it, review it, double-check it",
+            "until_done": "carry it all the way through without stopping or checking in, until everything is done"}},
+        "effort": {"type": "choice", "instructions": EFFORT_QUESTION, "criteria": {
+            "light": "routine, obvious, mechanical",
+            "moderate": "ordinary care",
+            "deep": "subtle: concurrency, intermittent failures, proofs, tricky trade-offs"}},
     });
     if let Some(described) = models.as_object().filter(|m| !m.is_empty()) {
         let mut criteria: serde_json::Map<String, Value> = described.clone();
@@ -563,6 +696,8 @@ pub fn interpret(
     c.prefer = named("prefer");
     c.avoid = named("avoid");
     c.pace = read_pace(answers, "pace");
+    c.effort = read_effort(answers);
+    c.level = read_level(answers);
     Some(c)
 }
 
@@ -805,7 +940,11 @@ pub async fn refine(
                 .iter()
                 .any(|scope| listing[scope].as_array().is_some_and(|l| !l.is_empty()))
         });
-    let models = classifier::catalog(config, policies, Some(store.data_dir()));
+    let models = fit(
+        classifier::catalog_for(config, policies, Some(store.data_dir()), true),
+        CATALOG_LINE_CHARS,
+        CATALOG_CHARS,
+    );
     let agents: Vec<String> = config
         .agents
         .iter()
@@ -940,9 +1079,11 @@ fn note(descriptor: &TaskDescriptor, how: &str) -> Progress {
             .as_deref()
             .map(|name| format!(" · you prefer {name}"))
             .unwrap_or_default(),
+        // Only screened here: an agent decides (`confirm_pace`), and what it decides is said
+        // where the pace is acted on.
         match descriptor.pace {
-            Some(Pace::Deeper) => " · asks for more thought",
-            Some(Pace::Faster) => " · asks for more speed",
+            Some(Pace::Deeper) => " · may ask for more thought (checking)",
+            Some(Pace::Faster) => " · may ask for more speed (checking)",
             None => "",
         },
     ))

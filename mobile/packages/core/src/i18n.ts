@@ -223,6 +223,14 @@ const ja: Record<string, string> = {
   // conversation
   everyone: '全員',
   'Message…': 'メッセージ…',
+  'How far should Orochi take each request?': 'Orochi が各依頼をどこまで進めるか',
+  'One agent, one pass: quick answers and small changes':
+    '一人で一回。すぐ答える質問や小さな変更に',
+  'As much as the request calls for': '依頼の規模に合わせて自動',
+  'Always plan, do and review, with a reviewer alongside':
+    '必ず設計・実装・レビュー。レビュー役も付ける',
+  'Keep the team working until everything asked is done':
+    '頼んだことが全部終わるまでチームが続ける',
   'Reply in thread…': 'スレッドに返信…',
   'also send to the channel': 'チャンネルにも送信',
   Send: '送信',

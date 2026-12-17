@@ -88,6 +88,12 @@ pub struct Classification {
     /// answers it; an agent classifier is never asked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pace: Option<crate::types::Pace>,
+    /// How hard to think, apart from how much there is: the decision model's `effort` answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<Complexity>,
+    /// How far the request says to take the work, as the decision model screened it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<crate::types::Level>,
     /// Text the user said, so it must not follow the labels into the telemetry cache. Kept as
     /// loose values: a malformed entry here must not cost the classification itself.
     #[serde(default, skip_serializing)]
@@ -196,6 +202,17 @@ pub fn request(task: &str, remembered: &serde_json::Value, models: &serde_json::
 /// them (`data`): its newest number only, and never an alias whose description is another
 /// listed model's name (`default` shown as `Opus 5.5`), which is that model again.
 pub fn catalog(config: &Config, policies: &Registry, data: Option<&Path>) -> serde_json::Value {
+    catalog_for(config, policies, data, false)
+}
+
+/// The catalog, with what was looked up on the web given in full (an agent reads it) or in
+/// one short line (`compact`, a decision model, whose context is small).
+pub fn catalog_for(
+    config: &Config,
+    policies: &Registry,
+    data: Option<&Path>,
+    compact: bool,
+) -> serde_json::Value {
     let mut providers: Vec<_> = config
         .agents
         .iter()
@@ -214,6 +231,9 @@ pub fn catalog(config: &Config, policies: &Registry, data: Option<&Path>) -> ser
     }
     let known = data.map(crate::discovery::known).unwrap_or_default();
     let research = data.map(crate::research::notes).unwrap_or_default();
+    let patterns: Vec<String> = models.keys().cloned().collect();
+    let mut looked_up: Vec<String> = vec![];
+    let mut current: Vec<String> = vec![];
     for agent in config
         .agents
         .iter()
@@ -227,13 +247,19 @@ pub fn catalog(config: &Config, policies: &Registry, data: Option<&Path>) -> ser
             let researched = research.get(&crate::research::key(&agent.id, model));
             let name = shown.and_then(|s| s.name.as_deref());
             let named = |text: &str| policy.model_rule(text).pattern != "*";
-            let key = model.to_lowercase();
+            let key = crate::research::handle(model);
+            current.push(model.to_lowercase());
             if let Some(note) = researched {
-                // What was found out about it, under its own ID; where a policy line has the
+                looked_up.push(model.to_lowercase());
+                // What was found out about it, under its own name; where a policy line has the
                 // same name (`opus`), the finding is added to the provider's words.
-                let line = match models.get(&key).and_then(|v| v.as_str()) {
-                    Some(policy_line) => format!("{policy_line}; {}", note.line()),
-                    None => format!("{}: {}", name.unwrap_or(model), note.line()),
+                let line = if compact {
+                    note.short()
+                } else {
+                    match models.get(&key).and_then(|v| v.as_str()) {
+                        Some(policy_line) => format!("{policy_line}; {}", note.line()),
+                        None => format!("{}: {}", name.unwrap_or(model), note.line()),
+                    }
                 };
                 models.insert(key, json!(line));
                 continue;
@@ -254,6 +280,17 @@ pub fn catalog(config: &Config, policies: &Registry, data: Option<&Path>) -> ser
                 None => format!("{said} (the agent's own description)"),
             };
             models.insert(key, json!(line));
+        }
+    }
+    // A reader with little room is not shown a policy's family line where every model it
+    // covers here was looked up and is listed on its own.
+    if compact {
+        for pattern in patterns {
+            let p = pattern.to_lowercase();
+            let mut covered = current.iter().filter(|m| m.contains(&p)).peekable();
+            if covered.peek().is_some() && covered.all(|m| looked_up.contains(m)) {
+                models.remove(&pattern);
+            }
         }
     }
     // What the user wants a model for, in their words, under the model's own name: `suited`
@@ -309,6 +346,8 @@ pub fn apply(descriptor: &mut TaskDescriptor, classification: &Classification) {
     descriptor.suited = classification.suited.as_deref().and_then(preference);
     descriptor.avoided = classification.avoid.as_deref().and_then(preference);
     descriptor.pace = classification.pace;
+    descriptor.effort = classification.effort;
+    descriptor.level = classification.level;
     descriptor.complexity = descriptor.complexity.max(classification.complexity);
     descriptor.requires_architecture_change |= classification.requires_architecture_change;
     descriptor.long_horizon |= classification.long_horizon;
@@ -559,6 +598,10 @@ async fn ask(
 /// with `instruction` alone, until one replies; what each attempt spent is recorded under
 /// `purpose`, which is never `execution` and so never teaches the router. The time budget is
 /// one agent's worth, however many are left to try.
+/// Consultations whose answer decides for the person, answered only by a model that may
+/// (`adviser::Selection::judge`).
+const JUDGING: [&str; 3] = ["pace", "level", "extension"];
+
 pub async fn consult_as(
     config: &Config,
     policies: &Registry,
@@ -631,6 +674,7 @@ async fn consult(
             .then(|| ledger.instruction.to_owned()),
         timed: Some(ledger.purpose),
         web: false,
+        judge: JUDGING.contains(&ledger.purpose),
     };
     // Timed from before the session starts: starting it is most of the wait, and the wait is
     // what `agents` orders the answerers by.

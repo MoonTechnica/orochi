@@ -886,6 +886,13 @@ pub struct SchedulerConfig {
     pub permission: PermissionMode,
     /// Let several Orochi runs share one working directory (shared instead of exclusive lock).
     pub shared_workspace: bool,
+    /// How far a request is taken unless the person says otherwise (`types::Level`).
+    pub level: crate::types::Level,
+    /// At the persistent level, a turn is stopped once its agent has said and done nothing for
+    /// this long, rather than at `prompt_timeout_secs` after it started.
+    pub persist_idle_secs: u64,
+    /// At the persistent level, the most one request may run, all its turns together.
+    pub persist_total_secs: u64,
 }
 impl Default for SchedulerConfig {
     fn default() -> Self {
@@ -898,6 +905,9 @@ impl Default for SchedulerConfig {
             cache_ttl_secs: 1800,
             permission: PermissionMode::Ask,
             shared_workspace: false,
+            level: crate::types::Level::Standard,
+            persist_idle_secs: 900,
+            persist_total_secs: 8 * 3600,
         }
     }
 }
@@ -1676,6 +1686,10 @@ impl Config {
         ensure!(
             (1..=10).contains(&s.max_attempts),
             "max_attempts must be in 1..=10"
+        );
+        ensure!(
+            s.persist_idle_secs >= 60 && s.persist_total_secs >= s.persist_idle_secs,
+            "persist_idle_secs must be at least 60, and persist_total_secs at least that"
         );
         ensure!(
             s.discovery_timeout_secs > 0

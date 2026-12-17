@@ -83,6 +83,10 @@ pub struct Cli {
     pub always_approve: bool,
     #[arg(long)]
     pub no_eval: bool,
+    /// How far to take the request: light, standard, thorough or persistent (keep the team
+    /// working until everything asked is done). Defaults to `scheduler.level`.
+    #[arg(long, value_enum, global = true)]
+    pub level: Option<crate::types::Level>,
     /// Ask configured council members to deliberate about routing in two rounds.
     #[arg(long)]
     pub council: bool,
@@ -614,6 +618,12 @@ pub enum ThreadCommand {
     },
     /// Stop the turn a host is running, as Esc does in the console.
     Interrupt { id: String },
+    /// How far the thread takes each request, as `/level` sets it in the console.
+    Level {
+        id: String,
+        #[arg(value_enum)]
+        level: crate::types::Level,
+    },
     /// End the host running a thread. The thread and its history stay.
     Stop { id: String },
     /// Delete a thread and everything under it. This cannot be undone.
@@ -1107,6 +1117,8 @@ pub async fn execute(mut cli: Cli) -> Result<u8> {
                         chosen => chosen,
                     }),
                     thread: continued_thread,
+                    level: cli.level,
+                    request: None,
                 },
             )
             .await;
@@ -1793,7 +1805,12 @@ pub async fn execute(mut cli: Cli) -> Result<u8> {
                             for (index, step) in
                                 plan["plan"].as_array().into_iter().flatten().enumerate()
                             {
-                                println!("plan {}. {}", index + 1, step.as_str().unwrap_or(""));
+                                println!(
+                                    "plan {}. [{}] {}",
+                                    index + 1,
+                                    plan["status"][index].as_str().unwrap_or("todo"),
+                                    step.as_str().unwrap_or("")
+                                );
                             }
                             if let Some(next) = plan["next_step"].as_str().filter(|n| !n.is_empty())
                             {
@@ -1963,6 +1980,10 @@ pub async fn execute(mut cli: Cli) -> Result<u8> {
                 Some(ThreadCommand::Interrupt { id }) => {
                     let id = named(&activity, &id)?;
                     activity.control(&id, "interrupt", None)?;
+                }
+                Some(ThreadCommand::Level { id, level }) => {
+                    let id = named(&activity, &id)?;
+                    activity.set_level(&id, level)?;
                 }
                 Some(ThreadCommand::Stop { id }) => {
                     let id = named(&activity, &id)?;
@@ -2467,6 +2488,37 @@ pub async fn execute(mut cli: Cli) -> Result<u8> {
                 "--json is supported with --dry-run and inspection commands"
             );
             check_overrides(&config, &cli.agent, &cli.model, &cli.reasoning)?;
+            // The persistent level is carried on by the console's idle loop, so a one-shot run
+            // at it is a console session of one request that ends when the work does.
+            if cli.level.unwrap_or(config.scheduler.level) == crate::types::Level::Persistent
+                && !cli.dry_run
+            {
+                return crate::chat::run(
+                    &config,
+                    &paths.data,
+                    &store,
+                    &root,
+                    crate::chat::Options {
+                        host: None,
+                        overrides: Overrides {
+                            agent: cli.agent,
+                            model: cli.model,
+                            reasoning: cli.reasoning,
+                            mode: cli.mode,
+                        },
+                        resume: cli.resume,
+                        config_path: Some(paths.config.clone()),
+                        permission: cli.permission.unwrap_or(match config.scheduler.permission {
+                            PermissionMode::Ask => PermissionMode::Allow,
+                            chosen => chosen,
+                        }),
+                        thread: None,
+                        level: Some(crate::types::Level::Persistent),
+                        request: Some(task),
+                    },
+                )
+                .await;
+            }
             let repo = store.repository_id(&root)?;
             let _lock = workspace_lock(&paths.data, &repo, shared)?;
             let policies = Registry::load(&paths.data)?;
@@ -2508,6 +2560,8 @@ pub async fn execute(mut cli: Cli) -> Result<u8> {
                     tracing::debug!(%error, "run not recorded");
                     None
                 });
+            let cli_persist =
+                cli.level.unwrap_or(config.scheduler.level) == crate::types::Level::Persistent;
             let code = scheduler::run(
                 &config,
                 &policies,
@@ -2533,6 +2587,7 @@ pub async fn execute(mut cli: Cli) -> Result<u8> {
                     seat: recorded.as_ref().map(|(_, seat, _)| seat.clone()),
                     answerer: crate::activity::recorder::Answerer::Local(permission),
                     background: false,
+                    persist: cli_persist,
                 },
             )
             .await;

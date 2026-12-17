@@ -2237,6 +2237,14 @@ impl Client {
         Ok(!owned)
     }
 
+    /// The level picker beside the composer: how far the thread takes each request. Its host
+    /// reads the choice and moves its session there.
+    pub fn set_level(&self, thread: &str, level: &str) -> Result<()> {
+        let level = orochi::types::Level::parse(level)
+            .ok_or_else(|| anyhow::anyhow!("unknown level {level}"))?;
+        self.activity.set_level(thread, level)
+    }
+
     pub fn interrupt(&self, thread: &str) -> Result<()> {
         self.activity.control(thread, "interrupt", None)
     }

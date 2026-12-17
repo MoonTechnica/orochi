@@ -2463,3 +2463,28 @@ button.branch-line:hover { background: var(--raised); color: var(--text); }
 .sf-options { display: flex; flex-wrap: wrap; gap: 6px; }
 .sf-option { border: 1px solid var(--line); border-radius: 999px; padding: 4px 12px; cursor: pointer; }
 .sf-option[aria-pressed="true"] { background: var(--brand); color: var(--on-brand); border-color: var(--brand); }
+
+/* Level picker: how far each request is taken, in the shape of Codex's reasoning picker. */
+#level-picker { position: relative; }
+#level { border: 0; background: none; color: var(--muted); font-size: 12px; padding: 4px 6px; border-radius: 6px; cursor: pointer; }
+#level:hover { color: var(--text); background: var(--raised); }
+/* Any level but the default says so: outlined, in the text colour, as the folder beside it is. */
+#level-picker[data-level]:not([data-level="standard"]) #level { color: var(--text); border: 1px solid var(--line); background: var(--raised); }
+#level-menu {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 0;
+  min-width: 300px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 4px;
+  box-shadow: 0 8px 24px rgb(0 0 0 / .35);
+  z-index: 10;
+}
+#level-menu button { display: flex; flex-direction: column; gap: 2px; width: 100%; border: 0; border-radius: 6px; text-align: left; padding: 6px 8px; }
+#level-menu button:hover { background: var(--line); }
+#level-menu .head { color: var(--muted); font-size: 11px; padding: 6px 8px 2px; }
+#level-menu .row { display: flex; gap: 8px; align-items: baseline; }
+#level-menu .tick { margin-left: auto; color: var(--brand); }
+#level-menu .where { color: var(--muted); font-size: 11px; }

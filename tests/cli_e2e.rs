@@ -3537,6 +3537,51 @@ fn asked_to_think_harder_at_the_top_of_its_ladder_a_conversation_is_routed_again
     success(&workspace.run(&["threads", "stop", &thread]));
 }
 
+/// A client chooses the level per thread; the host running it moves there, as `/level` does at
+/// a terminal, before the next request, and the thread reads back what it is at.
+#[test]
+fn a_level_a_client_chooses_reaches_the_host_running_the_thread() {
+    let mut workspace = Workspace::new();
+    workspace.config.activity.host_idle_secs = 60;
+    workspace.config.agents = vec![fixture(
+        "test",
+        "success",
+        "sol-test",
+        &workspace.dir.path().join("agent.jsonl"),
+    )];
+    let thread = thread_in(&workspace);
+    success(&workspace.run(&["threads", "send", &thread, "Implement endpoint"]));
+    until("the first turn did not complete", || {
+        completed_turns(&workspace) == 1
+    });
+    success(&workspace.run(&["threads", "level", &thread, "thorough"]));
+    success(&workspace.run(&["threads", "send", &thread, "Fix the typo in the README"]));
+    until("the second turn did not complete", || {
+        completed_turns(&workspace) == 2
+    });
+    // Thorough: design, implement and review, however small the request.
+    let roles: Vec<String> =
+        orochi::activity::Activity::attach(&workspace.dir.path().join("data"), 30)
+            .unwrap()
+            .connection()
+            .prepare(
+                "SELECT s.role FROM seats s JOIN turns t ON t.id=s.turn_id
+             WHERE t.ordinal=(SELECT max(ordinal) FROM turns) ORDER BY s.rowid",
+            )
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+    assert!(roles.len() >= 3, "{roles:?}");
+    let level = orochi::activity::Activity::attach(&workspace.dir.path().join("data"), 30)
+        .unwrap()
+        .level(&thread)
+        .unwrap();
+    assert_eq!(level.as_deref(), Some("thorough"));
+    success(&workspace.run(&["threads", "stop", &thread]));
+}
+
 /// The decision model reads "speed up the build" as a hurry (measured on lev, 0.85 sure): what
 /// it flags is read again by an agent, and an agent that calls it work moves nothing.
 #[test]
@@ -3571,6 +3616,47 @@ fn a_pace_the_agent_calls_work_moves_nothing() {
             .log()
             .contains("You read one message said to a coding agent"),
         "the agent was asked"
+    );
+    let notes = notes(&workspace);
+    assert!(
+        !notes.iter().any(|n| n.contains("going faster")),
+        "{notes:?}"
+    );
+    success(&workspace.run(&["threads", "stop", &thread]));
+}
+
+/// A confirmation decides for the person, so a free or local model is never the one asked
+/// (measured 2026-12-17: a free OpenCode model confirmed a plain request as a hurry). With
+/// nothing else to ask, nothing moves.
+#[test]
+fn only_a_model_fit_to_decide_confirms_a_pace() {
+    let mut workspace = Workspace::new();
+    workspace.config.activity.host_idle_secs = 60;
+    let mut agent = fixture(
+        "opencode",
+        "success",
+        "opencode/flash-free,lmstudio/qwen",
+        &workspace.dir.path().join("agent.jsonl"),
+    );
+    agent.provider = Provider::OPENCODE;
+    workspace.config.agents = vec![agent];
+    let fake = Decisions::start(&mut workspace);
+    let thread = thread_in(&workspace);
+    success(&workspace.run(&["threads", "send", &thread, "Implement endpoint"]));
+    until("the first turn did not complete", || {
+        completed_turns(&workspace) == 1
+    });
+    fake.answer(json!({"task_type": "implementation", "complexity": 0.5, "pace": "more_speed"}));
+    fake.confirm("faster");
+    success(&workspace.run(&["threads", "send", &thread, "Plan a trip to Kyoto"]));
+    until("the second turn did not complete", || {
+        completed_turns(&workspace) == 2
+    });
+    assert!(
+        !workspace
+            .log()
+            .contains("You read one message said to a coding agent"),
+        "no free model was asked"
     );
     let notes = notes(&workspace);
     assert!(
@@ -7682,4 +7768,65 @@ fn the_roster_is_set_by_hand_or_proposed_and_a_proposal_names_only_models_that_e
         .find(|i| i["text"] == "Small edits go to the cheap model.")
         .unwrap();
     assert_eq!(proposed["yours"], false);
+}
+
+/// The persistent level, chosen with `--level`: the lead is told to keep a plan, and each time
+/// it ends a turn with steps still open Orochi wakes it again — for any kind of work, here a
+/// report — until the plan is done; a lead that stops moving is let go after two rounds.
+#[test]
+fn the_persistent_level_wakes_the_lead_until_its_plan_is_done() {
+    let run = |stall: bool| {
+        let mut w = Workspace::new();
+        let root = committed_repository(&w);
+        w.config.mailbox.enabled = true;
+        let env = &mut w.config.agents[0].env;
+        env.insert("MOCK_BEHAVIOR".into(), "persist".into());
+        if stall {
+            env.insert("MOCK_PERSIST_STALL".into(), "1".into());
+        }
+        w.config.scheduler.prompt_timeout_secs = 40;
+        w.config.scheduler.discovery_timeout_secs = 20;
+        let output = chat_with(
+            &w,
+            &["--level", "persistent"],
+            "Write a short report comparing our three competitors\n",
+        );
+        success(&output);
+        let log = std::fs::read_to_string(root.join(".orochi/persist-log.txt")).unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        (log, stderr)
+    };
+    let (log, stderr) = run(false);
+    assert_eq!(log, "FIRST\nWAKE\nWAKE\nWAKE\n", "{stderr}");
+    assert!(
+        stderr.contains("every step of the plan is done or blocked"),
+        "{stderr}"
+    );
+    let (log, stderr) = run(true);
+    assert_eq!(log, "FIRST\nWAKE\nWAKE\n", "{stderr}");
+    assert!(stderr.contains("changed neither"), "{stderr}");
+
+    // A one-shot run at the level is carried on the same way, and ends with the work.
+    let mut w = Workspace::new();
+    let root = committed_repository(&w);
+    w.config.mailbox.enabled = true;
+    w.config.agents[0]
+        .env
+        .insert("MOCK_BEHAVIOR".into(), "persist".into());
+    w.config.scheduler.prompt_timeout_secs = 40;
+    w.config.scheduler.discovery_timeout_secs = 20;
+    let output = w
+        .command()
+        .args([
+            "--level",
+            "persistent",
+            "Write a short report comparing our three competitors",
+        ])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    success(&output);
+    let log = std::fs::read_to_string(root.join(".orochi/persist-log.txt")).unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert_eq!(log, "FIRST\nWAKE\nWAKE\nWAKE\n", "{stderr}");
 }

@@ -917,3 +917,98 @@ async fn real_decision_model_and_agent_read_pace() {
         "moved without being asked, or the wrong way: {wrong:?}"
     );
 }
+
+/// The decision model says how hard the work is to think about apart from how much of it there
+/// is, and that is the rung the reasoning level is taken at; the list of models it chooses
+/// among is cut to fit its context however many models were looked up, names never cut.
+#[test]
+fn the_decision_model_reads_how_hard_to_think_and_its_model_list_fits_its_context() {
+    let root = tempfile::tempdir().unwrap();
+    let heuristic = profiler::profile("Fix the off-by-one in the pager", root.path());
+    let cuts = decision::model("kev-4b").unwrap().cuts;
+    let answers = json!({
+        "task_type": {"choice": "bug_fix", "probabilities": {"bug_fix": 0.9}},
+        "complexity": {"score": 0.2},
+        "effort": {"choice": "moderate", "probabilities": {"light": 0.16, "moderate": 0.42, "deep": 0.43}},
+    });
+    let c = decision::interpret(&answers, &cuts, &heuristic).unwrap();
+    assert_eq!(c.complexity, Complexity::Simple);
+    assert_eq!(c.effort, Some(Complexity::Complex));
+    let mut descriptor = heuristic.clone();
+    classifier::apply(&mut descriptor, &c);
+    assert_eq!(descriptor.effort, Some(Complexity::Complex));
+    // A typo, as laya read it: routine, so nothing is raised.
+    let routine = json!({
+        "task_type": {"choice": "small_edit", "probabilities": {"small_edit": 0.9}},
+        "effort": {"choice": "moderate", "probabilities": {"light": 0.41, "moderate": 0.46, "deep": 0.13}},
+    });
+    assert_eq!(
+        decision::interpret(&routine, &cuts, &heuristic)
+            .unwrap()
+            .effort,
+        None
+    );
+    let questions = decision::questions(&json!({}), &[], false);
+    assert_eq!(questions["effort"]["type"], "choice");
+
+    let long = "word ".repeat(200);
+    let many: serde_json::Map<String, Value> = (0..60)
+        .map(|i| (format!("model-{i}"), json!(long.clone())))
+        .collect();
+    let fitted = decision::fit(Value::Object(many), 140, 2400);
+    let fitted = fitted.as_object().unwrap();
+    assert_eq!(fitted.len(), 60, "no model is dropped");
+    assert!(fitted.contains_key("model-59"));
+    for text in fitted.values() {
+        let text = text.as_str().unwrap();
+        assert!(text.chars().count() <= 40 && text.ends_with('…'), "{text}");
+    }
+    let few = decision::fit(json!({"opus": long.clone(), "haiku": "cheap"}), 140, 2400);
+    assert!(few["opus"].as_str().unwrap().chars().count() <= 140);
+    assert_eq!(few["haiku"], "cheap");
+}
+
+/// How far to take a request is screened by the decision model: a level only when it is more
+/// likely than not said at all, and then the likeliest one; the console has an agent confirm it.
+#[test]
+fn the_decision_model_screens_how_far_a_request_says_to_take_the_work() {
+    use orochi::types::Level;
+    let root = tempfile::tempdir().unwrap();
+    let heuristic = profiler::profile("Translate the README into Japanese", root.path());
+    let cuts = decision::model("kev-4b").unwrap().cuts;
+    let read = |probabilities: Value| {
+        let answers = json!({
+            "task_type": {"choice": "documentation", "probabilities": {"documentation": 0.9}},
+            "level": {"choice": "", "probabilities": probabilities},
+        });
+        decision::interpret(&answers, &cuts, &heuristic)
+            .unwrap()
+            .level
+    };
+    assert_eq!(
+        read(json!({"as_usual": 0.2, "quick": 0.05, "thorough": 0.1, "until_done": 0.65})),
+        Some(Level::Persistent)
+    );
+    assert_eq!(
+        read(json!({"as_usual": 0.3, "quick": 0.6, "thorough": 0.05, "until_done": 0.05})),
+        Some(Level::Light)
+    );
+    assert_eq!(
+        read(json!({"as_usual": 0.7, "quick": 0.1, "thorough": 0.1, "until_done": 0.1})),
+        None,
+        "a request that most likely says nothing about it moves nothing"
+    );
+    assert_eq!(
+        read(json!({"as_usual": 0.25, "quick": 0.25, "thorough": 0.25, "until_done": 0.25})),
+        None,
+        "spread over the levels is no level: one must reach the screen on its own"
+    );
+    let questions = decision::questions(&json!({}), &[], false);
+    assert_eq!(questions["level"]["type"], "choice");
+    assert!(decision::CONFIRM_LEVEL.contains("\"persistent\""));
+    for word in ["light", "standard", "thorough", "persistent", "1", "4"] {
+        assert!(Level::parse(word).is_some(), "{word}");
+    }
+    assert_eq!(Level::parse("4"), Some(Level::Persistent));
+    assert_eq!(Level::parse("5"), None);
+}

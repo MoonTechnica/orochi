@@ -2163,9 +2163,14 @@ fn tools(offer: Offer) -> Value {
     }
     if offer.manager {
         tools.as_array_mut().expect("tool list").extend([
-            json!({"name": "set_plan", "description": "Save your plan for this conversation: Orochi keeps it across your turns and shows it to the user. Overwrite it whenever it changes.",
+            json!({"name": "set_plan", "description": "Save your plan for this conversation: Orochi keeps it across your turns and shows it to the user. Overwrite it whenever it changes, marking each step's status as it moves.",
                    "inputSchema": {"type": "object", "properties": {
-                       "plan": {"type": "array", "items": {"type": "string"}, "description": "The steps, in order, each in one line."},
+                       "plan": {"type": "array", "description": "The steps, in order: each a line, or {step, status}.",
+                                "items": {"anyOf": [{"type": "string"},
+                                    {"type": "object", "properties": {
+                                        "step": {"type": "string"},
+                                        "status": {"type": "string", "enum": ["todo", "doing", "done", "blocked"]}},
+                                     "required": ["step"], "additionalProperties": false}]}},
                        "decisions": {"type": "array", "items": {"type": "string"}},
                        "open_questions": {"type": "array", "items": {"type": "string"}},
                        "next_step": {"type": "string"}},

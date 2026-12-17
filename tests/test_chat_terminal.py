@@ -1737,6 +1737,32 @@ class ConsoleKeys(unittest.TestCase):
     """Esc, Ctrl-C, Ctrl-D and queued messages behave as in Claude Code
     (code.claude.com/docs/en/interactive-mode, /permissions)."""
 
+    def test_level_opens_a_menu_like_codexs_reasoning_picker_and_the_choice_stays_in_sight(self):
+        # `/level` lists how far Orochi takes a request, the current one marked, as Codex lists
+        # its reasoning levels; ↓ and Enter choose, and a level other than the usual one stays
+        # on the status row.
+        c = Console()
+        try:
+            c.type("/level")
+            c.key(b"\r")
+            c.wait("How far should Orochi take each request?")
+            screen = c.rows()
+            for label in ["Light", "Standard (current)", "Thorough", "Persistent"]:
+                self.assertIn(label, screen, screen)
+            self.assertIn("Keep the team working until everything asked is done", screen, screen)
+            for _ in range(2):
+                c.key(b"\x1b[B", settle=0.15)
+            c.key(b"\r")
+            c.wait("level: Persistent")
+            self.assertIn("Persistent · /level", c.rows(), c.rows())
+            c.type("/level standard")
+            c.key(b"\r")
+            c.wait("level: Standard")
+            c.pump(0.3)
+            self.assertNotIn("Persistent · /level", c.rows(), c.rows())
+        finally:
+            c.close()
+
     def test_esc_at_an_idle_prompt_never_exits_and_twice_clears_the_draft(self):
         c = Console()
         try:

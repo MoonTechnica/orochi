@@ -53,6 +53,21 @@ pub fn available(map: &RuntimeMap, agent: &str, model: &str, time: i64) -> bool 
         map.get(&(agent.into(), (*m).into()))
             .is_none_or(|s| s.available(time))
     }) && !tier_limited(map, agent, model, time)
+        && upstream(model).is_none_or(|u| {
+            map.get(&(agent.into(), format!("{UPSTREAM}{u}")))
+                .is_none_or(|s| s.available(time))
+        })
+}
+
+/// The key an upstream's reachability is kept under (`upstream:lmstudio`).
+pub const UPSTREAM: &str = "upstream:";
+
+/// The upstream a model ID names before its first `/`, where it names one.
+pub fn upstream(model: &str) -> Option<&str> {
+    model
+        .split_once('/')
+        .map(|(u, _)| u)
+        .filter(|u| !u.is_empty() && *u != "*")
 }
 
 /// The key a tier's own allowance is kept under: Claude's Fable week is a pool of its own that

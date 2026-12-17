@@ -72,6 +72,10 @@ pub struct ScoringContext<'a> {
     /// the success prior and the reasoning level, and nothing else — the descriptor keeps the
     /// task's own complexity, which is what seating, escalation and the learning strata read.
     pub difficulty: Option<Complexity>,
+    /// The person chose the persistent level: a model's level that keeps working on
+    /// long-running tasks is taken where one is offered. Never chosen otherwise, since a turn
+    /// that keeps going for hours is not what every request wants.
+    pub persist: bool,
 }
 
 /// Evaluated runs it takes for what ran here to rule out a model the policy allows.
@@ -86,6 +90,13 @@ pub fn candidates(
     let mut floors: BTreeMap<(String, String), f64> = BTreeMap::new();
     let task = cx.task;
     let difficulty = cx.difficulty.unwrap_or(task.complexity);
+    // The reasoning rung: a phase's or a pace's difficulty where one is given, else the work's
+    // size, raised where the decision model read it as needing deep thought. The price is read
+    // from the same ladder, so choosing it here prices it too.
+    let thought = cx.difficulty.unwrap_or_else(|| {
+        task.effort
+            .map_or(task.complexity, |e| e.max(task.complexity))
+    });
     let overrides = cx.overrides;
     // ACP advertises nothing about browsing, web access or image generation, so what is known
     // about them is what somebody wrote down. A requirement nobody here claims to meet
@@ -163,7 +174,16 @@ pub fn candidates(
                 Some(explicit.clone())
             } else {
                 model.reasoning.as_ref().and_then(|s| {
-                    policy.reasoning(difficulty, &s.values, Some(&s.current), &model.model)
+                    // The persistent level goes to the model's level that keeps working, where it
+                    // offers one; the depth ladder never reaches it.
+                    cx.persist
+                        .then(|| crate::effort::persistent(&s.values))
+                        .flatten()
+                        .filter(|p| policy.permits(&model.model, Some(p)))
+                        .map(String::from)
+                        .or_else(|| {
+                            policy.reasoning(thought, &s.values, Some(&s.current), &model.model)
+                        })
                 })
             };
             if !policy.permits(&model.model, reasoning.as_deref()) {
@@ -234,6 +254,21 @@ pub fn candidates(
                     ),
                 ],
             };
+            if c.reasoning_level
+                .as_deref()
+                .is_some_and(crate::effort::persists)
+            {
+                c.reasons.push(
+                    "persistent level: the model's own level that keeps working until it is done"
+                        .into(),
+                );
+            }
+            if thought > difficulty {
+                c.reasons.push(format!(
+                    "read as needing deep thought: reasoning taken at the {} level",
+                    thought.key()
+                ));
+            }
             c.id = context::hash(&[
                 c.agent.as_bytes(),
                 c.model.as_bytes(),
@@ -377,6 +412,17 @@ pub fn candidates(
                         .push(format!("{name} is what this kind of work is for"));
                 }
             }
+            // A model with a way of its own to keep working is what the person asked for in
+            // choosing the persistent level, so it is their word for the route, as a model they
+            // wrote a note for is: before price (measured 2026-12-17: a persistent run went to
+            // the cheapest model at `medium`, which has no such level, and a 0.35 tilt still
+            // left it there). It opens nothing: an agent out of quota is still out.
+            if c.reasoning_level
+                .as_deref()
+                .is_some_and(crate::effort::persists)
+            {
+                c.spoken_for = true;
+            }
             // The mirror of a preference, and bounded the same way: dearer, never gone.
             if let Some(name) = &task.avoided
                 && (c.model.to_lowercase().contains(name.as_str())
@@ -450,10 +496,16 @@ pub fn candidates(
     }
     // The most capable models are for the work that needs them. For simple and normal work they
     // are set aside while another capable candidate is there, and kept when nothing else is.
+    // A seat at a level that keeps working is not: the person chose the persistent level, and
+    // the model that offers one is what it asks for.
     if matches!(difficulty, Complexity::Simple | Complexity::Normal) {
         let reserved = |c: &ExecutionCandidate| {
             let model = c.model.to_lowercase();
             RESERVED.iter().any(|name| model.contains(name))
+                && !c
+                    .reasoning_level
+                    .as_deref()
+                    .is_some_and(crate::effort::persists)
         };
         if candidates.iter().any(|c| !reserved(c)) {
             candidates.retain(|c| !reserved(c));

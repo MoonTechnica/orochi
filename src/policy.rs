@@ -339,7 +339,7 @@ impl ProviderPolicy {
             return Some(found.to_owned());
         }
         current
-            .filter(|r| permitted(r))
+            .filter(|r| permitted(r) && !crate::effort::persists(r))
             .map(String::from)
             .or_else(|| available.iter().find(|r| permitted(r)).cloned())
     }

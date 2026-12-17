@@ -726,6 +726,8 @@ pub struct FileRow {
 pub struct Thread {
     pub thread: ThreadRow,
     pub running_turn: Option<String>,
+    /// `threads.level`: what a client's level picker shows as chosen.
+    pub level: Option<String>,
     pub items: Vec<ItemRow>,
     pub seats: Vec<SeatRow>,
     pub files: Vec<FileRow>,
@@ -1526,9 +1528,11 @@ impl Activity {
             [id],
             |row| row.get(0),
         ).optional()?;
+        let level = self.level(id)?;
         Ok(Some(Thread {
             thread,
             running_turn,
+            level,
             items,
             seats,
             files,
@@ -2246,6 +2250,26 @@ impl Activity {
         }
         self.set_overrides(thread, &overrides)?;
         self.control(thread, "reroute", Some(route.unwrap_or("auto")))
+    }
+
+    /// How far the conversation takes each request: what a client chose, or what its console last
+    /// set. The host reads it and moves its session there (`chat::host`).
+    pub fn set_level(&self, thread: &str, level: crate::types::Level) -> Result<()> {
+        self.connection.execute(
+            "UPDATE threads SET level=?2 WHERE id=?1 AND level IS NOT ?2",
+            params![thread, level.key()],
+        )?;
+        Ok(())
+    }
+
+    pub fn level(&self, thread: &str) -> Result<Option<String>> {
+        Ok(self
+            .connection
+            .query_row("SELECT level FROM threads WHERE id=?1", [thread], |r| {
+                r.get::<_, Option<String>>(0)
+            })
+            .optional()?
+            .flatten())
     }
 
     /// Marks a turn Orochi wrote rather than someone typed.
@@ -3411,6 +3435,9 @@ const ADDED: &[(&str, &str, &str)] = &[
     // The seat an item was written for when it came before the seat's first attempt (a routing
     // note, say), so it is drawn with that seat and not as the turn's own.
     ("items", "seat_id", "TEXT"),
+    // How far the conversation takes each request (`types::Level`), as a client chose it or the
+    // console last set it; NULL is the configured default.
+    ("threads", "level", "TEXT"),
 ];
 
 /// Tables added since `USER_VERSION` 2, each created (and filled from what is already there)

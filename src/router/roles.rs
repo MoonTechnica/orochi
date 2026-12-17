@@ -30,7 +30,7 @@ const REVIEWER: Role = Role {
     writes: false,
 };
 
-const PARTNER: Role = Role {
+pub const PARTNER: Role = Role {
     name: "partner",
     brief: "Work through this together with the agent doing it: answer what it asks, say what you would do differently, and keep every message short and worth reading.",
     writes: false,

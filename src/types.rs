@@ -156,6 +156,63 @@ pub enum Complexity {
     Complex,
     Extreme,
 }
+/// How far Orochi goes with a request, chosen by the person (the user's request 2026-12-17, in
+/// the shape of Codex's own reasoning picker): how much machinery a turn gets, and whether the
+/// team keeps going until everything it was given is done. For any kind of work, not code only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, clap::ValueEnum)]
+#[serde(rename_all = "snake_case")]
+pub enum Level {
+    /// One agent, one pass: no phases, no second seat.
+    Light,
+    /// What the work calls for, as read: phases and seats by its size.
+    #[default]
+    Standard,
+    /// Plan, do and review every time, with a reviewer beside the one doing it.
+    Thorough,
+    /// The team keeps working until every item of its plan is done or blocked.
+    Persistent,
+}
+
+impl Level {
+    pub const ALL: [Level; 4] = [
+        Self::Light,
+        Self::Standard,
+        Self::Thorough,
+        Self::Persistent,
+    ];
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Light => "light",
+            Self::Standard => "standard",
+            Self::Thorough => "thorough",
+            Self::Persistent => "persistent",
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Light => "Light",
+            Self::Standard => "Standard",
+            Self::Thorough => "Thorough",
+            Self::Persistent => "Persistent",
+        }
+    }
+    pub fn describe(self) -> &'static str {
+        match self {
+            Self::Light => "One agent, one pass: quick answers and small changes",
+            Self::Standard => "As much as the request calls for",
+            Self::Thorough => "Always plan, do and review, with a reviewer alongside",
+            Self::Persistent => "Keep the team working until everything asked is done",
+        }
+    }
+    pub fn parse(text: &str) -> Option<Self> {
+        let text = text.trim().to_ascii_lowercase();
+        if let Ok(n) = text.parse::<usize>() {
+            return Self::ALL.get(n.checked_sub(1)?).copied();
+        }
+        Self::ALL.into_iter().find(|l| l.key() == text)
+    }
+}
+
 /// Which way a message asks the work to move: more thought, or less time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -278,6 +335,17 @@ pub struct TaskDescriptor {
     /// that way; it says nothing about the task, so it never reaches a learning stratum.
     #[serde(default, skip_serializing)]
     pub pace: Option<Pace>,
+    /// How hard the work has to be thought about, apart from how much of it there is, as the
+    /// decision model reads it: it raises the rung the reasoning level is chosen (and priced)
+    /// at, where nothing more specific — a phase's or a pace's difficulty — says otherwise,
+    /// and never lowers it. It never moves the success prior or the learning strata, which
+    /// stay on `complexity`.
+    #[serde(default, skip_serializing)]
+    pub effort: Option<Complexity>,
+    /// How far the request says to take the work, as the decision model screened it; the
+    /// console has an agent confirm it before the conversation's level moves.
+    #[serde(default, skip_serializing)]
+    pub level: Option<Level>,
 }
 impl TaskDescriptor {
     /// A descriptor for a decision that is not a task: what an adviser's or a proposal's own
@@ -286,6 +354,8 @@ impl TaskDescriptor {
         Self {
             handover: None,
             pace: None,
+            effort: None,
+            level: None,
             task_type: task_type.into(),
             language: "none".into(),
             framework: None,

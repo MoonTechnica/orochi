@@ -47,6 +47,27 @@ pub fn rank(value: &str) -> Option<u8> {
 /// beside two known ones lands where the agent put it. When nothing at all is recognised, the
 /// advertised order is taken as ascending — that is what both installed adapters do, and an
 /// ordering is the only thing left to read.
+/// A level that says how long to keep going rather than how deeply to think: Codex offers
+/// `persistent` ("Keep working on long-running tasks", read from its own picker 2026-12-17)
+/// beside `low`…`ultra`. It is no rung: never chosen for depth, never stepped into by a pace,
+/// and chosen only for long-running work (`scorer`), which `scheduler` then lets run long.
+pub fn persists(value: &str) -> bool {
+    let value: String = value
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    matches!(
+        value.as_str(),
+        "persistent" | "persist" | "persistence" | "continuous" | "longrunning"
+    )
+}
+
+/// The level among `values` that keeps working on long-running tasks, if one is offered.
+pub fn persistent(values: &[String]) -> Option<&str> {
+    values.iter().map(String::as_str).find(|v| persists(v))
+}
+
 #[derive(Debug, Clone)]
 pub struct Ladder {
     entries: Vec<(String, u8)>,
@@ -54,6 +75,8 @@ pub struct Ladder {
 
 impl Ladder {
     pub fn new(values: &[String]) -> Self {
+        let values: Vec<String> = values.iter().filter(|v| !persists(v)).cloned().collect();
+        let values = values.as_slice();
         let known: Vec<Option<u8>> = values.iter().map(|v| rank(v)).collect();
         let entries = if known.iter().all(Option::is_none) {
             spread(values)
@@ -66,6 +89,10 @@ impl Ladder {
     /// any other word. Levels a ladder cannot place, and models with no effort axis at all,
     /// are priced at the middle rung: neither a discount nor a premium nobody measured.
     pub fn factor(&self, value: &str) -> f64 {
+        // Working for hours spends at least what the deepest thought does.
+        if persists(value) {
+            return factor(Some(RUNGS));
+        }
         factor(self.placed(value).or_else(|| rank(value)))
     }
     /// The rung this ladder puts a value on.

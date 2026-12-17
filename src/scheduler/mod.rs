@@ -245,6 +245,15 @@ pub(crate) fn update_failure(
         && store
             .runtime()
             .is_ok_and(|map| quota::tier_limited(&map, agent, model, now()));
+    // An upstream that is not there is every model behind it: an agent in front of many
+    // (`lmstudio/…` beside `opencode/…`) has the rest of its models, and none of that one's.
+    if error.model_scoped
+        && error.kind == ErrorKind::Unavailable
+        && let Some(upstream) = quota::upstream(model)
+    {
+        let key = format!("{}{upstream}", quota::UPSTREAM);
+        store.update_runtime(agent, &key, |state| quota::fail(state, error, now()))?;
+    }
     let scope = if error.model_scoped
         || tier_spent
         || !matches!(
@@ -258,7 +267,8 @@ pub(crate) fn update_failure(
     store.update_runtime(agent, scope, |state| quota::fail(state, error, now()))
 }
 pub(crate) fn update_success(store: &Store, agent: &str, model: &str) -> Result<()> {
-    for scope in ["*", model] {
+    let upstream = quota::upstream(model).map(|u| format!("{}{u}", quota::UPSTREAM));
+    for scope in ["*", model].into_iter().chain(upstream.as_deref()) {
         store.update_runtime(agent, scope, |state| {
             // A concurrent run may have observed a new limit. Keep its active cooldown.
             if state.available(now()) {
@@ -307,6 +317,10 @@ pub struct RunOptions {
     /// A seat that outlives the turn that started it: the user stops it by name, so the
     /// process's interrupt (Esc on the lead's turn) does not reach it.
     pub background: bool,
+    /// Long-running work (the persistent level): routed to a level that keeps working where a
+    /// model offers one, and stopped only when it has gone quiet for `persist_idle_secs`, or
+    /// at `persist_total_secs`, never at `prompt_timeout_secs` after it began.
+    pub persist: bool,
 }
 #[derive(Debug, Serialize)]
 pub struct RoutePlan {
@@ -629,6 +643,7 @@ async fn run_recorded(
                     busy: &busy,
                     taken: &taken,
                     difficulty: options.difficulty,
+                    persist: options.persist,
                 },
             )
         };
@@ -1004,12 +1019,18 @@ async fn run_recorded(
                 {
                     text = format!("{note}\n\n{text}");
                 }
+                // A turn that keeps going is stopped when it goes quiet, or at the whole budget,
+                // never at the time an ordinary turn gets.
+                let timeout = if options.persist {
+                    clients[index].quiet =
+                        Some(Duration::from_secs(config.scheduler.persist_idle_secs));
+                    config.scheduler.persist_total_secs
+                } else {
+                    clients[index].quiet = None;
+                    config.scheduler.prompt_timeout_secs
+                };
                 clients[index]
-                    .prompt_with(
-                        text,
-                        &options.attachments,
-                        Duration::from_secs(config.scheduler.prompt_timeout_secs),
-                    )
+                    .prompt_with(text, &options.attachments, Duration::from_secs(timeout))
                     .await
             }
             Err(error) => Err(error),

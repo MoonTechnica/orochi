@@ -354,6 +354,8 @@ pub fn profile(task: &str, root: &Path) -> TaskDescriptor {
     TaskDescriptor {
         handover: None,
         pace: None,
+        effort: None,
+        level: None,
         task_type: task_type.into(),
         language,
         framework,

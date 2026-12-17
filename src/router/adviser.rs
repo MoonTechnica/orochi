@@ -69,7 +69,16 @@ pub struct Selection<'a> {
     /// The session may search and fetch from the web (and still write and run nothing): for
     /// looking a model up (`research`), which a session with no tools cannot do.
     pub web: bool,
+    /// The answer decides something for the person (a pace, a level, whether they asked for a
+    /// server): no `local` or `free` model is asked. Measured 2026-12-17: with Claude and Codex
+    /// unreachable a free OpenCode model confirmed a plain request as a hurry, which is the
+    /// misreading the confirmation exists to stop. Nobody answering moves nothing; a weak
+    /// answer moves the wrong way.
+    pub judge: bool,
 }
+
+/// Tiers that never decide for the person (`Selection::judge`).
+const UNJUDGING: [&str; 2] = ["local", "free"];
 
 /// Without an explicit model, score the agent's advertised models like execution candidates
 /// for a routing decision of the seat's difficulty: the provider policy's success floor, hard
@@ -104,9 +113,24 @@ fn choose(
             busy: &[],
             taken: &[],
             difficulty: None,
+            persist: false,
         },
     )?;
     let models = &client.capabilities.models;
+    let judging = |model: &str| {
+        !UNJUDGING.contains(
+            &selection
+                .policies
+                .get(agent.provider)
+                .model_rule(model)
+                .tier
+                .as_str(),
+        )
+    };
+    let ranked: Vec<_> = ranked
+        .into_iter()
+        .filter(|c| !selection.judge || judging(&c.model))
+        .collect();
     let mut ranked = ranked.into_iter();
     match ranked.next() {
         Some(mut best) => {
@@ -132,7 +156,9 @@ fn choose(
             Ok((best.model, best.reasoning_level))
         }
         // A single advertised model leaves nothing to choose.
-        None if models.len() == 1 => Ok((models[0].model.clone(), choice.reasoning.clone())),
+        None if models.len() == 1 && (!selection.judge || judging(&models[0].model)) => {
+            Ok((models[0].model.clone(), choice.reasoning.clone()))
+        }
         None => Err(AgentError::new(
             ErrorKind::Configuration,
             "no eligible available model for routing advice; set `model`",

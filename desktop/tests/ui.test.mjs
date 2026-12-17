@@ -45,6 +45,7 @@ async function open(answers = {}, { prompt, pick, language, stored = {}, setup }
     "thread", "thread-head", "thread-where", "thread-title", "thread-status",
     "timeline", "composer", "message", "composer-row", "composer-hint", "interrupt", "send",
     "folder-picker", "folder", "folder-name", "folder-menu",
+    "level-picker", "level", "level-name", "level-menu",
     "doc-tabs", "doc-menu", "doc-body", "stage", "pane-handle", "group-0", "group-1", "doc-tabs-2", "doc-body-2", "threads-ctl", "threads-menu", "mention-list", "split", "chat", "member-col", "member-head", "member-title", "member-close", "member-body", "member-form", "member-mentions", "member-reply", "member-row", "member-also", "member-also-box", "member-also-label", "member-send",
     "tabs", "pane-team", "pane-work", "work", "pane-changes", "pane-plan", "pane-git",
     "roster", "room", "say-form", "say", "say-hint",
@@ -1359,6 +1360,26 @@ test("settings edit the conversation store and what is remembered", async () => 
   wipe.dispatch("click");
   await new Promise((resolve) => setTimeout(resolve, 20));
   assert.ok(calls.some(([name]) => name === "forget_all"), "and then it happens");
+});
+
+test("the level picker shows how far the thread takes each request, and a choice goes to its host", async () => {
+  const thread = structuredClone(recorded.thread);
+  thread.level = "persistent";
+  const { el, calls } = await open({ thread });
+  assert.equal(el("level-picker").hidden, false);
+  assert.equal(el("level-name").textContent, "Persistent", "the thread's own level");
+  el("level").dispatch("click");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const rows = el("level-menu").querySelectorAll("button");
+  assert.equal(rows.length, 4, "Codex's picker: four rows, numbered");
+  assert.match(el("level-menu").render(), /1\. Light[\s\S]*One agent, one pass[\s\S]*4\. Persistent/);
+  rows[0].dispatch("click");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const [, args] = calls.find(([name]) => name === "set_level");
+  assert.equal(args.level, "light");
+  assert.ok(args.thread, "for the thread on screen");
+  assert.equal(el("level-name").textContent, "Light");
+  assert.equal(el("level-menu").hidden, true);
 });
 
 test("the changes pane switches between what was recorded and what is in the tree", async () => {

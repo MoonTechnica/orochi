@@ -9,9 +9,11 @@
 mod background;
 mod banner;
 pub mod host;
-mod manager;
+pub mod manager;
+pub mod persist;
 pub mod term;
 mod workflow;
+use persist::{Persisting, Round};
 
 use crate::{
     acp::{ExecutionEvent, FileDiff, Progress, ToolUpdate, allow_once_option},
@@ -23,8 +25,8 @@ use crate::{
     scheduler::{self, Continuation, RunOptions},
     storage::{Store, workspace_lock},
     types::{
-        Attachment, Feedback, Outcome, Overrides, Pace, Provider, SessionRecord, TaskDescriptor,
-        Usage, now,
+        Attachment, Feedback, Level, Outcome, Overrides, Pace, Provider, SessionRecord,
+        TaskDescriptor, Usage, now,
     },
 };
 use anyhow::Result;
@@ -61,7 +63,7 @@ struct Command {
     /// Runs even while an agent is working.
     anytime: bool,
 }
-const COMMANDS: [Command; 19] = [
+const COMMANDS: [Command; 20] = [
     Command {
         name: "help",
         aliases: &[],
@@ -102,6 +104,13 @@ const COMMANDS: [Command; 19] = [
         aliases: &[],
         usage: "<task>",
         about: "Force one agent to do the whole task in one turn",
+        anytime: false,
+    },
+    Command {
+        name: "level",
+        aliases: &[],
+        usage: "[light|standard|thorough|persistent]",
+        about: "How far Orochi takes a request, up to keeping the team at it until it is done",
         anytime: false,
     },
     Command {
@@ -227,6 +236,12 @@ pub struct Options {
     /// A recorded conversation this session carries on, so its turns accumulate in the thread
     /// that already holds them instead of starting another.
     pub thread: Option<String>,
+    /// How far each request is taken (`--level`); the config's `scheduler.level` without one.
+    pub level: Option<Level>,
+    /// The one request a one-shot run makes: sent as the only message, the session ending once
+    /// it and everything it set going are done. It is how `orochi --level persistent "…"` gets
+    /// the wake loop, which is the console's.
+    pub request: Option<String>,
 }
 
 /// One queued user message.
@@ -412,6 +427,12 @@ struct Session<'a> {
     listening: bool,
     /// What the turn that started the helpers was classified as; their results are routed by it.
     helper_descriptor: Option<TaskDescriptor>,
+    /// How far each request is taken: `/level`, `--level`, the config, or words.
+    level: Level,
+    /// The request the persistent level is carrying through, while it is.
+    persisting: Option<Persisting>,
+    /// `/level` with nothing after it: the menu, run by the loop since it reads keys.
+    level_menu: bool,
     /// Questions from seats other than the lead, first come first asked.
     asks: VecDeque<Ask>,
     /// Helpers the user stopped, for the lead to hear about with the next message.
@@ -572,12 +593,17 @@ pub async fn run_with(
     let _sigint = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
     let headless = keys.is_some();
     let tty = !headless
+        && options.request.is_none()
         && std::io::stdin().is_terminal()
         && std::io::stdout().is_terminal()
         && std::io::stderr().is_terminal();
-    let keyboard = keys.unwrap_or_else(|| Keyboard::start(tty));
+    let keyboard = keys.unwrap_or_else(|| match options.request.clone() {
+        Some(request) => Keyboard::scripted(request),
+        None => Keyboard::start(tty),
+    });
     let options_thread = options.thread.clone();
     let options_host = options.host.clone();
+    let level = options.level.unwrap_or(config.scheduler.level);
     let approval = Approval {
         confirm: options.permission,
         modes: vec![],
@@ -634,6 +660,9 @@ pub async fn run_with(
         descriptor: None,
         listening: true,
         helper_descriptor: None,
+        level,
+        persisting: None,
+        level_menu: false,
         asks: VecDeque::new(),
         stopped: vec![],
         trusted: BTreeSet::new(),
@@ -735,6 +764,7 @@ impl<'a> Session<'a> {
                             self.run_mcp().await;
                             self.run_roster().await;
                             self.run_usage().await;
+                            self.run_level_menu().await;
                             continue;
                         }
                     }
@@ -773,6 +803,16 @@ impl<'a> Session<'a> {
                 let results_due = !self.results.is_empty() && (idle_team || held);
                 if results_due || self.manager.due(idle_team) {
                     break Some(self.completion_message());
+                }
+                // The persistent level: once the team has gone quiet with work still open, the
+                // lead is woken to carry on, until the plan is done or it stops moving.
+                if self.persisting.is_some()
+                    && self.queue.is_empty()
+                    && self.asks.is_empty()
+                    && !self.team_working()
+                    && let Some(message) = self.keep_going()
+                {
+                    break Some(message);
                 }
                 if !self.listening && !self.team_working() {
                     break None;
@@ -876,6 +916,7 @@ impl<'a> Session<'a> {
                         self.run_mcp().await;
                         self.run_roster().await;
                         self.run_usage().await;
+                        self.run_level_menu().await;
                     }
                     Action::Cycle => {
                         self.approval.cycle();
@@ -969,7 +1010,12 @@ impl<'a> Session<'a> {
                 self.quit = true;
             }
             "status" => {
-                let status = self.view.session_status(&self.conversation, self.root);
+                let mut status = self.view.session_status(&self.conversation, self.root);
+                status.push(format!(
+                    "level · {} · {}",
+                    self.level.label(),
+                    self.level.describe()
+                ));
                 self.view.rows(status);
             }
             "worktrees" => {
@@ -1039,6 +1085,7 @@ impl<'a> Session<'a> {
                 self.stopped.clear();
                 self.asks.clear();
                 self.manager.reset();
+                self.persisting = None;
                 self.lead_name = None;
                 sync_pane(&mut self.view, &self.background, &self.results);
                 if stopped > 0 {
@@ -1057,6 +1104,33 @@ impl<'a> Session<'a> {
                 self.view.note("Started a new conversation");
             }
             "model" => self.pin_route(argument),
+            "level" => match argument.trim() {
+                // Nobody at a keyboard to choose from a menu: the levels are listed instead.
+                "" if self.headless => {
+                    let rows = Level::ALL
+                        .iter()
+                        .map(|l| {
+                            format!(
+                                "{}{} · {}",
+                                l.key(),
+                                if *l == self.level { " (current)" } else { "" },
+                                l.describe()
+                            )
+                        })
+                        .collect();
+                    self.view.rows(rows);
+                }
+                "" => self.level_menu = true,
+                word => match Level::parse(word) {
+                    Some(level) => self.set_level(level),
+                    None => self.view.result(
+                        WARN,
+                        &format!(
+                            "/level takes light, standard, thorough or persistent, not {word}"
+                        ),
+                    ),
+                },
+            },
             "reroute" => {
                 // Asking for another agent right after an answer, or right after stopping one, is
                 // a vote against it.
@@ -1905,7 +1979,11 @@ impl<'a> Session<'a> {
         let mut rows = vec![];
         if let Some(plan) = &self.manager.plan {
             for (index, step) in plan.plan.iter().enumerate() {
-                rows.push(format!("plan {}. {step}", index + 1));
+                rows.push(format!(
+                    "plan {}. [{}] {step}",
+                    index + 1,
+                    plan.status_of(index)
+                ));
             }
             if !plan.next_step.is_empty() {
                 rows.push(format!("next · {}", plan.next_step));
@@ -2096,6 +2174,13 @@ impl<'a> Session<'a> {
         let accounts = if idle { self.accounts() } else { None };
         let muted = |text: &str| self.view.paint(MUTED, text);
         let mut parts = vec![muted(&format!("⏵⏵ {} (shift+tab)", self.approval.label()))];
+        // A level other than the usual one is always in sight; `/level` changes it.
+        if self.level != Level::Standard {
+            parts.push(
+                self.view
+                    .paint(AGENT, &format!("{} · /level", self.level.label())),
+            );
+        }
         // What each account has left comes second, so a narrow row cuts the hints, not it. It is
         // one part of the row, its accounts joined by `│`. A window at 90% or more, or a cooldown,
         // is drawn in the warning colour.
@@ -3039,6 +3124,29 @@ impl Session<'_> {
             };
             task
         };
+        // "Carry this through to the end", "just a quick look": the decision model screens what
+        // the request says about how far to take it, an agent confirms it, and the conversation
+        // moves to that level from this request on. Read by models, never by keyword.
+        if !message.from_helpers
+            && message.origin.is_none()
+            && let Some(screened) = task.level
+            && screened != self.level
+        {
+            let policies = Registry::load(self.data)?;
+            match crate::decision::confirm_level(
+                self.config,
+                &policies,
+                self.store,
+                self.root,
+                &message.text,
+            )
+            .await
+            {
+                Ok(Some(level)) if level != self.level => self.set_level(level),
+                Ok(_) => {}
+                Err(error) => tracing::debug!(%error, "a level nobody confirmed is not acted on"),
+            }
+        }
         // A routine reads only, so a design → implement → review split would be three
         // read-only sessions in a row; its team sits beside it in one turn instead.
         let project_kickoff = matches!(message.origin, Some("project_launch" | "brain_team"));
@@ -3053,6 +3161,12 @@ impl Session<'_> {
         } else {
             self.steps(&message, &task)
         };
+        // A request the person makes at the persistent level is carried through to the end;
+        // what Orochi itself sends on (a wake, the helpers' results) goes on with the same one.
+        if !message.from_helpers && message.origin.is_none() {
+            self.persisting = (self.level == Level::Persistent)
+                .then(|| Persisting::new(&message.text, &task, self.root));
+        }
         // One user message is one turn, whatever it takes to answer: the phases and seats
         // below are places at that turn's table, not turns of their own.
         self.open_turn(&message, &task, &steps);
@@ -3096,6 +3210,9 @@ impl Session<'_> {
                     .note("/reroute picks another agent and keeps this conversation"),
                 Ok(_) => {}
             }
+            if let (Ok((_, reply)), Some(persisting)) = (&result, self.persisting.as_mut()) {
+                persisting.heard(reply);
+            }
             result.map(|(code, _)| code)
         } else {
             let result = self
@@ -3129,8 +3246,110 @@ impl Session<'_> {
             Ok(130) => crate::activity::TurnState::Interrupted,
             _ => crate::activity::TurnState::Failed,
         });
+        // Stopping the turn stops carrying the request on; a failure counts as a round that
+        // moved nothing.
+        match &result {
+            Ok(130) if self.persisting.take().is_some() => self
+                .view
+                .note("stopped · the persistent level will not carry this request on"),
+            Ok(0) => {}
+            _ => {
+                if let Some(persisting) = self.persisting.as_mut() {
+                    persisting.failed = true;
+                }
+            }
+        }
         self.refresh_status(None);
         result.map(|_| ())
+    }
+
+    fn set_level(&mut self, level: Level) {
+        self.level = level;
+        if let Some(recorded) = &self.recorded
+            && let Some(thread) = &recorded.thread
+            && let Err(error) = recorded.store().set_level(thread, level)
+        {
+            tracing::debug!(%error, "level not recorded");
+        }
+        if level != Level::Persistent {
+            self.persisting = None;
+        }
+        self.view
+            .note(&format!("level: {} · {}", level.label(), level.describe()));
+        self.refresh_status(None);
+    }
+
+    /// `/level`: Codex's reasoning picker, for how far Orochi takes a request.
+    async fn run_level_menu(&mut self) {
+        if !std::mem::take(&mut self.level_menu) {
+            return;
+        }
+        let width = Level::ALL
+            .iter()
+            .map(|l| l.label().len() + if *l == self.level { 10 } else { 0 })
+            .max()
+            .unwrap_or(0);
+        let labels: Vec<String> = Level::ALL
+            .iter()
+            .map(|l| {
+                let name = if *l == self.level {
+                    format!("{} (current)", l.label())
+                } else {
+                    l.label().to_owned()
+                };
+                format!("{name:<width$}   {}", l.describe())
+            })
+            .collect();
+        let options: Vec<&str> = labels.iter().map(String::as_str).collect();
+        let current = Level::ALL
+            .iter()
+            .position(|l| *l == self.level)
+            .unwrap_or(1);
+        if let Some(choice) = self
+            .choose(
+                vec!["How far should Orochi take each request?".into()],
+                &options,
+                current,
+            )
+            .await
+        {
+            self.set_level(Level::ALL[choice]);
+        }
+    }
+
+    /// The persistent level's next round, or `None` (and the reason said) when it is over.
+    fn keep_going(&mut self) -> Option<Message> {
+        if self.level != Level::Persistent {
+            self.persisting = None;
+            return None;
+        }
+        let plan = self.manager.plan.clone();
+        let tree = crate::context::tree_fingerprint(self.root);
+        let limit = Duration::from_secs(self.config.scheduler.persist_total_secs);
+        let persisting = self.persisting.as_mut()?;
+        let decision = persisting.next(plan.as_ref(), tree, limit);
+        let text = match decision {
+            Round::Stop(reason) => {
+                self.persisting = None;
+                self.view.note(&reason);
+                self.note_in_thread(&reason);
+                return None;
+            }
+            Round::Go(text) => text,
+        };
+        let round = persisting.rounds;
+        self.helper_descriptor = Some(persisting.descriptor.clone());
+        let line =
+            format!("persistent level · round {round}: work is still open, the lead carries on");
+        self.view.note(&line);
+        Some(Message {
+            text,
+            attachments: vec![],
+            queued: None,
+            steps: Steps::Solo,
+            from_helpers: true,
+            origin: Some("persist"),
+        })
     }
 
     /// The headless host already claimed this message, even though no agent has a seat yet.
@@ -4201,7 +4420,15 @@ impl Session<'_> {
         if self.config.manager.drive == "lead" && message.steps == Steps::Auto {
             return vec![];
         }
-        let steps = workflow::steps(message.steps, task);
+        // The level the person chose says how much of this there is, where the message itself
+        // did not (`/team`, `/solo`). The persistent level hands the lead the whole request:
+        // it divides the work, keeps the plan and is woken until it is done.
+        let mode = match (message.steps, self.level) {
+            (Steps::Auto, Level::Light | Level::Persistent) => Steps::Solo,
+            (Steps::Auto, Level::Thorough) => Steps::Team,
+            (mode, _) => mode,
+        };
+        let steps = workflow::steps(mode, task);
         if !steps.is_empty() && message.steps == Steps::Auto {
             let names: Vec<_> = steps.iter().map(|i| Phase::new(*i, task).name).collect();
             self.view.note(&format!(
@@ -4635,8 +4862,25 @@ impl Session<'_> {
         if self.config.manager.drive == "lead" && phase.is_none() && seats[0].writes {
             seats[0].name = "lead";
         }
+        // The light level is one agent; the thorough level always has someone reading the
+        // work beside the one doing it.
+        let routine = message.origin == Some("routine");
+        match self.level {
+            Level::Light if !routine => seats.truncate(1),
+            Level::Thorough
+                if !routine
+                    && seats.len() == 1
+                    && seats[0].writes
+                    && phase.is_none_or(|p| p.stage == IMPLEMENT) =>
+            {
+                seats.push(crate::router::roles::PARTNER);
+            }
+            _ => {}
+        }
         // A seat is a whole session and costs like one however small the work turns out to be.
+        // A level the person chose is their word for what it is worth.
         if seats.len() > 1
+            && self.level == Level::Standard
             && !crate::router::roles::worth_seating(self.config, self.store, &profile)
         {
             seats.truncate(1);
@@ -4697,7 +4941,12 @@ impl Session<'_> {
                 .flatten()
         }) {
             profile.handover = self.pick_handover(Some(&from), &message.text).await;
-        } else if phase.is_some() || self.conversation.current.is_none() {
+        } else if (phase.is_some() || self.conversation.current.is_none())
+            // At the persistent level the lead's first route is the scorer's, which puts a model's
+            // own level that keeps working first: measured 2026-12-17, the decision model's pick
+            // (laya: OpenCode) pinned the agent and the run never reached Codex's `persistent`.
+            && !(self.level == Level::Persistent && phase.is_none() && !guest)
+        {
             profile.handover = self.pick_handover(None, &message.text).await;
         }
         let outgrown = own_session
@@ -4896,6 +5145,11 @@ impl Session<'_> {
         // First, not last. Appending it changes what a prompt ends with, which several tests
         // pin for their own reasons; and a small model told at the end to match the user's
         // language, after pages of English instructions, answered in English anyway.
+        // The persistent level runs its lead long and tells it how the request is carried on.
+        let persist = self.level == Level::Persistent && own_session && !guest;
+        if persist && message.origin.is_none() && !message.from_helpers {
+            task = format!("{}\n\n{task}", persist::BRIEF);
+        }
         task = format!("{LANGUAGE}\n\n{task}");
         if !beside.is_empty() {
             task = format!(
@@ -5053,6 +5307,7 @@ impl Session<'_> {
                     seat: recorded_seats[0].clone(),
                     answerer: answerer(approval.confirm, headless),
                     background: false,
+                    persist,
                 },
                 Some(events),
                 &mut continuation,
@@ -5089,6 +5344,7 @@ impl Session<'_> {
                                 seat: aside_seat,
                                 answerer: answerer(PermissionMode::Allow, headless),
                                 background: false,
+                                persist: false,
                             },
                             Some(sender),
                             slot,

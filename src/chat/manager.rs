@@ -35,12 +35,40 @@ const PLAN_CHARS: usize = 16 * 1024;
 #[serde(default)]
 pub struct Plan {
     pub plan: Vec<String>,
+    /// Where each step of `plan` stands, by position: `todo`, `doing`, `done` or `blocked`.
+    /// The persistent level keeps the team at work while a step is neither done nor blocked.
+    pub status: Vec<String>,
     pub decisions: Vec<String>,
     pub open_questions: Vec<String>,
     pub next_step: String,
 }
 
+/// The words a step's status may be given in, and what each is read as.
+pub fn step_status(word: &str) -> Option<&'static str> {
+    match word.trim().to_ascii_lowercase().as_str() {
+        "todo" | "to do" | "pending" | "open" | "not started" | "planned" => Some("todo"),
+        "doing" | "in progress" | "in_progress" | "started" | "active" | "running" => Some("doing"),
+        "done" | "complete" | "completed" | "finished" | "x" => Some("done"),
+        "blocked" | "stuck" | "cannot" | "won't do" | "wont do" | "skipped" | "dropped" => {
+            Some("blocked")
+        }
+        _ => None,
+    }
+}
+
 impl Plan {
+    pub fn status_of(&self, index: usize) -> &str {
+        self.status.get(index).map_or("todo", String::as_str)
+    }
+    /// Steps still to do: neither done nor blocked.
+    pub fn open(&self) -> Vec<&str> {
+        self.plan
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| !matches!(self.status_of(*i), "done" | "blocked"))
+            .map(|(_, step)| step.as_str())
+            .collect()
+    }
     fn render(&self) -> String {
         let mut out = String::new();
         let list = |out: &mut String, title: &str, items: &[String]| {
@@ -53,7 +81,13 @@ impl Plan {
                 out.push_str(&format!("  {}. {item}\n", index + 1));
             }
         };
-        list(&mut out, "Plan:", &self.plan);
+        let steps: Vec<String> = self
+            .plan
+            .iter()
+            .enumerate()
+            .map(|(i, step)| format!("[{}] {step}", self.status_of(i)))
+            .collect();
+        list(&mut out, "Plan:", &steps);
         list(&mut out, "Decisions:", &self.decisions);
         list(&mut out, "Open questions:", &self.open_questions);
         if !self.next_step.is_empty() {
@@ -152,8 +186,59 @@ impl<'a> Manager<'a> {
                 _ => vec![],
             }
         };
+        // A step is a line, or `{"step", "status"}`, or a line opening with `[status]`.
+        let mut steps = vec![];
+        let mut status = vec![];
+        let mut take = |text: &str, said: Option<&str>| {
+            let text = text.trim();
+            let text = match text.strip_prefix(['-', '*']) {
+                Some(rest) if rest.trim_start().starts_with('[') => rest.trim_start(),
+                _ => text,
+            };
+            let (word, rest) = match text.strip_prefix('[').and_then(|t| t.split_once(']')) {
+                Some((word, rest)) if step_status(word).is_some() => (Some(word), rest.trim()),
+                _ => (None, text),
+            };
+            if rest.is_empty() {
+                return;
+            }
+            steps.push(rest.to_owned());
+            status.push(
+                said.or(word)
+                    .and_then(step_status)
+                    .unwrap_or("todo")
+                    .to_owned(),
+            );
+        };
+        match &arguments["plan"] {
+            Value::Array(items) => {
+                for item in items {
+                    match item {
+                        Value::Object(fields) => take(
+                            fields
+                                .get("step")
+                                .or_else(|| fields.get("title"))
+                                .and_then(Value::as_str)
+                                .unwrap_or(""),
+                            fields.get("status").and_then(Value::as_str),
+                        ),
+                        other => {
+                            for line in lines(&Value::Array(vec![other.clone()])) {
+                                take(&line, None);
+                            }
+                        }
+                    }
+                }
+            }
+            other => {
+                for line in lines(other) {
+                    take(&line, None);
+                }
+            }
+        }
         let plan = Plan {
-            plan: lines(&arguments["plan"]),
+            plan: steps,
+            status,
             decisions: lines(&arguments["decisions"]),
             open_questions: lines(&arguments["open_questions"]),
             next_step: match &arguments["next_step"] {

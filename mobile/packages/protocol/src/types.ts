@@ -134,6 +134,8 @@ export interface FileRow {
 export interface Thread {
   thread: ThreadRow;
   running_turn?: string | null;
+  /** How far the thread takes each request (`light`…`persistent`); none is standard. */
+  level?: string | null;
   items: ItemRow[];
   seats: SeatRow[];
   files: FileRow[];

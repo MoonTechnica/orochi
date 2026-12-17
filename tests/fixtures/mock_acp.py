@@ -204,6 +204,26 @@ def seats(request):
     proc.terminate()
 
 
+def persist_lead(request):
+    """A lead at the persistent level: it plans three steps, then moves one along each time
+    Orochi wakes it, and never says it is done in words."""
+    text = request["params"]["prompt"][0]["text"]
+    if "Work level: persistent" not in text and "Orochi (persistent level)" not in text:
+        return
+    (root / ".orochi").mkdir(exist_ok=True)
+    log = root / ".orochi" / "persist-log.txt"
+    with log.open("a") as f:
+        f.write(("FIRST" if "Work level: persistent" in text else "WAKE") + "\n")
+    rounds = log.read_text().count("WAKE")
+    steps = ["outline the report", "draft each section", "polish the wording"]
+    if os.environ.get("MOCK_PERSIST_STALL") and rounds:
+        return
+    status = ["done"] * rounds + ["doing"] + ["todo"] * len(steps)
+    proc, tool = mailbox_tools()
+    tool("set_plan", plan=[{"step": s, "status": st} for s, st in zip(steps, status)])
+    proc.terminate()
+
+
 def delegate(request):
     """A lead that hands two investigations to helpers and answers at once; helpers that report
     back after a while; and the turn that hands their reports back."""
@@ -708,7 +728,7 @@ def finish(request):
                 "content": [{"type": "content", "content": {"type": "text", "text": "The API lives in generate.ts."}}]})
     if behavior == "live_e2e":
         (root / "result.txt").write_text("OROCHI_E2E_OK\n")
-    elif not os.environ.get("MOCK_READ_ONLY"):
+    elif not os.environ.get("MOCK_READ_ONLY") and not os.environ.get("MOCK_PERSIST_STALL"):
         (root / "completed.txt").write_text("mock success\n")
     for i in range(int(os.environ.get("MOCK_LINES", "0"))):
         for part in (f"line {i + 1}: ", "the fixture keeps talking", "\n"):
@@ -962,6 +982,13 @@ for line in sys.stdin:
         elif behavior == "org":
             try:
                 org_team(request)
+            except BaseException:
+                record_failure()
+                raise
+            finish(request)
+        elif behavior == "persist":
+            try:
+                persist_lead(request)
             except BaseException:
                 record_failure()
                 raise

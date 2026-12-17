@@ -1621,6 +1621,15 @@ fn keep_upload(
 }
 
 #[tauri::command]
+fn set_level(open: State<'_, Open>, thread: String, level: String) -> Result<(), String> {
+    open.0
+        .lock()
+        .unwrap()
+        .set_level(&thread, &level)
+        .map_err(fail)
+}
+
+#[tauri::command]
 fn interrupt(open: State<'_, Open>, thread: String) -> Result<(), String> {
     open.0.lock().unwrap().interrupt(&thread).map_err(fail)
 }
@@ -2475,6 +2484,7 @@ fn main() {
             plugin_install,
             plugin_remove,
             interrupt,
+            set_level,
             seen,
             changed,
             live_seats,

@@ -603,6 +603,7 @@ async fn select(
                 busy: &crate::mailbox::busy_agents(Some(&participant.id)),
                 taken: &[],
                 difficulty: None,
+                persist: false,
             },
         )?;
         // After an attempt has failed, the decision model names the agent that carries the turn

@@ -15,6 +15,8 @@ import {
   buildTimeline,
   draftKey,
   galleryOf,
+  LEVELS,
+  levelOf,
   mentionCandidates,
   projectCheckStatus,
   summarizeThreads,
@@ -126,6 +128,9 @@ function ConversationBody({
   const router = useRouter();
   const follow = useFollow();
   const [menu, setMenu] = useState(false);
+  const [levels, setLevels] = useState(false);
+  // What was just chosen, until the thread read back says so.
+  const [chosenLevel, setChosenLevel] = useState<string | null>(null);
   const openTabs = useTabs(useTabScope(id));
   const [pressed, setPressed] = useState<Voice | null>(null);
   const { thread, said, members } = data;
@@ -648,6 +653,56 @@ function ConversationBody({
           <LiveScreens thread={id} />
         </View>
       )}
+      {readOnly ? null : (
+        <View style={[wide, { flexDirection: 'row', paddingHorizontal: 12, paddingTop: 4 }]}>
+          <Pressable
+            onPress={() => setLevels(true)}
+            accessibilityRole="button"
+            accessibilityLabel={`${t('How far should Orochi take each request?')} ${
+              levelOf(chosenLevel ?? thread?.level).name[lang]
+            }`}
+            testID="composer-level"
+            hitSlop={6}
+            style={{
+              paddingHorizontal: 10,
+              paddingVertical: 4,
+              borderRadius: 12,
+              borderWidth: 1,
+              borderColor: colors.line,
+            }}
+          >
+            <Text
+              style={{
+                fontSize: 12,
+                fontWeight: '600',
+                color:
+                  levelOf(chosenLevel ?? thread?.level).key === 'standard'
+                    ? colors.sub
+                    : colors.primary,
+              }}
+            >
+              {levelOf(chosenLevel ?? thread?.level).name[lang]} ▾
+            </Text>
+          </Pressable>
+        </View>
+      )}
+      <Sheet
+        visible={levels}
+        title={t('How far should Orochi take each request?')}
+        onClose={() => setLevels(false)}
+        actions={LEVELS.map((level, index) => ({
+          label: `${index + 1}. ${level.name[lang]} · ${t(level.describe)}`,
+          selected: level.key === levelOf(chosenLevel ?? thread?.level).key,
+          onPress: () => {
+            setLevels(false);
+            setChosenLevel(level.key);
+            api
+              ?.setLevel(id, level.key)
+              .then(() => data.reload())
+              .catch(() => setChosenLevel(null));
+          },
+        }))}
+      />
       {readOnly ? null : (
         <Composer
           // One draft per conversation: what was being written is there on coming back.

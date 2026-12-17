@@ -91,6 +91,7 @@ const WRITES: &[&str] = &[
     "say",
     "answer",
     "interrupt",
+    "set_level",
     "stop_seat",
     "seen",
     "see_mentions",
@@ -1353,6 +1354,7 @@ fn call(
         }
         "answer" => value(client.answer(&text(args, "prompt")?, maybe(args, "option").as_deref())),
         "interrupt" => value(client.interrupt(&thread()?)),
+        "set_level" => value(client.set_level(&thread()?, &text(args, "level")?)),
         "stop_seat" => value(client.stop_seat(&thread()?, maybe(args, "seat").as_deref())),
         "seen" => value(
             client.seen(
