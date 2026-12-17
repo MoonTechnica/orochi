@@ -186,20 +186,16 @@ impl AgentAdapter for ProviderAdapter {
         )
         .to_lowercase();
         let code = error["code"].as_i64();
-        // Each provider's own wording for an account with nothing left. A provider nobody has
-        // written down here is read against all of them: every one of these phrases means a
-        // limit whoever says it, and the alternative -- an unknown provider's limit classified
-        // as `Other` -- is a cooldown that never happens and a retry that cannot succeed.
-        const LIMITS: [(Provider, &[&str]); 3] = [
-            (Provider::OPENAI, &["usage limit", "insufficient_quota"]),
-            (Provider::ANTHROPIC, &["overloaded_error", "usage limit"]),
-            (Provider::GOOGLE, &["resource_exhausted", "quota exceeded"]),
-        ];
-        let known = LIMITS.iter().any(|(provider, _)| *provider == self.0);
-        let provider_limit = LIMITS
+        // Each provider's own wording for an account with nothing left (`Harness::errors`). A
+        // provider nobody has written down is read against all of them: every one of these
+        // phrases means a limit whoever says it, and the alternative -- an unknown provider's
+        // limit classified as `Other` -- is a cooldown that never happens and a retry that
+        // cannot succeed.
+        let known = crate::harness::known();
+        let provider_limit = known
+            .limits(self.0)
             .iter()
-            .filter(|(provider, _)| !known || *provider == self.0)
-            .any(|(_, phrases)| phrases.iter().any(|phrase| text.contains(phrase)));
+            .any(|phrase| text.contains(phrase));
         let kind = if matches!(code, Some(402 | 429))
             || text.contains("rate_limit")
             || text.contains("rate limit")
@@ -273,12 +269,12 @@ impl AgentAdapter for ProviderAdapter {
             kind,
             message: crate::context::bounded(message, 1000),
             reset_at,
-            // OpenCode is one agent in front of many upstreams, each model ID naming its own
-            // (`opencode/…` its gateway, `lmstudio/…` this machine, `anthropic/…` a key), so a
-            // spent or unreachable one says nothing about the others and must not cool down
-            // the agent: the scope is the model, as the next narrowest thing the runtime has.
-            model_scoped: data["scope"].as_str() == Some("model")
-                || self.0 == crate::types::Provider::OPENCODE,
+            // An agent in front of many upstreams (OpenCode: each model ID names its own,
+            // `opencode/…` its gateway, `lmstudio/…` this machine, `anthropic/…` a key) says
+            // nothing about the others when one is spent or unreachable, and must not cool
+            // down the agent: the scope is the model, as the next narrowest thing the runtime
+            // has.
+            model_scoped: data["scope"].as_str() == Some("model") || known.model_scoped(self.0),
         }
     }
     fn get_usage(&self, payload: &Value) -> Option<Usage> {

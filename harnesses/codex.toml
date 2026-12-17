@@ -1,0 +1,53 @@
+# Codex CLI, driven through the ACP bridge its protocol's maintainers publish.
+id = "codex"
+name = "Codex"
+provider = "openai"
+command = "codex-acp"
+preset = true
+# `web_search`, read from the installed binary (2026-09-25).
+web = true
+color = 79
+skills = ".codex/skills"
+reads = [".codex/config.toml"]
+# `agent-full-access`, the mode codex-acp advertises for work nobody is asked about.
+unattended_mode = "agent-full-access"
+sources = [
+    "https://developers.openai.com/codex/cli",
+    "https://learn.chatgpt.com/docs/auth",
+    "codex-acp 1.10.0 and 1.13.1 (read 2026-09-25)",
+]
+
+[native]
+command = "codex"
+env = "CODEX_PATH"
+
+[adapter]
+npm = "@agentclientprotocol/codex-acp"
+version = "1.10.0"
+
+# `CODEX_CONFIG` is merged into the session configuration, whose `model_instructions_file`
+# replaces Codex's base instructions.
+[lean.env]
+CODEX_CONFIG = '{"model_instructions_file":"{instruction_file}"}'
+
+[errors]
+limit = ["usage limit", "insufficient_quota"]
+
+# It reports `tokenUsage.last`: the final model request alone, so a figure is a lower bound.
+[usage]
+covers = "request"
+
+[quota]
+probe = "codex_app_server"
+
+# auth.json may be copied to another machine.
+[signin]
+files = [".codex/auth.json"]
+env = ["OPENAI_API_KEY", "OPENAI_BASE_URL"]
+hint = "sign in on this machine (`codex login`); its auth.json is shared"
+login = "codex login"
+sandbox_dir = ".codex"
+
+[install]
+npm = "@openai/codex"
+docs = "https://developers.openai.com/codex/cli"

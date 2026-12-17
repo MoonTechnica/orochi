@@ -207,6 +207,7 @@ async fn discover_agents(
                         now(),
                     );
                     crate::research::spawn_if_due(config, store.data_dir());
+                    crate::harness::detect::spawn_if_due(config, store.data_dir());
                 }
                 clients.push(client);
             }
@@ -893,19 +894,19 @@ async fn run_recorded(
         } else if !options.read_only
             && options.permission == PermissionMode::Allow
             && options.overrides.mode.is_none()
-            && candidate.provider == crate::types::Provider::OPENAI
+            && let Some(unattended) = config
+                .agents
+                .iter()
+                .find(|agent| agent.id == candidate.agent)
+                .and_then(crate::harness::of)
+                .and_then(|harness| harness.unattended_mode.clone())
             && let Some(mode) = clients[index]
                 .capabilities
                 .models
                 .iter()
                 .find(|m| m.model == candidate.model)
                 .and_then(|m| m.modes.as_ref())
-                .and_then(|modes| {
-                    modes
-                        .values
-                        .iter()
-                        .find(|mode| mode.as_str() == "agent-full-access")
-                })
+                .and_then(|modes| modes.values.iter().find(|mode| mode.as_str() == unattended))
         {
             candidate.mode = Some(mode.clone());
             candidate

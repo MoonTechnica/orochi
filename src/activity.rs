@@ -4249,7 +4249,8 @@ JOIN attempts a ON a.id=i.attempt_id
 JOIN seats s ON s.id=a.seat_id
 LEFT JOIN hosts h ON h.thread_id=i.thread_id
 WHERE i.kind='tool_call' AND i.status IN ('pending','in_progress') AND s.ended_at IS NULL
-  AND (json_extract(i.data,'$.tool_name') IN ('Task','Agent')
+  AND (json_extract(i.data,'$.subagent')
+       OR json_extract(i.data,'$.tool_name') IN ('Task','Agent')
        OR EXISTS (SELECT 1 FROM items c WHERE c.attempt_id=i.attempt_id
                    AND json_extract(c.data,'$.parent')=i.key));
 

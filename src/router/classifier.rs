@@ -699,7 +699,10 @@ async fn consult(
                 .agents
                 .iter()
                 .find(|a| a.id == choice.agent)
-                .map_or(crate::types::Provider::OPENAI, |a| a.provider),
+                // The answerer was chosen from the configured agents, so it is one of them.
+                .map(|a| a.provider)
+                .or_else(|| crate::types::Provider::new("unknown"))
+                .expect("a provider name"),
             model: model.clone(),
             reasoning_level: reasoning,
             mode: None,

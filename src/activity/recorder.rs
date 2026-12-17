@@ -305,6 +305,7 @@ impl Recorder {
         set("raw_output", raw(&update.raw_output));
         set("parent", update.parent.clone().map(Into::into));
         set("tool_name", update.tool_name.clone().map(Into::into));
+        set("subagent", update.subagent.then_some(true.into()));
         let data = serde_json::Value::Object(data);
         // Bound first: a guard in a `match` scrutinee lives for the whole match, and the
         // arms below lock again.

@@ -31,88 +31,19 @@ pub struct Recipe {
     /// Variables it reads its credentials or endpoint from.
     pub env: Vec<String>,
     /// What to do when nothing is provided, in the agent's own documented terms.
-    pub hint: Option<&'static str>,
-}
-
-fn which(agent: &AgentConfig) -> String {
-    let (command, _) = crate::discovery::inside(agent);
-    format!("{} {}", agent.id, command).to_ascii_lowercase()
+    pub hint: Option<String>,
 }
 
 pub fn recipe(agent: &AgentConfig) -> Recipe {
-    let name = which(agent);
-    let mut recipe = if name.contains("codex") {
-        // https://learn.chatgpt.com/docs/auth: auth.json may be copied to another machine.
-        Recipe {
-            files: vec![".codex/auth.json".into()],
-            env: vec!["OPENAI_API_KEY".into(), "OPENAI_BASE_URL".into()],
-            hint: Some("sign in on this machine (`codex login`); its auth.json is shared"),
-        }
-    } else if name.contains("claude") {
-        // https://code.claude.com/docs/en/iam: a login here lives in the macOS keychain;
-        // `claude setup-token` makes the long-lived token a headless session uses.
-        Recipe {
-            files: vec![],
-            env: vec![
-                "CLAUDE_CODE_OAUTH_TOKEN".into(),
-                "ANTHROPIC_API_KEY".into(),
-                "ANTHROPIC_AUTH_TOKEN".into(),
-                "ANTHROPIC_BASE_URL".into(),
-            ],
-            hint: Some(
-                "`orochi sandbox login claude` runs `claude setup-token` and keeps the token",
-            ),
-        }
-    } else if name.contains("agy") || name.contains("antigravity") {
-        // https://antigravity.google/docs/cli/install/: a Google sign-in is kept only in the OS
-        // keyring; `modelProvider: "gemini"` with GEMINI_API_KEY needs no sign-in.
-        Recipe {
-            files: vec![
-                ".gemini/antigravity-cli/settings.json".into(),
-                ".config/gcloud/application_default_credentials.json".into(),
-            ],
-            env: vec!["GEMINI_API_KEY".into(), "GOOGLE_GEMINI_BASE_URL".into()],
-            hint: Some(
-                "a Google sign-in stays in this machine's keychain; set `modelProvider: \"gemini\"` in ~/.gemini/antigravity-cli/settings.json and `orochi sandbox secret set GEMINI_API_KEY`",
-            ),
-        }
-    } else if name.contains("opencode") {
-        // https://opencode.ai/docs/providers/: keys added with `/connect` are stored in
-        // ~/.local/share/opencode/auth.json; a local provider in opencode.json needs none.
-        Recipe {
-            files: vec![
-                ".local/share/opencode/auth.json".into(),
-                ".config/opencode/opencode.json".into(),
-            ],
-            env: vec!["OPENCODE_API_KEY".into()],
-            hint: Some(
-                "sign in on this machine (`opencode auth login`); its auth.json and opencode.json are shared",
-            ),
-        }
-    } else if name.contains("gemini") {
-        // https://geminicli.com/docs/get-started/authentication: headless uses cached
-        // credentials, ~/.gemini/.env, or GEMINI_API_KEY / GOOGLE_* variables.
-        Recipe {
-            files: vec![
-                ".gemini/.env".into(),
-                ".gemini/oauth_creds.json".into(),
-                ".gemini/google_accounts.json".into(),
-                ".config/gcloud/application_default_credentials.json".into(),
-            ],
-            env: vec![
-                "GEMINI_API_KEY".into(),
-                "GOOGLE_API_KEY".into(),
-                "GOOGLE_CLOUD_PROJECT".into(),
-                "GOOGLE_CLOUD_LOCATION".into(),
-                "GOOGLE_GENAI_USE_VERTEXAI".into(),
-            ],
-            hint: Some(
-                "sign in on this machine (`gemini`), or `orochi sandbox secret set GEMINI_API_KEY`",
-            ),
-        }
-    } else {
-        Recipe::default()
-    };
+    // What the harness's own documentation says a headless one reads (`Harness::signin`,
+    // each descriptor citing the page).
+    let mut recipe = crate::harness::of(agent)
+        .map(|harness| Recipe {
+            files: harness.signin.files.clone(),
+            env: harness.signin.env.clone(),
+            hint: harness.signin.hint.clone(),
+        })
+        .unwrap_or_default();
     for file in &agent.sandbox_files {
         if !recipe.files.contains(file) {
             recipe.files.push(file.clone());
@@ -541,7 +472,7 @@ pub struct Report {
     pub variables: Vec<(String, Source)>,
     /// Nothing at all is provided: the agent has to be signed in inside, or will fail.
     pub missing: bool,
-    pub hint: Option<&'static str>,
+    pub hint: Option<String>,
 }
 
 pub fn report(agent: &AgentConfig, data: &Path, mcp: &McpConfig) -> Result<Report> {
@@ -574,21 +505,22 @@ pub fn report(agent: &AgentConfig, data: &Path, mcp: &McpConfig) -> Result<Repor
 /// `orochi sandbox login <agent>`: the agent's own documented way to make a credential a
 /// headless session can use, run here.
 pub fn login(agent: &AgentConfig, data: &Path, mcp: &McpConfig) -> Result<String> {
-    let name = which(agent);
-    if name.contains("claude") {
-        let claude = crate::discovery::locate("claude").context(
-            "`claude` is not installed here; install Claude Code, or `orochi sandbox secret set ANTHROPIC_API_KEY`",
-        )?;
-        let status = std::process::Command::new(claude)
-            .arg("setup-token")
-            .status()?;
-        ensure!(status.success(), "`claude setup-token` did not finish");
-        let token = read_hidden("Paste the token it printed (not shown): ")?;
-        ensure!(!token.is_empty(), "no token was pasted");
-        Secrets::open(data, mcp).set("CLAUDE_CODE_OAUTH_TOKEN", &token)?;
-        return Ok(
-            "Claude Code in sandboxes now signs in with this token (valid for a year).".into(),
-        );
+    if let Some(token) = crate::harness::of(agent).and_then(|harness| harness.signin.token.clone())
+        && let Some((command, args)) = token.command.split_first()
+    {
+        let shown = token.command.join(" ");
+        let found = crate::discovery::locate(command).with_context(|| {
+            format!(
+                "`{command}` is not installed here; install it, or `orochi sandbox secret set` one of {}",
+                recipe(agent).env.join(", ")
+            )
+        })?;
+        let status = std::process::Command::new(found).args(args).status()?;
+        ensure!(status.success(), "`{shown}` did not finish");
+        let secret = read_hidden("Paste the token it printed (not shown): ")?;
+        ensure!(!secret.is_empty(), "no token was pasted");
+        Secrets::open(data, mcp).set(&token.env, &secret)?;
+        return Ok(token.done);
     }
     let recipe = recipe(agent);
     match recipe.hint {

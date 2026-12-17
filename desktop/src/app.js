@@ -7825,6 +7825,126 @@ function drawRoster(host, roster) {
   host.append(section);
 }
 
+// The harnesses under the roster: every agent CLI Orochi knows how to drive, what each said
+// about itself when last asked, and the way to add one from the ACP registry. A check opens
+// a session and reads what the agent advertises; it sends no prompt, so it spends nothing.
+function drawHarnesses(host, rows) {
+  const section = text("div", "roster-screen harness-screen");
+  const head = text("div", "roster-head");
+  head.append(text("h3", null, t("Harnesses")));
+  const browse = text("button", null, t("Add from the ACP registry…"));
+  browse.dataset.action = "registry";
+  head.append(browse);
+  section.append(head);
+  const findings = (report) => {
+    const list = text("div", "harness-findings");
+    if (report.failed) {
+      list.append(text("div", "finding gap", `${report.agent}: ${t("could not be asked")} (${report.failed})`));
+      return list;
+    }
+    const who = [report.name, report.version].filter(Boolean).join(" ");
+    list.append(text("div", "where", `${report.agent}${who ? ` — ${who}` : ""} · ${(report.models || []).length} ${t("models")}`));
+    for (const finding of report.findings || []) {
+      const line = text("div", `finding ${finding.level}`);
+      line.append(text("span", "level", finding.level), text("span", null, finding.what));
+      list.append(line);
+    }
+    return list;
+  };
+  for (const row of rows) {
+    const card = text("div", "card harness");
+    card.dataset.harness = row.id;
+    const who = text("div", "who");
+    who.append(text("strong", null, row.name || row.id), text("span", "where", row.provider));
+    if (row.detected) who.append(text("span", "where", t("found on this machine — off until you turn it on above")));
+    else if (row.added) who.append(text("span", "where", t("added")));
+    card.append(who);
+    if (!row.agents.length) card.append(text("p", "caveat", t("No configured agent uses it.")));
+    const results = text("div", "harness-results");
+    for (const report of row.checked || []) results.append(findings(report));
+    for (const agent of row.agents) {
+      const check = text("button", "link", `${t("Check")} ${agent}`);
+      check.dataset.check = agent;
+      check.addEventListener("click", async () => {
+        check.disabled = true;
+        report(t("Asking the agent what it offers…"));
+        try {
+          const answered = await call("check_agent", { agent });
+          report("");
+          await drawScreen();
+          if (!answered) check.disabled = false;
+        } catch (error) {
+          report(`Could not check: ${error}`);
+          check.disabled = false;
+        }
+      });
+      card.append(check);
+    }
+    if (row.added) {
+      const remove = text("button", "link", t("Remove"));
+      remove.dataset.remove = row.id;
+      remove.addEventListener("click", async () => {
+        remove.disabled = true;
+        try {
+          await call("change_agent", { id: row.id, add: false });
+          await drawScreen();
+        } catch (error) {
+          report(`Could not remove: ${error}`);
+          remove.disabled = false;
+        }
+      });
+      card.append(remove);
+    }
+    card.append(results);
+    section.append(card);
+  }
+  const listing = text("div", "harness-registry");
+  section.append(listing);
+  browse.addEventListener("click", async () => {
+    browse.disabled = true;
+    report(t("Reading the ACP registry…"));
+    try {
+      const entries = (await call("agent_registry", {})) || [];
+      report("");
+      listing.replaceChildren();
+      for (const entry of entries) {
+        const row = text("div", "registry-entry");
+        row.dataset.entry = entry.id;
+        row.append(text("strong", null, entry.name || entry.id), text("span", "where", `${entry.id} ${entry.version}`));
+        if (entry.way === "built_in") row.append(text("span", "where", `${t("built in")} (${entry.detail})`));
+        else if (entry.way === "by_hand") row.append(text("span", "where", `${t("not installed by Orochi")}: ${entry.detail}`));
+        else if (entry.added) row.append(text("span", "where", t("added")));
+        else {
+          // Only what is pinned and can be verified is offered: an archive with its
+          // checksum, or a package at one exact version.
+          const add = text("button", "link", t("Add"));
+          add.dataset.add = entry.id;
+          add.addEventListener("click", async () => {
+            add.disabled = true;
+            report(`${t("Adding")} ${entry.id}…`);
+            try {
+              await call("change_agent", { id: entry.id, add: true });
+              report(`${t("Added")} ${entry.id}.`);
+              await drawScreen();
+            } catch (error) {
+              report(`Could not add: ${error}`);
+              add.disabled = false;
+            }
+          });
+          row.append(add);
+        }
+        if (entry.description) row.append(text("div", "about", entry.description));
+        listing.append(row);
+      }
+      if (!entries.length) listing.append(text("p", "empty", t("The registry lists nothing.")));
+    } catch (error) {
+      report(`Could not read the registry: ${error}`);
+    }
+    browse.disabled = false;
+  });
+  host.append(section);
+}
+
 function screenRows(head, rows) {
   const table = document.createElement("table");
   const header = document.createElement("tr");
@@ -9132,6 +9252,7 @@ async function drawSettingsPage(page, host) {
   };
   if (page === "roster") {
     drawRoster(host, await call("roster", {}));
+    drawHarnesses(host, (await call("harnesses", {})) || []);
     return;
   }
   if (page === "roles") {

@@ -126,15 +126,9 @@ pub fn cache_key(root: &Path, salt: &str, agent: &str) -> String {
     digest.update(salt.as_bytes());
     digest.update(root.as_os_str().as_encoded_bytes());
     digest.update(agent.as_bytes());
-    for name in [
-        "AGENTS.md",
-        "CLAUDE.md",
-        "GEMINI.md",
-        ".mcp.json",
-        ".gemini/settings.json",
-        ".claude/settings.json",
-        ".codex/config.toml",
-    ] {
+    // What every agent reads, then what each harness reads as its own configuration.
+    let known = crate::harness::known();
+    for name in ["AGENTS.md", ".mcp.json"].into_iter().chain(known.reads()) {
         digest.update(name.as_bytes());
         if let Ok(content) = std::fs::read(root.join(name)) {
             digest.update(content);

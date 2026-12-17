@@ -1,0 +1,70 @@
+# Claude Code, driven through the ACP bridge its protocol's maintainers publish.
+id = "claude"
+name = "Claude Code"
+provider = "anthropic"
+command = "claude-agent-acp"
+preset = true
+# `WebSearch`/`WebFetch`, read from the installed binary (2026-09-25).
+web = true
+color = 209
+skills = ".claude/skills"
+reads = ["CLAUDE.md", ".claude/settings.json"]
+sources = [
+    "https://code.claude.com/docs/en/setup",
+    "https://code.claude.com/docs/en/iam",
+    "claude-agent-acp 0.77.0, dist/acp-agent.js",
+]
+
+[native]
+command = "claude"
+env = "CLAUDE_CODE_EXECUTABLE"
+
+[adapter]
+npm = "@agentclientprotocol/claude-agent-acp"
+version = "0.77.0"
+
+# `_meta.systemPrompt` and the Claude Agent SDK options in `_meta.claudeCode.options`.
+[lean.meta]
+systemPrompt = "{instruction}"
+
+[lean.meta.claudeCode.options]
+settingSources = []
+strictMcpConfig = true
+disallowedTools = ["*"]
+maxTurns = 1
+
+[errors]
+limit = ["overloaded_error", "usage limit"]
+
+# Every assistant message of the turn is accumulated into the figure it reports.
+[usage]
+covers = "turn"
+
+# The SDK's `parent_tool_use_id` and tool name, on every update a sub-agent produces
+# (claude-agent-acp 0.23.1, read 2026-10-16).
+[subagents]
+parent = "claudeCode.parentToolUseId"
+name = "claudeCode.toolName"
+tools = ["Task", "Agent"]
+
+[quota]
+probe = "claude_usage"
+
+# A login here lives in the macOS keychain; `claude setup-token` makes the long-lived token a
+# headless session uses.
+[signin]
+env = ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL"]
+hint = "`orochi sandbox login claude` runs `claude setup-token` and keeps the token"
+login = "claude"
+here = [".claude/.credentials.json"]
+keychain = "Claude Code-credentials"
+sandbox_dir = ".claude"
+
+[signin.token]
+command = ["claude", "setup-token"]
+env = "CLAUDE_CODE_OAUTH_TOKEN"
+done = "Claude Code in sandboxes now signs in with this token (valid for a year)."
+
+[install]
+npm = "@anthropic-ai/claude-code"
+docs = "https://code.claude.com/docs/en/setup"

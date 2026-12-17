@@ -1529,6 +1529,50 @@ async fn suggest_roster(open: State<'_, Open>) -> Result<orochi::roster::Suggest
     .map_err(fail)
 }
 
+#[tauri::command]
+fn harnesses(open: State<'_, Open>) -> Result<Vec<orochi_desktop::view::HarnessRow>, String> {
+    open.0.lock().unwrap().harnesses().map_err(fail)
+}
+
+/// Opens one agent and reads what it advertises; no prompt is sent, so no quota is spent.
+#[tauri::command]
+async fn check_agent(
+    open: State<'_, Open>,
+    agent: String,
+) -> Result<orochi::harness::check::Report, String> {
+    let (config, data) = open.0.lock().unwrap().paths();
+    tauri::async_runtime::spawn_blocking(move || {
+        orochi_desktop::view::check_agent(&orochi(), &config, &data, &agent)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(fail)
+}
+
+#[tauri::command]
+async fn agent_registry(open: State<'_, Open>) -> Result<serde_json::Value, String> {
+    let (config, data) = open.0.lock().unwrap().paths();
+    tauri::async_runtime::spawn_blocking(move || {
+        orochi_desktop::view::agent_registry(&orochi(), &config, &data)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(fail)
+}
+
+/// Adds an agent from the ACP registry or removes one that was added; a download, so off the
+/// window's connection.
+#[tauri::command]
+async fn change_agent(open: State<'_, Open>, id: String, add: bool) -> Result<String, String> {
+    let (config, data) = open.0.lock().unwrap().paths();
+    tauri::async_runtime::spawn_blocking(move || {
+        orochi_desktop::view::change_agent(&orochi(), &config, &data, &id, add)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(fail)
+}
+
 /// Starts every agent once so the roster has their models; tens of seconds, off the connection.
 #[tauri::command]
 async fn refresh_models(open: State<'_, Open>) -> Result<(), String> {
@@ -2321,6 +2365,19 @@ fn main() {
                 let client = client.lock().unwrap();
                 client.reclaim_at_start();
                 client.ensure_keeper(&orochi());
+                // The daily look for ACP agents already on this machine: the command does
+                // nothing unless it is due, and what it finds is listed turned off.
+                let (config, data) = client.paths();
+                let _ = std::process::Command::new(orochi())
+                    .arg("--config")
+                    .arg(config)
+                    .arg("--data-dir")
+                    .arg(data)
+                    .args(["agents", "detect", "--background"])
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn();
             }
             app.manage(Open(client.clone()));
             app.manage(Mobile {
@@ -2457,6 +2514,10 @@ fn main() {
             set_roster,
             set_roster_note,
             suggest_roster,
+            harnesses,
+            check_agent,
+            agent_registry,
+            change_agent,
             refresh_models,
             memory,
             save_memory,

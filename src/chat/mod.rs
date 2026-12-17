@@ -3034,6 +3034,10 @@ impl Session<'_> {
             && let Ok(mut updated) = Config::load(path)
         {
             crate::plugins::apply(&mut updated, self.data);
+            // The file does not hold what a gateway session passed for this thread.
+            if let Some(thread) = &self.options.thread {
+                crate::gateway::hosted::with_servers(&mut updated, self.data, thread);
+            }
             if updated.org != self.config.org
                 || updated.mcp.servers != self.config.mcp.servers
                 || updated.mcp.plugins != self.config.mcp.plugins
@@ -8436,18 +8440,17 @@ const MUTED: &str = "38;5;245";
 const CODE: &str = "38;5;180";
 const BOLD: &str = "1";
 
-fn provider_color(provider: Provider) -> &'static str {
-    match provider {
-        Provider::OPENAI => "38;5;79",
-        Provider::ANTHROPIC => "38;5;209",
-        Provider::GOOGLE => "38;5;111",
-        // A provider Orochi ships nothing for still deserves its own colour, and the same one
-        // every time: taken from its name, kept clear of the six above and of the greys.
-        other => {
+fn provider_color(provider: Provider) -> String {
+    match crate::harness::known().color(provider) {
+        Some(color) => format!("38;5;{color}"),
+        // A provider no descriptor gives a colour still deserves its own, and the same one
+        // every time: taken from its name, kept clear of the bundled ones and of the greys.
+        None => {
             const OTHERS: [&str; 6] = [
                 "38;5;114", "38;5;140", "38;5;173", "38;5;38", "38;5;168", "38;5;107",
             ];
-            OTHERS[other.as_str().bytes().map(usize::from).sum::<usize>() % OTHERS.len()]
+            OTHERS[provider.as_str().bytes().map(usize::from).sum::<usize>() % OTHERS.len()]
+                .to_owned()
         }
     }
 }
@@ -9492,7 +9495,7 @@ impl<'v> Screen<'v> {
         }
         // Claude Code's `Task` is an agent of its own, and the host lists it as one from the
         // moment it starts rather than from its first call.
-        if matches!(update.tool_name.as_deref(), Some("Task" | "Agent")) {
+        if update.subagent {
             state.subagent = true;
         }
         if update.detail.is_some() {

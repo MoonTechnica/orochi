@@ -50,15 +50,21 @@ pub fn dir(data: &Path) -> PathBuf {
 }
 
 /// The machine's skill folders, by the CLI that keeps them.
-fn machine_dirs(home: Option<&Path>) -> Vec<(&'static str, PathBuf)> {
+fn machine_dirs(home: Option<&Path>) -> Vec<(String, PathBuf)> {
     let Some(home) = home else {
         return vec![];
     };
-    vec![
-        ("claude", home.join(".claude/skills")),
-        ("codex", home.join(".codex/skills")),
-        ("agents", home.join(".agents/skills")),
-    ]
+    // Each CLI's own folder is in its harness's descriptor; `~/.agents/skills` is the one
+    // several of them share.
+    let mut dirs: Vec<(String, PathBuf)> = crate::harness::known()
+        .all()
+        .iter()
+        .filter_map(|harness| Some((harness.id.clone(), home.join(harness.skills.as_ref()?))))
+        .collect();
+    // The first of a name wins, so the order is fixed: by id, which is the order it always was.
+    dirs.sort();
+    dirs.push(("agents".into(), home.join(".agents/skills")));
+    dirs
 }
 
 /// A Markdown file's front matter, as flat `key: value` pairs. Enough of YAML for what these
@@ -203,7 +209,7 @@ pub fn all_from(data: &Path, config: &ExtensionsConfig, home: Option<&Path>) -> 
     }
     if config.machine {
         for (origin, dir) in machine_dirs(home) {
-            found.extend(in_dir(&dir, origin));
+            found.extend(in_dir(&dir, &origin));
         }
     }
     let mut seen = std::collections::BTreeSet::new();

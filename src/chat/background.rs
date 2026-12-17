@@ -508,7 +508,7 @@ impl<'a> Background<'a> {
                 if what.is_some() {
                     helper.doing = what;
                 }
-                if matches!(update.tool_name.as_deref(), Some("Task" | "Agent")) {
+                if update.subagent {
                     let title = update
                         .title
                         .as_deref()

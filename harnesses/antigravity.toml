@@ -1,0 +1,31 @@
+# Antigravity: the ACP server the ACP registry lists, and the `agy` CLI beside it.
+id = "antigravity"
+name = "Antigravity"
+provider = "google"
+command = "agy_acp_server.par"
+aliases = ["agy"]
+preset = true
+color = 111
+sources = [
+    "https://antigravity.google/docs/install?tab=cli",
+    "https://antigravity.google/docs/cli/install/",
+]
+
+[errors]
+limit = ["resource_exhausted", "quota exceeded"]
+
+[quota]
+probe = "antigravity_usage"
+command = "agy"
+
+# A Google sign-in is kept only in the OS keyring; `modelProvider: "gemini"` with
+# GEMINI_API_KEY needs no sign-in.
+[signin]
+files = [".gemini/antigravity-cli/settings.json", ".config/gcloud/application_default_credentials.json"]
+env = ["GEMINI_API_KEY", "GOOGLE_GEMINI_BASE_URL"]
+hint = "a Google sign-in stays in this machine's keychain; set `modelProvider: \"gemini\"` in ~/.gemini/antigravity-cli/settings.json and `orochi sandbox secret set GEMINI_API_KEY`"
+login = "agy"
+
+[install]
+installer = "antigravity"
+docs = "https://antigravity.google/docs/install?tab=cli"

@@ -772,6 +772,106 @@ pub fn refresh_models(binary: &Path, config: &Path, data: &Path) -> Result<()> {
     Ok(())
 }
 
+/// What the CLI printed for one `orochi agents …` command. Checking, the registry and adding
+/// start agents, reach the network and install, which is the CLI's job as the roster's
+/// proposal is; the window only shows what came back.
+fn agents_command(binary: &Path, config: &Path, data: &Path, args: &[&str]) -> Result<Vec<u8>> {
+    let output = std::process::Command::new(binary)
+        .args(["--config"])
+        .arg(config)
+        .arg("--data-dir")
+        .arg(data)
+        .arg("--cwd")
+        .arg(data)
+        .arg("--json")
+        .arg("agents")
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .with_context(|| format!("starting {}", binary.display()))?;
+    // A check that found an agent it could not ask exits 1 and still printed its report.
+    ensure!(
+        output.status.success() || !output.stdout.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr).trim()
+    );
+    Ok(output.stdout)
+}
+
+/// One agent's conformance check, without a prompt: nothing here spends quota.
+pub fn check_agent(
+    binary: &Path,
+    config: &Path,
+    data: &Path,
+    agent: &str,
+) -> Result<orochi::harness::check::Report> {
+    let printed = agents_command(binary, config, data, &["check", agent])?;
+    let reports: Vec<orochi::harness::check::Report> =
+        serde_json::from_slice(&printed).context("the check could not be read")?;
+    reports
+        .into_iter()
+        .next()
+        .context("that agent is not installed, so there is nothing to ask")
+}
+
+/// The ACP registry as the CLI reads it: each agent and how Orochi would put it in.
+pub fn agent_registry(binary: &Path, config: &Path, data: &Path) -> Result<serde_json::Value> {
+    let printed = agents_command(binary, config, data, &["registry"])?;
+    serde_json::from_slice(&printed).context("the registry could not be read")
+}
+
+/// Adds an agent from the registry (pinned and verified, or refused) or removes one that was
+/// added. What the command said is returned as it said it.
+pub fn change_agent(
+    binary: &Path,
+    config: &Path,
+    data: &Path,
+    id: &str,
+    add: bool,
+) -> Result<String> {
+    ensure!(
+        !id.is_empty()
+            && !id.starts_with('-')
+            && id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)),
+        "not an agent id"
+    );
+    let output = std::process::Command::new(binary)
+        .args(["--config"])
+        .arg(config)
+        .arg("--data-dir")
+        .arg(data)
+        .arg("--cwd")
+        .arg(data)
+        .args(["agents", if add { "add" } else { "remove" }, id])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .with_context(|| format!("starting {}", binary.display()))?;
+    let said = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    ensure!(
+        output.status.success() || add && said.contains("Wrote "),
+        "{}",
+        String::from_utf8_lossy(&output.stderr).trim()
+    );
+    Ok(said)
+}
+
+/// A harness Orochi knows on this machine and what it last answered when checked.
+#[derive(Debug, Clone, Serialize)]
+pub struct HarnessRow {
+    pub id: String,
+    pub name: String,
+    pub provider: String,
+    /// Written by `agents add` (or by hand) under the data directory, not bundled.
+    pub added: bool,
+    /// Found installed on this machine by its name, and off until turned on.
+    pub detected: bool,
+    /// The configured agents it describes.
+    pub agents: Vec<String>,
+    pub checked: Vec<orochi::harness::check::Report>,
+}
+
 pub fn sandbox_job(
     binary: &Path,
     config: &Path,
@@ -1008,6 +1108,40 @@ impl Client {
             }
         }
         config.save(&self.config)
+    }
+
+    /// Every harness this machine knows, with the agents each describes and their last check.
+    /// Reads files only: nothing is started.
+    pub fn harnesses(&self) -> Result<Vec<HarnessRow>> {
+        let config = orochi::config::Config::load(&self.config)?;
+        let set = orochi::harness::Set::read(&self.data);
+        Ok(set
+            .all()
+            .iter()
+            .map(|harness| {
+                let agents: Vec<String> = config
+                    .agents
+                    .iter()
+                    .filter(|agent| !agent.routing_only)
+                    .filter(|agent| set.of(agent).is_some_and(|of| of.id == harness.id))
+                    .map(|agent| agent.id.clone())
+                    .collect();
+                HarnessRow {
+                    id: harness.id.clone(),
+                    name: harness.title().to_owned(),
+                    provider: harness.provider.to_string(),
+                    detected: harness.detected,
+                    added: orochi::harness::directory(&self.data)
+                        .join(format!("{}.toml", harness.id))
+                        .is_file(),
+                    checked: agents
+                        .iter()
+                        .filter_map(|agent| orochi::harness::check::read(&self.data, agent))
+                        .collect(),
+                    agents,
+                }
+            })
+            .collect())
     }
 
     /// The roster as the core sees it: every agent, what of it is on, and the models it last

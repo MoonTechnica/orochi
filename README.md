@@ -138,7 +138,9 @@ headless browser, each session in its own context.
 | [Codex](https://github.com/agentclientprotocol/codex-acp) | the `codex` CLI through Codex ACP (installed automatically) |
 | [Antigravity](https://zed.dev/acp/agent/antigravity-acp) | its own ACP server |
 | [OpenCode](https://opencode.ai/docs/) | `opencode acp` — also the way to run **local models** (LM Studio, Ollama, llama.cpp) |
-| Anything else that speaks ACP | an `[[agents]]` entry with its command |
+| Anything else that speaks ACP | `orochi agents add <id>` from the [ACP registry](https://agentclientprotocol.com/registry), or an `[[agents]]` entry with its command |
+
+`orochi agents check` asks each agent what it supports over ACP and says what Orochi does about each answer; see [Harness management](docs/harness-management.md).
 
 ---
 
@@ -200,6 +202,7 @@ More under [Desktop window](#desktop-window).
 | Topic | Document |
 |---|---|
 | Routing, learning, advisers, `orochi serve` | [Adaptive Routing and the ACP Gateway](docs/adaptive-routing.md) |
+| Describing, checking and adding agent harnesses | [Harness management](docs/harness-management.md) |
 | Multi-session work with `orochi collaborate` | [Session Collaboration](docs/session-collaboration.md) |
 | Agents talking to each other | [Agent Mailbox](docs/agent-mailbox.md) · [Team channel](docs/team-channel-design.md) |
 | Helpers in their own worktrees | [Session workspaces](docs/session-workspaces.md) · [Manager](docs/manager-design.md) |
@@ -295,13 +298,14 @@ If a CLI is not on PATH, you can set an absolute path in `command`. The native C
 
 Gemini CLI is no longer a preset — Antigravity is its successor — but one still in use works as an entry of its own: `[[agents]]` with `id = "gemini"`, `provider = "google"`, `command = "gemini"`, `args = ["--acp"]` ([Gemini CLI ACP mode](https://geminicli.com/docs/cli/acp-mode/)).
 
-OpenCode is a preset too (`opencode acp`; the CLI is its own ACP server, so there is no adapter), and it is also the way to run a **local model**: a provider written into OpenCode's own `opencode.json` — LM Studio, Ollama, llama.cpp — shows up over ACP as `lmstudio/…`, `ollama/…` or `llama.cpp/…`, and [policies/opencode.json](policies/opencode.json) prices those as nearly free (nothing leaves the machine and nothing is billed) and OpenCode's `-free` tier as cheap, while their success priors keep them off hard work until the learning has seen them do it. `setup --check` counts such a provider as signed in, since there is nothing to sign in to. A limit or an outage on one of OpenCode's upstreams cools down that model only, never the agent. Run once against the real CLI on 2026-10-16 ([real-validation-20261016-2.md](docs/real-validation-20261016-2.md)).
+OpenCode is a preset too, **off until you turn it on** with `orochi roster set opencode` (`opencode acp`; the CLI is its own ACP server, so there is no adapter), and it is also the way to run a **local model**: a provider written into OpenCode's own `opencode.json` — LM Studio, Ollama, llama.cpp — shows up over ACP as `lmstudio/…`, `ollama/…` or `llama.cpp/…`, and [policies/opencode.json](policies/opencode.json) prices those as nearly free (nothing leaves the machine and nothing is billed) and OpenCode's `-free` tier as cheap, while their success priors keep them off hard work until the learning has seen them do it. `setup --check` counts such a provider as signed in, since there is nothing to sign in to. A limit or an outage on one of OpenCode's upstreams cools down that model only, never the agent. Run once against the real CLI on 2026-10-16 ([real-validation-20261016-2.md](docs/real-validation-20261016-2.md)).
 
 The four known presets are filled in even when omitted from the configuration file. An explicit entry with the same ID takes precedence, so `enabled = false` excludes one. To control the automatic fill-in and downloads:
 
 ```toml
 [discovery]
 auto_add = true          # if false, use only what is written in [[agents]]
+detect = true            # look once a day for ACP agents already installed here; found ones are listed off
 auto_install = true     # if false, do not auto-install missing adapters
 setup_timeout_secs = 120 # separate from the ACP connection timeout
 ```
@@ -831,6 +835,7 @@ The tests verify against the ACP contract. Compatibility with each real Provider
 src/acp.rs          ACP connection, sessions, dynamic configuration, streams, permissions
 src/discovery.rs    CLI detection, resolving the ACP connection method, preparing missing adapters
 src/agents.rs       Per-Provider error / quota / usage normalization
+src/harness.rs      One descriptor per agent harness (`harnesses/*.toml`, `<data>/harnesses/`): launch, bridge, lean wording, limits, usage, sign-in; `harness/check.rs` asks an agent what it supports (`orochi agents check`), `harness/registry.rs` adds one from the ACP registry (`orochi agents add`)
 src/places.rs       Where worktrees, a local decision model and the sandbox VM are kept (`orochi places`, Settings → Storage)
 src/decision.rs     The decision model: typed questions over /v1/systemone, the local llama-server it puts in and shares, the cloud key
 src/router/         Task Profiler and task classification over ACP, candidate generation and scoring, Router / Judge / Council via ACP advisers
@@ -875,7 +880,7 @@ src/reclaim.rs      What deleted threads leave on disk, taken back: session dire
 src/setup.rs        First-run setup: what this machine has, and Node.js, the CLIs, the GitHub CLI and Lima put in under the data directory from checked downloads
 src/quota_terminal.py Read-only quota retrieval from native CLIs
 src/quota_sources.rs CLI quota retrieval, statusline ingestion
-src/gateway.rs      Exposing Orochi over ACP v1 stdio
+src/gateway.rs      Exposing Orochi over ACP v1 stdio; `gateway/hosted.rs` relays a session past `light`, which the console runs
 src/chat/           Interactive mode (screen display, queueing, approval modes, attachments, session continuation)
 src/chat/background.rs  Helpers a lead starts with start_agent: seats that outlive its turn and report back as a turn of their own
 src/chat/manager.rs  The lead as the conversation's manager: its plan, the merge trials and applies it asks for, the inbox it is reached at between turns

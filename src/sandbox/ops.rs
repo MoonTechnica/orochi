@@ -693,18 +693,22 @@ fn provision(config: &SandboxConfig, project: &Project) -> Result<()> {
                 &format!("path={}", mount.display()),
             ])?;
         }
-        for (device, source, path) in [
-            (
-                "claude",
-                "/var/lib/sbx/creds/claude",
-                format!("{}/.claude", super::HOME),
-            ),
-            (
-                "codex",
-                "/var/lib/sbx/creds/codex",
-                format!("{}/.codex", super::HOME),
-            ),
-        ] {
+        // The image keeps a store per CLI it carries (`host.sh`), so it is the bundled
+        // harnesses that are mounted: one added on this machine is not in the image.
+        let bundled = crate::harness::Set::bundled();
+        let stores: Vec<(String, String, String)> = bundled
+            .all()
+            .iter()
+            .filter_map(|harness| {
+                let folder = harness.signin.sandbox_dir.as_ref()?;
+                Some((
+                    harness.id.clone(),
+                    format!("/var/lib/sbx/creds/{}", harness.id),
+                    format!("{}/{folder}", super::HOME),
+                ))
+            })
+            .collect();
+        for (device, source, path) in &stores {
             incus.run(&[
                 "config",
                 "device",

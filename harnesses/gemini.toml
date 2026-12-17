@@ -1,0 +1,29 @@
+# Gemini CLI. No preset since 2026-10-16 (Antigravity is its successor): one still in use is
+# written into the configuration as `command = "gemini"`, `args = ["--acp"]`.
+id = "gemini"
+name = "Gemini CLI"
+provider = "google"
+color = 111
+reads = ["GEMINI.md", ".gemini/settings.json"]
+command = "gemini"
+args = ["--acp"]
+sources = [
+    "https://geminicli.com/docs/cli/system-prompt/",
+    "https://geminicli.com/docs/get-started/authentication",
+]
+
+# It replaces its system prompt with the file `GEMINI_SYSTEM_MD` names.
+[lean.env]
+GEMINI_SYSTEM_MD = "{instruction_file}"
+
+[errors]
+limit = ["resource_exhausted", "quota exceeded"]
+
+# Headless uses cached credentials, ~/.gemini/.env, or GEMINI_API_KEY / GOOGLE_* variables.
+[signin]
+files = [".gemini/.env", ".gemini/oauth_creds.json", ".gemini/google_accounts.json", ".config/gcloud/application_default_credentials.json"]
+env = ["GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_LOCATION", "GOOGLE_GENAI_USE_VERTEXAI"]
+hint = "sign in on this machine (`gemini`), or `orochi sandbox secret set GEMINI_API_KEY`"
+
+[install]
+docs = "https://geminicli.com/docs/get-started/installation"

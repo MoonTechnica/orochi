@@ -3189,6 +3189,64 @@ test("settings hold the roster: a checkbox per model, kept the moment it changes
   assert.match(el("notice").render(), /sonnet measured best here/, "why it was proposed is said");
 });
 
+test("the agents page lists each harness with what it answered, checks one without a prompt, and adds only what the registry pins", async () => {
+  const { el, calls } = await open({
+    settings: { activity: { enabled: true, retention_days: 30, thinking: true } },
+    memory: { user: "", path: "/data/memory/USER.md" },
+    roster: { agents: [] },
+    harnesses: [
+      {
+        id: "codex", name: "Codex CLI", provider: "openai", added: false, agents: ["codex"],
+        checked: [{
+          agent: "codex", name: "codex-acp", version: "1.10.0", models: ["a", "b"],
+          findings: [
+            { level: "ok", key: "session_load", what: "a conversation is resumed in its own session" },
+            { level: "gap", key: "usage", what: "a turn's usage covers one request: its cost is a lower bound" },
+          ],
+        }],
+      },
+      { id: "pocket", name: "Pocket Agent", provider: "pocket", added: true, agents: ["pocket"], checked: [{ agent: "pocket", failed: "authentication" }] },
+      { id: "gemini", name: "Gemini CLI", provider: "google", added: false, agents: [], checked: [] },
+      { id: "goose", name: "goose", provider: "goose", added: true, detected: true, agents: ["goose"], checked: [] },
+    ],
+    check_agent: { agent: "codex", findings: [] },
+    agent_registry: [
+      { id: "pocket", name: "Pocket Agent", version: "0.3.0", way: "archive", added: true, description: "A small agent" },
+      { id: "snake", name: "Snake", version: "1.0.0", way: "python", added: false },
+      { id: "loose", name: "Loose", version: "1.0.0", way: "by_hand", detail: "its Python package names no exact version", added: false },
+      { id: "codex-acp", name: "Codex CLI", version: "1.0.0", way: "built_in", detail: "codex", added: false },
+    ],
+    change_agent: "Wrote /data/harnesses/snake.toml",
+  });
+  await openSettingsPage(el, "roster");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const host = el("settings-body");
+  const drawn = host.render();
+  assert.match(drawn, /Codex CLI/);
+  assert.match(drawn, /codex-acp 1\.10\.0 · 2 models/, "who answered, and with how many models");
+  assert.match(drawn, /its cost is a lower bound/, "a gap says what Orochi does about it");
+  assert.match(drawn, /could not be asked \(authentication\)/, "an agent that would not open says why");
+  assert.match(drawn, /No configured agent uses it/);
+  assert.match(drawn, /found on this machine — off until you turn it on/, "an agent found by its name says it is off");
+
+  const buttons = () => el("settings-body").querySelectorAll("button");
+  assert.deepEqual(buttons().filter((b) => b.dataset.remove).map((b) => b.dataset.remove), ["pocket", "goose"], "only what was added or found can be removed");
+  buttons().find((b) => b.dataset.check === "codex").dispatch("click");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual(calls.find(([name]) => name === "check_agent")[1], { agent: "codex" });
+
+  buttons().find((b) => b.dataset.action === "registry").dispatch("click");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const listed = el("settings-body").render();
+  assert.match(listed, /not installed by Orochi: its Python package names no exact version/);
+  assert.match(listed, /built in \(codex\)/);
+  const offered = buttons().filter((b) => b.dataset.add).map((b) => b.dataset.add);
+  assert.deepEqual(offered, ["snake"], "what is built in, refused or already added has no Add");
+  buttons().find((b) => b.dataset.add === "snake").dispatch("click");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual(calls.filter(([name]) => name === "change_agent").at(-1)[1], { id: "snake", add: true });
+});
+
 test("a window whose decision model is not chosen asks where it runs, then which model, and a local one downloads", async () => {
   const { el, calls } = await open({ setup_status: UNCHOSEN, sandbox_job: "job-9" });
   assert.equal(el("setup").open, true, "a usable agent is not enough: the decision model is still to choose");

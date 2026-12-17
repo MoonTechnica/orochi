@@ -50,76 +50,60 @@ pub const SERVO_RELEASES: &str = "https://github.com/MoonTechnica/orochi/release
 static DATA: OnceLock<PathBuf> = OnceLock::new();
 pub fn register_data(data: &Path) {
     let _ = DATA.set(data.to_path_buf());
+    // The harnesses a person added are part of what this process knows from here on.
+    crate::harness::load(data);
 }
 
 /// Where an agent's CLI comes from: the package its vendor publishes on npm, or Antigravity's
 /// own two downloads (`install_antigravity`).
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Source {
-    Npm(&'static str),
+    Npm(String),
     Antigravity,
 }
-/// What Orochi can put in for an agent, and the command that signs it in, which only a
-/// terminal can run. Gemini CLI is not here: Antigravity is its successor, and that is the one
-/// offered.
-#[derive(Clone, Copy)]
+/// What Orochi can put in for an agent, as its harness says (`Harness::install`). Gemini CLI
+/// names no source: Antigravity is its successor, and that is the one offered.
+#[derive(Clone)]
 struct Package {
-    agent: &'static str,
-    /// The command the agent is driven through, as the preset names it.
-    native: &'static str,
+    agent: String,
+    /// The command the agent is driven through: its CLI, or its ACP command where they are one.
+    native: String,
     source: Source,
-    docs: &'static str,
-    login: &'static str,
 }
 impl Package {
-    fn describe(self) -> String {
-        match self.source {
-            Source::Npm(package) => package.to_owned(),
+    fn describe(&self) -> String {
+        match &self.source {
+            Source::Npm(package) => package.clone(),
             Source::Antigravity => {
                 format!("Antigravity CLI and its ACP server {ANTIGRAVITY_ACP_VERSION}")
             }
         }
     }
 }
-const PACKAGES: [Package; 3] = [
-    Package {
-        agent: "claude",
-        native: "claude",
-        source: Source::Npm("@anthropic-ai/claude-code"),
-        docs: "https://code.claude.com/docs/en/setup",
-        login: "claude",
-    },
-    Package {
-        agent: "codex",
-        native: "codex",
-        source: Source::Npm("@openai/codex"),
-        docs: "https://developers.openai.com/codex/cli",
-        login: "codex login",
-    },
-    Package {
-        agent: "antigravity",
-        native: "agy_acp_server.par",
-        source: Source::Antigravity,
-        docs: "https://antigravity.google/docs/install?tab=cli",
-        login: "agy",
-    },
-];
-/// An agent Orochi knows the install of, by its preset id or the name of its command.
+/// An agent Orochi knows the install of, by its harness.
 fn package(agent: &AgentConfig) -> Option<Package> {
-    let command = Path::new(&agent.command)
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    PACKAGES.iter().copied().find(|p| {
-        p.agent == agent.id || command == p.native || command == format!("{}-acp", p.native)
+    let harness = crate::harness::of(agent)?;
+    let source = match (&harness.install.npm, harness.install.installer.as_deref()) {
+        (Some(package), _) => Source::Npm(package.clone()),
+        (None, Some("antigravity")) => Source::Antigravity,
+        _ => return None,
+    };
+    Some(Package {
+        agent: harness.id.clone(),
+        native: harness
+            .native
+            .as_ref()
+            .map_or_else(|| harness.command.clone(), |native| native.command.clone()),
+        source,
     })
 }
 /// Where an agent is installed from by hand.
-fn docs(agent: &AgentConfig) -> Option<&'static str> {
-    if agent.id == "gemini" || agent.command.contains("gemini") {
-        return Some("https://geminicli.com/docs/get-started/installation");
-    }
-    package(agent).map(|p| p.docs)
+fn docs(agent: &AgentConfig) -> Option<String> {
+    crate::harness::of(agent)?.install.docs.clone()
+}
+/// The command that signs an agent in.
+fn login(agent: &AgentConfig) -> Option<String> {
+    crate::harness::of(agent)?.signin.login.clone()
 }
 
 /// Antigravity, as its vendor ships it: the ACP server the ACP registry lists
@@ -390,10 +374,10 @@ pub fn status_with(config: &Config, config_path: &Path, data: &Path, keychain: b
                 status: availability.status.into(),
                 native: availability.native_cli.or(availability.executable),
                 installable: package.is_some(),
-                package: package.map(Package::describe),
-                docs: docs(agent).map(str::to_owned),
+                package: package.as_ref().map(Package::describe),
+                docs: docs(agent),
                 signed_in,
-                login: package.map(|p| p.login.to_owned()),
+                login: login(agent),
                 usable: installed && signed_in != Some(false),
                 detail: availability.detail,
             }
@@ -476,29 +460,36 @@ fn major(version: &str) -> Option<u64> {
 /// of is `None`, not `false`.
 fn signed_in(agent: &AgentConfig, keychain: bool) -> Option<bool> {
     let recipe = crate::sandbox::auth::recipe(agent);
+    let harness = crate::harness::of(agent);
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let mut files = recipe.files.clone();
-    let claude = agent.id == "claude" || agent.command.contains("claude");
-    if claude {
-        files.push(".claude/.credentials.json".into());
+    if let Some(harness) = &harness {
+        files.extend(harness.signin.here.iter().cloned());
     }
     if files.is_empty() && recipe.env.is_empty() {
         return None;
     }
-    let opencode = agent.id == "opencode" || agent.command.contains("opencode");
-    if opencode {
-        // The config file is carried into a sandbox for its local providers, but having one
-        // is not a sign-in: only a key is, or a provider it reaches without one.
-        files.retain(|f| !f.ends_with("opencode.json"));
+    let signin = harness.as_ref().map(|h| &h.signin);
+    // A file carried into a sandbox for what it configures is not a sign-in: only a key is,
+    // or a provider written into it that is reached without one.
+    if let Some(signin) = signin {
+        files.retain(|file| !signin.carried.contains(file));
     }
     let file = home.as_ref().is_some_and(|home| {
-        files.iter().any(|f| home.join(f).is_file()) || opencode && opencode_has_provider(home)
+        files.iter().any(|f| home.join(f).is_file())
+            || signin
+                .and_then(|signin| signin.providers.as_ref())
+                .is_some_and(|config| names_a_provider(&home.join(config)))
     });
     let variable = recipe.env.iter().any(|k| {
         agent.env.get(k).is_some_and(|v| !v.is_empty())
             || std::env::var_os(k).is_some_and(|v| !v.is_empty())
     });
-    let item = claude && keychain && keychain_item("Claude Code-credentials");
+    let item = keychain
+        && harness
+            .as_ref()
+            .and_then(|h| h.signin.keychain.as_deref())
+            .is_some_and(keychain_item);
     Some(file || variable || item)
 }
 /// Whether opencode's own config names a provider of its own -- a local server (LM Studio,
@@ -506,7 +497,11 @@ fn signed_in(agent: &AgentConfig, keychain: bool) -> Option<bool> {
 /// no sign-in at all. Read from `~/.config/opencode/opencode.json`, both the `provider` key
 /// its documentation shows and the `providers` key the 2.x CLI writes.
 pub fn opencode_has_provider(home: &Path) -> bool {
-    let Ok(text) = std::fs::read(home.join(".config/opencode/opencode.json")) else {
+    names_a_provider(&home.join(".config/opencode/opencode.json"))
+}
+/// The same of any such file a harness's descriptor names (`signin.providers`).
+fn names_a_provider(config: &Path) -> bool {
+    let Ok(text) = std::fs::read(config) else {
         return false;
     };
     let Ok(config) = serde_json::from_slice::<serde_json::Value>(&text) else {
@@ -538,11 +533,11 @@ pub fn login_command(config: &Config, data: &Path, agent: &str) -> Result<String
         .iter()
         .find(|a| a.id == agent)
         .with_context(|| format!("no such agent: {agent}"))?;
-    let package = package(agent).with_context(|| {
+    let login = login(agent).with_context(|| {
         format!(
             "{} signs in its own way; see {}",
             agent.id,
-            docs(agent).unwrap_or("its documentation")
+            docs(agent).as_deref().unwrap_or("its documentation")
         )
     })?;
     let quote = |p: &Path| format!("'{}'", p.display().to_string().replace('\'', "'\\''"));
@@ -550,7 +545,7 @@ pub fn login_command(config: &Config, data: &Path, agent: &str) -> Result<String
         "PATH={}:{}:\"$PATH\" {}",
         quote(&bin(data)),
         quote(&node_bin(data)),
-        package.login
+        login
     ))
 }
 
@@ -703,7 +698,7 @@ pub async fn run(
         package(agent).with_context(|| {
             format!(
                 "Orochi cannot install {id}; see {}",
-                docs(agent).unwrap_or("its documentation")
+                docs(agent).as_deref().unwrap_or("its documentation")
             )
         })?;
         todo.push(Todo::Cli(id.clone()));
@@ -822,15 +817,15 @@ pub async fn run(
             Todo::Cli(id) => {
                 let agent = config.agents.iter().find(|a| &a.id == id).expect("checked");
                 let package = package(agent).expect("checked");
-                match package.source {
-                    Source::Npm(_) => install_cli(data, package).await,
+                match &package.source {
+                    Source::Npm(_) => install_cli(data, &package).await,
                     Source::Antigravity => install_antigravity(data, antigravity).await,
                 }
                 .map(|()| {
                     Outcome::Done(format!(
                         "{} at {}",
                         package.describe(),
-                        bin(data).join(package.native).display()
+                        bin(data).join(&package.native).display()
                     ))
                 })
             }
@@ -1526,10 +1521,10 @@ fn point(link: &Path, target: &Path) -> Result<()> {
 
 /// An agent's CLI from the npm registry into `<data>/toolchain/cli/<agent>/`, with install
 /// scripts disabled as the adapters are, and its command linked into `<data>/toolchain/bin`.
-async fn install_cli(data: &Path, package: Package) -> Result<()> {
+async fn install_cli(data: &Path, package: &Package) -> Result<()> {
     let path = search_path(Some(data));
     let npm = discovery::find_in("npm", &path).context("npm was not found")?;
-    let Source::Npm(spec) = package.source else {
+    let Source::Npm(spec) = &package.source else {
         unreachable!("npm installs npm packages")
     };
     let cli = toolchain(data).join("cli");
@@ -1563,20 +1558,20 @@ async fn install_cli(data: &Path, package: Package) -> Result<()> {
         "npm install of {spec} failed: {}",
         crate::context::bounded(&String::from_utf8_lossy(&output.stderr), 2000)
     );
-    let installed = stage.path().join("node_modules/.bin").join(package.native);
+    let installed = stage.path().join("node_modules/.bin").join(&package.native);
     ensure!(
         installed.exists(),
         "{spec} installed no `{}` command",
         package.native
     );
-    let destination = cli.join(package.agent);
+    let destination = cli.join(&package.agent);
     if destination.exists() {
         std::fs::remove_dir_all(&destination)?;
     }
     std::fs::rename(stage.keep(), &destination)?;
     point(
-        &bin(data).join(package.native),
-        &destination.join("node_modules/.bin").join(package.native),
+        &bin(data).join(&package.native),
+        &destination.join("node_modules/.bin").join(&package.native),
     )?;
     Ok(())
 }

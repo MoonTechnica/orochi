@@ -2,7 +2,7 @@
 use crate::{
     agents::{AgentError, ErrorKind},
     config::{AgentConfig, DiscoveryConfig, LeanConfig},
-    types::Provider,
+    harness::{Adapter, Harness},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -10,49 +10,51 @@ use std::{
     ffi::OsString,
     path::{Path, PathBuf},
     process::Stdio,
+    sync::Arc,
     time::Duration,
 };
 
-#[derive(Clone, Copy)]
-struct Bridge {
-    native: &'static str,
-    binary: &'static str,
-    package: &'static str,
-    version: &'static str,
-    native_env: &'static str,
-}
-const BRIDGES: [(Provider, Bridge); 2] = [
-    (
-        Provider::OPENAI,
-        Bridge {
-            native: "codex",
-            binary: "codex-acp",
-            package: "@agentclientprotocol/codex-acp",
-            version: "1.10.0",
-            native_env: "CODEX_PATH",
-        },
-    ),
-    (
-        Provider::ANTHROPIC,
-        Bridge {
-            native: "claude",
-            binary: "claude-agent-acp",
-            package: "@agentclientprotocol/claude-agent-acp",
-            version: "0.77.0",
-            native_env: "CLAUDE_CODE_EXECUTABLE",
-        },
-    ),
-];
+/// A harness whose ACP command Orochi can put in itself (`Harness::adapter`), pinned, under
+/// `<data>/adapters/`.
+#[derive(Clone)]
+struct Bridge(Arc<Harness>);
 impl Bridge {
-    fn spec(self) -> String {
-        format!("{}@{}", self.package, self.version)
+    fn adapter(&self) -> &Adapter {
+        self.0.adapter.as_ref().expect("a bridge has an adapter")
     }
-    fn directory(self, data: &Path) -> PathBuf {
+    fn binary(&self) -> &str {
+        &self.0.command
+    }
+    fn native(&self) -> Option<&crate::harness::Native> {
+        self.0.native.as_ref()
+    }
+    /// What is installed, as a person would name it.
+    fn spec(&self) -> String {
+        let adapter = self.adapter();
+        adapter
+            .spec()
+            .or_else(|| adapter.requirement())
+            .unwrap_or_else(|| format!("{} {}", self.binary(), adapter.version))
+    }
+    fn directory(&self, data: &Path) -> PathBuf {
         data.join("adapters")
-            .join(format!("{}-{}", self.binary, self.version))
+            .join(format!("{}-{}", self.binary(), self.adapter().version))
     }
-    fn binary_at(self, directory: &Path) -> PathBuf {
-        directory.join("node_modules/.bin").join(self.binary)
+    fn binary_at(&self, directory: &Path) -> PathBuf {
+        let adapter = self.adapter();
+        match adapter.archive() {
+            _ if adapter.pypi.is_some() => directory.join("bin").join(self.binary()),
+            Some(archive) if adapter.npm.is_none() => {
+                directory.join(archive.cmd.trim_start_matches("./"))
+            }
+            _ => directory.join("node_modules/.bin").join(self.binary()),
+        }
+    }
+    /// Whether this machine can be given it: an npm package anywhere, an archive only where
+    /// one was published for this platform.
+    fn offered(&self) -> bool {
+        let adapter = self.adapter();
+        adapter.npm.is_some() || adapter.pypi.is_some() || adapter.archive().is_some()
     }
 }
 
@@ -226,15 +228,18 @@ pub fn bridged(agent: &AgentConfig) -> bool {
 fn bridge(agent: &AgentConfig) -> Option<Bridge> {
     // Existing custom ACP commands/arguments remain authoritative. Native commands
     // may also be configured by absolute path or under a custom agent ID.
-    BRIDGES.iter().find_map(|(provider, bridge)| {
-        (agent.provider == *provider
-            && agent.args.is_empty()
-            && (agent.command == bridge.binary
-                || Path::new(&agent.command)
+    let harness = crate::harness::of(agent)?;
+    harness.adapter.as_ref()?;
+    (agent.provider == harness.provider
+        && agent.args == harness.args
+        && (agent.command == harness.command
+            || harness.native.as_ref().is_some_and(|native| {
+                Path::new(&agent.command)
                     .file_name()
-                    .is_some_and(|n| n == bridge.native)))
-        .then_some(*bridge)
-    })
+                    .is_some_and(|n| *n == *native.command)
+            })))
+    .then(|| Bridge(harness))
+    .filter(Bridge::offered)
 }
 
 /// Where this agent's executables are looked for: a `PATH` it was configured with, else
@@ -282,7 +287,7 @@ fn find(command: &str, path: &std::ffi::OsStr) -> Option<PathBuf> {
 /// becomes the bare name it has there.
 pub fn inside(agent: &AgentConfig) -> (String, Vec<String>) {
     if let Some(bridge) = bridge(agent) {
-        return (bridge.binary.to_owned(), vec![]);
+        return (bridge.binary().to_owned(), agent.args.clone());
     }
     let command = Path::new(&agent.command)
         .file_name()
@@ -293,7 +298,14 @@ pub fn inside(agent: &AgentConfig) -> (String, Vec<String>) {
 
 /// The pinned bridges, as `package@version`, for the image that runs them.
 pub fn bridge_packages() -> Vec<String> {
-    BRIDGES.iter().map(|(_, b)| b.spec()).collect()
+    crate::harness::known()
+        .all()
+        .iter()
+        // Only the bridges of CLIs the image carries: adding a harness here must not change
+        // what a sandbox image is built from.
+        .filter(|h| h.native.is_some())
+        .filter_map(|h| h.adapter.as_ref().and_then(Adapter::spec))
+        .collect()
 }
 
 /// An MCP server's command, resolved the way an agent's is: an absolute path as given, a bare
@@ -321,44 +333,50 @@ pub struct Availability {
 pub fn inspect(agent: &AgentConfig, config: &DiscoveryConfig, data: &Path) -> Availability {
     let path = effective_path(agent, data);
     let bridge = bridge(agent);
-    let native_cli = bridge.and_then(|b| {
-        let command = agent
+    let native_cli = bridge.as_ref().and_then(|b| {
+        let native = b.native()?;
+        let command = native
             .env
-            .get(b.native_env)
+            .as_ref()
+            .and_then(|variable| agent.env.get(variable))
             .map(String::as_str)
             .unwrap_or_else(|| {
                 if Path::new(&agent.command)
                     .file_name()
-                    .is_some_and(|n| n == b.native)
+                    .is_some_and(|n| *n == *native.command)
                 {
                     &agent.command
                 } else {
-                    b.native
+                    &native.command
                 }
             });
         find(command, &path)
     });
-    let resolved = if let Some(b) = bridge {
-        find(b.binary, &path).or_else(|| {
+    let resolved = if let Some(b) = &bridge {
+        find(b.binary(), &path).or_else(|| {
             let cached = b.binary_at(&b.directory(data));
             executable(&cached).then_some(cached)
         })
     } else {
         find(&agent.command, &path)
     };
+    // An ACP command that is its own CLI needs nothing found first to be put in.
+    let installable = native_cli.is_some() || bridge.as_ref().is_some_and(|b| b.native().is_none());
+    let npm = bridge.as_ref().is_some_and(|b| b.adapter().npm.is_some());
     let mut status = if resolved.is_some() {
         "ready"
-    } else if native_cli.is_some() {
+    } else if installable {
         "adapter_required"
     } else {
         "not_installed"
     };
     let mut detail = None;
     if status == "not_installed" {
-        detail = Some(match bridge {
-            Some(b) => format!(
+        detail = Some(match bridge.as_ref().and_then(|b| Some((b.native()?, b))) {
+            Some((native, b)) => format!(
                 "neither {} nor {} was found; configure an absolute path if the CLI is outside PATH",
-                b.native, b.binary
+                native.command,
+                b.binary()
             ),
             None => format!("executable not found: {}", agent.command),
         });
@@ -369,7 +387,12 @@ pub fn inspect(agent: &AgentConfig, config: &DiscoveryConfig, data: &Path) -> Av
                 "native CLI found, but adapter setup is disabled (discovery.auto_install = false)"
                     .into(),
             );
-        } else if find("npm", &path).is_none() || find("node", &path).is_none() {
+        } else if bridge.as_ref().is_some_and(|b| b.adapter().pypi.is_some())
+            && find("uv", &path).is_none()
+        {
+            status = "setup_unavailable";
+            detail = Some("`uv` is required to install this agent's Python package".into());
+        } else if npm && (find("npm", &path).is_none() || find("node", &path).is_none()) {
             status = "setup_unavailable";
             detail = Some(
                 "native CLI found; Node.js 22+ and npm are required to prepare its ACP adapter"
@@ -386,10 +409,13 @@ pub fn inspect(agent: &AgentConfig, config: &DiscoveryConfig, data: &Path) -> Av
             .env
             .entry("PATH".into())
             .or_insert_with(|| path.to_string_lossy().into_owned());
-        if let (Some(b), Some(native)) = (bridge, &native_cli) {
+        if let (Some(variable), Some(native)) = (
+            bridge.as_ref().and_then(|b| b.native()?.env.clone()),
+            &native_cli,
+        ) {
             launch
                 .env
-                .entry(b.native_env.into())
+                .entry(variable)
                 .or_insert_with(|| native.to_string_lossy().into_owned());
         }
         launch
@@ -399,7 +425,7 @@ pub fn inspect(agent: &AgentConfig, config: &DiscoveryConfig, data: &Path) -> Av
         status: if agent.enabled { status } else { "disabled" },
         native_cli,
         executable: resolved,
-        adapter_package: bridge.map(Bridge::spec),
+        adapter_package: bridge.as_ref().map(Bridge::spec),
         detail,
         launch,
     }
@@ -423,31 +449,42 @@ pub async fn prepare(
         ));
     }
     let bridge = bridge(agent).expect("adapter required only for a native bridge");
+    // A bridge beside a CLI already here is a small package. An agent that is its own
+    // download is the whole CLI — hundreds of megabytes, measured on the ACP registry's — and
+    // the limit that suits a bridge only ever stopped it halfway.
+    let whole = bridge.native().is_none();
     eprintln!(
-        "Preparing {}: {} (native CLI detected)",
+        "Preparing {}: {}{}",
         agent.id,
-        bridge.spec()
+        bridge.spec(),
+        if whole { "" } else { " (native CLI detected)" }
     );
-    tokio::time::timeout(
-        Duration::from_secs(config.setup_timeout_secs),
-        install(bridge, agent, data),
-    )
-    .await
-    .map_err(|_| {
-        AgentError::new(
-            ErrorKind::Timeout,
-            format!(
-                "{} adapter setup timed out; native CLI remains detected",
-                agent.id
-            ),
-        )
-    })?
-    .map_err(|error| {
-        AgentError::new(
-            ErrorKind::Configuration,
-            format!("{} adapter setup failed: {error:#}", agent.id),
-        )
-    })?;
+    let limit = if whole {
+        config.setup_timeout_secs.max(WHOLE_AGENT_SECS)
+    } else {
+        config.setup_timeout_secs
+    };
+    tokio::time::timeout(Duration::from_secs(limit), install(&bridge, agent, data))
+        .await
+        .map_err(|_| {
+            AgentError::new(
+                ErrorKind::Timeout,
+                if whole {
+                    format!("{} was not installed within {limit} s", agent.id)
+                } else {
+                    format!(
+                        "{} adapter setup timed out; native CLI remains detected",
+                        agent.id
+                    )
+                },
+            )
+        })?
+        .map_err(|error| {
+            AgentError::new(
+                ErrorKind::Configuration,
+                format!("{} adapter setup failed: {error:#}", agent.id),
+            )
+        })?;
     inspect(agent, config, data).launch.ok_or_else(|| {
         AgentError::new(
             ErrorKind::Configuration,
@@ -469,7 +506,7 @@ impl Drop for InstallProcess {
     }
 }
 
-async fn install(bridge: Bridge, agent: &AgentConfig, data: &Path) -> anyhow::Result<()> {
+async fn install(bridge: &Bridge, agent: &AgentConfig, data: &Path) -> anyhow::Result<()> {
     let adapters = data.join("adapters");
     std::fs::create_dir_all(&adapters)?;
     // Serialize setup across repositories, reusing an atomic completed install.
@@ -477,7 +514,11 @@ async fn install(bridge: Bridge, agent: &AgentConfig, data: &Path) -> anyhow::Re
         .create(true)
         .truncate(false)
         .write(true)
-        .open(adapters.join(format!("{}-{}.lock", bridge.binary, bridge.version)))?;
+        .open(adapters.join(format!(
+            "{}-{}.lock",
+            bridge.binary(),
+            bridge.adapter().version
+        )))?;
     loop {
         match lock.try_lock() {
             Ok(()) => break,
@@ -494,12 +535,46 @@ async fn install(bridge: Bridge, agent: &AgentConfig, data: &Path) -> anyhow::Re
     let stage = tempfile::Builder::new()
         .prefix(".setup-")
         .tempdir_in(&adapters)?;
+    match bridge.adapter().spec() {
+        Some(spec) => install_package(&spec, stage.path(), &adapters, agent, data).await?,
+        None if bridge.adapter().pypi.is_some() => {
+            let requirement = bridge.adapter().requirement().expect("a PyPI package");
+            install_python(&requirement, bridge.binary(), stage.path(), agent, data).await?
+        }
+        None => {
+            let archive = bridge
+                .adapter()
+                .archive()
+                .ok_or_else(|| anyhow::anyhow!("no build of it is published for this platform"))?;
+            fetch_archive(archive, stage.path()).await?;
+        }
+    }
+    anyhow::ensure!(
+        executable(&bridge.binary_at(stage.path())),
+        "what was installed did not provide {}",
+        bridge.binary()
+    );
+    // Only our own pinned cache location is replaced, never a global installation.
+    if destination.exists() {
+        std::fs::remove_dir_all(&destination)?;
+    }
+    std::fs::rename(stage.path(), &destination)?;
+    Ok(())
+}
+
+async fn install_package(
+    spec: &str,
+    stage: &Path,
+    adapters: &Path,
+    agent: &AgentConfig,
+    data: &Path,
+) -> anyhow::Result<()> {
     let npm = find("npm", &effective_path(agent, data))
         .ok_or_else(|| anyhow::anyhow!("npm not found"))?;
     let mut command = tokio::process::Command::new(npm);
     command
         .args(["install", "--prefix"])
-        .arg(stage.path())
+        .arg(stage)
         .args(["--cache"])
         .arg(adapters.join("npm-cache"))
         .args([
@@ -510,8 +585,54 @@ async fn install(bridge: Bridge, agent: &AgentConfig, data: &Path) -> anyhow::Re
             "--save-exact",
             "--engine-strict",
         ])
-        .arg(bridge.spec())
-        .current_dir(stage.path())
+        .arg(spec)
+        .current_dir(stage)
+        .env("PATH", effective_path(agent, data))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    #[cfg(unix)]
+    command.process_group(0);
+    let child = command.spawn()?;
+    let _process = InstallProcess(child.id());
+    let output = child.wait_with_output().await?;
+    anyhow::ensure!(
+        output.status.success(),
+        "{}",
+        crate::context::bounded(&String::from_utf8_lossy(&output.stderr), 2000)
+    );
+    Ok(())
+}
+
+const WHOLE_AGENT_SECS: u64 = 900;
+
+/// Installs a PyPI package at one version into `stage/site` and writes the launcher that
+/// runs its command from wherever the folder ends up. Wheels only: a source distribution
+/// builds by running its own code, which is what `--ignore-scripts` refuses of npm.
+async fn install_python(
+    requirement: &str,
+    binary: &str,
+    stage: &Path,
+    agent: &AgentConfig,
+    data: &Path,
+) -> anyhow::Result<()> {
+    let uv = find("uv", &effective_path(agent, data)).ok_or_else(|| {
+        anyhow::anyhow!("uv not found; install it (https://docs.astral.sh/uv/) and try again")
+    })?;
+    let mut command = tokio::process::Command::new(uv);
+    command
+        .args(["pip", "install", "--quiet", "--no-config", "--target"])
+        .arg(stage.join("site"))
+        .arg("--no-cache")
+        .args([
+            "--index-url",
+            "https://pypi.org/simple",
+            "--only-binary",
+            ":all:",
+        ])
+        .arg(requirement)
+        .current_dir(stage)
         .env("PATH", effective_path(agent, data))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -528,14 +649,119 @@ async fn install(bridge: Bridge, agent: &AgentConfig, data: &Path) -> anyhow::Re
         crate::context::bounded(&String::from_utf8_lossy(&output.stderr), 2000)
     );
     anyhow::ensure!(
-        executable(&bridge.binary_at(stage.path())),
-        "package did not provide {}",
-        bridge.binary
+        executable(&stage.join("site/bin").join(binary)),
+        "the package installed no command named {binary}"
     );
-    // Only our own pinned cache location is replaced, never a global installation.
-    if destination.exists() {
-        std::fs::remove_dir_all(&destination)?;
+    let launcher = stage.join("bin").join(binary);
+    std::fs::create_dir_all(stage.join("bin"))?;
+    // The package's own script names its interpreter; all it lacks is where the package is.
+    std::fs::write(
+        &launcher,
+        format!(
+            "#!/bin/sh\nhere=$(cd \"$(dirname \"$0\")/..\" && pwd)\n\
+             PYTHONPATH=\"$here/site${{PYTHONPATH:+:$PYTHONPATH}}\" exec \"$here/site/bin/{binary}\" \"$@\"\n"
+        ),
+    )?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755))?;
     }
-    std::fs::rename(stage.path(), &destination)?;
+    Ok(())
+}
+
+/// The most an adapter's archive may weigh. The largest in the ACP registry is a few hundred
+/// megabytes; anything past this is not an agent.
+const MAX_ARCHIVE: u64 = 1 << 30;
+
+/// Downloads an archive, checks it against its pinned SHA-256 before anything reads it, and
+/// unpacks it into `stage`. A file that is no archive is the executable itself.
+async fn fetch_archive(archive: &crate::harness::Archive, stage: &Path) -> anyhow::Result<()> {
+    use sha2::{Digest, Sha256};
+    use std::io::Write;
+    let name = archive
+        .archive
+        .rsplit('/')
+        .next()
+        .unwrap_or_default()
+        .split(['?', '#'])
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let download = tempfile::NamedTempFile::new_in(stage)?;
+    let client = reqwest::Client::builder()
+        .user_agent(concat!("orochi/", env!("CARGO_PKG_VERSION")))
+        .connect_timeout(Duration::from_secs(30))
+        .build()?;
+    let mut response = client
+        .get(&archive.archive)
+        .send()
+        .await?
+        .error_for_status()?;
+    let mut hasher = Sha256::new();
+    let mut size = 0u64;
+    let mut file = download.as_file();
+    while let Some(chunk) = response.chunk().await? {
+        size += chunk.len() as u64;
+        anyhow::ensure!(size <= MAX_ARCHIVE, "the archive is larger than 1 GiB");
+        hasher.update(&chunk);
+        file.write_all(&chunk)?;
+    }
+    file.sync_all()?;
+    anyhow::ensure!(
+        format!("{:x}", hasher.finalize()) == archive.sha256.to_ascii_lowercase(),
+        "the archive does not match its pinned checksum; nothing was installed"
+    );
+    let unpack = |program: &'static str, arguments: Vec<std::ffi::OsString>| async move {
+        let output = tokio::process::Command::new(program)
+            .args(arguments)
+            .stdin(Stdio::null())
+            .output()
+            .await
+            .map_err(|error| anyhow::anyhow!("unpacking needs `{program}`: {error}"))?;
+        anyhow::ensure!(
+            output.status.success(),
+            "unpacking failed: {}",
+            crate::context::bounded(&String::from_utf8_lossy(&output.stderr), 500)
+        );
+        Ok(())
+    };
+    let path = download.path().as_os_str().to_owned();
+    if name.ends_with(".zip") {
+        unpack(
+            "unzip",
+            vec!["-q".into(), path, "-d".into(), stage.as_os_str().to_owned()],
+        )
+        .await?;
+    } else if [".tar.gz", ".tgz", ".tar.bz2", ".tbz2", ".tar.xz", ".tar"]
+        .iter()
+        .any(|suffix| name.ends_with(suffix))
+    {
+        unpack(
+            "tar",
+            vec![
+                "-xf".into(),
+                path,
+                "-C".into(),
+                stage.as_os_str().to_owned(),
+            ],
+        )
+        .await?;
+    } else {
+        let target = stage.join(archive.cmd.trim_start_matches("./"));
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::copy(download.path(), &target)?;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let target = stage.join(archive.cmd.trim_start_matches("./"));
+        if target.is_file() {
+            let mode = target.metadata()?.permissions().mode();
+            std::fs::set_permissions(&target, std::fs::Permissions::from_mode(mode | 0o755))?;
+        }
+    }
     Ok(())
 }

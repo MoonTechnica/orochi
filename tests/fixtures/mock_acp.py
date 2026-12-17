@@ -26,7 +26,7 @@ root = None
 
 mcp_servers = []
 offered = []
-if behavior == "permission_persist":
+if behavior == "permission_persist" or os.environ.get("MOCK_CANCELLABLE"):
     # Unbuffered, so waiting on the descriptor sees a line that has already arrived.
     sys.stdin = open(0, "rb", buffering=0)
 
@@ -1109,6 +1109,20 @@ for line in sys.stdin:
                 "options": [{"optionId": "deny", "name": "Deny", "kind": "reject_once"}, {"optionId": "allow", "name": "Allow", "kind": "allow_once"}]}})
         elif behavior == "incomplete":
             result(request, {"stopReason": "max_tokens"})
+        elif os.environ.get("MOCK_CANCELLABLE") and "Count from 1 to" in request["params"]["prompt"][0]["text"]:
+            # A turn that can be stopped in the middle: it begins to answer, then ends as
+            # cancelled when `session/cancel` arrives, as the protocol asks of an agent.
+            import select as wait
+            send({"method": "session/update", "params": {"sessionId": session, "update": {
+                "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "1\n"}}}})
+            stopped = False
+            if wait.select([sys.stdin], [], [], 10)[0]:
+                heard = json.loads(sys.stdin.readline())
+                if log_path:
+                    with open(log_path, "a") as log:
+                        log.write(json.dumps(heard) + "\n")
+                stopped = heard.get("method") == "session/cancel"
+            result(request, {"stopReason": "cancelled" if stopped else "end_turn"})
         else:
             finish(request)
     elif method == "session/cancel":

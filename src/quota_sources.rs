@@ -417,47 +417,44 @@ async fn refresh_agents(config: &Config, store: &Store, force: bool) -> Result<V
                 continue;
             }
         }
-        let auto = if agent.id == "codex" && agent.provider == Provider::OPENAI {
-            crate::discovery::inspect(agent, &config.discovery, store.data_dir())
-                .native_cli
-                .map(|path| QuotaProbe {
+        // What this harness's account is read from (`Harness::quota`): its native CLI, or
+        // the command the descriptor names for it.
+        let auto = crate::harness::of(agent)
+            .filter(|harness| harness.provider == agent.provider)
+            .and_then(|harness| {
+                let source = harness.quota.as_ref()?;
+                let path = match &source.command {
+                    Some(command) => {
+                        let native = crate::config::AgentConfig {
+                            command: command.clone(),
+                            args: vec![],
+                            harness: None,
+                            ..agent.clone()
+                        };
+                        crate::discovery::inspect(&native, &config.discovery, store.data_dir())
+                            .executable
+                    }
+                    None => {
+                        crate::discovery::inspect(agent, &config.discovery, store.data_dir())
+                            .native_cli
+                    }
+                }?;
+                Some(QuotaProbe {
                     agent: agent.id.clone(),
-                    kind: QuotaProbeKind::CodexAppServer,
+                    kind: source.probe,
                     command: path.to_string_lossy().into_owned(),
-                    args: vec![],
+                    args: match source.probe {
+                        QuotaProbeKind::ClaudeUsage => vec![
+                            "--tools".into(),
+                            "".into(),
+                            "--strict-mcp-config".into(),
+                            "--mcp-config".into(),
+                            "{\"mcpServers\":{}}".into(),
+                        ],
+                        _ => vec![],
+                    },
                 })
-        } else if agent.id == "claude" && agent.provider == Provider::ANTHROPIC {
-            crate::discovery::inspect(agent, &config.discovery, store.data_dir())
-                .native_cli
-                .map(|path| QuotaProbe {
-                    agent: agent.id.clone(),
-                    kind: QuotaProbeKind::ClaudeUsage,
-                    command: path.to_string_lossy().into_owned(),
-                    args: vec![
-                        "--tools".into(),
-                        "".into(),
-                        "--strict-mcp-config".into(),
-                        "--mcp-config".into(),
-                        "{\"mcpServers\":{}}".into(),
-                    ],
-                })
-        } else if agent.id == "antigravity" && agent.provider == Provider::GOOGLE {
-            let native = crate::config::AgentConfig {
-                command: "agy".into(),
-                args: vec![],
-                ..agent.clone()
-            };
-            crate::discovery::inspect(&native, &config.discovery, store.data_dir())
-                .executable
-                .map(|path| QuotaProbe {
-                    agent: agent.id.clone(),
-                    kind: QuotaProbeKind::AntigravityUsage,
-                    command: path.to_string_lossy().into_owned(),
-                    args: vec![],
-                })
-        } else {
-            None
-        };
+            });
         let Some(p) = config
             .quota
             .probes

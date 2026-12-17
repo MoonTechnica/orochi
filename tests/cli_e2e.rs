@@ -31,6 +31,7 @@ impl Workspace {
         std::fs::create_dir(dir.path().join("repo")).unwrap();
         let mut config = Config::default();
         config.discovery.auto_add = false;
+        config.discovery.detect = false;
         config.evaluator.auto = false;
         config.classifier.enabled = false;
         // Looking models up starts an agent with the web; never from a test.

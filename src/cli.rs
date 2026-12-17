@@ -155,6 +155,8 @@ pub enum Command {
     },
     /// Show configured adapters; --discover starts their ACP processes.
     Agents {
+        #[command(subcommand)]
+        command: Option<AgentsCommand>,
         #[arg(long)]
         discover: bool,
     },
@@ -538,6 +540,47 @@ pub enum PolicyCommand {
         url: Option<String>,
         #[arg(long, requires = "url")]
         sha256: Option<String>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum AgentsCommand {
+    /// Ask each agent what it supports over ACP and say what Orochi does about each answer.
+    /// Starts the agents and opens a session; sends nothing unless --prompt is given.
+    Check {
+        /// The agents to ask (every installed one when none is named).
+        agents: Vec<String>,
+        /// Also ask one short question, to see what a turn reports, whether it stops when
+        /// cancelled, and whether its session loads again. Spends a little of the account.
+        #[arg(long)]
+        prompt: bool,
+    },
+    /// The harness descriptors Orochi knows, or one of them with what was last measured.
+    Show { id: Option<String> },
+    /// The agents the ACP registry lists, and how each would be put in here.
+    Registry {
+        /// Only entries whose id or name contains this.
+        query: Option<String>,
+    },
+    /// Take an agent from the ACP registry: write its descriptor, install its pinned ACP
+    /// command, and check it.
+    Add {
+        /// The agent's id in the registry.
+        id: String,
+        /// The provider its models are priced and learned under (default: its own id).
+        #[arg(long)]
+        provider: Option<String>,
+        /// Write the descriptor only.
+        #[arg(long)]
+        no_install: bool,
+    },
+    /// Forget an added harness: its descriptor, its measurements and its installed command.
+    Remove { id: String },
+    /// Look for ACP agents already installed on this machine and list them, turned off
+    Detect {
+        /// Only when the daily look is due, saying nothing
+        #[arg(long, hide = true)]
+        background: bool,
     },
 }
 
@@ -972,6 +1015,7 @@ pub async fn execute(mut cli: Cli) -> Result<u8> {
         let leases = paths.data.join("processes");
         crate::process::enable(std::env::current_exe()?, leases.clone())?;
         crate::research::launch(&paths.config, &paths.data);
+        crate::harness::detect::launch(&paths.config, &paths.data);
         let reaped = crate::process::reap(&leases);
         if reaped > 0 {
             eprintln!(
@@ -1397,7 +1441,16 @@ pub async fn execute(mut cli: Cli) -> Result<u8> {
                 }
             }
         }
-        Some(Command::Agents { discover }) => {
+        Some(Command::Agents {
+            command: Some(command),
+            ..
+        }) => {
+            return agents_command(command, &config, &paths, cli.json).await;
+        }
+        Some(Command::Agents {
+            discover,
+            command: None,
+        }) => {
             if discover {
                 let repo = store.repository_id(&root)?;
                 let _lock = workspace_lock(&paths.data, &repo, shared)?;
@@ -1607,6 +1660,8 @@ pub async fn execute(mut cli: Cli) -> Result<u8> {
             if config.sandbox.force.is_none() {
                 config.sandbox.force = sandbox.as_deref().and_then(crate::sandbox::Mode::parse);
             }
+            // A gateway session's own servers, which only the gateway process was told of.
+            crate::gateway::hosted::with_servers(&mut config, &paths.data, &named);
             return crate::chat::host::run(
                 &config,
                 &paths.config,
@@ -2108,15 +2163,17 @@ pub async fn execute(mut cli: Cli) -> Result<u8> {
             return Ok(collaboration_code(&report));
         }
         Some(Command::Serve) => {
-            crate::gateway::serve(config, paths.data).await?;
+            crate::gateway::serve(config, paths.config.clone(), paths.data).await?;
         }
         Some(Command::QuotaIngest { agent }) => {
             use std::io::Read;
             ensure!(
                 config.agents.iter().any(|a| a.id == agent
-                    && a.provider == crate::types::Provider::ANTHROPIC
-                    && a.enabled),
-                "quota-ingest requires an enabled Anthropic agent"
+                    && a.enabled
+                    && crate::harness::of(a)
+                        .and_then(|harness| harness.quota.as_ref().map(|quota| quota.probe))
+                        == Some(crate::config::QuotaProbeKind::ClaudeUsage)),
+                "quota-ingest requires an enabled Claude Code agent"
             );
             let mut bytes = Vec::new();
             std::io::stdin().take(1_048_577).read_to_end(&mut bytes)?;
@@ -2459,10 +2516,26 @@ pub async fn execute(mut cli: Cli) -> Result<u8> {
             );
         }
         Some(Command::Runs { limit }) => {
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&store.recent_runs(limit as usize)?)?
-            );
+            // A figure that covers one model request of the turn is said to be one beside it:
+            // the number is what the agent reported and is never scaled into a guess.
+            let known = crate::harness::known();
+            let partial: Vec<&str> = config
+                .agents
+                .iter()
+                .filter(|agent| known.covers(agent) == Some(crate::harness::Covers::Request))
+                .map(|agent| agent.id.as_str())
+                .collect();
+            let mut runs = serde_json::to_value(store.recent_runs(limit as usize)?)?;
+            for run in runs.as_array_mut().into_iter().flatten() {
+                if run["candidate"]["agent"]
+                    .as_str()
+                    .is_some_and(|id| partial.contains(&id))
+                    && !run["usage"].is_null()
+                {
+                    run["usage_covers"] = "request".into();
+                }
+            }
+            println!("{}", serde_json::to_string_pretty(&runs)?);
         }
         Some(
             Command::Config(_)
@@ -2713,6 +2786,272 @@ fn inventory(config: &Config, data: &std::path::Path) -> Vec<serde_json::Value> 
         let availability = crate::discovery::inspect(a, &config.discovery, data);
         json!({"agent":a.id,"provider":a.provider,"command":a.command,"enabled":a.enabled,"routing_only":a.routing_only,"installed":availability.installed,"availability":availability,"browser":a.browser,"web":a.web,"image":a.image})
     }).collect()
+}
+
+/// `orochi agents check|show|registry|add|remove`: the harnesses Orochi manages, as files.
+async fn agents_command(
+    command: AgentsCommand,
+    config: &Config,
+    paths: &Paths,
+    as_json: bool,
+) -> Result<u8> {
+    use crate::harness::{self, registry};
+    let data = &paths.data;
+    match command {
+        AgentsCommand::Check { agents, prompt } => {
+            for id in &agents {
+                ensure!(
+                    config.agents.iter().any(|a| &a.id == id),
+                    "no such agent: {id}"
+                );
+            }
+            let reports = tokio::select! {
+                reports = harness::check::run(config, data, &agents, prompt) => reports,
+                _ = tokio::signal::ctrl_c() => return Ok(130),
+            };
+            if as_json {
+                println!("{}", serde_json::to_string_pretty(&reports)?);
+            } else if reports.is_empty() {
+                println!("No agent is installed to ask. `orochi setup` puts them in.");
+            } else {
+                for report in &reports {
+                    println!("{}", harness::check::render(report));
+                }
+            }
+            Ok(u8::from(reports.iter().any(|r| r.failed.is_some())))
+        }
+        AgentsCommand::Show { id: None } => {
+            let known = harness::known();
+            if as_json {
+                println!("{}", serde_json::to_string_pretty(known.all())?);
+                return Ok(0);
+            }
+            for harness in known.all() {
+                let source = if harness::directory(data)
+                    .join(format!("{}.toml", harness.id))
+                    .is_file()
+                {
+                    "added"
+                } else {
+                    "built in"
+                };
+                println!(
+                    "{:<20} {:<10} {:<10} {}",
+                    harness.id,
+                    harness.provider,
+                    source,
+                    harness.title()
+                );
+            }
+            for (path, problem) in &known.problems {
+                eprintln!("not read: {}: {problem}", path.display());
+            }
+            Ok(0)
+        }
+        AgentsCommand::Show { id: Some(id) } => {
+            let harness = harness::known()
+                .get(&id)
+                .or_else(|| {
+                    let agent = config.agents.iter().find(|a| a.id == id)?;
+                    harness::of(agent)
+                })
+                .with_context(|| format!("no harness describes {id}"))?;
+            let checked = harness::check::read(data, &id);
+            if as_json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(
+                        &json!({"harness": *harness, "checked": checked})
+                    )?
+                );
+                return Ok(0);
+            }
+            print!("{}", toml::to_string_pretty(&*harness)?);
+            match checked {
+                Some(report) => println!(
+                    "\n# Last checked (Orochi {}):\n{}",
+                    report.orochi,
+                    harness::check::render(&report)
+                ),
+                None => println!("\n# Not checked yet: `orochi agents check {id}`"),
+            }
+            Ok(0)
+        }
+        AgentsCommand::Registry { query } => {
+            let entries = registry::fetch().await?;
+            let query = query.map(|q| q.to_lowercase());
+            if as_json {
+                let listed: Vec<serde_json::Value> = entries
+                    .iter()
+                    .filter(|e| {
+                        query.as_ref().is_none_or(|q| {
+                            e.id.contains(q.as_str()) || e.name.to_lowercase().contains(q.as_str())
+                        })
+                    })
+                    .map(|entry| {
+                        let (way, detail) = match entry.way() {
+                            registry::Way::Npm => ("npm", None),
+                            registry::Way::Archive => ("archive", None),
+                            registry::Way::Python => ("python", None),
+                            registry::Way::BuiltIn(here) => ("built_in", Some(here)),
+                            registry::Way::ByHand(reason) => ("by_hand", Some(reason)),
+                        };
+                        json!({
+                            "id": entry.id,
+                            "name": crate::context::bounded(&entry.name, 80),
+                            "version": entry.version,
+                            "description": crate::context::bounded(&entry.description, 240),
+                            "way": way,
+                            "detail": detail,
+                            "added": harness::directory(data)
+                                .join(format!("{}.toml", entry.id))
+                                .is_file(),
+                        })
+                    })
+                    .collect();
+                println!("{}", serde_json::to_string_pretty(&listed)?);
+                return Ok(0);
+            }
+            for entry in entries.iter().filter(|e| {
+                query.as_ref().is_none_or(|q| {
+                    e.id.contains(q.as_str()) || e.name.to_lowercase().contains(q.as_str())
+                })
+            }) {
+                let way = match entry.way() {
+                    registry::Way::Npm => "npm".to_owned(),
+                    registry::Way::Archive => "archive".to_owned(),
+                    registry::Way::Python => "python (uv)".to_owned(),
+                    registry::Way::BuiltIn(here) => format!("built in ({here})"),
+                    registry::Way::ByHand(_) => "by hand".to_owned(),
+                };
+                println!(
+                    "{:<22} {:<12} {:<20} {}",
+                    entry.id,
+                    entry.version,
+                    way,
+                    crate::context::bounded(&entry.name, 40)
+                );
+            }
+            Ok(0)
+        }
+        AgentsCommand::Add {
+            id,
+            provider,
+            no_install,
+        } => {
+            let provider = provider
+                .map(|name| {
+                    crate::types::Provider::new(&name)
+                        .with_context(|| format!("invalid provider name: {name}"))
+                })
+                .transpose()?;
+            let entries = registry::fetch().await?;
+            let entry = entries
+                .iter()
+                .find(|e| e.id == id)
+                .with_context(|| format!("the ACP registry lists no agent named {id}"))?;
+            let mut described = match entry.built_in() {
+                Some(here) => {
+                    let bundled = harness::Set::bundled()
+                        .get(here)
+                        .expect("a built-in harness");
+                    ensure!(
+                        !bundled.preset,
+                        "{id} is built in as `{here}` and already configured"
+                    );
+                    registry::adopt(entry, &bundled)
+                }
+                None => {
+                    ensure!(
+                        !config.agents.iter().any(|a| a.id == id)
+                            || harness::directory(data)
+                                .join(format!("{id}.toml"))
+                                .is_file(),
+                        "an agent named {id} is already configured by hand"
+                    );
+                    registry::describe(entry, provider)?
+                }
+            };
+            if entry.built_in().is_none()
+                && let Some(adapter) = &described.adapter
+                && let Some(package) = &adapter.npm
+            {
+                described.command = registry::command_of(package, &adapter.version, data).await?;
+            }
+            let path = harness::save(data, &described)?;
+            harness::load(data);
+            println!("Wrote {}", path.display());
+            // The configuration as it is now that the harness is a preset.
+            let config = Config::load(&paths.config)?;
+            let Some(agent) = config.agents.iter().find(|a| a.id == described.id) else {
+                println!(
+                    "discovery.auto_add is off: add it yourself as\n\n[[agents]]\nid = \"{}\"\nprovider = \"{}\"\ncommand = \"{}\"\nargs = {:?}",
+                    described.id, described.provider, described.command, described.args
+                );
+                return Ok(0);
+            };
+            if no_install {
+                return Ok(0);
+            }
+            match crate::discovery::prepare(agent, &config.discovery, data).await {
+                Ok(launch) => println!("Installed {}", launch.command),
+                Err(error) => {
+                    eprintln!("Not installed: {}", error.message);
+                    return Ok(1);
+                }
+            }
+            let reports = harness::check::run(&config, data, &[described.id.clone()], false).await;
+            for report in &reports {
+                println!("\n{}", harness::check::render(report));
+            }
+            Ok(u8::from(reports.iter().any(|r| r.failed.is_some())))
+        }
+        AgentsCommand::Detect { background } => {
+            if background {
+                if config.discovery.detect && harness::detect::due(data) {
+                    let _ = harness::detect::run(data).await;
+                }
+                return Ok(0);
+            }
+            let changes = harness::detect::run(data).await?;
+            harness::load(data);
+            if as_json {
+                println!("{}", serde_json::to_string_pretty(&changes)?);
+                return Ok(0);
+            }
+            for id in &changes.found {
+                println!("Found {id}: listed, and off until `orochi roster set {id}`");
+            }
+            for id in &changes.gone {
+                println!("Gone {id}: its command is no longer on this machine");
+            }
+            if changes.found.is_empty() && changes.gone.is_empty() {
+                println!("Nothing new: no other ACP agent the registry lists is installed here.");
+            }
+            Ok(0)
+        }
+        AgentsCommand::Remove { id } => {
+            let installed = harness::Set::read(data).get(&id);
+            harness::remove(data, &id)?;
+            if installed.as_ref().is_some_and(|harness| harness.detected) {
+                harness::detect::dismiss(data, &id)?;
+            }
+            // What Orochi installed for it goes with it; nothing it made is left behind.
+            if let Some(harness) = installed
+                && let Some(adapter) = &harness.adapter
+            {
+                let directory = data
+                    .join("adapters")
+                    .join(format!("{}-{}", harness.command, adapter.version));
+                if directory.starts_with(data.join("adapters")) && directory.is_dir() {
+                    std::fs::remove_dir_all(&directory)?;
+                }
+            }
+            harness::load(data);
+            println!("Removed {id}");
+            Ok(0)
+        }
+    }
 }
 
 /// A yes from the terminal, or `--yes`; without a terminal, no.

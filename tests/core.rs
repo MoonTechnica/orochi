@@ -4880,7 +4880,8 @@ fn a_handover_the_decision_model_picked_comes_first_and_the_agent_that_ran_out_i
     let offered = handover_candidates(&config, &spent, Some("claude"), clock());
     assert!(!offered.iter().any(|a| a == "codex"), "{offered:?}");
     assert!(!offered.iter().any(|a| a == "claude"), "{offered:?}");
-    assert!(offered.iter().any(|a| a == "opencode"), "{offered:?}");
+    // OpenCode is listed but off until the person turns it on, so it is not offered either.
+    assert_eq!(offered, ["antigravity"]);
 }
 
 #[test]

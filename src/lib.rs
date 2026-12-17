@@ -18,6 +18,7 @@ pub mod evaluator;
 pub mod extend;
 pub mod gateway;
 pub mod github;
+pub mod harness;
 pub mod interrupt;
 pub mod keeper;
 pub mod learning;

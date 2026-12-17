@@ -259,13 +259,14 @@ pub struct ToolUpdate {
     pub raw_input: Option<Value>,
     pub raw_output: Option<Value>,
     /// The call this one runs inside: a sub-agent's tool call names the `Task` that started
-    /// the sub-agent. ACP has no field for it; `claude-agent-acp` (0.23.1, read 2026-10-16)
-    /// puts the SDK's `parent_tool_use_id` in `_meta.claudeCode.parentToolUseId` on every
-    /// update a sub-agent produces, and `codex-acp` says nothing of its sub-agents at all.
+    /// the sub-agent. ACP has no field for it, so it is read from `_meta` where the harness's
+    /// descriptor says it is (`[subagents]`); `codex-acp` says nothing of its sub-agents.
     pub parent: Option<String>,
-    /// The tool's own name where the adapter gives it (`_meta.claudeCode.toolName`), which is
-    /// how a `Task` is told from the other calls ACP files under `other`.
+    /// The tool's own name where the adapter gives it, read the same way.
     pub tool_name: Option<String>,
+    /// The call starts an agent of the harness's own (Claude Code's `Task`), by the harness's
+    /// descriptor: it is listed as one from the moment it starts.
+    pub subagent: bool,
     /// Images and audio the call returned as content blocks (a screenshot, a generated
     /// picture). Kept by the recorder (`media.rs`); never part of `output`.
     pub media: Vec<crate::media::MediaRef>,
@@ -310,6 +311,7 @@ fn tool_detail(update: &Value) -> Option<String> {
 
 pub(crate) fn tool_update(update: &Value) -> Option<ToolUpdate> {
     let text = |key: &str| update[key].as_str().map(str::to_owned);
+    let nested = crate::harness::known().nested(&update["_meta"]);
     let mut tool = ToolUpdate {
         id: text("toolCallId")?,
         title: text("title"),
@@ -324,13 +326,9 @@ pub(crate) fn tool_update(update: &Value) -> Option<ToolUpdate> {
             .collect(),
         raw_input: update.get("rawInput").filter(|v| !v.is_null()).cloned(),
         raw_output: update.get("rawOutput").filter(|v| !v.is_null()).cloned(),
-        parent: update["_meta"]["claudeCode"]["parentToolUseId"]
-            .as_str()
-            .filter(|id| !id.is_empty())
-            .map(str::to_owned),
-        tool_name: update["_meta"]["claudeCode"]["toolName"]
-            .as_str()
-            .map(str::to_owned),
+        parent: nested.parent,
+        tool_name: nested.tool_name,
+        subagent: nested.starts_agent,
         ..Default::default()
     };
     let mut lines = Vec::new();
@@ -435,6 +433,9 @@ pub struct Client {
     lifecycle: Lifecycle,
     shutdown: Option<oneshot::Sender<()>>,
     pub capabilities: Capabilities,
+    /// What the agent answered `initialize` with, as it sent it: the part of an agent that a
+    /// conformance check reads and nothing else needs whole.
+    pub advertised: Value,
     pub(crate) resumed_at_start: bool,
     timeout: Duration,
     /// Set for a turn that keeps going (the persistent level): the prompt is stopped once the
@@ -592,6 +593,46 @@ impl Client {
             None,
         )
         .await
+    }
+    /// A session for looking at the agent itself (`harness::check`): isolated as an adviser's
+    /// is, in a folder of its own, every permission refused. `resume` loads an earlier session
+    /// of the same kind, which is how `session/load` is measured rather than believed.
+    pub(crate) async fn start_probe(
+        config: AgentConfig,
+        root: &Path,
+        timeout: Duration,
+        events: Option<EventSink>,
+        resume: Option<&str>,
+    ) -> Result<Self, AgentError> {
+        Self::start_inner(
+            config,
+            root,
+            PermissionMode::Deny,
+            timeout,
+            events,
+            None,
+            true,
+            None,
+            false,
+            vec![],
+            None,
+            resume.map(|id| ResumeSession { id, servers: &[] }),
+        )
+        .await
+    }
+    /// Whether the session in hand is one that was loaded, not opened.
+    pub fn resumed(&self) -> bool {
+        self.resumed_at_start
+    }
+    /// A way to stop the turn in hand from outside the future that is waiting on it.
+    pub fn canceller(&self) -> impl Fn() + Send + 'static {
+        let (connection, session) = (
+            self.connection.clone(),
+            self.capabilities.session_id.clone(),
+        );
+        move || {
+            let _ = connection.send_notification(CancelNotification::new(session.clone()));
+        }
     }
     #[allow(clippy::too_many_arguments)]
     async fn start_inner(
@@ -858,6 +899,7 @@ impl Client {
             observations,
             lifecycle,
             shutdown: Some(shutdown_tx),
+            advertised: Value::Null,
             resumed_at_start: false,
             quiet: None,
             capabilities: Capabilities {
@@ -889,6 +931,7 @@ impl Client {
             ));
         }
         let advertised = serde_json::to_value(initialized).unwrap_or_default();
+        client.advertised = advertised.clone();
         let agent_capabilities = &advertised["agentCapabilities"];
         client.capabilities.load_session =
             agent_capabilities["loadSession"].as_bool().unwrap_or(false);

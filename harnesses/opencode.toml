@@ -1,0 +1,29 @@
+# OpenCode: the CLI is its own ACP server, and one agent in front of many upstreams.
+id = "opencode"
+name = "OpenCode"
+provider = "opencode"
+command = "opencode"
+args = ["acp"]
+preset = true
+# Listed, and off until turned on (the user's decision, 2026-12-17: only Codex, Claude Code
+# and Antigravity are on by default).
+off = true
+# `websearch`/`webfetch`, read from opencode 2.0.30 (2026-10-16).
+web = true
+sources = ["https://opencode.ai/docs/providers/"]
+
+# Each model ID names its own upstream, so a spent or unreachable one says nothing about the
+# others: a failure is the model's, never the agent's.
+[errors]
+model_scoped = true
+
+# Keys added with `/connect` are stored in auth.json; a local provider in opencode.json needs
+# none.
+[signin]
+files = [".local/share/opencode/auth.json", ".config/opencode/opencode.json"]
+env = ["OPENCODE_API_KEY"]
+# The config file is carried for its local providers; having one is not a sign-in, but a
+# provider written into it is a model that needs none.
+carried = [".config/opencode/opencode.json"]
+providers = ".config/opencode/opencode.json"
+hint = "sign in on this machine (`opencode auth login`); its auth.json and opencode.json are shared"

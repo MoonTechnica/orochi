@@ -42,23 +42,10 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            // What a preset can do is read from the CLI it drives, never assumed: `codex`
-            // carries `web_search` and `claude` carries `WebSearch`/`WebFetch` (read from the
-            // installed binaries, 2026-09-25), `opencode` carries `websearch`/`webfetch`
-            // (read from opencode 2.0.30, 2026-10-16). The CLIs not installed here claim
-            // nothing, and a capability nobody claims is not a capability anybody is excluded
-            // over. Gemini CLI is no preset since 2026-10-16: Antigravity is its successor,
-            // and one still in use is written in as `command = "gemini"`, `args = ["--acp"]`.
-            // OpenCode speaks ACP itself (`opencode acp`), so it needs no bridge; its provider
-            // is its own name, which `Registry::get` prices by the generic policy until one is
-            // written for it.
-            agents: vec![
-                AgentConfig::preset("codex", Provider::OPENAI, "codex-acp", &[]).able(WEB),
-                AgentConfig::preset("claude", Provider::ANTHROPIC, "claude-agent-acp", &[])
-                    .able(WEB),
-                AgentConfig::preset("antigravity", Provider::GOOGLE, "agy_acp_server.par", &[]),
-                AgentConfig::preset("opencode", Provider::OPENCODE, "opencode", &["acp"]).able(WEB),
-            ],
+            // The presets are the harnesses marked so (`harnesses/*.toml`), and what each
+            // can do is read from the CLI it drives, never assumed: a capability nobody
+            // claims is not a capability anybody is excluded over.
+            agents: crate::harness::known().presets(),
             discovery: DiscoveryConfig::default(),
             scheduler: SchedulerConfig::default(),
             evaluator: EvaluatorConfig::default(),
@@ -629,7 +616,7 @@ pub struct QuotaProbe {
     #[serde(default)]
     pub args: Vec<String>,
 }
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum QuotaProbeKind {
     CodexAppServer,
@@ -650,6 +637,11 @@ pub struct AgentConfig {
     pub env: BTreeMap<String, String>,
     #[serde(default = "yes")]
     pub enabled: bool,
+    /// Which harness this entry is (`harness.rs`), where its command and id do not say: a
+    /// wrapper script around a known CLI, say. What Orochi knows of that harness — how it is
+    /// asked a bare question, where its sign-in lives — then applies to this entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness: Option<String>,
     /// Explicit capabilities absent from ACP's standard schema. An agent may also declare them
     /// itself over the wire (`types::Abilities`); the two are merged, and neither is required
     /// for the agent to be asked (see `scorer::candidates`).
@@ -738,43 +730,12 @@ pub struct LeanConfig {
     pub env: BTreeMap<String, String>,
 }
 impl LeanConfig {
-    /// What Orochi was read to know, by the command's name: `claude-agent-acp` 0.77.0 reads
-    /// `_meta.systemPrompt` and Claude Agent SDK options in `_meta.claudeCode.options`
-    /// (`dist/acp-agent.js`); `codex-acp` merges `CODEX_CONFIG` into the session configuration,
-    /// whose `model_instructions_file` replaces Codex's base instructions; Gemini CLI replaces
-    /// its system prompt with the file `GEMINI_SYSTEM_MD` names
-    /// (<https://geminicli.com/docs/cli/system-prompt/>). A command not listed takes nothing.
+    /// What Orochi was read to know, by the command's name (`harness::by_command`). A command
+    /// no harness names takes nothing.
     pub fn known(command: &str) -> Self {
-        let name = Path::new(command)
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        match name.as_str() {
-            "claude-agent-acp" | "claude" => Self {
-                meta: Some(serde_json::json!({
-                    "systemPrompt": "{instruction}",
-                    "claudeCode": {"options": {
-                        "settingSources": [],
-                        "strictMcpConfig": true,
-                        "disallowedTools": ["*"],
-                        "maxTurns": 1,
-                    }},
-                })),
-                env: BTreeMap::new(),
-            },
-            "codex-acp" | "codex" => Self {
-                meta: None,
-                env: BTreeMap::from([(
-                    "CODEX_CONFIG".into(),
-                    r#"{"model_instructions_file":"{instruction_file}"}"#.into(),
-                )]),
-            },
-            "gemini" => Self {
-                meta: None,
-                env: BTreeMap::from([("GEMINI_SYSTEM_MD".into(), "{instruction_file}".into())]),
-            },
-            _ => Self::default(),
-        }
+        crate::harness::by_command(command)
+            .map(|harness| harness.lean.clone())
+            .unwrap_or_default()
     }
     pub fn is_empty(&self) -> bool {
         self.meta.is_none() && self.env.is_empty()
@@ -790,12 +751,6 @@ fn simulator_active() -> bool {
         false
     }
 }
-const WEB: crate::types::Abilities = crate::types::Abilities {
-    browser: false,
-    web: true,
-    image: false,
-    simulator: false,
-};
 impl AgentConfig {
     /// What the user said this agent can do, and what Orochi gives every agent it can: its own
     /// browser, wherever the tools reach the agent (not a sandboxed one, not an adviser).
@@ -808,12 +763,6 @@ impl AgentConfig {
             simulator: !self.sandboxed && !self.routing_only && simulator_active(),
         }
     }
-    fn able(mut self, abilities: crate::types::Abilities) -> Self {
-        self.browser = abilities.browser;
-        self.web = abilities.web;
-        self.image = abilities.image;
-        self
-    }
     pub fn preset(id: &str, provider: Provider, command: &str, args: &[&str]) -> Self {
         Self {
             id: id.into(),
@@ -822,6 +771,7 @@ impl AgentConfig {
             args: args.iter().map(|a| (*a).into()).collect(),
             env: BTreeMap::new(),
             enabled: true,
+            harness: None,
             browser: false,
             web: false,
             image: false,
@@ -849,9 +799,12 @@ impl AgentConfig {
     /// How this agent is asked a bare question: what the user wrote, else what Orochi knows
     /// about the command.
     pub fn lean_session(&self) -> LeanConfig {
-        self.lean
-            .clone()
-            .unwrap_or_else(|| LeanConfig::known(&self.command))
+        self.lean.clone().unwrap_or_else(|| match &self.harness {
+            Some(_) => crate::harness::of(self)
+                .map(|harness| harness.lean.clone())
+                .unwrap_or_default(),
+            None => LeanConfig::known(&self.command),
+        })
     }
 }
 
@@ -860,6 +813,9 @@ impl AgentConfig {
 pub struct DiscoveryConfig {
     /// Add known coding CLIs unless their agent ID is explicitly configured.
     pub auto_add: bool,
+    /// Look once a day for ACP agents already installed here (by the ACP registry's names)
+    /// and list them, off until turned on.
+    pub detect: bool,
     /// Prepare missing, version-pinned ACP bridges in Orochi's data directory.
     pub auto_install: bool,
     pub setup_timeout_secs: u64,
@@ -868,6 +824,7 @@ impl Default for DiscoveryConfig {
     fn default() -> Self {
         Self {
             auto_add: true,
+            detect: true,
             auto_install: true,
             setup_timeout_secs: 120,
         }
@@ -1651,6 +1608,19 @@ impl Config {
             );
             ensure!(ids.insert(&agent.id), "duplicate agent id: {}", agent.id);
             ensure!(!agent.command.trim().is_empty(), "agent command is empty");
+            // A name only: a harness that is not installed describes nothing, and says so in
+            // `orochi agents check`, rather than making the whole configuration unreadable.
+            ensure!(
+                agent.harness.as_deref().is_none_or(|id| {
+                    !id.is_empty()
+                        && id.len() <= 64
+                        && id
+                            .chars()
+                            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+                }),
+                "{}: harness is the id of a harness descriptor",
+                agent.id
+            );
             for pattern in &agent.models {
                 ensure!(
                     !pattern.trim().is_empty() && pattern.chars().count() <= 64,

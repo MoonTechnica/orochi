@@ -1493,6 +1493,18 @@ kbd { font: 11px/1 ui-sans-serif, -apple-system, system-ui, sans-serif; color: v
 .roster-screen { margin-top: 16px; }
 .roster-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
 .roster-head h3 { flex: 1; margin: 0; }
+.harness .who { display: flex; align-items: baseline; gap: 8px; }
+.harness .who .where, .harness-findings .where { color: var(--muted); font-size: 11px; }
+.harness button.link, .registry-entry button.link { border: 0; background: none; color: var(--brand); padding: 0; margin-right: 12px; font: inherit; cursor: pointer; }
+.harness-findings { margin-top: 8px; font-size: 12px; }
+.harness-findings .finding { display: flex; gap: 8px; padding: 1px 0; }
+.harness-findings .finding .level { flex: 0 0 34px; color: var(--muted); }
+.harness-findings .finding.gap .level { color: var(--warn, var(--brand)); }
+.harness-findings .finding.ok .level { color: var(--ok); }
+.harness-registry { margin-top: 10px; }
+.registry-entry { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; padding: 6px 0; border-top: 1px solid var(--line); }
+.registry-entry .where { color: var(--muted); font-size: 11px; }
+.registry-entry .about { flex-basis: 100%; color: var(--muted); font-size: 12px; }
 .roster-agent .who { display: flex; align-items: center; gap: 8px; cursor: pointer; }
 .roster-agent .who .where { color: var(--muted); font-size: 11px; }
 .roster-models { display: flex; flex-direction: column; gap: 4px; margin: 8px 0 0 24px; }
