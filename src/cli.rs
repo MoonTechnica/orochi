@@ -2663,6 +2663,7 @@ pub async fn execute(mut cli: Cli) -> Result<u8> {
                     background: false,
                     persist: cli_persist,
                     steering: None,
+                    refit: false,
                 },
             )
             .await;

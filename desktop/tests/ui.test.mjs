@@ -2843,6 +2843,27 @@ function mediaThread(reply) {
   return thread;
 }
 
+test("a tool's long result is shown by its first lines, and whole when asked", async () => {
+  const thread = structuredClone(recorded.thread);
+  const said = Array.from({ length: 300 }, (_, i) => `line ${i + 1}`).join("\n");
+  const at = thread.items.findLastIndex((item) => item.kind === "agent_message");
+  const reply = thread.items[at];
+  thread.items.splice(at, 0, {
+    ...reply, seq: reply.seq - 0.5, kind: "tool_call", status: "failed", key: "call-1", text: said,
+    data: { title: "mcp.cua_repl.js" },
+  });
+  const { el } = await open({ thread });
+  const pre = el("timeline").querySelectorAll("pre")[0];
+  const shown = pre.querySelectorAll("span")[0];
+  assert.ok(shown.textContent.startsWith("line 1\n"), "the result is drawn");
+  assert.ok(!shown.textContent.includes("line 13"), "only its first lines");
+  const more = pre.querySelectorAll(".output-more")[0];
+  assert.match(more.textContent, /\+288/);
+  more.dispatch("click");
+  assert.equal(shown.textContent, said);
+  assert.equal(pre.querySelectorAll(".output-more").length, 0);
+});
+
 test("a file an agent handed over is drawn in the conversation, with what the agent said it is", async () => {
   const thread = structuredClone(recorded.thread);
   const reply = thread.items.findLast((item) => item.kind === "agent_message");

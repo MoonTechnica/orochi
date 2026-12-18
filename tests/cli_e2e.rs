@@ -2279,10 +2279,12 @@ fn codex_quota_rpc_uses_only_initialize_and_read_without_prompting() {
     assert!(!w.log().contains("session/prompt"));
 }
 
-/// A conversation keeps its model only while that model would still be chosen: work that
-/// outgrows it is routed again instead of being answered by whatever answered last time.
+/// The session is the conversation's; the model is the task's. Work that asks more than the
+/// model that answered last is given another of the same agent's models **in the session it
+/// already has**, and small work after it goes back to the small one. Only an agent with no
+/// model for the work loses the conversation.
 #[test]
-fn a_conversation_that_outgrows_its_model_is_routed_again() {
+fn a_conversation_keeps_its_session_and_takes_the_model_each_task_calls_for() {
     let mut w = Workspace::new();
     w.config.agents = vec![fixture(
         "test",
@@ -2292,33 +2294,47 @@ fn a_conversation_that_outgrows_its_model_is_routed_again() {
     )];
     let output = chat(
         &w,
-        "rename the helper to `parse`\n/solo rewrite the entire architecture of this project from scratch\n",
+        "rename the helper to `parse`\n/solo rewrite the entire architecture of this project from scratch\nrename the helper to `read`\n",
     );
     success(&output);
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("picking again"), "{stderr}");
-    let models: Vec<String> = w
+    assert!(!stderr.contains("picking again"), "{stderr}");
+    let log: Vec<serde_json::Value> = w
         .log()
         .lines()
-        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
-        .filter(|r| r["method"] == "session/prompt" || r["method"] == "session/set_config_option")
-        .filter_map(|r| {
-            (r["params"]["configId"] == "engine")
-                .then(|| r["params"]["value"].as_str().unwrap_or_default().to_owned())
-        })
+        .map(|line| serde_json::from_str(line).unwrap())
         .collect();
-    // The small model answered the small request; the large one was picked for the large one.
-    assert!(models.contains(&"astra-test".to_owned()), "{models:?}");
-    let sessions = w.store().sessions(None).unwrap();
-    assert_eq!(sessions.len(), 2, "{sessions:?}");
+    // Which model each prompt was answered on: the last one set in its session before it.
+    let mut engine = std::collections::BTreeMap::new();
+    let mut prompts = Vec::new();
+    let (mut switches, mut between) = (0, Vec::new());
+    for r in &log {
+        if r["method"] == "session/set_config_option" && r["params"]["configId"] == "engine" {
+            switches += 1;
+        } else if r["method"] == "session/prompt" {
+            between.push(std::mem::take(&mut switches));
+        }
+        let session = r["params"]["sessionId"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        if r["method"] == "session/set_config_option" && r["params"]["configId"] == "engine" {
+            engine.insert(session, r["params"]["value"].as_str().unwrap().to_owned());
+        } else if r["method"] == "session/prompt" {
+            prompts.push((session.clone(), engine.get(&session).cloned()));
+        }
+    }
+    assert_eq!(prompts.len(), 3, "{prompts:?}");
     assert!(
-        sessions.iter().any(|s| s.model == "astra-test"),
-        "{sessions:?}"
+        prompts.iter().all(|(session, _)| *session == prompts[0].0),
+        "one session throughout: {prompts:?}"
     );
-    assert!(
-        sessions.iter().any(|s| s.model == "luna-test"),
-        "{sessions:?}"
-    );
+    assert_eq!(prompts[1].1.as_deref(), Some("astra-test"), "{prompts:?}");
+    assert_eq!(prompts[2].1.as_deref(), Some("luna-test"), "{prompts:?}");
+    assert_ne!(prompts[0].1.as_deref(), Some("astra-test"), "{prompts:?}");
+    // What each model offers was read once, at the start: a later message sets the model it
+    // was given and does not walk the session through every model to look again.
+    assert_eq!(&between[1..], [1, 1], "{between:?}");
 }
 
 /// Inside an agent host's pane every CLI session Orochi opens would run the host's hooks with
@@ -3983,11 +3999,42 @@ fn asked_in_words_to_hurry_or_think_harder_a_conversation_moves_one_rung_in_its_
         "deeper"
     });
     send(said, 2);
+    {
+        let routes = routes();
+        let last = routes.last().unwrap();
+        assert_eq!(last["model"], "sol-test", "{routes:?}");
+        assert_eq!(last["reasoning"], to, "{routes:?}");
+    }
+    // A hurry is for the message that asked for it; thinking harder stays. So the conversation
+    // is at medium for the next plain message whichever way it came here.
+    let plain = r#"{"task_type": "implementation", "complexity": 0.5}"#;
+    let mut turns = 2;
+    if pace == "more_thought" {
+        std::fs::write(&answers, plain).unwrap();
+        turns += 1;
+        send("Add a test for it", turns);
+        assert_eq!(routes().last().unwrap()["reasoning"], "medium", "it stays");
+        std::fs::write(
+            &answers,
+            r#"{"task_type": "implementation", "complexity": 0.5, "pace": "more_speed"}"#,
+        )
+        .unwrap();
+        fake.confirm("faster");
+        turns += 1;
+        send("もっと早くやって", turns);
+        assert_eq!(routes().last().unwrap()["reasoning"], "low");
+    }
+    std::fs::write(&answers, plain).unwrap();
+    turns += 1;
+    send("Do it again", turns);
     drop(fake);
     let routes = routes();
     let last = routes.last().unwrap();
     assert_eq!(last["model"], "sol-test", "{routes:?}");
-    assert_eq!(last["reasoning"], to, "{routes:?}");
+    assert_eq!(
+        last["reasoning"], "medium",
+        "the level a hurry left comes back: {routes:?}"
+    );
     let log = workspace.log();
     assert!(
         log.contains("session/load"),

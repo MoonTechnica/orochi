@@ -96,6 +96,13 @@ async fn discover_agents(
 ) -> Result<(Vec<Client>, Vec<DiscoveryFailure>)> {
     let runtime = store.runtime()?;
     let timeout = Duration::from_secs(config.scheduler.discovery_timeout_secs);
+    // Read at most a day old: what a model offers changes with the agent's releases.
+    let known = if model.is_none() {
+        discovery::known(store.data_dir())
+    } else {
+        Default::default()
+    };
+    let known = &known;
     let mut failures = Vec::new();
     let mut configs = Vec::new();
     // In a sandboxed project the agents are the image's, so nothing about this machine's
@@ -178,7 +185,24 @@ async fn discover_agents(
             let result = tokio::time::timeout(
                 startup_budget,
                 Client::start_named_with_resume(
-                    launch, root, permission, timeout, events, model, peer, read_only, mcp, resume,
+                    launch,
+                    root,
+                    permission,
+                    timeout,
+                    events,
+                    model,
+                    peer,
+                    read_only,
+                    mcp,
+                    resume,
+                    known
+                        .get(&agent.id)
+                        .filter(|known| now() - known.at < SEEN_SECS)
+                        .map(|known| crate::acp::Seen {
+                            models: &known.seen,
+                            offered: &known.offered,
+                        })
+                        .unwrap_or_default(),
                 ),
             )
             .await
@@ -199,12 +223,17 @@ async fn discover_agents(
         match result {
             Ok(client) => {
                 save_quota(store, &client)?;
-                if model.is_none() {
+                if model.is_none() && !client.from_memory {
                     let _ = discovery::remember(
                         store.data_dir(),
                         &client.config.id,
                         &client.capabilities.models,
                         now(),
+                    );
+                    let _ = discovery::remember_offered(
+                        store.data_dir(),
+                        &client.config.id,
+                        &client.offered,
                     );
                     crate::research::spawn_if_due(config, store.data_dir());
                     crate::harness::detect::spawn_if_due(config, store.data_dir());
@@ -324,6 +353,11 @@ pub struct RunOptions {
     pub persist: bool,
     /// What the person sends while this turn runs, handed to an agent that takes it.
     pub steering: Option<std::sync::Arc<crate::acp::Steering>>,
+    /// With `resume`: the session is kept and the model and its reasoning level are chosen
+    /// again for this task among the session's agent's models, then set in the loaded session.
+    /// Without it a resumed run is pinned to the model the session was recorded on. A level
+    /// asked for by name keeps the model, since a ladder is one model's.
+    pub refit: bool,
 }
 #[derive(Debug, Serialize)]
 pub struct RoutePlan {
@@ -352,6 +386,8 @@ pub async fn run_with_events(
     run_turn(config, policies, store, root, options, events, &mut None).await
 }
 
+const SEEN_SECS: i64 = 24 * 60 * 60;
+
 /// The session an execution ran in, so a conversation can continue it.
 #[derive(Debug, Clone)]
 pub struct Continuation {
@@ -365,6 +401,9 @@ pub struct Continuation {
     /// The reasoning levels this model offers, so a conversation can move one rung when it is
     /// asked to think harder or to hurry without starting another session.
     pub efforts: Vec<String>,
+    /// The person asked, in words, for more thought: the model and level they got stay until
+    /// they say otherwise, rather than being chosen again for each task.
+    pub kept: bool,
 }
 
 /// Like `run_with_events`, also reporting the last recorded execution session.
@@ -502,6 +541,7 @@ async fn run_recorded(
         }
     };
     let previous = store.sessions(Some(&repository_id))?;
+    let mut held: Option<(String, String)> = None;
     if let Some(id) = &options.resume {
         let records: Vec<_> = previous
             .iter()
@@ -528,12 +568,15 @@ async fn run_recorded(
             "resume model differs from the recorded session"
         );
         options.overrides.agent = Some(record.agent.clone());
-        options.overrides.model = Some(record.model.clone());
-        if options.overrides.reasoning.is_none() {
-            options.overrides.reasoning = record.reasoning.clone();
-        }
-        if options.overrides.mode.is_none() {
-            options.overrides.mode = record.mode.clone();
+        held = Some((record.agent.clone(), record.model.clone()));
+        if !options.refit || options.overrides.reasoning.is_some() {
+            options.overrides.model = Some(record.model.clone());
+            if options.overrides.reasoning.is_none() {
+                options.overrides.reasoning = record.reasoning.clone();
+            }
+            if options.overrides.mode.is_none() {
+                options.overrides.mode = record.mode.clone();
+            }
         }
     }
     if loud {
@@ -572,7 +615,9 @@ async fn run_recorded(
         .filter(|_| {
             !options.dry_run
                 && options.overrides.agent.is_some()
-                && options.overrides.model.is_some()
+                // Chosen again for the task: the models are read in the session itself, so no
+                // other session is opened to look.
+                && (options.overrides.model.is_some() || options.refit)
         })
         .map(|id| ResumeSession { id, servers: &mcp });
     let (mut clients, failures) = tokio::select! {
@@ -650,6 +695,7 @@ async fn run_recorded(
                     taken: &taken,
                     difficulty: options.difficulty,
                     persist: options.persist,
+                    held: held.as_ref().filter(|_| options.refit),
                 },
             )
         };
@@ -1219,6 +1265,7 @@ async fn run_recorded(
             loadable: clients[index].capabilities.load_session,
             modes: clients[index].modes(),
             efforts: clients[index].efforts(),
+            kept: false,
         });
         save_quota(store, &clients[index])?;
         match outcome {

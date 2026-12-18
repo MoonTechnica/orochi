@@ -184,7 +184,9 @@ const TITLE_CHARS: usize = 60;
 /// How the text Orochi puts ahead of a task begins (`mailbox::prompt_note_for`,
 /// `chat::LANGUAGE`, a memory note, a helper's brief). An agent title starting with one of these
 /// is the preamble echoed back.
-const ORCHESTRATION: [&str; 9] = [
+const ORCHESTRATION: [&str; 10] = [
+    // The skills note opens a fresh session's prompt (`skills::note`).
+    "Skills: instructions for particular kinds of work",
     "Coordination: you are peer",
     "Language: write your answer",
     "What you have told Orochi",

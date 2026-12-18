@@ -2094,6 +2094,7 @@ impl<'a> Session<'a> {
                 loadable: value["loadable"].as_bool().unwrap_or(false),
                 modes: strings(&value["modes"]),
                 efforts: strings(&value["efforts"]),
+                kept: value["kept"].as_bool().unwrap_or(false),
             });
         }
         if self.conversation.turns.is_empty()
@@ -3507,6 +3508,7 @@ impl Session<'_> {
                 "reasoning": c.session.reasoning, "mode": c.session.mode,
                 "session_id": c.session.session_id, "run_id": c.run_id,
                 "loadable": c.loadable, "modes": c.modes, "efforts": c.efforts,
+                "kept": c.kept,
             })
             .to_string()
         });
@@ -4777,6 +4779,31 @@ impl Session<'_> {
     /// Whether the model holding this conversation is still good enough for what was asked.
     /// A conversation that started small must not keep a small model for work it would never
     /// have been chosen for.
+    /// Whether the session's agent has a model that would be picked for this work: its current
+    /// one, or another it was seen to offer. Only where it has none is the session left.
+    fn agent_can(
+        &self,
+        session: &SessionRecord,
+        task: &TaskDescriptor,
+        policies: &Registry,
+    ) -> bool {
+        if self.strong_enough(session, task, policies) {
+            return true;
+        }
+        let Some(agent) = self.config.agents.iter().find(|a| a.id == session.agent) else {
+            return true;
+        };
+        let policy = policies.get(agent.provider);
+        crate::discovery::known(self.data)
+            .get(&agent.id)
+            .is_some_and(|known| {
+                known.current(agent).iter().any(|(model, _)| {
+                    policy.model_rule(model).success_prior[task.complexity.index()]
+                        >= self.config.scheduler.required_success
+                })
+            })
+    }
+
     fn strong_enough(
         &self,
         session: &SessionRecord,
@@ -5119,13 +5146,14 @@ impl Session<'_> {
         {
             profile.handover = self.pick_handover(None, &message.text).await;
         }
+        let (mut refit, mut kept) = (false, false);
         let outgrown = own_session
             && !spent
             && self
                 .conversation
                 .current
                 .as_ref()
-                .is_some_and(|c| !self.strong_enough(&c.session, &profile, &policies));
+                .is_some_and(|c| !self.agent_can(&c.session, &profile, &policies));
         if outgrown {
             self.view
                 .note("this needs more than the model in this conversation · picking again");
@@ -5137,13 +5165,23 @@ impl Session<'_> {
             .as_ref()
             .filter(|_| own_session && !outgrown && !spent && !handed_on)
         {
+            // The session is the conversation's; the model and its level are the task's. Each
+            // message is scored again among this agent's models and the choice is set in the
+            // session it already has. What the person pinned, or asked for in words, stays.
             let session = &current.session;
+            let pinned = self.options.overrides.model.is_some() || current.kept;
+            kept = current.kept;
             overrides = Overrides {
                 agent: Some(session.agent.clone()),
-                model: Some(session.model.clone()),
-                reasoning: session.reasoning.clone(),
+                model: pinned.then(|| session.model.clone()),
+                reasoning: if pinned {
+                    session.reasoning.clone()
+                } else {
+                    self.options.overrides.reasoning.clone()
+                },
                 mode: session.mode.clone(),
             };
+            refit = !pinned;
             if current.loadable {
                 resume = Some(session.session_id.clone());
             }
@@ -5152,6 +5190,10 @@ impl Session<'_> {
         // that way in the session it already has. Where its ladder ends, the work is routed again
         // one step up or down; a fresh route is asked for one step more or less from the start.
         let mut paced = None;
+        // A hurry is for the message that asked for it: the level it left comes back with the
+        // next one. Thinking harder stays. A lowered level that stuck cost every later turn,
+        // and the reading that lowered it ("do it again", 2026-12-18) was wrong.
+        let mut hurried: Option<Option<String>> = None;
         if profile.pace.is_some() {
             profile.pace = crate::decision::confirm_pace(
                 self.config,
@@ -5176,7 +5218,10 @@ impl Session<'_> {
                 Some(current) if current.efforts.is_empty() => {
                     // Levels this model offers were not recorded: the scorer picks one for the
                     // harder or easier ask, on the same model and in the same session.
+                    overrides.model = Some(current.session.model.clone());
                     overrides.reasoning = None;
+                    refit = false;
+                    kept |= pace == Pace::Deeper;
                     (pace_line(pace, None), Some(profile.complexity.paced(pace)))
                 }
                 Some(current) => {
@@ -5184,12 +5229,20 @@ impl Session<'_> {
                     match crate::effort::step(&current.efforts, from, pace) {
                         Some(level) => {
                             let line = pace_line(pace, Some((from.unwrap_or("default"), &level)));
+                            if pace == Pace::Faster {
+                                hurried = Some(from.map(str::to_owned));
+                            }
+                            kept |= pace == Pace::Deeper;
+                            overrides.model = Some(current.session.model.clone());
                             overrides.reasoning = Some(level);
+                            refit = false;
                             (line, None)
                         }
                         None => {
                             overrides = Overrides::default();
                             resume = None;
+                            refit = false;
+                            kept = false;
                             (
                                 match pace {
                                     Pace::Deeper => format!(
@@ -5504,6 +5557,7 @@ impl Session<'_> {
                     background: false,
                     persist,
                     steering: Some(steering.clone()),
+                    refit,
                 },
                 Some(events),
                 &mut continuation,
@@ -5542,6 +5596,7 @@ impl Session<'_> {
                                 background: false,
                                 persist: false,
                                 steering: None,
+                                refit: false,
                             },
                             Some(sender),
                             slot,
@@ -5854,7 +5909,11 @@ impl Session<'_> {
         }
         // Follow-up messages continue the phase that did the work; a guest turn changes nothing.
         let continues = !guest && phase.is_none_or(|p| p.stage == IMPLEMENT);
-        if let Some(continuation) = continuation.filter(|_| continues) {
+        if let Some(mut continuation) = continuation.filter(|_| continues) {
+            if let Some(before) = hurried {
+                continuation.session.reasoning = before;
+            }
+            continuation.kept = kept;
             self.approval.modes = continuation.modes.clone();
             let session = &continuation.session;
             let route = format!("{}/{}", session.agent, session.model);

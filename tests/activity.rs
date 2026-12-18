@@ -1477,6 +1477,7 @@ fn the_memory_note_and_a_leads_brief_never_name_a_thread_either() {
             "What Orochi remembers from earlier sessions with this user. These are standing preferences",
             "You lead this work and the user has given it to you whole: how it divides is your decision",
             "Your reports have finished. Their results:",
+            "Skills: instructions for particular kinds of work, which Orochi gives every agent.",
         ] {
             activity.title(&thread, echoed, false).unwrap();
             let title: String = activity

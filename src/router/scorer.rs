@@ -76,7 +76,15 @@ pub struct ScoringContext<'a> {
     /// long-running tasks is taken where one is offered. Never chosen otherwise, since a turn
     /// that keeps going for hours is not what every request wants.
     pub persist: bool,
+    /// The (agent, model) of the session this run continues, where the model may be chosen
+    /// again: another model of that agent reads the conversation so far without the cache the
+    /// held one has, so it is priced a little higher and near-equals stay where they are.
+    pub held: Option<&'a (String, String)>,
 }
+
+/// What changing the model of a session under way is priced at: the conversation so far is
+/// read again without the cache the held model has. Uncalibrated.
+const HELD: f64 = 1.15;
 
 /// Evaluated runs it takes for what ran here to rule out a model the policy allows.
 const EVIDENCE_TO_REFUSE: usize = 3;
@@ -435,6 +443,14 @@ pub fn candidates(
                 c.reasons.push(format!(
                     "you said you would rather not use {name} for this kind of work"
                 ));
+            }
+            if let Some((agent, model)) = cx.held
+                && c.agent == *agent
+                && c.model != *model
+            {
+                c.expected_cost *= HELD;
+                c.reasons
+                    .push("another model than the one this session has been on".into());
             }
             if cx.busy.contains(&c.agent) {
                 // Another run holds this account; leave it room instead of racing for quota.

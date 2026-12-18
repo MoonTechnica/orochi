@@ -114,6 +114,7 @@ fn choose(
             taken: &[],
             difficulty: None,
             persist: false,
+            held: None,
         },
     )?;
     let models = &client.capabilities.models;

@@ -70,6 +70,13 @@ pub struct Known {
     /// before this run has started any agent.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub shown: std::collections::BTreeMap<String, Shown>,
+    /// What each model offered (its reasoning levels and modes), so a session under way can
+    /// be given another model without being switched through all of them to look.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub seen: Vec<crate::acp::ModelCapabilities>,
+    /// Every model it advertised then, including any it could not be switched to.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub offered: Vec<String>,
 }
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Shown {
@@ -115,6 +122,19 @@ pub fn known(data: &Path) -> std::collections::BTreeMap<String, Known> {
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .unwrap_or_default()
 }
+/// The list an agent advertised when `remember` last wrote what its models offer.
+pub fn remember_offered(data: &Path, agent: &str, offered: &[String]) -> anyhow::Result<()> {
+    let mut all = known(data);
+    let Some(entry) = all.get_mut(agent) else {
+        return Ok(());
+    };
+    entry.offered = offered.to_vec();
+    let mut file = tempfile::NamedTempFile::new_in(data)?;
+    use std::io::Write;
+    file.write_all(&serde_json::to_vec_pretty(&all)?)?;
+    file.persist(known_path(data))?;
+    Ok(())
+}
 pub fn remember(
     data: &Path,
     agent: &str,
@@ -127,6 +147,8 @@ pub fn remember(
         Known {
             models: models.iter().map(|m| m.model.clone()).collect(),
             at,
+            seen: models.to_vec(),
+            offered: Vec::new(),
             shown: models
                 .iter()
                 .filter(|m| m.name.is_some() || m.description.is_some())

@@ -604,6 +604,7 @@ async fn select(
                 taken: &[],
                 difficulty: None,
                 persist: false,
+                held: None,
             },
         )?;
         // After an attempt has failed, the decision model names the agent that carries the turn

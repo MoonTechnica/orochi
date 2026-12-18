@@ -708,6 +708,17 @@ pub(crate) struct ResumeSession<'a> {
     pub servers: &'a [crate::config::McpServerConfig],
 }
 
+/// What an agent's models offered when they were last enumerated, and the list it advertised
+/// then. While it advertises the same list, what each model offers is read from here rather
+/// than by switching a session through every model to look (Claude Code: thirteen models,
+/// 27 s of a 30 s budget, measured 2026-12-19), which is also what lets a session under way
+/// be given another model without that wait on every message.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Seen<'a> {
+    pub models: &'a [ModelCapabilities],
+    pub offered: &'a [String],
+}
+
 pub struct Client {
     events: Option<EventSink>,
     /// This session's mailbox identity; agents in one process are separate peers.
@@ -719,6 +730,13 @@ pub struct Client {
     mcp_skipped: Vec<(String, String)>,
     pub config: AgentConfig,
     discovery_model: Option<String>,
+    /// See `Seen`.
+    seen: Vec<ModelCapabilities>,
+    seen_offered: Vec<String>,
+    /// The models the agent advertised this time, switched to or not.
+    pub(crate) offered: Vec<String>,
+    /// The models were read from what was remembered, not asked of the agent this time.
+    pub(crate) from_memory: bool,
     connection: ConnectionTo<Agent>,
     observations: Arc<Mutex<Observation>>,
     lifecycle: Lifecycle,
@@ -812,7 +830,17 @@ impl Client {
         mcp: Vec<crate::config::McpServerConfig>,
     ) -> Result<Self, AgentError> {
         Self::start_named_with_resume(
-            config, root, permission, timeout, events, model, peer, read_only, mcp, None,
+            config,
+            root,
+            permission,
+            timeout,
+            events,
+            model,
+            peer,
+            read_only,
+            mcp,
+            None,
+            Seen::default(),
         )
         .await
     }
@@ -828,10 +856,11 @@ impl Client {
         read_only: bool,
         mcp: Vec<crate::config::McpServerConfig>,
         resume: Option<ResumeSession<'_>>,
+        seen: Seen<'_>,
     ) -> Result<Self, AgentError> {
         Self::start_inner(
             config, root, permission, timeout, events, model, false, peer, read_only, mcp, None,
-            resume,
+            resume, seen,
         )
         .await
     }
@@ -858,6 +887,7 @@ impl Client {
             vec![],
             meta,
             None,
+            Seen::default(),
         )
         .await
     }
@@ -884,6 +914,7 @@ impl Client {
             vec![],
             None,
             None,
+            Seen::default(),
         )
         .await
     }
@@ -910,6 +941,7 @@ impl Client {
             vec![],
             None,
             resume.map(|id| ResumeSession { id, servers: &[] }),
+            Seen::default(),
         )
         .await
     }
@@ -941,6 +973,7 @@ impl Client {
         mcp: Vec<crate::config::McpServerConfig>,
         session_meta: Option<Meta>,
         resume: Option<ResumeSession<'_>>,
+        seen: Seen<'_>,
     ) -> Result<Self, AgentError> {
         let observations = Arc::new(Mutex::new(Observation::default()));
         let debug_state = observations.clone();
@@ -1280,6 +1313,10 @@ impl Client {
             mcp: vec![],
             mcp_skipped: vec![],
             discovery_model: model.map(str::to_owned),
+            seen: seen.models.to_vec(),
+            seen_offered: seen.offered.to_vec(),
+            offered: Vec::new(),
+            from_memory: false,
             config,
             connection,
             observations,
@@ -1670,7 +1707,10 @@ impl Client {
                     format!("model no longer advertised: {model}"),
                 ));
             }
-            if select.current != model {
+            // What a session says its model is was not checked by switching this time, and a
+            // loaded session need not say what it was left on: the choice is always sent, and
+            // the answer is what the session then offers.
+            if select.current != model || self.from_memory {
                 self.set_config(&select.id, model).await?;
             }
         } else if self.capabilities.legacy_models {
@@ -1764,6 +1804,22 @@ impl Client {
                 }
             }
         }
+        // Every model remembered is still offered: what each offers is taken as remembered.
+        // `configure` still checks the choice against what the session says when it is set.
+        self.offered = models.clone();
+        let same = |a: &[String], b: &[String]| {
+            a.len() == b.len() && a.iter().all(|model| b.contains(model))
+        };
+        if self.discovery_model.is_none()
+            && !self.seen.is_empty()
+            && same(&self.seen_offered, &models)
+        {
+            self.capabilities.model_selector = model_selector;
+            self.capabilities.models = self.seen.clone();
+            self.from_memory = true;
+            return Ok(());
+        }
+        self.from_memory = false;
         let mut discovered = Vec::new();
         let mut limited: Option<AgentError> = None;
         for model in models
@@ -1783,7 +1839,15 @@ impl Client {
                 // A limit met on switching to one model is that model's, until every model
                 // says it: Claude's Fable week runs out while its other models have plenty, and
                 // enumerating must not fail the whole agent for it.
-                if self.discovery_model.is_none() && error.kind == ErrorKind::RateLimit {
+                // The same for a model the agent lists and then cannot switch to (measured
+                // 2026-12-19: Claude Code listed `claude-fable-5-1` and answered "Couldn't
+                // confirm model … with the API", which took every Claude model with it).
+                if self.discovery_model.is_none()
+                    && matches!(
+                        error.kind,
+                        ErrorKind::RateLimit | ErrorKind::Other | ErrorKind::Unavailable
+                    )
+                {
                     limited = Some(error);
                     continue;
                 }

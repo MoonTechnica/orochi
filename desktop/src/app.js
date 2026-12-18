@@ -795,6 +795,7 @@ const WORDS = {
     call: "回の呼び出し",
     calls: "回の呼び出し",
     "call inside": "回の呼び出しを内包",
+    lines: "行",
     "calls inside": "回の呼び出しを内包",
     "background agent": "件のバックグラウンドエージェント",
     "background agents": "件のバックグラウンドエージェント",
@@ -2428,8 +2429,24 @@ function work(items) {
       row.append(open);
     }
     node.append(row);
-    if (item.text) node.append(text("pre", null, item.text));
+    if (item.text) node.append(output(item.text));
   }
+  return node;
+}
+
+// A tool's result is the tool's to size: Codex's Computer Use answers a failure with the error
+// and then its whole manual, 300 lines. The first lines are shown and the rest is one press away.
+const OUTPUT_LINES = 12;
+function output(said) {
+  const lines = said.split("\n");
+  if (lines.length <= OUTPUT_LINES + 2) return text("pre", null, said);
+  const node = document.createElement("pre");
+  const shown = text("span", null, lines.slice(0, OUTPUT_LINES).join("\n"));
+  const more = action(`… +${lines.length - OUTPUT_LINES} ${t("lines")}`, () => {
+    shown.textContent = said;
+    more.remove();
+  }, "output-more");
+  node.append(shown, more);
   return node;
 }
 

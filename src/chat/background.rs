@@ -320,6 +320,7 @@ impl<'a> Background<'a> {
             background: true,
             persist: false,
             steering: None,
+            refit: true,
         };
         let run_root = workspace.clone().unwrap_or_else(|| env.root.to_path_buf());
         let left = seat.clone();
@@ -843,8 +844,9 @@ pub struct Paced {
 }
 
 /// Moves a continued member one rung of reasoning the way it was asked, in the session it
-/// already has. At the end of its ladder, or with no levels recorded, it goes on as it was and
-/// says so: a member keeps its session, which another model could not pick up.
+/// already has and on the model it had (a ladder is one model's). At the end of its ladder, or
+/// with no levels recorded, it goes on as it was and says so. Asked nothing about pace, a
+/// continued member's model is chosen again for the task (`RunOptions::refit`).
 async fn pace(
     (config, policies, store, root): (
         &crate::config::Config,
