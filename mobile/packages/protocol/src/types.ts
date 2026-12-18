@@ -512,6 +512,8 @@ export interface MediaData {
   bytes: number;
   name: string;
   kept: boolean;
+  /** What the agent said it is when it handed the file over (`share_file`). */
+  caption?: string;
 }
 
 export type ServerEvent =

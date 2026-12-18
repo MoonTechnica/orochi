@@ -1007,10 +1007,16 @@ export function EntryMedia({
   onOpen: (id: string) => void;
 }) {
   const { client } = useSession();
+  const { colors } = usePrefs();
   const url = client?.mediaUrl(thread, entry.media.sha);
   if (!url) return null;
   return (
     <View style={{ marginLeft: INDENT, marginRight: 12, marginVertical: 4 }}>
+      {entry.media.caption ? (
+        <Text style={{ color: colors.text, fontSize: 14, marginBottom: 4 }}>
+          {entry.media.caption}
+        </Text>
+      ) : null}
       <MediaCard
         url={url}
         kind={entry.media.kind}

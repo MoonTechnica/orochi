@@ -67,7 +67,8 @@ not in doubt. Each CLI sees Orochi's tools differently (Claude Code defers their
   is keyed by the file's hash, so both writing is one row. The tool's answer is one of three,
   and "it is in the person's chat now" is given only when the row was written.
 - The caption an agent gives `share_file` is kept (`data.caption`) and drawn above the file's
-  name in the window. It was accepted and dropped before.
+  name in the window and above the file on the phone (`EntryMedia`; type-checked only
+  by reading, never run on a phone). It was accepted and dropped before.
 - `media::temp_roots` is the process's temporary directory and, on Unix, `/tmp`.
   `media::shareable` refuses with which of three things was wrong: no such file, not media by
   its name, or outside the project folder and the temporary directories.
@@ -162,7 +163,6 @@ Not measured:
   reply. A multi-select takes one pick.
 - **URL elicitations** (an MCP server asking the person to visit an address).
 - **Forwarding an elicitation to an editor as an elicitation**; it goes as a permission.
-- **The caption on the phone.** The phone shows the file without it.
 - **A queued message whose host never starts because no client is open.** The note is
   written when something tries to start the host; nothing tries on a timer except for
   routines.
