@@ -344,6 +344,7 @@ impl Workspace {
         config.research.enabled = false;
         config.decision.backend = Some(orochi::config::DecisionBackend::Off);
         config.mcp.keychain = false;
+        config.mcp.sign_in = false;
         config.notify.mac = false;
         config.notify.keychain = false;
         config.browser.enabled = false;

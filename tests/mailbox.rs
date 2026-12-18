@@ -675,6 +675,9 @@ fn seats_config_for(dir: &Path, seats: usize) -> std::path::PathBuf {
     config.classifier.enabled = false;
     config.scheduler.discovery_timeout_secs = 10;
     config.scheduler.prompt_timeout_secs = 60;
+    // Nothing of the machine the test runs on: its plugins bring real MCP servers.
+    config.extensions.machine = false;
+    config.mcp.sign_in = false;
     config.agents = vec![agent];
     let path = dir.join("config.toml");
     std::fs::write(&path, toml::to_string(&config).unwrap()).unwrap();
@@ -2490,6 +2493,9 @@ esac
                 .any(|item| item.turn_origin.as_deref() == Some("project_launch")
                     && item.text == "Build a small recipe organizer.")
         );
+        // A new project is hours of work: its first turn is carried through at the persistent
+        // level without anyone choosing it.
+        assert_eq!(db.level(thread).unwrap().as_deref(), Some("persistent"));
         assert_eq!(checkout.join("template.txt").is_file(), name == "hosted");
         if name == "hosted" || name == "github-empty" {
             assert_eq!(
@@ -3226,6 +3232,119 @@ fn an_agent_still_at_work_past_the_time_limit_is_left_to_finish() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir(dir.path().join("repo")).unwrap();
     let config = breaking_config(dir.path(), &[("test", &[("MOCK_BUSY", "5")])]);
+    let text = std::fs::read_to_string(&config).unwrap();
+    let mut parsed: Config = toml::from_str(&text).unwrap();
+    parsed.scheduler.prompt_timeout_secs = 2;
+    std::fs::write(&config, toml::to_string(&parsed).unwrap()).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_orochi"))
+        .arg("--config")
+        .arg(&config)
+        .arg("--data-dir")
+        .arg(dir.path().join("data"))
+        .arg("-C")
+        .arg(dir.path().join("repo"))
+        .arg("Implement the greeting")
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert_eq!(
+        requests(dir.path(), "test", "session/prompt").len(),
+        1,
+        "{stderr}"
+    );
+}
+
+/// Work that runs long is looked over while it happens, at any level (the user's direction
+/// 2026-12-18): once a request has been at it for `scheduler.check_secs`, another seat is
+/// given the request and where the work stands, read-only, while the lead is still in its
+/// turn, and Orochi writes where the work stands itself. Work that ends sooner is not.
+#[test]
+fn a_lead_at_work_for_long_is_looked_over_by_another_seat_while_it_is_still_at_it() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("repo")).unwrap();
+    // Each turn is busy for six seconds and then says it is done, which ends the request.
+    let config = breaking_config(
+        dir.path(),
+        &[(
+            "test",
+            &[
+                ("MOCK_BUSY", "6"),
+                ("MOCK_BUSY_SAYS", "\nCHECK: on course\nSTATUS: done"),
+            ],
+        )],
+    );
+    let run = |level: &str, every: u64| {
+        let text = std::fs::read_to_string(&config).unwrap();
+        let mut parsed: Config = toml::from_str(&text).unwrap();
+        parsed.mailbox.enabled = true;
+        parsed.scheduler.check_secs = every;
+        std::fs::write(&config, toml::to_string(&parsed).unwrap()).unwrap();
+        let _ = std::fs::remove_file(dir.path().join("test.jsonl"));
+        let output = Command::new(env!("CARGO_BIN_EXE_orochi"))
+            .arg("--config")
+            .arg(&config)
+            .arg("--data-dir")
+            .arg(dir.path().join(format!("data-{level}-{every}")))
+            .arg("-C")
+            .arg(dir.path().join("repo"))
+            .args(["--level", level, "chat"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // The console, as a window's host runs it: the request, then the end of input.
+        let mut child = output;
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(b"Implement the greeting\n")
+            .unwrap();
+        let output = child.wait_with_output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert!(output.status.success(), "{stderr}");
+        let looks: Vec<String> = requests(dir.path(), "test", "session/prompt")
+            .into_iter()
+            .filter_map(|request| {
+                request["params"]["prompt"][0]["text"]
+                    .as_str()
+                    .filter(|text| text.contains("looking over work that"))
+                    .map(str::to_owned)
+            })
+            .collect();
+        (looks, stderr)
+    };
+    // A turn shorter than the wait is not looked at, and neither is one agent's one pass.
+    let (looks, stderr) = run("persistent", 30);
+    assert!(looks.is_empty(), "{stderr}");
+    let (looks, stderr) = run("light", 2);
+    assert!(looks.is_empty(), "{stderr}");
+    for level in ["standard", "persistent"] {
+        let (looks, stderr) = run(level, 2);
+        assert!(!looks.is_empty(), "{level}: {stderr}");
+        assert!(
+            stderr.contains("look 1 by another agent started")
+                && stderr.contains("check · on course"),
+            "{level}: {stderr}"
+        );
+        assert!(
+            looks[0].contains("Implement the greeting") && looks[0].contains("read-only access"),
+            "{}",
+            looks[0]
+        );
+    }
+}
+
+/// Silence while a tool call is open is the tool's: a build, or an agent of the agent's own
+/// (the user's question 2026-12-18: a subagent may be what is running), says nothing until
+/// it ends.
+#[test]
+fn an_agent_waiting_on_a_tool_it_started_is_not_taken_for_one_gone_quiet() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("repo")).unwrap();
+    let config = breaking_config(dir.path(), &[("test", &[("MOCK_TOOL_OPEN", "5")])]);
     let text = std::fs::read_to_string(&config).unwrap();
     let mut parsed: Config = toml::from_str(&text).unwrap();
     parsed.scheduler.prompt_timeout_secs = 2;

@@ -18,7 +18,7 @@ const ROUNDS: usize = 200;
 const REQUEST_CHARS: usize = 4000;
 
 /// What the persistent level says to the lead at the start of a request it carries through.
-pub const BRIEF: &str = "Work level: persistent. The person wants this carried through to the end without stopping to check in, whatever kind of work it is. Break it into steps and keep them with set_plan, marking each step's status (todo, doing, done, blocked) as it moves; start helpers with start_agent for parts that can go on alongside. Orochi wakes you again while any step is still open, so end a turn whenever it suits, but do not call the work finished until everything asked is done. Mark a step blocked, with the reason, when it needs the person's decision or something you cannot get. When everything is done or blocked, end your reply with a last line `STATUS: done` or `STATUS: blocked`.";
+pub const BRIEF: &str = "Work level: persistent. The person wants this carried through to the end without stopping to check in, whatever kind of work it is. Break it into steps and keep them with set_plan, marking each step's status (todo, doing, done, blocked) as it moves; start helpers with start_agent for parts that can go on alongside. The plan is the record of where the work stands, for the person and for whoever takes it over: bring it up to date the moment a step starts or ends, never only at the end. Another agent looks over the work from time to time and may send you a message while you work; weigh it and change course where it is right. Orochi wakes you again while any step is still open, so end a turn whenever it suits, but do not call the work finished until everything asked is done. Mark a step blocked, with the reason, when it needs the person's decision or something you cannot get. When everything is done or blocked, end your reply with a last line `STATUS: done` or `STATUS: blocked`.";
 
 pub struct Persisting {
     started: Instant,
@@ -51,6 +51,10 @@ impl Persisting {
             said: None,
             failed: false,
         }
+    }
+
+    pub fn request(&self) -> &str {
+        &self.request
     }
 
     /// The lead's reply to the last round.

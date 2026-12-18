@@ -405,6 +405,12 @@ struct Session<'a> {
     /// `/mcp`, kept for the loop to run once the key that typed it has been handled: it is the
     /// one command that needs the network and a browser, so it is not over when `dispatch` is.
     mcp: Option<String>,
+    /// Remote MCP servers this session has already looked at for a sign-in: asked about once,
+    /// whether the person signed in, stopped it, or it needs none.
+    signins: BTreeSet<String>,
+    /// The persistent level was Orochi's reading of one request, not the person's choice: the
+    /// next thing they say is taken at the standard level again.
+    carried: bool,
     /// `/roster suggest`, held for the loop like `/mcp`: it starts an agent.
     roster: bool,
     /// `/usage`, held for the loop like `/mcp`: it runs the quota probes, which start the CLIs.
@@ -652,6 +658,8 @@ pub async fn run_with(
         twice: Twice::default(),
         quit: false,
         mcp: None,
+        signins: BTreeSet::new(),
+        carried: false,
         roster: false,
         usage: false,
         headless,
@@ -3065,6 +3073,7 @@ impl Session<'_> {
         // A server added to `.mcp.json` since the last turn is asked about before this one uses
         // it, so nothing reaches a console turn undecided.
         self.review_repository_servers().await;
+        self.sign_in_where_needed().await;
         // A message that names nobody is for whoever the conversation says it is for, as in a
         // group chat; the decision model reads it, and anything it is unsure of is the lead's.
         if !message.from_helpers && message.origin.is_none() {
@@ -3131,6 +3140,14 @@ impl Session<'_> {
             };
             task
         };
+        // A level Orochi raised for the last request ends with it: a question asked afterwards
+        // is not the hours-long work that was.
+        if !message.from_helpers && message.origin.is_none() && self.carried {
+            self.carried = false;
+            if self.level == Level::Persistent {
+                self.set_level(Level::Standard);
+            }
+        }
         // "Carry this through to the end", "just a quick look": the decision model screens what
         // the request says about how far to take it, an agent confirms it, and the conversation
         // moves to that level from this request on. Read by models, never by keyword.
@@ -3154,6 +3171,16 @@ impl Session<'_> {
                 Err(error) => tracing::debug!(%error, "a level nobody confirmed is not acted on"),
             }
         }
+        // A new project is hours of work and is carried through without being asked to be (the
+        // user's direction 2026-12-18: a game is built with the model's own way of keeping at
+        // it, Codex's `persistent`, not answered in one pass). For that turn only, and only
+        // from the standard level, so a level the person chose stands. A request in a
+        // conversation under way is not raised this way: read as long and of the largest size
+        // it is designed first and offered a team, which the persistent level replaces.
+        if message.origin == Some("project_launch") && self.level == Level::Standard {
+            self.set_level(Level::Persistent);
+            self.carried = true;
+        }
         // A routine reads only, so a design → implement → review split would be three
         // read-only sessions in a row; its team sits beside it in one turn instead.
         let project_kickoff = matches!(message.origin, Some("project_launch" | "brain_team"));
@@ -3170,9 +3197,10 @@ impl Session<'_> {
         };
         // A request the person makes at the persistent level is carried through to the end;
         // what Orochi itself sends on (a wake, the helpers' results) goes on with the same one.
-        if !message.from_helpers && message.origin.is_none() {
+        if !message.from_helpers && matches!(message.origin, None | Some("project_launch")) {
             self.persisting = (self.level == Level::Persistent)
                 .then(|| Persisting::new(&message.text, &task, self.root));
+            self.background.watch = None;
         }
         // One user message is one turn, whatever it takes to answer: the phases and seats
         // below are places at that turn's table, not turns of their own.
@@ -3757,6 +3785,148 @@ impl Session<'_> {
         }
     }
 
+    /// The browser sign-in for one remote server, at the keyboard: `/mcp login`, and a server
+    /// found to need one as a turn is about to use it.
+    async fn sign_in(
+        &mut self,
+        server: &crate::config::McpServerConfig,
+        vault: &crate::mcp::oauth::Vault,
+    ) -> bool {
+        self.view.note(&format!("Signing in to {}…", server.name));
+        let pending = match crate::mcp::oauth::begin(server, vault).await {
+            Ok(pending) => pending,
+            Err(error) => {
+                self.view.result(ERR, &format!("✗ {error:#}"));
+                return false;
+            }
+        };
+        let rows = vec![
+            self.view
+                .paint(MUTED, "Opened your browser. If it did not open:"),
+            pending.url().to_owned(),
+            self.view.paint(
+                MUTED,
+                "Waiting · over SSH, paste here the address the browser ended up at · Esc stops",
+            ),
+        ];
+        self.view.rows(rows);
+        pending.open_browser();
+        // Two ways in at once: this machine's loopback socket, and the address pasted back
+        // by hand — over SSH the browser is elsewhere and never reaches this socket.
+        let cancelled = || anyhow::anyhow!("sign-in cancelled");
+        let code = loop {
+            tokio::select! {
+                result = pending.wait() => break result,
+                key = self.keyboard.next() => {
+                    let Some(key) = key else { break Err(cancelled()) };
+                    match press(&mut self.view.term, key, self.root) {
+                        Action::Escape | Action::Interrupt | Action::Quit => {
+                            break Err(cancelled());
+                        }
+                        Action::Send(message) => match pending.pasted(&message.text) {
+                            Ok(code) => break Ok(code),
+                            Err(error) => self.view.result(WARN, &format!("{error:#}")),
+                        },
+                        _ => {}
+                    }
+                }
+            }
+        };
+        let signed_in = match code {
+            Ok(code) => pending.redeem(code, vault).await,
+            Err(error) => Err(error),
+        };
+        match signed_in {
+            Ok(()) => {
+                self.view
+                    .result(OK, &format!("Signed in to {}", server.name));
+                true
+            }
+            Err(error) => {
+                self.view.result(ERR, &format!("✗ {error:#}"));
+                false
+            }
+        }
+    }
+
+    /// A remote MCP server is signed in to when it is first needed, not ahead of time by a
+    /// command the person has to know (the user's request 2026-12-18): as a turn is about to
+    /// hand the agents a server that answers 401 and has no usable token. At a terminal the
+    /// sign-in runs here and this turn has the token; with nobody at a keyboard the browser
+    /// is opened on this machine and the turn goes on without waiting, the turn after the
+    /// person finishes having it. Asked once a session for each server.
+    async fn sign_in_where_needed(&mut self) {
+        use crate::mcp::oauth::{self, State};
+        if !self.config.mcp.sign_in {
+            return;
+        }
+        let choices = match self.store.repository_id(self.root) {
+            Ok(repository) => crate::mcp::choices(self.data, &repository),
+            Err(_) => Default::default(),
+        };
+        // Only a server the person put into Orochi or approved for this repository. One that
+        // came with a plugin is not asked about: a browser opened for every plugin on the
+        // machine, in runs nobody was watching (2026-12-18). `/mcp login` signs in to those.
+        let (inventory, _) = crate::mcp::inventory(&self.config.mcp, self.root, &choices);
+        let servers = inventory.into_iter().filter_map(|(server, source)| {
+            matches!(
+                source,
+                crate::mcp::Source::Configured
+                    | crate::mcp::Source::Repository {
+                        approval: crate::mcp::Approval::Approved,
+                        ..
+                    }
+            )
+            .then_some(server)
+        });
+        let vault = oauth::Vault::new(self.data, &self.config.mcp);
+        let now = crate::types::now();
+        for server in servers {
+            let remote = matches!(
+                server.transport,
+                crate::config::McpTransport::Http | crate::config::McpTransport::Sse
+            );
+            // A token in hand that has not run out is not checked against the server on every
+            // turn; one the server stopped honoring shows as the agent's failure and at `/mcp`.
+            let held = vault
+                .get(&server.name)
+                .is_some_and(|c| c.url == server.url && !c.expired(now));
+            if !remote || held || !self.signins.insert(server.name.clone()) {
+                continue;
+            }
+            let state = tokio::time::timeout(Duration::from_secs(8), oauth::state(&server, &vault));
+            if !matches!(state.await, Ok(State::NeedsSignIn | State::Stale)) {
+                continue;
+            }
+            if self.tty {
+                self.view
+                    .note(&format!("MCP server {} needs a sign-in", server.name));
+                self.sign_in(&server, &vault).await;
+                continue;
+            }
+            match oauth::begin(&server, &vault).await {
+                Ok(pending) => {
+                    self.view.note(&format!(
+                        "MCP server {} needs a sign-in · opened the browser on this computer; the agents have it from the turn after you finish ({})",
+                        server.name,
+                        pending.url()
+                    ));
+                    pending.open_browser();
+                    let vault = oauth::Vault::new(self.data, &self.config.mcp);
+                    tokio::spawn(async move {
+                        if let Err(error) = pending.finish(&vault).await {
+                            tracing::debug!(%error, "a sign-in opened for a turn was not finished");
+                        }
+                    });
+                }
+                Err(error) => self.view.note(&format!(
+                    "MCP server {} needs a sign-in that could not be started: {error:#}",
+                    server.name
+                )),
+            }
+        }
+    }
+
     /// `/mcp`: what the agents here are given, and the browser sign-in for a remote server.
     /// The token is Orochi's, so signing in once covers whichever agent the next turn picks.
     async fn run_mcp(&mut self) {
@@ -3799,53 +3969,7 @@ impl Session<'_> {
                     .result(WARN, "/mcp login <name> · /mcp lists the servers");
                 return;
             };
-            self.view.note(&format!("Signing in to {}…", server.name));
-            let pending = match crate::mcp::oauth::begin(&server, &vault).await {
-                Ok(pending) => pending,
-                Err(error) => return self.view.result(ERR, &format!("✗ {error:#}")),
-            };
-            let rows = vec![
-                self.view
-                    .paint(MUTED, "Opened your browser. If it did not open:"),
-                pending.url().to_owned(),
-                self.view.paint(
-                    MUTED,
-                    "Waiting · over SSH, paste here the address the browser ended up at · Esc stops",
-                ),
-            ];
-            self.view.rows(rows);
-            pending.open_browser();
-            // Two ways in at once: this machine's loopback socket, and the address pasted back
-            // by hand — over SSH the browser is elsewhere and never reaches this socket.
-            let cancelled = || anyhow::anyhow!("sign-in cancelled");
-            let code = loop {
-                tokio::select! {
-                    result = pending.wait() => break result,
-                    key = self.keyboard.next() => {
-                        let Some(key) = key else { break Err(cancelled()) };
-                        match press(&mut self.view.term, key, self.root) {
-                            Action::Escape | Action::Interrupt | Action::Quit => {
-                                break Err(cancelled());
-                            }
-                            Action::Send(message) => match pending.pasted(&message.text) {
-                                Ok(code) => break Ok(code),
-                                Err(error) => self.view.result(WARN, &format!("{error:#}")),
-                            },
-                            _ => {}
-                        }
-                    }
-                }
-            };
-            let signed_in = match code {
-                Ok(code) => pending.redeem(code, &vault).await,
-                Err(error) => Err(error),
-            };
-            match signed_in {
-                Ok(()) => self
-                    .view
-                    .result(OK, &format!("Signed in to {}", server.name)),
-                Err(error) => self.view.result(ERR, &format!("✗ {error:#}")),
-            }
+            self.sign_in(&server, &vault).await;
             return;
         }
         self.view.note("Checking the MCP servers…");
@@ -5190,7 +5314,10 @@ impl Session<'_> {
         // language, after pages of English instructions, answered in English anyway.
         // The persistent level runs its lead long and tells it how the request is carried on.
         let persist = self.level == Level::Persistent && own_session && !guest;
-        if persist && message.origin.is_none() && !message.from_helpers {
+        if persist
+            && matches!(message.origin, None | Some("project_launch"))
+            && !message.from_helpers
+        {
             task = format!("{}\n\n{task}", persist::BRIEF);
         }
         task = format!("{LANGUAGE}\n\n{task}");
@@ -5311,6 +5438,18 @@ impl Session<'_> {
         let env = self.env();
         let descriptor = profile.clone();
         let lead_read_only = !seats[0].writes;
+        // What the lead is at, for the look another agent takes at any turn that runs long,
+        // whatever the level (`look_over`): never at `light`, which is one agent and one pass,
+        // nor for a routine or a guest.
+        let watching = (own_session
+            && !guest
+            && self.level != Level::Light
+            && message.origin != Some("routine"))
+        .then(|| match &self.persisting {
+            Some(persisting) => Some(persisting.request().to_owned()),
+            None => (!message.from_helpers).then(|| message.text.clone()),
+        })
+        .flatten();
         let helpers = &mut self.background;
         let manager = &mut self.manager;
         let results = &mut self.results;
@@ -5582,6 +5721,23 @@ impl Session<'_> {
                                                         );
                                                         if !started.is_empty() {
                                                             helpers.launched(started);
+                                                            sync_pane(screen.view, helpers, results);
+                                                        }
+                                                        if let Some(request) = &watching
+                                                            && let Some((name, title, standing)) = look_over(
+                                                                helpers,
+                                                                env.clone(),
+                                                                recorded,
+                                                                &lead_name,
+                                                                request,
+                                                                manager.plan.as_ref(),
+                                                                &descriptor,
+                                                                beside.len(),
+                                                            )
+                                                        {
+                                                            let line = screen.view.paint(MUTED, &format!("  ⎿ {standing}"));
+                                                            screen.interject(line);
+                                                            helpers.launched(vec![(name, title)]);
                                                             sync_pane(screen.view, helpers, results);
                                                         }
                                                         if let Some(started) = helpers.announcement(false) {
@@ -6751,6 +6907,7 @@ fn grant<'a>(
             parent: manager_name,
             role,
             brief,
+            check: false,
         };
         let descriptor = descriptor.clone();
         // A member taken up again is told something by someone: the person, the lead or
@@ -7854,6 +8011,136 @@ fn finish(
     }
 }
 
+/// A lead that has been at work for long is looked over by another agent while it goes on,
+/// and where the work stands is written into the conversation by Orochi itself, whatever the
+/// lead records (the user's direction 2026-12-18: work that runs long is checked as it
+/// happens and corrected where needed, at any level and on any agent — "long" is the time
+/// it has taken, so a turn that ends sooner is never looked at). Every `scheduler.check_secs` a
+/// read-only seat is given the request, the plan and what has changed; it tells the lead
+/// only where something is going wrong, and that message reaches the turn the lead is in
+/// (`acp::Client::deliver`). One at a time, and never past `roles::MAX_SEATS`.
+#[allow(clippy::too_many_arguments)]
+fn look_over<'a>(
+    background: &mut background::Background<'a>,
+    env: background::Env<'a>,
+    recorded: Option<&Recorded>,
+    lead: &str,
+    request: &str,
+    plan: Option<&manager::Plan>,
+    descriptor: &TaskDescriptor,
+    beside: usize,
+) -> Option<(String, String, String)> {
+    let every = env.config.scheduler.check_secs;
+    if every == 0 {
+        return None;
+    }
+    let now = Instant::now();
+    let watch = background.watch.get_or_insert(background::Watch {
+        started: now,
+        last: now,
+        checks: 0,
+    });
+    if watch.last.elapsed() < Duration::from_secs(every) {
+        return None;
+    }
+    if background.helpers.iter().any(|h| h.post.check)
+        || 1 + beside + background.len() >= crate::router::roles::MAX_SEATS
+    {
+        return None;
+    }
+    let watch = background.watch.as_mut()?;
+    watch.last = now;
+    watch.checks += 1;
+    let (minutes, checks) = (watch.started.elapsed().as_secs() / 60, watch.checks);
+    let changed = std::process::Command::new("git")
+        .arg("-C")
+        .arg(env.root)
+        .args(["status", "--porcelain"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
+    let planned = plan.filter(|p| !p.plan.is_empty());
+    let mut standing = format!("{minutes} min at work");
+    if let Some(plan) = planned {
+        let open = plan.open().len();
+        standing.push_str(&format!(
+            " · {} of {} steps done or blocked",
+            plan.plan.len() - open,
+            plan.plan.len()
+        ));
+    } else {
+        standing.push_str(" · no plan kept yet");
+    }
+    if let Some(changed) = &changed {
+        standing.push_str(&format!(" · {} files changed", changed.lines().count()));
+    }
+    standing.push_str(&format!(" · look {checks} by another agent started"));
+    if let Some(recorded) = recorded
+        && let (Some(thread), Some(turn)) = (&recorded.thread, &recorded.turn)
+    {
+        let _ = recorded.store().item(
+            thread,
+            turn,
+            None,
+            crate::activity::ItemKind::Note,
+            Some("decided"),
+            Some("orchestration"),
+            &standing,
+            None,
+        );
+    }
+    let mut task = format!("The request:\n{}\n\n", bounded(request, 4_000));
+    match planned {
+        Some(plan) => task.push_str(&format!(
+            "The plan `{lead}` keeps, as it stands now:\n{}\n",
+            bounded(&plan.render(), 4_000)
+        )),
+        None => task.push_str(&format!("`{lead}` has kept no plan so far.\n\n")),
+    }
+    if let Some(changed) = &changed {
+        task.push_str(&format!(
+            "Files changed and not committed, {} in all (`git status --porcelain`):\n{}\n\n",
+            changed.lines().count(),
+            bounded(changed, 3_000)
+        ));
+    }
+    task.push_str(&format!(
+        "It has been at work for {minutes} minutes. The folder is {}.",
+        env.root.display()
+    ));
+    let taken = crate::mailbox::our_names();
+    let name = background.free_name("check", &|n| taken.contains(n));
+    let title = "Look over the work while it goes on".to_owned();
+    let seat = helper_seat(
+        recorded,
+        100 + background.len(),
+        &name,
+        &title,
+        true,
+        None,
+        (None, None),
+        None,
+    );
+    background.start(
+        env,
+        lead,
+        name.clone(),
+        title.clone(),
+        &task,
+        descriptor.clone(),
+        seat,
+        None,
+        None,
+        background::Post {
+            check: true,
+            ..Default::default()
+        },
+        None,
+    );
+    Some((name, title, standing))
+}
+
 /// What happened to a helper, as the transcript lines to show; its results are kept for the
 /// lead, and the pane report follows.
 #[allow(clippy::too_many_arguments)]
@@ -7965,7 +8252,18 @@ fn on_helper(
                     }
                     // A report goes to the lead above it as a message; only the lead in the
                     // user's tree is woken by a turn of its own.
-                    if finished.post.parent.is_some() {
+                    if finished.post.check {
+                        // Whatever it had to say it said to the lead; its end wakes nobody.
+                        let verdict = finished
+                            .result
+                            .lines()
+                            .rev()
+                            .find_map(|line| line.trim().strip_prefix("CHECK:"))
+                            .map_or("ended without a verdict", str::trim);
+                        lines.push(
+                            view.paint(MUTED, &format!("  ⎿ check · {}", bounded(verdict, 200))),
+                        );
+                    } else if finished.post.parent.is_some() {
                         background.reports.push(finished);
                     } else if finished.post.reply_to_user {
                         // Said to the person, so shown to them as the member's own words.

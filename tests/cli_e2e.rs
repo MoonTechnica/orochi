@@ -40,6 +40,7 @@ impl Workspace {
         config.decision.backend = Some(orochi::config::DecisionBackend::Off);
         // A test never touches the keychain of the machine it runs on.
         config.mcp.keychain = false;
+        config.mcp.sign_in = false;
         // Nothing a test does may raise a notification on the machine it runs on, or touch
         // its keychain for a push key.
         config.notify.mac = false;
@@ -419,6 +420,75 @@ fn chat_with(w: &Workspace, args: &[&str], input: &str) -> Output {
         .unwrap();
     child.wait_with_output().unwrap()
 }
+/// A remote MCP server is signed in to when a turn first needs it (the user's request
+/// 2026-12-18), not by a command the person has to know. With nobody at a keyboard the turn
+/// does not wait for it: the sign-in is opened, said, and the turn goes on.
+#[test]
+fn a_remote_mcp_server_that_needs_a_sign_in_has_one_opened_as_a_turn_first_needs_it() {
+    use std::io::{BufRead, BufReader};
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mock_oauth.py");
+    let mut server = Command::new("python3")
+        .arg(script)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut url = String::new();
+    BufReader::new(server.stdout.as_mut().unwrap())
+        .read_line(&mut url)
+        .unwrap();
+    let url = url.trim().to_owned();
+    let mut w = Workspace::new();
+    w.config.mcp.sign_in = true;
+    w.config.mcp.servers = vec![orochi::config::McpServerConfig {
+        name: "docs".into(),
+        transport: orochi::config::McpTransport::Http,
+        url: format!("{url}/mcp"),
+        ..Default::default()
+    }];
+    let run = |w: &Workspace| {
+        let mut child = w
+            .command()
+            .env("OROCHI_NO_BROWSER", "1")
+            .arg("chat")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        use std::io::Write;
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(b"Implement a small endpoint\n")
+            .unwrap();
+        child.wait_with_output().unwrap()
+    };
+    let output = run(&w);
+    let _ = server.kill();
+    let _ = server.wait();
+    success(&output);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("MCP server docs needs a sign-in") && stderr.contains("/authorize"),
+        "{stderr}"
+    );
+    assert!(
+        w.log().contains("session/prompt"),
+        "the turn went on without waiting: {stderr}"
+    );
+    // Turned off, nothing is looked at.
+    w.config.mcp.sign_in = false;
+    let output = run(&w);
+    success(&output);
+    assert!(
+        !String::from_utf8_lossy(&output.stderr).contains("needs a sign-in"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
 /// Collects a running child's output without waiting for it to end.
 fn drain(
     mut source: impl std::io::Read + Send + 'static,

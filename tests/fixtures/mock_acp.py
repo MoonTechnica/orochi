@@ -1132,6 +1132,16 @@ for line in sys.stdin:
                 "options": [{"optionId": "deny", "name": "Deny", "kind": "reject_once"}, {"optionId": "allow", "name": "Allow", "kind": "allow_once"}]}})
         elif behavior == "incomplete":
             result(request, {"stopReason": "max_tokens"})
+        elif os.environ.get("MOCK_TOOL_OPEN") and "You are a task classifier" not in request["params"]["prompt"][0]["text"]:
+            # A tool call that stays open MOCK_TOOL_OPEN seconds with nothing said meanwhile,
+            # as a build does, or an agent of the agent's own that reports only at its end.
+            send({"method": "session/update", "params": {"sessionId": session, "update": {
+                "sessionUpdate": "tool_call", "toolCallId": "long-1", "title": "Run the build",
+                "kind": "execute", "status": "in_progress"}}})
+            time.sleep(float(os.environ["MOCK_TOOL_OPEN"]))
+            send({"method": "session/update", "params": {"sessionId": session, "update": {
+                "sessionUpdate": "tool_call_update", "toolCallId": "long-1", "status": "completed"}}})
+            finish(request)
         elif os.environ.get("MOCK_BUSY") and "You are a task classifier" not in request["params"]["prompt"][0]["text"]:
             # A turn that takes MOCK_BUSY seconds and says something twice a second all the
             # while: long, and never quiet.
@@ -1140,7 +1150,13 @@ for line in sys.stdin:
                 send({"method": "session/update", "params": {"sessionId": session, "update": {
                     "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "."}}}})
                 time.sleep(0.5)
-            finish(request)
+            if os.environ.get("MOCK_BUSY_SAYS"):
+                # The turn's own last words, with nothing of the fixture's after them.
+                send({"method": "session/update", "params": {"sessionId": session, "update": {
+                    "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": os.environ["MOCK_BUSY_SAYS"]}}}})
+                result(request, {"stopReason": "end_turn", "usage": {"totalTokens": 20, "inputTokens": 15, "outputTokens": 5}})
+            else:
+                finish(request)
         elif os.environ.get("MOCK_STEERING") and "You are a task classifier" not in request["params"]["prompt"][0]["text"]:
             # A turn that stays open MOCK_STEERING seconds for `_session/steering`: each
             # message is taken into it and said back, and the first ends the turn.

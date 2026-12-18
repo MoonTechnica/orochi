@@ -90,10 +90,43 @@ impl Note {
 }
 
 impl Note {
-    /// One short line for a reader with little room (a decision model): the brief the look-up
-    /// wrote for it, else the summary's first sentence, with the kinds of work it suits.
+    /// A line for a reader with little room (a decision model): what the look-up found the
+    /// model good and weak at, which is what a choice between models turns on, under the kinds
+    /// of work it suits. A summary's opening sentence says who makes the model and what it
+    /// costs, and read alone left a decision model unable to tell Astra's work from Terra's
+    /// (measured 2026-12-18). The brief the look-up wrote stands in where it found neither.
     pub fn short(&self) -> String {
-        let first = if self.brief.is_empty() {
+        // The claim, without the evidence that follows it.
+        let claim = |text: &String| {
+            let end = [". ", "; ", " ("]
+                .iter()
+                .filter_map(|stop| text.find(stop))
+                .min()
+                .unwrap_or(text.len());
+            text[..end].trim().trim_end_matches('.').to_owned()
+        };
+        let listed = |items: &[String]| {
+            items
+                .iter()
+                .take(3)
+                .map(claim)
+                .filter(|c| !c.is_empty())
+                .collect::<Vec<_>>()
+                .join("; ")
+        };
+        let (good, weak) = (listed(&self.good_at), listed(&self.weak_at));
+        let mut parts = vec![];
+        if !good.is_empty() {
+            parts.push(format!("good at: {good}"));
+        }
+        if !weak.is_empty() {
+            parts.push(format!("weak at: {weak}"));
+        }
+        let body = if !parts.is_empty() {
+            parts.join(". ")
+        } else if !self.brief.is_empty() {
+            self.brief.clone()
+        } else {
             // A sentence ends at a stop followed by a space or the end, so `V2.6` is not one.
             let summary = self.summary.as_str();
             let end = summary
@@ -102,16 +135,13 @@ impl Note {
                 .chain(summary.match_indices('。').map(|(i, s)| i + s.len()))
                 .min()
                 .unwrap_or(summary.len());
-            summary[..end].trim().to_owned()
-        } else {
-            self.brief.clone()
+            summary[..end].trim().chars().take(100).collect()
         };
-        let first: String = first.chars().take(100).collect();
         // The kinds of work first: a line cut to fit keeps its start.
         if self.task_types.is_empty() {
-            first
+            body
         } else {
-            format!("[{}] {first}", self.task_types.join("/"))
+            format!("[{}] {body}", self.task_types.join("/"))
         }
     }
 }
@@ -486,8 +516,8 @@ pub fn parse(reply: &str) -> Option<Note> {
     let note = Note {
         brief: clean(value["brief"].as_str().unwrap_or(""), 100),
         summary: clean(value["summary"].as_str().unwrap_or(""), 300),
-        good_at: list(&value["good_at"], 5, 80),
-        weak_at: list(&value["weak_at"], 5, 80),
+        good_at: list(&value["good_at"], 5, 160),
+        weak_at: list(&value["weak_at"], 5, 160),
         task_types: list(&value["task_types"], 6, 24)
             .into_iter()
             .map(|t| t.to_lowercase())

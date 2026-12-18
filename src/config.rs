@@ -130,6 +130,8 @@ pub struct McpConfig {
     /// Keep remote servers' OAuth tokens in the macOS keychain, as Claude Code keeps its own.
     /// Off, or on any other system, they are a `0600` file beside Orochi's data.
     pub keychain: bool,
+    /// Sign in to a remote server when a turn first needs it, rather than only on `/mcp login`.
+    pub sign_in: bool,
     /// The servers enabled plugins bring, as (plugin id, server): read from the plugins at
     /// start (`plugins::apply`), never written to the file.
     #[serde(skip)]
@@ -143,6 +145,7 @@ impl Default for McpConfig {
             trust_repository: true,
             enable_all_repository_servers: false,
             keychain: true,
+            sign_in: true,
         }
     }
 }
@@ -856,6 +859,10 @@ pub struct SchedulerConfig {
     pub persist_idle_secs: u64,
     /// At the persistent level, the most one request may run, all its turns together.
     pub persist_total_secs: u64,
+    /// How often another agent looks over a lead that is still at work, at any level but
+    /// `light`, and where the work stands is written into the conversation: the first look
+    /// comes this long into a request, so shorter work is never looked at. 0 never looks.
+    pub check_secs: u64,
 }
 impl Default for SchedulerConfig {
     fn default() -> Self {
@@ -872,6 +879,7 @@ impl Default for SchedulerConfig {
             level: crate::types::Level::Standard,
             persist_idle_secs: 900,
             persist_total_secs: 8 * 3600,
+            check_secs: 1200,
         }
     }
 }

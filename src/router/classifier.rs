@@ -234,6 +234,7 @@ pub fn catalog_for(
     let patterns: Vec<String> = models.keys().cloned().collect();
     let mut looked_up: Vec<String> = vec![];
     let mut current: Vec<String> = vec![];
+    let mut placed: Vec<String> = vec![];
     for agent in config
         .agents
         .iter()
@@ -261,6 +262,7 @@ pub fn catalog_for(
                         None => format!("{}: {}", name.unwrap_or(model), note.line()),
                     }
                 };
+                placed.push(key.clone());
                 models.insert(key, json!(line));
                 continue;
             }
@@ -288,7 +290,13 @@ pub fn catalog_for(
         for pattern in patterns {
             let p = pattern.to_lowercase();
             let mut covered = current.iter().filter(|m| m.contains(&p)).peekable();
-            if covered.peek().is_some() && covered.all(|m| looked_up.contains(m)) {
+            // Not where what was looked up sits under the family's own name: Claude's
+            // models are advertised as `opus`, `fable`, …, and removing those lines left a
+            // decision model with no Claude model to name (measured 2026-12-18).
+            if !placed.contains(&pattern)
+                && covered.peek().is_some()
+                && covered.all(|m| looked_up.contains(m))
+            {
                 models.remove(&pattern);
             }
         }
@@ -302,13 +310,14 @@ pub fn catalog_for(
     {
         let policy = policies.get(agent.provider);
         for (key, note) in &agent.notes {
-            models.insert(
-                key.clone(),
-                json!(format!(
-                    "{}; you said: {note}",
-                    policy.model_rule(key).describe()
-                )),
-            );
+            // Beside what is known of the model, never in its place, and first: a reader with
+            // little room is shown a line's worth, and the user's words are not what is cut.
+            let known = models
+                .get(key)
+                .and_then(|v| v.as_str())
+                .map(str::to_owned)
+                .unwrap_or_else(|| policy.model_rule(key).describe());
+            models.insert(key.clone(), json!(format!("you said: {note}; {known}")));
         }
     }
     serde_json::Value::Object(models)

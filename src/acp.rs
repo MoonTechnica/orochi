@@ -135,6 +135,10 @@ struct Observation {
     /// for going quiet, never for waiting on the person.
     heard: Option<std::time::Instant>,
     waiting: u32,
+    /// Tool calls the agent began and has not ended. One of them may be a build, or an agent
+    /// of the agent's own that reports nothing until it is done, so a turn is not quiet while
+    /// any is open: the harness has its own limit on a tool, and the whole budget is the last.
+    open: std::collections::BTreeSet<String>,
 }
 
 struct Lifecycle(Option<JoinHandle<()>>);
@@ -774,6 +778,20 @@ impl Client {
                         }
                         state.heard = Some(std::time::Instant::now());
                         let update = &value["update"];
+                        if let ("tool_call" | "tool_call_update", Some(id)) = (
+                            update["sessionUpdate"].as_str().unwrap_or_default(),
+                            update["toolCallId"].as_str(),
+                        ) {
+                            match update["status"].as_str() {
+                                Some("completed" | "failed") => {
+                                    state.open.remove(id);
+                                }
+                                _ if update["sessionUpdate"] == "tool_call" => {
+                                    state.open.insert(id.to_owned());
+                                }
+                                _ => {}
+                            }
+                        }
                         if update["sessionUpdate"] == "config_option_update" {
                             state.session["configOptions"] = update["configOptions"].clone();
                         }
@@ -1583,6 +1601,7 @@ impl Client {
             o.reply.clear();
             o.heard = Some(std::time::Instant::now());
             o.waiting = 0;
+            o.open.clear();
         }
         let mut blocks = vec![ContentBlock::Text(TextContent::new(prompt))];
         for attachment in attachments {
@@ -1593,7 +1612,8 @@ impl Client {
         tokio::pin!(deliver);
         let observations = self.observations.clone();
         let quiet = self.quiet;
-        // Resolves once the agent has said and done nothing for `quiet` with no question open.
+        // Resolves once the agent has said and done nothing for `quiet` with no question and
+        // no tool call open.
         let gone_quiet = async move {
             let Some(quiet) = quiet else {
                 return std::future::pending::<()>().await;
@@ -1602,7 +1622,7 @@ impl Client {
                 let wait = {
                     let o = observations.lock().expect("observation mutex");
                     let since = o.heard.map_or(Duration::ZERO, |h| h.elapsed());
-                    if o.waiting == 0 && since >= quiet {
+                    if o.waiting == 0 && o.open.is_empty() && since >= quiet {
                         return;
                     }
                     quiet.saturating_sub(since).max(Duration::from_secs(1))

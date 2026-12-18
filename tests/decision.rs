@@ -745,6 +745,83 @@ async fn the_real_decision_model_picks_a_handover_only_among_the_agents_offered(
     assert!(offered.contains(&picked), "{picked}");
 }
 
+/// What the real decision model says about which model and how much thought a request takes,
+/// printed for a person to read against what they would have chosen: the numbers
+/// `decision::read_effort` and the model pick are cut from. Run by hand, with the user's own
+/// catalog: `cargo test --test decision real_decision_model_reads_model_and_effort -- --ignored --nocapture`.
+#[tokio::test]
+#[ignore = "needs the decision model downloaded on this machine"]
+async fn real_decision_model_reads_model_and_effort() {
+    decision::local::supervisor(PathBuf::from(env!("CARGO_BIN_EXE_orochi")));
+    let home = PathBuf::from(std::env::var("HOME").unwrap());
+    let data = home.join(".local/share/orochi");
+    let config = Config::load(&home.join(".config/orochi/config.toml")).unwrap();
+    let policies = Registry::bundled().unwrap();
+    let models = decision::fit(
+        orochi::router::classifier::catalog_for(&config, &policies, Some(&data), true),
+        260,
+        3200,
+    );
+    println!("{}", serde_json::to_string_pretty(&models).unwrap());
+    let agents: Vec<String> = config
+        .agents
+        .iter()
+        .filter(|a| a.enabled && !a.routing_only)
+        .map(|a| a.id.clone())
+        .collect();
+    let questions = decision::questions(&models, &agents, false);
+    let target = decision::target(&config.decision, &data).await.unwrap();
+    for task in [
+        "READMEの誤字を直して",
+        "テンプレートは何使ったの？",
+        "この関数の名前を fetchUser に変えて",
+        "設定画面にダークモードの切り替えボタンを追加して",
+        "ログイン後にたまにセッションが切れる。原因を調べて直して",
+        "ロックフリーキューで要素が失われることがある。並行性のバグを見つけて直して",
+        "Roblox のテンプレートから色鬼ベースの対戦ゲームを丸ごと作って。生成AIでワードから色を決める",
+        "ゲームの見た目を仕上げて。ライティング、UI、エフェクトを製品レベルに磨いて",
+        "タイトル画面とロビーのグラフィックをもっと良くして",
+        "決済サービスを Rails から Go に移行して。挙動は変えないこと",
+        "Fix the typo in the README.",
+        "Polish the game's visuals to a shippable level: lighting, UI and effects.",
+        "Build the whole multiplayer game from the template, end to end.",
+        "What does this function return when the list is empty?",
+    ] {
+        let answers = decision::ask(
+            &target,
+            &decision::state(task, None),
+            &questions,
+            std::time::Duration::from_secs(30),
+        )
+        .await
+        .unwrap();
+        let p = |q: &str, k: &str| answers[q]["probabilities"][k].as_f64().unwrap_or(0.0);
+        let mut suited: Vec<(String, f64)> = answers["suited"]["probabilities"]
+            .as_object()
+            .map(|m| {
+                m.iter()
+                    .map(|(k, v)| (k.clone(), v.as_f64().unwrap_or(0.0)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        suited.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let top: Vec<String> = suited
+            .iter()
+            .take(3)
+            .map(|(k, v)| format!("{k} {v:.2}"))
+            .collect();
+        let depth = p("effort", "moderate") + 2.0 * p("effort", "deep");
+        println!(
+            "{task}\n    complexity {:.2} · effort l/m/d {:.2}/{:.2}/{:.2} depth {depth:.2} · suited {}",
+            answers["complexity"]["score"].as_f64().unwrap_or(-1.0),
+            p("effort", "light"),
+            p("effort", "moderate"),
+            p("effort", "deep"),
+            top.join(", "),
+        );
+    }
+}
+
 /// A message the person addressed to nobody is for whoever the conversation says it is for:
 /// the decision model reads the conversation and the members, and a member is taken only where
 /// it is sure; unsure, or a name it was not offered, is the lead's.
@@ -982,6 +1059,17 @@ fn the_decision_model_reads_how_hard_to_think_and_its_model_list_fits_its_contex
             .unwrap()
             .effort,
         None
+    );
+    // A typo, as lev read it: plainly routine, which asks for the lowest rung.
+    let light = json!({
+        "task_type": {"choice": "small_edit", "probabilities": {"small_edit": 0.9}},
+        "effort": {"choice": "light", "probabilities": {"light": 0.82, "moderate": 0.15, "deep": 0.03}},
+    });
+    assert_eq!(
+        decision::interpret(&light, &cuts, &heuristic)
+            .unwrap()
+            .effort,
+        Some(Complexity::Simple)
     );
     let questions = decision::questions(&json!({}), &[], false);
     assert_eq!(questions["effort"]["type"], "choice");

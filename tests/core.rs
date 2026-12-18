@@ -2805,7 +2805,7 @@ mod fit {
         let catalog = classifier::catalog(&noted, &registry, None);
         let line = catalog["claude-opus-5"].as_str().unwrap();
         assert!(
-            line.contains("agentic coding") && line.ends_with("you said: design and review"),
+            line.contains("agentic coding") && line.starts_with("you said: design and review;"),
             "{line}"
         );
         assert_eq!(
@@ -5299,12 +5299,46 @@ fn a_model_with_no_note_is_looked_up_once_and_what_the_web_said_is_bounded() {
             && line.ends_with("(looked up on the web)"),
         "{line}"
     );
+    // A decision model has little room and is shown what a choice turns on: what the model was
+    // found good and weak at, each item as its claim without the evidence after it.
+    let mut found = research::parse(
+        r#"{"summary":"The vendor's flagship. Priced at $8.","good_at":["Porting software across languages. Vals reported 91%","Building apps from a brief"],"weak_at":["Fixing visual bugs (43% on a benchmark)"],"task_types":["migration"]}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        found.short(),
+        "[migration] good at: Porting software across languages; Building apps from a brief. weak at: Fixing visual bugs"
+    );
+    // Claude's models are advertised under their family's name, which is also the policy's
+    // line: what was looked up replaces that line and is not then removed with it.
+    found.agent = "claude".into();
+    found.model = "opus".into();
+    found.researched_at = now();
+    found.attempted_at = now();
+    orochi::discovery::remember(dir.path(), "claude", &[shown("opus", "Opus 5.5")], now()).unwrap();
+    std::fs::write(
+        dir.path().join("models/research.json"),
+        serde_json::to_vec(&serde_json::json!({ "claude/opus": found })).unwrap(),
+    )
+    .unwrap();
+    let compact = classifier::catalog_for(
+        &config,
+        &Registry::bundled().unwrap(),
+        Some(dir.path()),
+        true,
+    );
+    assert!(
+        compact["opus"]
+            .as_str()
+            .is_some_and(|line| line.contains("good at: Porting software")),
+        "{compact}"
+    );
 }
 
 /// Where the decision model read the work as needing deep thought, the reasoning level is
 /// raised above what its size asks for: a short, subtle task is given more thought, priced at
-/// that level, and the prior stays the size's. It never lowers, and a phase's own difficulty
-/// still decides.
+/// that level, and the prior stays the size's. It lowers only ordinary-sized work read as
+/// routine, and a phase's own difficulty still decides.
 #[test]
 fn the_effort_the_decision_model_read_chooses_the_reasoning_level_and_its_price() {
     let dir = tempfile::tempdir().unwrap();
@@ -5372,6 +5406,69 @@ fn the_effort_the_decision_model_read_chooses_the_reasoning_level_and_its_price(
         rank(&big, None).reasoning_level,
         rank(&big_read_light, None).reasoning_level
     );
+    // Read as routine, ordinary-sized work is asked of the lowest rung and priced there; work
+    // any larger keeps the rung its size asks for.
+    let mut ordinary = task.clone();
+    ordinary.complexity = Complexity::Normal;
+    let mut routine = ordinary.clone();
+    routine.effort = Some(Complexity::Simple);
+    let (asked, lowered) = (rank(&ordinary, None), rank(&routine, None));
+    assert_eq!(lowered.reasoning_level, plain.reasoning_level);
+    assert_ne!(lowered.reasoning_level, asked.reasoning_level);
+    assert!(lowered.expected_cost < asked.expected_cost);
+    assert_eq!(lowered.success_probability, asked.success_probability);
+    let mut hard = task.clone();
+    hard.complexity = Complexity::Complex;
+    let mut hard_read_routine = hard.clone();
+    hard_read_routine.effort = Some(Complexity::Simple);
+    assert_eq!(
+        rank(&hard, None).reasoning_level,
+        rank(&hard_read_routine, None).reasoning_level
+    );
+}
+
+/// The most capable models are kept for work that needs them, and the person's own word for
+/// one is what lifts that: a model they wrote a note for, where the work was read as that,
+/// leads ordinary work too. Without the note the same reading leaves it set aside.
+#[test]
+fn a_frontier_model_is_kept_from_ordinary_work_unless_the_person_said_it_is_for_that() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let registry = Registry::bundled().unwrap();
+    let mut agent = AgentConfig::preset("codex", Provider::OPENAI, "test", &[]);
+    let capabilities = caps(&["gpt-6.3-astra", "gpt-6-luna"]);
+    let mut task = profiler::profile("make the lobby look better", dir.path());
+    task.complexity = Complexity::Normal;
+    task.suited = Some("gpt-6.3-astra".into());
+    let (config, runtime) = (Config::default(), RuntimeMap::new());
+    let first = |agent: &AgentConfig| {
+        scorer::candidates(
+            &[(agent, &capabilities)],
+            &ScoringContext {
+                persist: false,
+                task: &task,
+                difficulty: None,
+                overrides: &Overrides::default(),
+                config: &config,
+                policies: &registry,
+                store: &store,
+                runtime: &runtime,
+                sessions: &[],
+                busy: &[],
+                taken: &[],
+                root: dir.path(),
+                time: now(),
+            },
+        )
+        .unwrap()
+        .remove(0)
+        .model
+    };
+    assert_eq!(first(&agent), "gpt-6-luna");
+    agent
+        .notes
+        .insert("gpt-6.3-astra".into(), "polishing how a game looks".into());
+    assert_eq!(first(&agent), "gpt-6.3-astra");
 }
 
 /// Codex offers `persistent` ("Keep working on long-running tasks") beside its depth levels. It

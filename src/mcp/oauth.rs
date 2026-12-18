@@ -42,7 +42,7 @@ pub struct Credentials {
     pub resource: String,
 }
 impl Credentials {
-    fn expired(&self, now: i64) -> bool {
+    pub fn expired(&self, now: i64) -> bool {
         self.expires_at.is_some_and(|at| at - REFRESH_MARGIN <= now)
     }
 }
@@ -574,6 +574,10 @@ impl Pending {
     }
     /// Asks the desktop to open it. Failing is fine: the URL was printed either way.
     pub fn open_browser(&self) {
+        // Nothing is opened where the person said not to: over SSH, and in a test.
+        if std::env::var_os("OROCHI_NO_BROWSER").is_some() {
+            return;
+        }
         let opener = if cfg!(target_os = "macos") {
             "open"
         } else {

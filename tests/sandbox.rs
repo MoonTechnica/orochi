@@ -114,6 +114,7 @@ impl Workspace {
         config.evaluator.auto = false;
         config.classifier.enabled = false;
         config.mcp.keychain = false;
+        config.mcp.sign_in = false;
         config.scheduler.discovery_timeout_secs = 5;
         // The skills and plugins this machine's CLIs have would otherwise reach every test's
         // agent; the tests of them are `tests/extensions.rs`.

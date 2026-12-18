@@ -93,9 +93,12 @@ pub fn candidates(
     // The reasoning rung: a phase's or a pace's difficulty where one is given, else the work's
     // size, raised where the decision model read it as needing deep thought. The price is read
     // from the same ladder, so choosing it here prices it too.
-    let thought = cx.difficulty.unwrap_or_else(|| {
-        task.effort
-            .map_or(task.complexity, |e| e.max(task.complexity))
+    // Read as routine, ordinary-sized work is asked of the lowest rung; larger work keeps the
+    // rung its size asks for, whatever was read.
+    let thought = cx.difficulty.unwrap_or(match task.effort {
+        Some(Complexity::Simple) if task.complexity == Complexity::Normal => Complexity::Simple,
+        Some(effort) => effort.max(task.complexity),
+        None => task.complexity,
     });
     let overrides = cx.overrides;
     // ACP advertises nothing about browsing, web access or image generation, so what is known
@@ -502,6 +505,10 @@ pub fn candidates(
         let reserved = |c: &ExecutionCandidate| {
             let model = c.model.to_lowercase();
             RESERVED.iter().any(|name| model.contains(name))
+                // Nor one the person wrote a note for, where the work was read as that: their
+                // word for the route is what the reserve would otherwise overrule (measured
+                // 2026-12-18: "polish the lobby's graphics" named Astra and ran on Luna).
+                && !c.spoken_for
                 && !c
                     .reasoning_level
                     .as_deref()

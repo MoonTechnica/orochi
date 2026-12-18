@@ -69,7 +69,7 @@ impl Plan {
             .map(|(_, step)| step.as_str())
             .collect()
     }
-    fn render(&self) -> String {
+    pub fn render(&self) -> String {
         let mut out = String::new();
         let list = |out: &mut String, title: &str, items: &[String]| {
             if items.is_empty() {

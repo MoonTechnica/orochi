@@ -248,7 +248,7 @@ pub fn chosen(config: &DecisionConfig) -> bool {
 }
 
 /// Bumped whenever the questions change, so a cached answer to other questions is not reused.
-const QUESTIONS_VERSION: u32 = 6;
+const QUESTIONS_VERSION: u32 = 8;
 
 /// What the model list may take of a decision model's context. A local model runs at
 /// llama-server's default, 8,192 tokens a slot (read from `server.log`, 2026-12-17), which the
@@ -256,8 +256,8 @@ const QUESTIONS_VERSION: u32 = 6;
 /// share, and every criterion is read as a choice: a list that grows with each model looked up
 /// must not crowd the request out. Each line is cut to a line's worth, and lines are
 /// shortened further when there are many.
-const CATALOG_CHARS: usize = 2400;
-const CATALOG_LINE_CHARS: usize = 140;
+const CATALOG_CHARS: usize = 3200;
+const CATALOG_LINE_CHARS: usize = 260;
 const CATALOG_LINE_FLOOR: usize = 40;
 
 const EFFORT_QUESTION: &str = "How much careful reasoning does getting this right take, regardless of how much there is to do?";
@@ -270,6 +270,13 @@ const EFFORT_QUESTION: &str = "How much careful reasoning does getting this righ
 /// queue), nor could it tell deep from deepest, so the answer only ever raises the rung, by one
 /// level to `Complex`'s, and never lowers what the work's size asks for.
 const EFFORT_DEEP: f64 = 1.0;
+/// And where it says the work is routine. Measured on lev (2026-12-18, fourteen requests in
+/// Japanese and English, `real_decision_model_reads_model_and_effort`): a typo, a rename, a
+/// button and a plain question read 0.18 to 0.53, an intermittent failure, a lock-free queue,
+/// a migration and a whole game 1.15 to 1.75, with nothing routine above 0.6 and nothing
+/// subtle below 0.85. Routine work is asked of the lowest rung (`Simple`'s), which the scorer
+/// takes only where the work's size is no more than `Normal`.
+const EFFORT_LIGHT: f64 = 0.6;
 
 fn read_effort(answers: &Value) -> Option<Complexity> {
     let p = |k: &str| {
@@ -282,7 +289,13 @@ fn read_effort(answers: &Value) -> Option<Complexity> {
         return None;
     }
     let depth = (p("moderate") + 2.0 * p("deep")) / total;
-    (depth >= EFFORT_DEEP).then_some(Complexity::Complex)
+    if depth >= EFFORT_DEEP {
+        Some(Complexity::Complex)
+    } else if depth <= EFFORT_LIGHT {
+        Some(Complexity::Simple)
+    } else {
+        None
+    }
 }
 
 /// Every description cut to fit `total` characters, none longer than `line`, at a word where

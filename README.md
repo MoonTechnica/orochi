@@ -490,6 +490,20 @@ Line editing and screen control are implemented in-house (`src/chat/term.rs`). T
 
 With a mock ACP fixture and a pseudo-terminal (pty), the following were confirmed: the input box pinned to the bottom, typing and queueing during a run, Shift+Tab switching, image and file attachments, incremental display and formatting, tool line updates, diffs, plans, arrow-key operation of the permission panel, display of inter-agent messages (both while running and while idle), `/peers`, session continuation, `/reroute`, `/new`, interruption with Esc, Tab completion, Japanese input, and narrow terminals. With the real Claude / Codex, one conversation was held on the version before the change, and a problem was confirmed where a check failure was handed over to another Agent. Verification of the version after the change against the real CLI has not been done yet. OpenHands' command palette, the conversation-history and plan side panels, output folding, and Claude Code's input frame and bottom status line are not implemented in the sequential output approach.
 
+### Work that takes hours
+
+`/level persistent` (or `--level persistent`, or saying "carry this through to the end") keeps the team at a request until everything asked is done: the lead keeps a plan, Orochi wakes it while a step is open, and a model's own level for long work is used where it has one (Codex's `persistent`). A new project's first turn is taken this way without being asked; the level goes back to standard with your next message.
+
+Any request that runs long is watched while it runs, at every level but `light` — "long" is the time it has taken, so work that ends within the wait is never looked at:
+
+- **Another agent looks it over** every `scheduler.check_secs` (1200, the first look that long into the request; 0 never looks): a read-only seat is given the request, the plan as it stands and the files changed, and judges whether the work is heading where the request asks. It speaks only where something is going wrong, to the lead, and that message reaches the turn the lead is in — on any agent whose adapter takes messages mid-turn, otherwise when the lead next reads its mail. Its end wakes nobody.
+- **Where the work stands is written down by Orochi**, at each look: minutes in, steps of the plan done, files changed. Every tool call, plan and message is in the conversation as it happens, whatever the lead records.
+- You can say something at any time; it is handed to the running turn the same way.
+
+This is the console's doing — a terminal session, the window and the phone; a one-shot `orochi "…"` below the persistent level and `collaborate` are not looked over.
+
+A turn is stopped only for silence (`persist_idle_secs`, 15 minutes with no tool call open) or at `persist_total_secs` (8 hours).
+
 ### Permissions
 
 The default is `ask`. ACP `session/request_permission` is shown, and an approval selects `allow_once`. Without a TTY, requests are denied.
@@ -696,7 +710,7 @@ orochi mcp login docs --no-browser  # prints the URL and takes the address the b
 orochi mcp logout docs
 ```
 
-`/mcp`, `/mcp login <name>` and `/mcp logout <name>` do the same from the console. While a sign-in waits, pasting the address the browser ended up at finishes it, so a console reached over SSH (where nothing can reach this machine's loopback address) works too.
+You rarely need the command: the console signs in to a server when a turn first needs it — at a terminal the sign-in runs right there, and in the window or on the phone the browser opens on this computer and the turn goes on, the next turn having the token (`mcp.sign_in = false` turns this off). That is for a server you configured or approved for the repository; one a plugin brought is signed in to only with `/mcp login`. `/mcp`, `/mcp login <name>` and `/mcp logout <name>` do the same from the console. While a sign-in waits, pasting the address the browser ended up at finishes it, so a console reached over SSH (where nothing can reach this machine's loopback address) works too.
 
 The shape follows the CLIs Orochi drives, checked against the installed `claude mcp` and `codex mcp` on 2026-09-22: `login` / `logout` per server and `--no-browser` are theirs, `oauth_client_id` is Codex's `--oauth-client-id`, and tokens go to the macOS keychain as Claude Code's do.
 

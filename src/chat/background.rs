@@ -72,6 +72,17 @@ pub struct Post {
     /// The person spoke to this member directly: it answers them where they wrote, and the
     /// lead is neither woken nor a relay (`docs/team-channel-design.md` §5).
     pub reply_to_user: bool,
+    /// It looks over the lead's work while that goes on (the persistent level's check): it
+    /// speaks to the lead only where something is going wrong, and its end wakes nobody.
+    pub check: bool,
+}
+
+/// The persistent level's look at the lead's work by another agent: when the request began,
+/// when the last look was started, and how many there have been.
+pub struct Watch {
+    pub started: Instant,
+    pub last: Instant,
+    pub checks: usize,
 }
 
 pub struct Helper {
@@ -205,6 +216,8 @@ pub struct Background<'a> {
     /// What members the user spoke to directly answered them, for the lead's next session:
     /// the lead is not woken by it, but it should not be the last to know.
     pub answered: Vec<(String, String)>,
+    /// Set while a request is carried through at the persistent level.
+    pub watch: Option<Watch>,
 }
 
 impl<'a> Background<'a> {
@@ -780,6 +793,11 @@ fn prompt(
     } else {
         "Never start another agent or another Orochi."
     };
+    if post.check {
+        return format!(
+            "You are `{name}`, looking over work that `{lead}` is doing right now on a long request. You have read-only access; `{lead}` keeps working and does not wait for you.\n\n{task}\n\nLook at what has actually been done — the files, not only the plan — and judge one thing: is this heading where the request asks? If it is, say nothing to anyone. If something is going wrong — a requirement misread, an approach that will cost hours, work nobody asked for, a part being skipped, or a plan that no longer says where the work stands — tell `{lead}` once with send_message: what is wrong and what to do instead, concretely and briefly. It reaches `{lead}` while it works. Send no praise, no summary and no remarks on style: a message costs `{lead}` its attention. {others}\n\nEnd your reply with one line: `CHECK: on course`, or `CHECK: corrected — <what you told {lead}>`."
+        );
+    }
     if post.reply_to_user {
         let access = match (workspace, post.in_place) {
             (Some(root), _) => format!(
