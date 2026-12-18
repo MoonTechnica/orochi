@@ -394,7 +394,8 @@ impl Recorder {
             // a file that is gone, or outside where an agent's words may point, shows nothing.
             let mut files = |named: &str| -> Option<Value> {
                 let cwd = db.thread_cwd(&self.place.thread)?;
-                let roots = [std::env::temp_dir(), db.data_dir().to_path_buf()];
+                let mut roots = crate::media::temp_roots();
+                roots.push(db.data_dir().to_path_buf());
                 let kept = crate::media::find_paths(named, Path::new(&cwd), &roots)
                     .into_iter()
                     .next()
@@ -446,7 +447,8 @@ impl Recorder {
         let Some(cwd) = db.thread_cwd(&self.place.thread) else {
             return Vec::new();
         };
-        let roots = [std::env::temp_dir(), db.data_dir().to_path_buf()];
+        let mut roots = crate::media::temp_roots();
+        roots.push(db.data_dir().to_path_buf());
         crate::media::find_paths(text, Path::new(&cwd), &roots)
             .into_iter()
             .map(|path| crate::media::MediaRef {

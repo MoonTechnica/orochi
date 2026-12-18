@@ -180,6 +180,109 @@ fn base64_blocks_are_decoded_and_a_bare_uri_is_never_fetched() {
     assert!(media::from_block(&serde_json::json!({"type": "text", "text": "hi"}), "x").is_none());
 }
 
+/// `share_file` puts the file in the conversation itself, from the mailbox's process: with an
+/// adapter that passes no tool result on (codex-acp), the agent was told "it is in the
+/// person's chat now" and nothing was.
+#[test]
+fn a_shared_file_is_put_in_the_conversation_by_the_mailbox_itself_with_its_caption() {
+    let data = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let shot = work.path().join("shot.png");
+    std::fs::write(&shot, [PNG, b"shared"].concat()).unwrap();
+    std::fs::write(work.path().join("notes.png"), b"not a picture").unwrap();
+    let activity = Activity::open(data.path(), 30).unwrap();
+    let (thread, _turn, _seat, attempt) = thread_in(&activity, work.path());
+    activity
+        .attempt_session(&attempt, "session-1", Some("peer-1"))
+        .unwrap();
+    let connection = Activity::attach(data.path(), 0).unwrap().into_connection();
+    let share = |peer: &str, path: &Path, caption: &str| {
+        orochi::activity::share_media(&connection, data.path(), peer, path, caption).unwrap()
+    };
+    assert!(share("peer-1", &shot, "the home screen"));
+    assert!(
+        share("peer-1", &shot, "the home screen"),
+        "twice is one row"
+    );
+    assert!(
+        !share("nobody", &shot, ""),
+        "a peer in no recorded conversation"
+    );
+    assert!(
+        !share("peer-1", &work.path().join("notes.png"), ""),
+        "not media by its bytes"
+    );
+    let rows: Vec<(String, String)> = connection
+        .prepare("SELECT text, json_extract(data,'$.caption') FROM items WHERE thread_id=?1 AND kind='media'")
+        .unwrap()
+        .query_map([&thread], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert_eq!(
+        rows,
+        [("shot.png".to_owned(), "the home screen".to_owned())]
+    );
+    assert_eq!(activity.media(&thread).unwrap().len(), 1);
+
+    // What may be handed over, and a refusal that says which rule it broke.
+    assert_eq!(
+        media::shareable("shot.png", work.path()).unwrap(),
+        std::fs::canonicalize(&shot).unwrap()
+    );
+    let refused = |asked: &str| {
+        media::shareable(asked, work.path())
+            .unwrap_err()
+            .to_string()
+    };
+    assert!(refused("missing.png").contains("does not exist"));
+    std::fs::write(work.path().join("report.txt"), "x").unwrap();
+    assert!(refused("report.txt").contains("not a picture"));
+    #[cfg(unix)]
+    {
+        // `/tmp` is a temporary directory whatever the process's own is.
+        let tmp = tempfile::Builder::new()
+            .suffix(".png")
+            .tempfile_in("/tmp")
+            .unwrap();
+        std::fs::write(tmp.path(), [PNG, b"tmp"].concat()).unwrap();
+        assert!(media::shareable(&tmp.path().to_string_lossy(), work.path()).is_ok());
+        let home = std::env::var_os("HOME")
+            .map(std::path::PathBuf::from)
+            .unwrap();
+        if let Ok(elsewhere) = tempfile::Builder::new().suffix(".png").tempfile_in(&home) {
+            std::fs::write(elsewhere.path(), [PNG, b"home"].concat()).unwrap();
+            assert!(
+                refused(&elsewhere.path().to_string_lossy()).contains("outside the project folder")
+            );
+        }
+    }
+}
+
+/// codex-acp passes an MCP tool's result on only as `rawOutput`, so a screenshot Computer Use
+/// returned was in no `content` block and never reached the conversation.
+#[test]
+fn a_picture_only_in_a_tool_calls_raw_output_is_media() {
+    let png = "iVBORw0KGgoAAAANSUhEUgAAAAE=";
+    let update = serde_json::json!({
+        "sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "completed",
+        "rawOutput": {"result": {"content": [
+            {"type": "text", "text": "captured"},
+            {"type": "image", "mimeType": "image/png", "data": png}]}}});
+    let tool = orochi::acp::tool_update(&update).unwrap();
+    assert_eq!(tool.media.len(), 1);
+    assert_eq!(tool.output.as_deref(), Some("captured"), "and its words");
+    // Carried in both, it is taken once, from `content`.
+    let both = serde_json::json!({
+        "toolCallId": "c2",
+        "content": [{"type": "content", "content": {"type": "image", "mimeType": "image/png", "data": png}}],
+        "rawOutput": {"content": [{"type": "image", "mimeType": "image/png", "data": png}]}});
+    assert_eq!(orochi::acp::tool_update(&both).unwrap().media.len(), 1);
+    let failed = serde_json::json!({"toolCallId": "c3",
+        "rawOutput": {"result": {"content": [{"type": "text", "text": "cgWindowNotFound"}]}}});
+    assert!(orochi::acp::tool_update(&failed).unwrap().media.is_empty());
+}
+
 fn thread_in(activity: &Activity, cwd: &Path) -> (String, String, String, String) {
     activity.project("proj", cwd).unwrap();
     let thread = activity

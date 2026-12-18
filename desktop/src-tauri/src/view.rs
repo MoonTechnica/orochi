@@ -70,6 +70,9 @@ pub struct Prompt {
     /// An `apply` question: the worktree whose merge trial is waiting, so the Work pane can
     /// put the buttons on that worktree's row.
     pub workspace: Option<String>,
+    /// A question the agent asked the person (`acp::question_request`), whose options are its
+    /// answers: saying no to it is skipping it.
+    pub question: bool,
 }
 
 /// What the window puts before a project's id to name its own checkout, as it names a thread by
@@ -2220,6 +2223,11 @@ impl Client {
                     call["rawInput"]["command"]
                         .as_str()
                         .or_else(|| call["rawInput"]["file_path"].as_str())
+                        .or_else(|| {
+                            request["orochi"]["detail"]
+                                .as_str()
+                                .filter(|d| !d.is_empty())
+                        })
                         .map(str::to_owned)
                 },
                 options: if apply {
@@ -2241,6 +2249,7 @@ impl Client {
                 read_only: r.get::<_, Option<i64>>(10)?.unwrap_or(0) != 0,
                 lead: r.get::<_, Option<i64>>(11)?.unwrap_or(1) != 0,
                 workspace,
+                question: request["orochi"]["question"] == true,
             })
         })?;
         rows.map(|row| Ok(row?)).collect()

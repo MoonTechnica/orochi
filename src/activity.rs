@@ -44,6 +44,119 @@ const MAX_PATCH: usize = 512 * 1024;
 /// The last lines of a *failed* check (§10.3). Passing checks store nothing.
 pub const CHECK_TAIL_LINES: usize = 200;
 
+fn index_media(
+    connection: &Connection,
+    data: &Path,
+    thread: &str,
+    kept: &crate::media::Kept,
+) -> Result<()> {
+    connection.execute(
+        "INSERT OR IGNORE INTO media (thread_id, sha, mime, bytes, name, kind, kept, created_at)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+        params![
+            thread,
+            kept.sha,
+            kept.mime,
+            kept.bytes as i64,
+            kept.name,
+            serde_json::to_value(kept.kind)?.as_str().unwrap_or("image"),
+            i64::from(kept.kept),
+            millis()
+        ],
+    )?;
+    loop {
+        let used: i64 = connection.query_row(
+            "SELECT COALESCE(sum(bytes),0) FROM media WHERE thread_id=?1 AND kept=1",
+            [thread],
+            |r| r.get(0),
+        )?;
+        if used as u64 <= crate::media::THREAD_CAP {
+            return Ok(());
+        }
+        let oldest: Option<String> = connection
+            .query_row(
+                "SELECT sha FROM media WHERE thread_id=?1 AND kept=1 AND sha<>?2
+                 ORDER BY created_at, rowid LIMIT 1",
+                params![thread, kept.sha],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(sha) = oldest else {
+            return Ok(());
+        };
+        crate::media::remove_file(data, thread, &sha);
+        connection.execute(
+            "UPDATE media SET kept=0 WHERE thread_id=?1 AND sha=?2",
+            params![thread, sha],
+        )?;
+    }
+}
+
+/// A file an agent handed to the person with `share_file`, kept and put in the conversation by
+/// the mailbox's own process. The recorder reads the same thing out of the tool's result where
+/// the adapter passes that on, but a report must not hang on an adapter's echo: with codex-acp
+/// every such file was announced as shared and none arrived. `Ok(false)` is a peer working in
+/// no recorded conversation, or a file that is not media; the same file twice is one row.
+pub fn share_media(
+    connection: &Connection,
+    data: &Path,
+    peer: &str,
+    path: &Path,
+    caption: &str,
+) -> Result<bool> {
+    let Some((thread, turn, attempt)) = connection
+        .query_row(
+            "SELECT t.thread_id, t.id, a.id FROM attempts a
+             JOIN seats s ON s.id = a.seat_id JOIN turns t ON t.id = s.turn_id
+             WHERE a.peer_id = ?1 ORDER BY a.started_at DESC LIMIT 1",
+            [peer],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            },
+        )
+        .optional()?
+    else {
+        return Ok(false);
+    };
+    let reference = crate::media::MediaRef {
+        name: path
+            .file_name()
+            .map_or_else(|| "file".into(), |n| n.to_string_lossy().into_owned()),
+        source: crate::media::Source::Path(path.to_path_buf()),
+    };
+    let Some(kept) = crate::media::keep(data, &thread, &reference)? else {
+        return Ok(false);
+    };
+    index_media(connection, data, &thread, &kept)?;
+    let mut item = serde_json::to_value(&kept)?;
+    if !caption.trim().is_empty() {
+        item["caption"] = bounded_tail(caption.trim(), 500).0.into();
+    }
+    let key = format!("media:{}", kept.sha);
+    let at = millis();
+    let updated = connection.execute(
+        "UPDATE items SET data=?3, updated_at=?4 WHERE attempt_id=?1 AND key=?2",
+        params![attempt, key, item.to_string(), at],
+    )?;
+    if updated == 0 {
+        connection.execute(
+            "INSERT INTO items (thread_id, turn_id, attempt_id, kind, status, key, text, data,
+                truncated, created_at, updated_at)
+             VALUES (?1,?2,?3,'media','completed',?4,?5,?6,0,?7,?7)",
+            params![thread, turn, attempt, key, kept.name, item.to_string(), at],
+        )?;
+    }
+    connection.execute(
+        "UPDATE threads SET updated_at=?2 WHERE id=?1",
+        params![thread, at],
+    )?;
+    Ok(true)
+}
+
 pub fn millis() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1021,47 +1134,7 @@ impl Activity {
     /// Indexes a kept file and holds the thread to its cap, oldest first. A row is never
     /// removed with its file: `kept = 0` is how the timeline says "no longer kept".
     pub fn keep_media(&self, thread: &str, kept: &crate::media::Kept) -> Result<()> {
-        self.connection.execute(
-            "INSERT OR IGNORE INTO media (thread_id, sha, mime, bytes, name, kind, kept, created_at)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
-            params![
-                thread,
-                kept.sha,
-                kept.mime,
-                kept.bytes as i64,
-                kept.name,
-                serde_json::to_value(kept.kind)?.as_str().unwrap_or("image"),
-                i64::from(kept.kept),
-                millis()
-            ],
-        )?;
-        loop {
-            let used: i64 = self.connection.query_row(
-                "SELECT COALESCE(sum(bytes),0) FROM media WHERE thread_id=?1 AND kept=1",
-                [thread],
-                |r| r.get(0),
-            )?;
-            if used as u64 <= crate::media::THREAD_CAP {
-                return Ok(());
-            }
-            let oldest: Option<String> = self
-                .connection
-                .query_row(
-                    "SELECT sha FROM media WHERE thread_id=?1 AND kept=1 AND sha<>?2
-                     ORDER BY created_at, rowid LIMIT 1",
-                    params![thread, kept.sha],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            let Some(sha) = oldest else {
-                return Ok(());
-            };
-            crate::media::remove_file(&self.data, thread, &sha);
-            self.connection.execute(
-                "UPDATE media SET kept=0 WHERE thread_id=?1 AND sha=?2",
-                params![thread, sha],
-            )?;
-        }
+        index_media(&self.connection, &self.data, thread, kept)
     }
 
     /// Everything about a thread, including its text. Used by `orochi threads delete` and by
@@ -3269,7 +3342,46 @@ impl Activity {
              VALUES (?1,?2,?3,?4,?5,?6,?7,?7)",
             params![id, pid, start, kind, thread, env!("CARGO_PKG_VERSION"), at],
         )?;
+        // It started after all: what was said about a start that failed no longer holds.
+        if let Some(thread) = thread {
+            self.connection.execute(
+                "DELETE FROM items WHERE thread_id=?1 AND kind='note'
+                   AND json_extract(data,'$.host_failed') IS NOT NULL
+                   AND turn_id IN (SELECT id FROM turns WHERE thread_id=?1 AND state='queued')",
+                [thread],
+            )?;
+        }
         Ok(id)
+    }
+
+    /// Says, under each message of a thread still waiting to run, why nothing is running it.
+    /// A message whose host could not start otherwise sits queued with nothing said — for 36
+    /// minutes once (2026-12-18) — or fails with the reason on some process's stderr. The same
+    /// note is rewritten while the cause lasts and removed by the host that does start.
+    pub fn host_failed(&self, thread: &str, reason: &str) -> Result<()> {
+        let turns: Vec<String> = self
+            .connection
+            .prepare("SELECT id FROM turns WHERE thread_id=?1 AND state='queued' ORDER BY ordinal")?
+            .query_map([thread], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        let (text, _) = bounded_tail(reason, 600);
+        let text = format!("could not start this conversation's agent host: {text}");
+        let at = millis();
+        for turn in turns {
+            let updated = self.connection.execute(
+                "UPDATE items SET text=?2, updated_at=?3 WHERE turn_id=?1 AND kind='note'
+                   AND json_extract(data,'$.host_failed') IS NOT NULL",
+                params![turn, text, at],
+            )?;
+            if updated == 0 {
+                self.connection.execute(
+                    "INSERT INTO items (thread_id, turn_id, kind, status, text, data, created_at,
+                        updated_at) VALUES (?1,?2,'note','failed',?3,?4,?5,?5)",
+                    params![thread, turn, text, r#"{"host_failed":true}"#, at],
+                )?;
+            }
+        }
+        self.touch(thread)
     }
 
     /// Lets a question stand for `secs` more and then be declined by itself.

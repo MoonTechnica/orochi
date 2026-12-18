@@ -268,6 +268,8 @@ body.resizing { cursor: col-resize; user-select: none; -webkit-user-select: none
    measure is the content's, not the turn's: the rule between turns spans the timeline like the
    composer under it, rather than stopping at the measure and looking cut off. */
 #timeline .turn > *, #timeline .ask { max-width: 900px; }
+/* The "New" rule is a rule between messages, so it spans as the turns' rule does. */
+#timeline .turn > .new-line { max-width: none; }
 /* The rule marks where the person spoke again, so it belongs above their message and nowhere
    else: a turn opened by an agent's aside is not a new turn of the conversation. */
 .turn { border-top: 1px solid var(--line); padding-top: 14px; margin-top: 14px; }
@@ -1911,6 +1913,7 @@ button:disabled { opacity: .5; cursor: default; }
 .media-card img, .media-card video { display: block; max-width: 100%; max-height: 360px; border-radius: var(--radius); border: 1px solid var(--line); cursor: zoom-in; background: var(--raised); }
 .media-card audio { display: block; width: min(420px, 100%); }
 .media-card figcaption { margin-top: 4px; font-size: 11px; color: var(--muted); }
+.media-card figcaption.media-said { font-size: 13px; color: var(--text); }
 .media-stage { flex: 1; min-height: 0; overflow: auto; display: flex; align-items: center; justify-content: center; padding: 12px; background: var(--raised); }
 .media-stage[data-fit="true"] img, .media-stage[data-fit="true"] video { max-width: 100%; max-height: 100%; }
 .media-stage[data-fit="false"] img { max-width: none; max-height: none; align-self: flex-start; }

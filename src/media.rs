@@ -121,6 +121,44 @@ fn media_extension(path: &Path) -> bool {
         .is_some_and(|e| EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
 }
 
+/// The temporary directories an agent's files may be in. On macOS the process's own is under
+/// `/var/folders`, and `/tmp` is where every tool and agent actually writes: a screenshot in
+/// `/tmp` was refused as "not in the temporary directory".
+pub fn temp_roots() -> Vec<PathBuf> {
+    let mut roots = vec![std::env::temp_dir()];
+    #[cfg(unix)]
+    roots.push(PathBuf::from("/tmp"));
+    roots
+}
+
+/// The one file `asked` names, for an agent handing it over: the same rule as [`find_paths`],
+/// with a refusal that says which part of the rule it broke, so the agent can put it right
+/// instead of trying the same path again.
+pub fn shareable(asked: &str, cwd: &Path) -> Result<PathBuf> {
+    if let Some(found) = find_paths(asked, cwd, &temp_roots()).into_iter().next() {
+        return Ok(found);
+    }
+    let named = asked.trim();
+    let named = named.strip_prefix("file://").unwrap_or(named);
+    let path = Path::new(named);
+    let candidate = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        cwd.join(path)
+    };
+    if !candidate.is_file() {
+        bail!("{} does not exist, or is not a file", candidate.display());
+    }
+    if !media_extension(path) {
+        bail!("{named} is not a picture, video or sound file by its name");
+    }
+    bail!(
+        "{named} is outside the project folder ({}) and the temporary directory; copy it into \
+         one of them and share that",
+        cwd.display()
+    )
+}
+
 /// Files a piece of text names that are worth keeping: an absolute path or one relative to
 /// `cwd`, that exists, is a regular file with a media extension, and — after symlinks are
 /// resolved — lies under `cwd` or one of `roots` (the temporary directory, Orochi's data). A

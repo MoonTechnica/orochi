@@ -1898,6 +1898,39 @@ class ConsoleKeys(unittest.TestCase):
         finally:
             c.close()
 
+    def test_an_agents_question_is_asked_with_its_answers_and_esc_skips_without_stopping(self):
+        # Asked whatever the approval mode is: the default approves tool calls by itself, and
+        # no mode knows the person's answer.
+        c = Console(behavior="question")
+        try:
+            c.type("add a store")
+            c.key(b"\n")
+            c.wait("The agent asks")
+            self.assertTrue(c.shown("Which database should it use?"), c.rows())
+            self.assertTrue(c.shown("1. Postgres"), c.rows())
+            self.assertTrue(c.shown("2. SQLite"), c.rows())
+            self.assertTrue(c.shown("3. Skip, and answer in my own words (esc)"), c.rows())
+            c.key(b"2")
+            c.pump(START, until=lambda s: (c.repo / "answered.txt").exists())
+            self.assertEqual(
+                (c.repo / "answered.txt").read_text(),
+                '{"action": "accept", "content": {"question_0": "SQLite"}}')
+            c.wait("SQLite")
+            (c.repo / "answered.txt").unlink()
+            c.pump(START, until=lambda s: len(c.prompts()) >= 1 and not c.shown("The agent asks"))
+            # Skipped, the agent is told so and carries on: nothing is stopped.
+            c.type("and another")
+            c.key(b"\n")
+            c.wait("The agent asks")
+            c.esc()
+            c.pump(START, until=lambda s: (c.repo / "answered.txt").exists())
+            self.assertEqual((c.repo / "answered.txt").read_text(), '{"action": "decline"}')
+            c.wait("skipped")
+            self.assertFalse(c.shown("Stopped because the request was denied"), c.rows())
+            self.assertTrue(c.alive())
+        finally:
+            c.close()
+
     def test_esc_while_the_request_is_classified_starts_no_agent(self):
         c = Console(classifier=True, env={
             "MOCK_CLASSIFICATION": '{"task_type":"implementation","complexity":"normal","ambiguity":0.1}',

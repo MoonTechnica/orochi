@@ -1380,3 +1380,85 @@ fn detecting_from_the_command_line_lists_an_installed_agent_off_until_the_roster
     // A second look finds nothing new and changes nothing.
     assert!(text(&run(&["agents", "detect"])).contains("Nothing new"));
 }
+
+/// codex-acp reports a server that did not start as a failed tool call, on every turn; it is
+/// read as what it is, with the server and the reason the person can act on.
+#[test]
+fn a_server_that_did_not_start_is_read_from_the_tool_call_codex_reports_it_as() {
+    let update = serde_json::json!({
+        "sessionUpdate": "tool_call", "toolCallId": "mcp_startup.figma", "kind": "other",
+        "title": "mcp__figma__startup", "status": "failed",
+        "content": [{"type": "content", "content": {"type": "text", "text":
+            "[codex-acp forwarded startup error] MCP server `figma` failed to start: The figma MCP server is not logged in. Run `codex mcp login figma`."}}]});
+    assert_eq!(
+        orochi::acp::server_trouble(&update),
+        Some((
+            "figma".to_owned(),
+            "The figma MCP server is not logged in. Run `codex mcp login figma`.".to_owned()
+        ))
+    );
+    let call = serde_json::json!({"toolCallId": "c1", "title": "mcp__figma__get_file", "status": "failed"});
+    assert_eq!(
+        orochi::acp::server_trouble(&call),
+        None,
+        "a tool of the server is a tool call"
+    );
+}
+
+/// What of an agent's form can be asked as a choice, and what cannot be asked that way at all.
+#[test]
+fn a_form_is_asked_as_choices_and_one_that_needs_typing_is_left_to_the_reply() {
+    let choice = |labels: &[&str]| {
+        serde_json::json!({"type": "string", "oneOf": labels.iter().map(|l| serde_json::json!({
+            "const": l, "title": l, "description": format!("about {l}")})).collect::<Vec<_>>()})
+    };
+    let other = serde_json::json!({"type": "string", "title": "Other",
+        "_meta": {"_askUserQuestionCustomAnswer": {"isCustomAnswer": true}}});
+    let mut many = choice(&["a", "b"]);
+    many["description"] = "First?".into();
+    let form = serde_json::json!({"mode": "form", "message": "Please answer the following questions.",
+        "requestedSchema": {"type": "object", "properties": {
+            "question_0": many, "question_0_custom": other,
+            "question_1": {"type": "array", "description": "Which of these?",
+                "items": {"anyOf": [{"const": "x", "title": "X"}, {"const": "y", "title": "Y"}]}},
+            "question_1_custom": other,
+            "sure": {"type": "boolean", "title": "Sure?"}}}});
+    let asked = orochi::acp::questions(&form).unwrap();
+    let read: Vec<(&str, &str, usize, bool)> = asked
+        .iter()
+        .map(|q| (q.key.as_str(), q.text.as_str(), q.choices.len(), q.multi))
+        .collect();
+    assert_eq!(
+        read,
+        [
+            ("question_0", "First?", 2, false),
+            ("question_1", "Which of these?", 2, true),
+            ("sure", "Sure?", 2, false)
+        ]
+    );
+    let shown = orochi::acp::question_request(&"s1".into(), Some("ask-1"), &asked[0]);
+    assert_eq!(shown["orochi"]["detail"], "a — about a\nb — about b");
+    assert_eq!(
+        orochi::acp::question_choices(&shown).unwrap(),
+        [
+            ("answer:0".to_owned(), "a".to_owned()),
+            ("answer:1".to_owned(), "b".to_owned())
+        ]
+    );
+    // A place to visit, a form with nothing to choose, and one that requires typing.
+    assert!(
+        orochi::acp::questions(&serde_json::json!({"mode": "url", "url": "https://example.com"}))
+            .is_none()
+    );
+    assert!(
+        orochi::acp::questions(&serde_json::json!({"mode": "form", "message": "Proceed?",
+        "requestedSchema": {"type": "object", "properties": {}}}))
+        .is_none()
+    );
+    assert!(
+        orochi::acp::questions(&serde_json::json!({"mode": "form", "message": "Name it",
+        "requestedSchema": {"type": "object", "required": ["name"], "properties": {
+            "name": {"type": "string"}, "kind": {"type": "string", "enum": ["a", "b"]}}}}))
+        .is_none()
+    );
+}

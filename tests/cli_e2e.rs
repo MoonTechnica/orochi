@@ -224,6 +224,8 @@ fn yolo_selects_the_agents_advertised_full_access_mode() {
     w.config.agents[0]
         .env
         .insert("MOCK_FULL_ACCESS".into(), "1".into());
+    // Which mode that is comes from the harness's descriptor, so the agent says which it is.
+    w.config.agents[0].harness = Some("codex".into());
     success(&w.run(&["--permission", "allow", "Implement a small endpoint"]));
     let log = std::fs::read_to_string(w.dir.path().join("agent.jsonl")).unwrap();
     let calls: Vec<serde_json::Value> = log
@@ -3160,6 +3162,108 @@ fn a_recorded_run_still_answers_its_own_permission_requests() {
         .expect("the permission question is recorded");
     assert_eq!(kind, "permission");
     assert_eq!(answered_by.as_deref(), Some("policy"));
+}
+
+/// An agent's own question for the person (ACP `elicitation/create`, what Claude Code's
+/// AskUserQuestion becomes) is a row a client answers by picking one of its answers, and the
+/// agent gets that answer back in the form's own shape. Where nobody can be asked it is
+/// declined, never answered by a policy that approves tool calls.
+#[test]
+fn an_agents_question_waits_for_the_person_and_their_pick_goes_back_as_the_forms_answer() {
+    let mut alone = Workspace::new();
+    alone.config.agents[0]
+        .env
+        .insert("MOCK_BEHAVIOR".into(), "question".into());
+    success(&alone.run(&["--permission", "allow", "Implement endpoint"]));
+    assert_eq!(
+        std::fs::read_to_string(alone.dir.path().join("repo/answered.txt")).unwrap(),
+        r#"{"action": "decline"}"#,
+        "approval `allow` approves tool calls; it does not answer for the person"
+    );
+
+    let mut workspace = Workspace::new();
+    workspace.config.agents[0]
+        .env
+        .insert("MOCK_BEHAVIOR".into(), "question".into());
+    workspace.config.activity.host_idle_secs = 60;
+    let data = workspace.dir.path().join("data");
+    let new = workspace.run(&["threads", "new", "--json"]);
+    success(&new);
+    let thread = serde_json::from_slice::<serde_json::Value>(&new.stdout).unwrap()["thread"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    success(&workspace.run(&[
+        "threads",
+        "send",
+        "--no-host",
+        &thread,
+        "Implement endpoint",
+    ]));
+    let mut host = workspace
+        .command()
+        .args(["host", "--thread", &thread])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let answered = workspace.dir.path().join("repo/answered.txt");
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let mut asked = false;
+    while !answered.exists() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the question was never answered"
+        );
+        let activity = orochi::activity::Activity::attach(&data, 30).unwrap();
+        let open: Option<(String, String)> = activity
+            .connection()
+            .query_row("SELECT id, request FROM v_open_prompts", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .ok();
+        if let Some((id, request)) = open.filter(|_| !asked) {
+            let value: serde_json::Value = serde_json::from_str(&request).unwrap();
+            assert_eq!(value["toolCall"]["title"], "Which database should it use?");
+            assert_eq!(value["orochi"]["question"], true);
+            let names: Vec<&str> = value["options"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|o| o["name"].as_str().unwrap())
+                .collect();
+            assert_eq!(
+                names,
+                ["Postgres", "SQLite"],
+                "the free-text companion is not a choice"
+            );
+            assert!(
+                value["options"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|o| o["kind"] == "answer"),
+                "no answer reads as an approval"
+            );
+            assert!(
+                activity
+                    .answer_prompt(&id, Some("answer:1"), "desktop")
+                    .unwrap()
+            );
+            asked = true;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(
+        std::fs::read_to_string(&answered).unwrap(),
+        r#"{"action": "accept", "content": {"question_0": "SQLite"}}"#
+    );
+    success(&workspace.run(&["threads", "stop", &thread]));
+    let stopped = std::time::Instant::now() + Duration::from_secs(30);
+    while host.try_wait().unwrap().is_none() {
+        assert!(std::time::Instant::now() < stopped, "the host did not stop");
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }
 
 /// R2 and R7: a client queues a message, a headless host runs it, and the question it raises

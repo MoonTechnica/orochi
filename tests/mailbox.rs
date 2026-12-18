@@ -2233,20 +2233,31 @@ fn an_agent_can_hand_over_a_picture_but_not_a_file_elsewhere_or_of_another_kind(
         "the recorder reads this name"
     );
 
-    for refused in [
-        shots.path().join("notes.txt").display().to_string(),
-        shots.path().join("missing.png").display().to_string(),
-        "/etc/passwd.png".to_owned(),
-        "/etc/hosts".to_owned(),
+    // Said only where it is so: this room has no conversation store to put it in.
+    assert!(
+        !shared["note"]
+            .as_str()
+            .unwrap()
+            .contains("is in the person's chat"),
+        "{shared}"
+    );
+
+    // Each refusal names the rule it broke, so the agent does not try the same path again.
+    for (refused, why) in [
+        (
+            shots.path().join("notes.txt").display().to_string(),
+            "not a picture, video or sound",
+        ),
+        (
+            shots.path().join("missing.png").display().to_string(),
+            "does not exist",
+        ),
+        ("/etc/passwd.png".to_owned(), "does not exist"),
+        ("/etc/hosts".to_owned(), "not a picture, video or sound"),
     ] {
-        let (error, why) = server.tool("share_file", json!({"path": refused}));
+        let (error, said) = server.tool("share_file", json!({"path": refused}));
         assert!(error, "{refused}");
-        assert!(
-            why.as_str()
-                .unwrap()
-                .contains("not a picture, video or sound"),
-            "{why}"
-        );
+        assert!(said.as_str().unwrap().contains(why), "{said}");
     }
 }
 

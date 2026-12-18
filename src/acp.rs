@@ -161,6 +161,182 @@ struct LegacySetModel {
 #[serde(transparent)]
 struct RawResponse(Value);
 
+/// An agent's question for the person (`elicitation/create`): Claude Code's AskUserQuestion,
+/// Codex's own, and any MCP server's. Read as plain JSON, because the question must be asked
+/// whatever fields a newer adapter adds to it.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonRpcRequest)]
+#[request(method = "elicitation/create", response = RawResponse)]
+#[serde(transparent)]
+struct Elicitation(Value);
+
+/// One thing an agent asked, with the answers it offered.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Question {
+    /// The form field the answer is returned under.
+    pub key: String,
+    pub text: String,
+    /// The value to answer with, how it reads, and what the agent said of it.
+    pub choices: Vec<(Value, String, Option<String>)>,
+    /// The field takes a list; one choice is returned as a list of one.
+    pub multi: bool,
+}
+
+/// The most choices one question may offer; a longer list is not a question to pick from.
+const QUESTION_CHOICES: usize = 9;
+
+/// The questions in an elicitation that can be asked as a choice. `None` where the form cannot
+/// be answered that way — a URL to visit, a required field of free text, nothing to choose —
+/// and it is then declined, which an agent reads as "the person skipped it" and asks in its
+/// reply instead. The optional free-text field that accompanies each question ("Other") is
+/// left out: declining is how a person answers in their own words.
+pub fn questions(request: &Value) -> Option<Vec<Question>> {
+    if request["mode"].as_str().is_some_and(|mode| mode != "form") {
+        return None;
+    }
+    let schema = &request["requestedSchema"];
+    let properties = schema["properties"].as_object()?;
+    let required: Vec<&str> = schema["required"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    let message = request["message"].as_str().unwrap_or_default();
+    let listed = |options: &Value| -> Vec<(Value, String, Option<String>)> {
+        options
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|option| {
+                let value = option.get("const").unwrap_or(option);
+                let label = option["title"]
+                    .as_str()
+                    .map(str::to_owned)
+                    .or_else(|| value.as_str().map(str::to_owned))
+                    .or_else(|| {
+                        (value.is_number() || value.is_boolean()).then(|| value.to_string())
+                    })?;
+                Some((
+                    value.clone(),
+                    label,
+                    option["description"].as_str().map(str::to_owned),
+                ))
+            })
+            .collect()
+    };
+    let mut asked = Vec::new();
+    for (key, property) in properties {
+        if property["_meta"]["_askUserQuestionCustomAnswer"].is_object() {
+            continue;
+        }
+        let items = &property["items"];
+        let (choices, multi) = if property["type"] == "array" {
+            let of = ["anyOf", "oneOf", "enum"]
+                .iter()
+                .map(|k| listed(&items[*k]))
+                .find(|c| !c.is_empty())
+                .unwrap_or_default();
+            (of, true)
+        } else if property["type"] == "boolean" {
+            (
+                vec![
+                    (Value::Bool(true), "Yes".to_owned(), None),
+                    (Value::Bool(false), "No".to_owned(), None),
+                ],
+                false,
+            )
+        } else {
+            let of = ["oneOf", "anyOf", "enum"]
+                .iter()
+                .map(|k| listed(&property[*k]))
+                .find(|c| !c.is_empty())
+                .unwrap_or_default();
+            (of, false)
+        };
+        if choices.is_empty() || choices.len() > QUESTION_CHOICES {
+            if required.contains(&key.as_str()) {
+                return None;
+            }
+            continue;
+        }
+        let text = property["description"]
+            .as_str()
+            .or((properties.len() <= 2)
+                .then_some(message)
+                .filter(|m| !m.is_empty()))
+            .or(property["title"].as_str())
+            .unwrap_or(message);
+        asked.push(Question {
+            key: key.clone(),
+            text: text.to_owned(),
+            choices,
+            multi,
+        });
+    }
+    (!asked.is_empty()).then_some(asked)
+}
+
+/// A question in the shape every client already draws and answers: a permission request whose
+/// options are the answers. Their kind is `answer`, never `allow_once`, so nothing that
+/// approves a tool call by policy — approval `auto`, a routine, a helper's trusted seat — can
+/// answer a question for the person; with nobody to ask it is declined.
+pub fn question_request(session: &Value, call: Option<&str>, question: &Question) -> Value {
+    let detail: Vec<String> = question
+        .choices
+        .iter()
+        .filter_map(|(_, label, said)| Some(format!("{label} — {}", said.as_deref()?)))
+        .collect();
+    json!({
+        "sessionId": session,
+        "toolCall": {
+            "toolCallId": call.unwrap_or("question"),
+            "title": question.text,
+            "kind": "other",
+        },
+        "options": question.choices.iter().enumerate().map(|(index, (_, label, _))| json!({
+            "optionId": format!("answer:{index}"), "name": label, "kind": "answer",
+        })).collect::<Vec<_>>(),
+        "orochi": {"question": true, "detail": detail.join("\n")},
+    })
+}
+
+/// A question for a client that is asked through `session/request_permission` (an editor
+/// talking to `orochi serve`): its answers become options that client will show and accept.
+/// Only for the wire to that client — inside Orochi a question's options stay `answer`.
+pub fn question_for_editor(request: &mut Value) {
+    if request["orochi"]["question"] != true {
+        return;
+    }
+    for option in request["options"].as_array_mut().into_iter().flatten() {
+        option["kind"] = "allow_once".into();
+    }
+    let detail = request["orochi"]["detail"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    if !detail.is_empty() {
+        request["toolCall"]["content"] =
+            json!([{"type": "content", "content": {"type": "text", "text": detail}}]);
+    }
+}
+
+/// The answers a question offers, as (option id, label), when `request` is one.
+pub fn question_choices(request: &Value) -> Option<Vec<(String, String)>> {
+    (request["orochi"]["question"] == true).then(|| {
+        request["options"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|o| {
+                Some((
+                    o["optionId"].as_str()?.to_owned(),
+                    o["name"].as_str()?.to_owned(),
+                ))
+            })
+            .collect()
+    })
+}
+
 pub enum ExecutionEvent {
     /// A chunk of the agent's reply, and the `messageId` the chunk belongs to when the agent
     /// sends one — what tells two interleaved messages apart in a stored timeline. Without
@@ -320,7 +496,7 @@ fn tool_detail(update: &Value) -> Option<String> {
     })
 }
 
-pub(crate) fn tool_update(update: &Value) -> Option<ToolUpdate> {
+pub fn tool_update(update: &Value) -> Option<ToolUpdate> {
     let text = |key: &str| update[key].as_str().map(str::to_owned);
     let nested = crate::harness::known().nested(&update["_meta"]);
     let mut tool = ToolUpdate {
@@ -368,8 +544,53 @@ pub(crate) fn tool_update(update: &Value) -> Option<ToolUpdate> {
             _ => {}
         }
     }
+    // codex-acp gives an MCP tool's result only as `rawOutput` (`{"result": CallToolResult}`)
+    // and no `content` at all, so neither a screenshot a tool returned nor the words of its
+    // result (the path `share_file` answers with) reached anything that reads a call's
+    // content. The blocks are the same shape as ACP's, so they are read here, once, as if
+    // the adapter had passed them on.
+    if let Some(raw) = &tool.raw_output {
+        let (had_media, had_words) = (!tool.media.is_empty(), !lines.is_empty());
+        let blocks = [&raw["result"]["content"], &raw["content"], raw];
+        for block in blocks.into_iter().filter_map(Value::as_array).flatten() {
+            if !had_media && let Some(media) = crate::media::from_block(block, "result") {
+                tool.media.push(media);
+            } else if !had_words
+                && block["type"] == "text"
+                && let Some(text) = block["text"].as_str()
+            {
+                lines.push(text);
+            }
+        }
+    }
     tool.output = (!lines.is_empty()).then(|| lines.join("\n"));
     Some(tool)
+}
+
+/// An MCP server an agent could not start, as codex-acp forwards it: a failed "tool call"
+/// titled `mcp__<server>__startup`. The server's name and why, the adapter's label removed.
+pub fn server_trouble(update: &Value) -> Option<(String, String)> {
+    let server = update["title"]
+        .as_str()?
+        .strip_prefix("mcp__")?
+        .strip_suffix("__startup")?;
+    if update["status"].as_str().is_some_and(|s| s != "failed") {
+        return None;
+    }
+    let said = update["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find_map(|item| item["content"]["text"].as_str())
+        .unwrap_or("no reason given");
+    let said = said
+        .rsplit_once("forwarded startup error]")
+        .map_or(said, |(_, rest)| rest)
+        .trim();
+    let prefix = format!("MCP server `{server}` failed to start:");
+    let said = said.strip_prefix(&prefix).unwrap_or(said).trim();
+    let why: String = said.chars().take(300).collect();
+    Some((server.to_owned(), why))
 }
 
 fn progress(update: &Value) -> Option<Progress> {
@@ -381,6 +602,19 @@ fn progress(update: &Value) -> Option<Progress> {
                 .to_owned(),
         )),
         "tool_call" | "tool_call_update" => {
+            // A server that did not start is not a tool call that failed: codex-acp reports
+            // each as one, on every turn, and five such rows a turn buried in the trace was
+            // how a person was (not) told their servers were missing. Said once, in words.
+            if let Some((server, why)) = server_trouble(update) {
+                static SAID: std::sync::Mutex<std::collections::BTreeSet<String>> =
+                    std::sync::Mutex::new(std::collections::BTreeSet::new());
+                let note = format!("MCP server `{server}` did not start for this agent: {why}");
+                return SAID
+                    .lock()
+                    .expect("said servers")
+                    .insert(note.clone())
+                    .then_some(Progress::Note(note));
+            }
             tool_update(update).map(|t| Progress::Tool(Box::new(t)))
         }
         "plan" => Some(Progress::Plan(
@@ -764,6 +998,9 @@ impl Client {
         let permission_events = events.clone();
         let notification_state = observations.clone();
         let permission_state = observations.clone();
+        let question_events = events.clone();
+        let asks = events.is_some() && !isolated;
+        let question_state = observations.clone();
         let (ready_tx, ready_rx) = oneshot::channel();
         let (shutdown_tx, shutdown_rx) = oneshot::channel();
         let lifecycle = Lifecycle(Some(tokio::spawn(async move {
@@ -938,6 +1175,70 @@ impl Client {
                     },
                     agent_client_protocol::on_receive_request!(),
                 )
+                .on_receive_request(
+                    async move |request: Elicitation, responder, _connection| {
+                        let request = request.0;
+                        let active = {
+                            let mut state = question_state.lock().expect("observation mutex");
+                            state.waiting += 1;
+                            state.stream && request["sessionId"] == state.session["sessionId"]
+                        };
+                        let mut content = serde_json::Map::new();
+                        let mut answered = false;
+                        if active
+                            && let Some(events) = &question_events
+                            && let Some(asked) = questions(&request)
+                        {
+                            answered = true;
+                            for question in &asked {
+                                let (tx, rx) = oneshot::channel();
+                                let shown = question_request(
+                                    &request["sessionId"],
+                                    request["toolCallId"].as_str(),
+                                    question,
+                                );
+                                let picked =
+                                    if events.send(ExecutionEvent::Permission(shown, tx)).is_ok() {
+                                        rx.await.ok().flatten()
+                                    } else {
+                                        None
+                                    };
+                                let value = picked
+                                    .as_deref()
+                                    .and_then(|id| {
+                                        id.strip_prefix("answer:")?.parse::<usize>().ok()
+                                    })
+                                    .and_then(|index| question.choices.get(index))
+                                    .map(|(value, ..)| value.clone());
+                                // One question left unanswered leaves the form unanswered:
+                                // half a form is not what the agent asked for.
+                                let Some(value) = value else {
+                                    answered = false;
+                                    break;
+                                };
+                                content.insert(
+                                    question.key.clone(),
+                                    if question.multi {
+                                        json!([value])
+                                    } else {
+                                        value
+                                    },
+                                );
+                            }
+                        }
+                        {
+                            let mut state = question_state.lock().expect("observation mutex");
+                            state.waiting = state.waiting.saturating_sub(1);
+                            state.heard = Some(std::time::Instant::now());
+                        }
+                        responder.respond(RawResponse(if answered {
+                            json!({"action": "accept", "content": content})
+                        } else {
+                            json!({"action": "decline"})
+                        }))
+                    },
+                    agent_client_protocol::on_receive_request!(),
+                )
                 .connect_with(agent, move |connection: ConnectionTo<Agent>| async move {
                     let _ = ready_tx.send(connection);
                     let _ = shutdown_rx.await;
@@ -958,9 +1259,15 @@ impl Client {
                 if let Some(lease) = &lease {
                     crate::process::release(lease);
                 }
+                // Which of the two it was, in words: `Ok(Err(RecvError(())))` reached the
+                // person's screen as the reason four agents were unavailable.
+                let why = match other {
+                    Err(_) => format!("it did not answer within {} s", timeout.as_secs()),
+                    _ => "its process ended before it answered".to_owned(),
+                };
                 return Err(AgentError::new(
                     ErrorKind::Unavailable,
-                    format!("could not start {}: {other:?}", config.id),
+                    format!("could not start {}: {why}", config.id),
                 ));
             }
         };
@@ -1001,7 +1308,16 @@ impl Client {
         let initialized = client
             .request(
                 InitializeRequest::new(ProtocolVersion::V1)
-                    .client_info(Implementation::new("orochi", env!("CARGO_PKG_VERSION"))),
+                    .client_info(Implementation::new("orochi", env!("CARGO_PKG_VERSION")))
+                    // Said only where a question has somewhere to go: an agent told its
+                    // client takes questions asks them as a form and not in its reply.
+                    .client_capabilities(if asks {
+                        ClientCapabilities::new().elicitation(
+                            ElicitationCapabilities::new().form(ElicitationFormCapabilities::new()),
+                        )
+                    } else {
+                        ClientCapabilities::new()
+                    }),
             )
             .await?;
         if initialized.protocol_version != ProtocolVersion::V1 {

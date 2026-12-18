@@ -785,6 +785,8 @@ const WORDS = {
     "needs you": "対応が必要",
     "in the background": "バックグラウンド",
     "Worked for": "作業時間",
+    waited: "開始待ち",
+    Skip: "スキップ",
     "files changed": "ファイルを変更",
     "file changed": "ファイルを変更",
     context: "コンテキスト",
@@ -3382,7 +3384,13 @@ function drawTimeline(thread, said = []) {
     const first = own[0].at;
     const last = own.at(-1).at;
     foot.append(drawn("clock"));
-    foot.append(text("span", null, `${t("Worked for")} ${span(last - first)} · done ${hhmm(last)}`));
+    // A message that sat before anything took it up was waiting, not being worked on: one
+    // that waited 36 minutes for a host read as 37 minutes of work. Choosing a route is work,
+    // so only a gap of a minute or more before the first thing done is taken out and named.
+    const begun = own.find((i) => i.kind !== "user_message")?.at ?? first;
+    const waited = begun - first >= 60000 ? begun - first : 0;
+    const waitedFor = waited ? ` · ${t("waited")} ${span(waited)}` : "";
+    foot.append(text("span", null, `${t("Worked for")} ${span(last - first - waited)}${waitedFor} · done ${hhmm(last)}`));
     const files = thread.files.filter((f) => f.turn === id).length;
     if (files) {
       const link = text("button", "files", `${files} ${t(files === 1 ? "file changed" : "files changed")}`);
@@ -3742,7 +3750,7 @@ function askCard(prompt) {
     row.append(button);
   }
   const no = document.createElement("button");
-  no.textContent = "No";
+  no.textContent = prompt.question ? t("Skip") : "No";
   no.addEventListener("click", () => answer(prompt.id, null));
   row.append(no);
   node.append(row);
@@ -10426,6 +10434,8 @@ function mediaFigure(item, thread) {
   const body = mediaElement(d, thread);
   if (d.kept) body.addEventListener("click", () => openMediaTab(d));
   figure.append(body);
+  // What the agent said it is, when it handed the file over (`share_file`'s caption).
+  if (d.caption) figure.append(text("figcaption", "media-said", d.caption));
   const caption = text("figcaption", null, `${d.name || ""} · ${d.mime || ""} · ${size(d.bytes || 0)}`);
   figure.append(caption);
   return figure;

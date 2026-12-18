@@ -300,6 +300,57 @@ fn retention_removes_unpinned_threads_only() {
     let _ = old;
 }
 
+/// A message whose host cannot start says so where it was sent, not only to whoever tried.
+#[cfg(unix)]
+#[test]
+fn a_host_that_cannot_start_says_why_under_the_waiting_message_until_one_does() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let activity = Activity::open(dir.path(), 30).unwrap();
+    let (thread, turn, _) = thread_with_a_turn(&activity);
+    let binary = dir.path().join("old-orochi");
+    std::fs::write(
+        &binary,
+        "#!/bin/sh\necho 'orochi: invalid config: unknown field `detect`' >&2\nexit 1\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let notes = || -> Vec<(String, String)> {
+        activity
+            .connection()
+            .prepare("SELECT status, text FROM items WHERE turn_id=?1 AND kind='note'")
+            .unwrap()
+            .query_map([&turn], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    };
+    // `spawn` looks once, a moment after starting it; on a busy machine the script may not
+    // have ended by then, which reads as a host that took.
+    let mut refused = 0;
+    for _ in 0..20 {
+        if let Err(error) = orochi::chat::host::spawn(&binary, &[], dir.path(), &thread) {
+            assert!(error.to_string().contains("unknown field `detect`"));
+            refused += 1;
+            if refused == 2 {
+                break;
+            }
+        }
+    }
+    assert_eq!(refused, 2);
+    let said = notes();
+    assert_eq!(said.len(), 1, "said once however often it is tried");
+    assert_eq!(said[0].0, "failed");
+    assert!(
+        said[0].1.contains("unknown field `detect`"),
+        "{}",
+        said[0].1
+    );
+    // The host that does start takes the note away with it.
+    activity.register_host(Some(&thread), "headless").unwrap();
+    assert!(notes().is_empty());
+}
+
 #[test]
 fn a_thread_is_interrupted_when_the_host_running_it_is_gone() {
     let dir = tempfile::tempdir().unwrap();

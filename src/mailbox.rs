@@ -628,6 +628,21 @@ impl Mailbox {
             .is_ok()
     }
 
+    /// Puts a file a peer handed over into its conversation. `Ok(false)` where there is no
+    /// conversation store, or the peer works in no recorded conversation.
+    fn share(&self, peer: &str, path: &Path, caption: &str) -> Result<bool> {
+        let Some(store) = self.connection.path().map(PathBuf::from) else {
+            return Ok(false);
+        };
+        if store.file_name().and_then(|n| n.to_str()) != Some("activity.sqlite3") {
+            return Ok(false);
+        }
+        let Some(data) = store.parent() else {
+            return Ok(false);
+        };
+        crate::activity::share_media(&self.connection, data, peer, path, caption)
+    }
+
     /// The conversation a peer is working in, when it is working in one.
     fn thread_of(&self, peer: &str) -> Option<String> {
         self.connection
@@ -2369,7 +2384,12 @@ fn call(
                 .collect();
             json!({"peers": peers})
         }
-        "send_message" => json!({"sent": mailbox.send(peer, text("to")?, text("body")?)?}),
+        // `message` is what agents write when they have not seen the schema (Claude Code
+        // defers it): the same words under another name are not a reason to refuse them.
+        "send_message" => {
+            let body = text("body").or_else(|error| text("message").map_err(|_| error))?;
+            json!({"sent": mailbox.send(peer, text("to")?, body)?})
+        }
         "post" => {
             let thread = arguments.get("thread").and_then(Value::as_str);
             let also = arguments
@@ -2413,24 +2433,28 @@ fn call(
             }
         }
         "share_file" => {
-            let asked = text("path")?;
             let cwd = std::env::current_dir().unwrap_or_default();
-            let found = crate::media::find_paths(asked, &cwd, &[std::env::temp_dir()]);
-            let path = found.first().with_context(|| {
-                format!(
-                    "{asked} is not a picture, video or sound file inside the project folder or the temporary directory"
-                )
-            })?;
-            json!({
-                "shared": path,
-                "caption": arguments["caption"].as_str().unwrap_or(""),
-                "note": "it is in the person's chat now",
-            })
+            let path = crate::media::shareable(text("path")?, &cwd)?;
+            let caption = arguments["caption"].as_str().unwrap_or("");
+            // Put there by this process, and said only if it was: the agent tells the person
+            // what this answers.
+            let note = match mailbox.share(peer, &path, caption) {
+                Ok(true) => "it is in the person's chat now",
+                Ok(false) => {
+                    "handed over; this conversation keeps no pictures, so also say in your \
+                     reply where the file is"
+                }
+                Err(_) => {
+                    "it could not be put in the person's chat; say in your reply where the \
+                     file is"
+                }
+            };
+            json!({"shared": path, "caption": caption, "note": note})
         }
         "show" => {
             let cwd = std::env::current_dir().unwrap_or_default();
             let mut files = |named: &str| {
-                crate::media::find_paths(named, &cwd, &[std::env::temp_dir()])
+                crate::media::find_paths(named, &cwd, &crate::media::temp_roots())
                     .first()
                     .map(|path| Value::from(path.to_string_lossy().into_owned()))
             };

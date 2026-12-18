@@ -2843,6 +2843,22 @@ function mediaThread(reply) {
   return thread;
 }
 
+test("a file an agent handed over is drawn in the conversation, with what the agent said it is", async () => {
+  const thread = structuredClone(recorded.thread);
+  const reply = thread.items.findLast((item) => item.kind === "agent_message");
+  thread.items.push({
+    ...reply, seq: reply.seq + 1000, kind: "media", status: "completed", text: "shot.jpg",
+    data: { sha: "ab12", mime: "image/jpeg", ext: "jpg", kind: "image", bytes: 342029, name: "shot.jpg", kept: true, caption: "the home screen" },
+  });
+  const { el } = await open({ thread });
+  const cards = el("timeline").querySelectorAll(".media-card");
+  assert.equal(cards.length, 1);
+  const picture = cards[0].querySelectorAll("img")[0];
+  assert.match(picture.getAttribute("src"), /orochi-media.*ab12/);
+  assert.equal(cards[0].querySelectorAll(".media-said")[0].textContent, "the home screen");
+  assert.match(cards[0].textContent, /shot\.jpg · image\/jpeg/);
+});
+
 test("screenshots from local links render inline and enlarge on click", async () => {
   const cwd = recorded.thread.thread.cwd;
   const { el, calls } = await open({

@@ -1411,7 +1411,9 @@ impl Browser {
 /// Writes a screenshot to `path` inside the project folder, and nowhere else.
 pub(super) fn save_picture(cwd: Option<&Path>, path: &str, data: &str) -> Result<PathBuf> {
     let root = std::fs::canonicalize(cwd.context("this session has no project folder")?)?;
-    let relative = Path::new(path);
+    // An absolute path inside the folder names the same file as the relative one.
+    let named = Path::new(path);
+    let relative = named.strip_prefix(&root).unwrap_or(named);
     anyhow::ensure!(
         relative.is_relative()
             && relative
@@ -1420,7 +1422,8 @@ pub(super) fn save_picture(cwd: Option<&Path>, path: &str, data: &str) -> Result
             && relative
                 .extension()
                 .is_some_and(|e| e.eq_ignore_ascii_case("png")),
-        "{path} is not a relative .png path inside the project folder"
+        "{path} is not a .png path inside the project folder ({})",
+        root.display()
     );
     let full = root.join(relative);
     if let Some(parent) = full.parent() {

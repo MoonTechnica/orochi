@@ -491,18 +491,55 @@ pub fn serve_mcp(args: &[std::ffi::OsString]) -> ExitCode {
             "tools/list" => json!({"result": {"tools": broker::definitions(&config, read_only)}}),
             "tools/call" => {
                 let tool = params["name"].as_str().unwrap_or("").to_owned();
+                let mut args = params["arguments"].clone();
+                // A screenshot kept as a file is written here, by the session's own process:
+                // the broker is one per machine and lives in whatever confinement its first
+                // caller had, so its write into this session's folder failed with "Operation
+                // not permitted" (2026-12-11, a Codex session) and the picture was never
+                // handed over.
+                let keep = (tool == "browser_screenshot")
+                    .then(|| {
+                        args.as_object_mut()?
+                            .remove("path")?
+                            .as_str()
+                            .map(str::to_owned)
+                    })
+                    .flatten();
                 let request = broker::Request {
                     scope: scope.clone(),
                     tool,
-                    args: params["arguments"].clone(),
+                    args,
                     read_only,
                     cwd: Some(cwd.clone()),
                 };
                 let result = (|| -> Result<Value> {
+                    if keep.is_some() && read_only {
+                        anyhow::bail!(
+                            "this session may only look, and saving a picture writes a file"
+                        );
+                    }
                     if client.is_none() {
                         client = Some(Client::open(&executable, &data)?);
                     }
-                    client.as_mut().expect("opened above").call(&request)
+                    let mut value = client.as_mut().expect("opened above").call(&request)?;
+                    if let Some(path) = &keep
+                        && let Some(content) = value["content"].as_array_mut()
+                        && let Some(picture) = content
+                            .iter()
+                            .find_map(|block| block["data"].as_str().map(str::to_owned))
+                    {
+                        let said = match broker::save_picture(Some(&cwd), path, &picture) {
+                            Ok(saved) => format!(
+                                "saved to {}; hand it to the person with share_file",
+                                saved.display()
+                            ),
+                            Err(error) => format!(
+                                "the picture is above, but it was not saved to {path}: {error:#}"
+                            ),
+                        };
+                        content.push(json!({"type": "text", "text": said}));
+                    }
+                    Ok(value)
                 })();
                 match result {
                     Ok(value) => json!({"result": value}),

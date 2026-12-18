@@ -2901,6 +2901,9 @@ struct Pending {
     /// What was asked about, for the one line that records the answer.
     title: String,
     call: Value,
+    /// A question of the agent's rather than a tool call to approve: its answers, as
+    /// (option id, label). Skipping it stops nothing.
+    question: Option<Vec<(String, String)>>,
 }
 
 /// The agents that may carry on work another agent could not finish: each enabled agent that
@@ -8564,6 +8567,27 @@ fn handle(
             }
         }
         ExecutionEvent::Permission(request, answer) => {
+            // The agent asked the person something: asked whatever the approval mode is,
+            // since no mode can know the answer, and skipped where there is nobody to ask.
+            if let Some(choices) = crate::acp::question_choices(&request) {
+                if !screen.view.term.tty || choices.is_empty() {
+                    let _ = answer.send(None);
+                    return;
+                }
+                screen.ask_question(&request["toolCall"], &choices, 0);
+                *pending = Some(Pending {
+                    answer,
+                    allow: String::new(),
+                    selected: 0,
+                    title: request["toolCall"]["title"]
+                        .as_str()
+                        .unwrap_or("Question")
+                        .to_owned(),
+                    call: request["toolCall"].clone(),
+                    question: Some(choices),
+                });
+                return;
+            }
             let Some(allow) = allow_once_option(&request) else {
                 let _ = answer.send(None);
                 return;
@@ -8597,6 +8621,7 @@ fn handle(
                             .unwrap_or("Tool call")
                             .to_owned(),
                         call: request["toolCall"].clone(),
+                        question: None,
                     });
                 }
             }
@@ -8729,6 +8754,54 @@ impl Withhold {
 /// Answers the permission panel: arrows move, 1/2/3 and y/a/n choose, Esc is No.
 fn answer(key: Key, slot: &mut Option<Pending>, screen: &mut Screen<'_>) {
     let dialog = slot.as_mut().expect("pending permission");
+    if let Some(choices) = dialog.question.clone() {
+        // The answers, then Skip: arrows move, a digit or Enter chooses, Esc skips.
+        let rows = choices.len() + 1;
+        let choice = match key {
+            Key::Up => {
+                dialog.selected = (dialog.selected + rows - 1) % rows;
+                None
+            }
+            Key::Down => {
+                dialog.selected = (dialog.selected + 1) % rows;
+                None
+            }
+            Key::Enter => Some(dialog.selected),
+            Key::Char(c @ '1'..='9') if (c as usize - '1' as usize) < rows => {
+                Some(c as usize - '1' as usize)
+            }
+            Key::Escape | Key::Interrupt => Some(choices.len()),
+            _ => None,
+        };
+        let Some(choice) = choice else {
+            let (selected, call) = (dialog.selected, dialog.call.clone());
+            screen.ask_question(&call, &choices, selected);
+            return;
+        };
+        let dialog = slot.take().expect("pending question");
+        screen.view.term.overlay = None;
+        screen.view.pane.report.state = crate::pane::State::Working;
+        screen.view.pane.report.interactive_prompt = None;
+        screen.view.report();
+        let picked = choices.get(choice);
+        let limit = screen.view.width().saturating_sub(30);
+        let line = format!(
+            "{} {} {} {}",
+            screen
+                .view
+                .paint(if picked.is_some() { OK } else { MUTED }, "⏺"),
+            screen.view.paint(BOLD, &fit(&dialog.title, limit)),
+            screen.view.paint(MUTED, "→"),
+            match picked {
+                Some((_, label)) => screen.view.paint(OK, &fit(label, 28)),
+                None => screen.view.paint(MUTED, "skipped"),
+            }
+        );
+        screen.begin();
+        screen.view.line(&line);
+        let _ = dialog.answer.send(picked.map(|(id, _)| id.clone()));
+        return;
+    }
     let choice = match key {
         Key::Up => {
             dialog.selected = (dialog.selected + CHOICES.len() - 1) % CHOICES.len();
@@ -10236,6 +10309,48 @@ impl<'v> Screen<'v> {
     }
 
     /// The question replaces the input area: the answer is given where the cursor already is.
+    /// A question the agent asked, with its answers and Skip, drawn where a permission is.
+    fn ask_question(&mut self, call: &Value, choices: &[(String, String)], selected: usize) {
+        let clean = |text: &str| text.replace('\u{1b}', "\\x1b");
+        let asked = clean(call["title"].as_str().unwrap_or("Question"));
+        {
+            let report = &mut self.view.pane.report;
+            report.state = crate::pane::State::Blocked;
+            report.interactive_prompt = Some(asked.clone());
+        }
+        self.view.report();
+        let limit = self.view.width().saturating_sub(4).max(20);
+        let mut rows = vec![
+            self.view.paint(MUTED, &"─".repeat(self.view.width())),
+            format!(" {}", self.view.paint(WARN, "The agent asks")),
+        ];
+        for line in asked.lines().take(6) {
+            rows.push(format!("   {}", fit(line, limit)));
+        }
+        rows.push(String::new());
+        let labels = choices
+            .iter()
+            .map(|(_, label)| clean(label))
+            .chain(["Skip, and answer in my own words (esc)".to_owned()]);
+        for (index, label) in labels.enumerate() {
+            let label = fit(&format!("{}. {label}", index + 1), limit);
+            rows.push(if index == selected {
+                format!(
+                    " {} {}",
+                    self.view.paint(BRAND, "❯"),
+                    self.view.paint(&format!("1;{BRAND}"), &label)
+                )
+            } else {
+                format!("   {}", self.view.paint(MUTED, &label))
+            });
+        }
+        self.view.term.overlay = Some(rows);
+        self.view.term.status = self
+            .view
+            .paint(MUTED, " Enter to select · ↑↓ to navigate · Esc to skip");
+        self.view.term.render();
+    }
+
     fn ask_permission(&mut self, call: &Value, selected: usize) {
         let mut state = ToolState::default();
         if let Some(update) = crate::acp::tool_update(call) {

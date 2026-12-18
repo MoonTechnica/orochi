@@ -400,11 +400,21 @@ pub fn spawn(
         .find(|line| !line.trim().is_empty())
         .unwrap_or("")
         .trim();
-    anyhow::bail!(
+    let reason = format!(
         "{} could not host this thread ({status}){}{said}",
         binary.display(),
         if said.is_empty() { "" } else { ": " }
-    )
+    );
+    // Said in the conversation too, where whoever sent the message is looking: the caller's
+    // error reaches a toast at best and a log at worst.
+    if let Ok(activity) = Activity::attach(data, 0) {
+        // Someone else's host took the thread in the meantime: that is the host it wanted.
+        if running(&activity, thread).unwrap_or(false) {
+            return Ok(());
+        }
+        let _ = activity.host_failed(thread, &reason);
+    }
+    anyhow::bail!(reason)
 }
 
 /// Whether a host is running the thread now. A host whose process is gone has released it.

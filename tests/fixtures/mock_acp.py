@@ -24,6 +24,7 @@ efforts = os.environ.get("MOCK_EFFORT", "").split(",") if os.environ.get("MOCK_E
 reasoning = efforts[0] if efforts else "medium"
 mode = "ask"
 session = "mock-" + uuid.uuid4().hex
+asks = False
 root = None
 
 
@@ -770,6 +771,7 @@ for line in sys.stdin:
     method = request.get("method")
     params = request.get("params", {})
     if method == "initialize":
+        asks = (params.get("clientCapabilities", {}).get("elicitation") or {}).get("form") is not None
         if behavior == "auth":
             send({"id": request["id"], "error": {"code": -32000, "message": "authentication required"}})
         elif behavior == "broken":
@@ -1125,6 +1127,26 @@ for line in sys.stdin:
                 continue
             (root / "alternative.txt").write_text("tried another way\n")
             finish(pending)
+        elif behavior == "question" and "You are a task classifier" not in request["params"]["prompt"][0]["text"]:
+            # Claude Code's AskUserQuestion as claude-agent-acp 0.77.0 bridges it: a form
+            # elicitation, asked only of a client that said it takes one.
+            if not asks:
+                (root / "answered.txt").write_text("not asked")
+                finish(request)
+                continue
+            def field(title, labels):
+                return {"type": "string", "title": title, "oneOf": [
+                    {"const": label, "title": label, "description": f"about {label}"} for label in labels]}
+            other = {"type": "string", "title": "Other", "_meta": {"_askUserQuestionCustomAnswer": {
+                "questionId": "question_0", "isCustomAnswer": True}}}
+            send({"id": "question-1", "method": "elicitation/create", "params": {
+                "mode": "form", "sessionId": session, "toolCallId": "ask-1",
+                "message": "Which database should it use?",
+                "requestedSchema": {"type": "object", "properties": {
+                    "question_0": field("Database", ["Postgres", "SQLite"]), "question_0_custom": other}}}})
+            answer = json.loads(sys.stdin.readline())
+            (root / "answered.txt").write_text(json.dumps(answer.get("result", answer), sort_keys=True))
+            finish(request)
         elif behavior == "permission":
             pending = request
             send({"id": "permission-1", "method": "session/request_permission", "params": {

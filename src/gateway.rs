@@ -685,6 +685,7 @@ async fn forward(
                         cx.send_notification(SessionNotification::new(id.clone(), SessionUpdate::AgentMessageChunk(ContentChunk::new(ContentBlock::Text(TextContent::new(text))))))?;
                     }
                     Some(ExecutionEvent::Permission(mut value, answer)) => {
+                        crate::acp::question_for_editor(&mut value);
                         value["sessionId"] = serde_json::Value::String(id.clone());
                         let request: RequestPermissionRequest = serde_json::from_value(value).map_err(|_| invalid())?;
                         let allowed: Vec<_> = request.options.iter().filter(|o| o.kind == PermissionOptionKind::AllowOnce).map(|o| o.option_id.to_string()).collect();

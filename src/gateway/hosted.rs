@@ -435,7 +435,7 @@ impl Reader {
     fn question(&self, kind: &str, request: &str) -> Option<RequestPermissionRequest> {
         let mut value: Value = serde_json::from_str(request).ok()?;
         match kind {
-            "permission" => {}
+            "permission" => crate::acp::question_for_editor(&mut value),
             "apply" => {
                 let lines: Vec<&str> = value["lines"]
                     .as_array()
