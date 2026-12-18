@@ -1066,16 +1066,16 @@ async fn run_recorded(
                 {
                     text = format!("{note}\n\n{text}");
                 }
-                // A turn that keeps going is stopped when it goes quiet, or at the whole budget,
-                // never at the time an ordinary turn gets.
-                let timeout = if options.persist {
-                    clients[index].quiet =
-                        Some(Duration::from_secs(config.scheduler.persist_idle_secs));
-                    config.scheduler.persist_total_secs
+                // A turn is stopped for going quiet, never for working long: an agent cut off at
+                // a wall clock while its tools were still running lost the turn to a fresh
+                // session that knew none of it. The whole budget is the same for every turn.
+                let idle = if options.persist {
+                    config.scheduler.persist_idle_secs
                 } else {
-                    clients[index].quiet = None;
                     config.scheduler.prompt_timeout_secs
                 };
+                clients[index].quiet = Some(Duration::from_secs(idle));
+                let timeout = config.scheduler.persist_total_secs.max(idle);
                 clients[index].steering = options.steering.clone();
                 clients[index]
                     .prompt_with(text, &options.attachments, Duration::from_secs(timeout))

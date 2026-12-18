@@ -1132,6 +1132,15 @@ for line in sys.stdin:
                 "options": [{"optionId": "deny", "name": "Deny", "kind": "reject_once"}, {"optionId": "allow", "name": "Allow", "kind": "allow_once"}]}})
         elif behavior == "incomplete":
             result(request, {"stopReason": "max_tokens"})
+        elif os.environ.get("MOCK_BUSY") and "You are a task classifier" not in request["params"]["prompt"][0]["text"]:
+            # A turn that takes MOCK_BUSY seconds and says something twice a second all the
+            # while: long, and never quiet.
+            until = time.time() + float(os.environ["MOCK_BUSY"])
+            while time.time() < until:
+                send({"method": "session/update", "params": {"sessionId": session, "update": {
+                    "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "."}}}})
+                time.sleep(0.5)
+            finish(request)
         elif os.environ.get("MOCK_STEERING") and "You are a task classifier" not in request["params"]["prompt"][0]["text"]:
             # A turn that stays open MOCK_STEERING seconds for `_session/steering`: each
             # message is taken into it and said back, and the first ends the turn.

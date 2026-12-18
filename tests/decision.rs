@@ -312,6 +312,39 @@ async fn a_chosen_decision_model_labels_the_request_and_a_cached_answer_asks_not
     );
 }
 
+/// An encoder that reads English answers about Japanese with the same confidence and no
+/// sense (the user's own conversations, 2026-12-18: a brief to build a game read as ordinary
+/// work, a question as a refactor). It is not asked, and the note says which model reads it.
+#[tokio::test]
+async fn a_model_that_reads_only_english_is_not_asked_about_a_request_in_another_language() {
+    let server = Server::start(json!({"task_type": "refactor", "complexity": 0.2}), &[]);
+    let (data, root) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let mut config = config(DecisionBackend::Local, &server.url);
+    config.decision.model = "laya".into();
+    let task = "テンプレートは何を使ったの？";
+    let (descriptor, decided, notes) = classify(&config, data.path(), root.path(), task).await;
+    assert!(!decided, "{notes:?}");
+    assert_ne!(descriptor.task_type, "refactor");
+    assert!(server.requests().is_empty());
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.contains("reads English only")
+                && n.contains("decision use local --model lev")),
+        "{notes:?}"
+    );
+    let (descriptor, decided, notes) = classify(
+        &config,
+        data.path(),
+        root.path(),
+        "Tidy the parser module without changing what it does",
+    )
+    .await;
+    assert!(decided, "{notes:?}");
+    assert_eq!(descriptor.task_type, "refactor");
+    assert_eq!(server.requests().len(), 1);
+}
+
 #[tokio::test]
 async fn complexity_is_only_ever_raised_by_the_decision_model() {
     let server = Server::start(json!({"task_type": "migration", "complexity": 0.1}), &[]);
@@ -459,6 +492,7 @@ async fn a_model_whose_download_does_not_match_its_pinned_checksum_is_never_kept
         summary: "",
         license: "test",
         measured: None,
+        english_only: false,
         gguf: Some(Gguf {
             url: "unused",
             file: "model.gguf",
@@ -526,6 +560,7 @@ async fn a_local_model_downloads_resumes_after_a_cut_starts_one_shared_server_an
         summary: "",
         license: "test",
         measured: None,
+        english_only: false,
         gguf: Some(Gguf {
             url: "unused",
             file: "model.gguf",

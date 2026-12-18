@@ -3218,6 +3218,37 @@ fn a_turn_that_broke_off_is_carried_on_in_the_session_it_broke_off_in() {
     assert!(again.contains("Implement the greeting"), "{again}");
 }
 
+/// The time a turn gets is a limit on silence. An agent cut off while its tools were still
+/// running lost the turn to a fresh session that knew none of it (the user's own conversation,
+/// 2026-12-18: stopped at thirty minutes, a tool call eleven seconds old).
+#[test]
+fn an_agent_still_at_work_past_the_time_limit_is_left_to_finish() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("repo")).unwrap();
+    let config = breaking_config(dir.path(), &[("test", &[("MOCK_BUSY", "5")])]);
+    let text = std::fs::read_to_string(&config).unwrap();
+    let mut parsed: Config = toml::from_str(&text).unwrap();
+    parsed.scheduler.prompt_timeout_secs = 2;
+    std::fs::write(&config, toml::to_string(&parsed).unwrap()).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_orochi"))
+        .arg("--config")
+        .arg(&config)
+        .arg("--data-dir")
+        .arg(dir.path().join("data"))
+        .arg("-C")
+        .arg(dir.path().join("repo"))
+        .arg("Implement the greeting")
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert_eq!(
+        requests(dir.path(), "test", "session/prompt").len(),
+        1,
+        "{stderr}"
+    );
+}
+
 /// A conversation keeps its agent, so an agent that keeps breaking off used to end the turn
 /// with nothing done. Once the retries are spent the request goes on with another agent, as
 /// it does when an account runs out.

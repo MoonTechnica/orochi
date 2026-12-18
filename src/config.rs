@@ -838,6 +838,8 @@ pub struct SchedulerConfig {
     pub routing_confidence: f64,
     pub max_attempts: usize,
     pub discovery_timeout_secs: u64,
+    /// How long an agent may say and do nothing before its turn is stopped. Never a limit on
+    /// a turn that is still at work: that one ends at `persist_total_secs`.
     pub prompt_timeout_secs: u64,
     /// Before the same agent and model are tried again after an attempt that broke off: this
     /// long, times the number of attempts made. An error that ends a turn is often the

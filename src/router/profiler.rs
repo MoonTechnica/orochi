@@ -289,6 +289,11 @@ pub fn profile(task: &str, root: &Path) -> TaskDescriptor {
             Some("rb") => "ruby",
             Some("java" | "kt") => "jvm",
             Some("swift") => "swift",
+            Some("lua" | "luau") => "lua",
+            Some("c" | "h" | "cc" | "cpp" | "hpp") => "c",
+            Some("cs") => "csharp",
+            Some("php") => "php",
+            Some("dart") => "dart",
             _ => continue,
         };
         *counts.entry(language).or_default() += 1;

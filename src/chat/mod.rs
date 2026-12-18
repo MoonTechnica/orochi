@@ -4875,6 +4875,13 @@ impl Session<'_> {
             }
             profile.collaborative = true;
         }
+        // The lead of a new project plans the whole of it, hands parts out and puts them
+        // together, however short the brief reads: measured 2026-12-18, a brief to build a
+        // game read as ordinary work went to a free model at its lowest effort.
+        if message.origin == Some("project_launch") {
+            profile.long_horizon = true;
+            profile.complexity = profile.complexity.max(crate::types::Complexity::Complex);
+        }
         let mut seats = crate::router::roles::seats(&profile);
         if phase.is_some_and(|p| p.stage != IMPLEMENT) {
             seats[0].writes = false;

@@ -53,6 +53,9 @@ pub struct Model {
     /// What was measured here on the 30 requests of `docs/real-validation-20261108.md`, as
     /// (kind of work right, of), where it was.
     pub measured: Option<(u32, u32)>,
+    /// Reads English and nothing else. Its answers about a request in another language are
+    /// noise given with the same confidence, so such a request is never put to it.
+    pub english_only: bool,
 }
 #[derive(Debug, Clone, Copy)]
 pub struct Gguf {
@@ -136,6 +139,7 @@ pub const MODELS: &[Model] = &[
         cuts: [0.5, 1.5, 2.5],
         memory_gb: 8,
         measured: Some((26, 30)),
+        english_only: false,
     },
     Model {
         name: "kev-4b",
@@ -151,6 +155,7 @@ pub const MODELS: &[Model] = &[
         cuts: [0.6, 1.4, 2.2],
         memory_gb: 8,
         measured: Some((25, 30)),
+        english_only: false,
     },
     Model {
         name: "laya-multilingual",
@@ -166,6 +171,7 @@ pub const MODELS: &[Model] = &[
         cuts: [0.5, 1.5, 2.5],
         memory_gb: 2,
         measured: Some((11, 30)),
+        english_only: false,
     },
     Model {
         name: "laya",
@@ -181,6 +187,7 @@ pub const MODELS: &[Model] = &[
         cuts: [0.5, 1.5, 2.5],
         memory_gb: 2,
         measured: Some((18, 30)),
+        english_only: true,
     },
     Model {
         name: "julia-1",
@@ -196,6 +203,7 @@ pub const MODELS: &[Model] = &[
         cuts: [0.5, 1.5, 2.5],
         memory_gb: 1,
         measured: Some((12, 30)),
+        english_only: false,
     },
     Model {
         name: "jev",
@@ -209,6 +217,7 @@ pub const MODELS: &[Model] = &[
         cuts: [0.5, 1.5, 2.5],
         memory_gb: 0,
         measured: None,
+        english_only: false,
     },
     Model {
         name: "gpt-6-luna",
@@ -222,6 +231,7 @@ pub const MODELS: &[Model] = &[
         cuts: [0.5, 1.5, 2.5],
         memory_gb: 0,
         measured: None,
+        english_only: false,
     },
 ];
 
@@ -708,6 +718,7 @@ pub struct Target {
     pub model: String,
     pub key: Option<String>,
     pub cuts: [f64; 3],
+    pub english_only: bool,
 }
 
 /// The provider a cloud choice reaches: the model's own, or with a hand-set endpoint, whatever
@@ -750,6 +761,7 @@ pub async fn warm(config: &DecisionConfig, data: &Path) {
 pub async fn target(config: &DecisionConfig, data: &Path) -> Result<Target> {
     let known = model(&config.model);
     let cuts = known.map(|m| m.cuts).unwrap_or([0.5, 1.5, 2.5]);
+    let english_only = known.is_some_and(|m| m.english_only);
     match config.backend {
         Some(DecisionBackend::Local) => {
             let endpoint = match &config.endpoint {
@@ -770,6 +782,7 @@ pub async fn target(config: &DecisionConfig, data: &Path) -> Result<Target> {
                 model: config.model.clone(),
                 key: None,
                 cuts,
+                english_only,
             })
         }
         Some(DecisionBackend::Cloud) => {
@@ -788,6 +801,7 @@ pub async fn target(config: &DecisionConfig, data: &Path) -> Result<Target> {
                     format!("no {label} API key; run `orochi decision key {name}`")
                 })?),
                 cuts,
+                english_only,
             })
         }
         Some(DecisionBackend::Off) | None => bail!("no decision model is chosen"),
@@ -871,6 +885,20 @@ fn openai_answers(reply: &Value) -> Value {
     Value::Object(out)
 }
 
+/// Whether what is asked about is written in something other than English: more than a
+/// fifth of its letters are outside ASCII. Names and a quoted word do not reach that.
+pub fn foreign(state: &Value) -> bool {
+    let (mut letters, mut other) = (0usize, 0usize);
+    let lines = state.as_array().map(Vec::as_slice).unwrap_or_default();
+    for c in lines.iter().filter_map(Value::as_str).flat_map(str::chars) {
+        if c.is_alphabetic() {
+            letters += 1;
+            other += usize::from(!c.is_ascii());
+        }
+    }
+    other * 5 > letters
+}
+
 /// One request, in whichever shape the target speaks, read back as System One answers.
 pub async fn ask(
     target: &Target,
@@ -878,6 +906,14 @@ pub async fn ask(
     questions: &Value,
     timeout: Duration,
 ) -> Result<Value> {
+    // Measured 2026-12-18 on the user's own conversations: an English-only encoder labelled a
+    // request in Japanese to build a whole game as ordinary work and a question as a refactor,
+    // and the route followed it. Every caller keeps what it had when this fails.
+    ensure!(
+        !(target.english_only && foreign(state)),
+        "{} reads English only and this is not in English; `orochi decision use local --model {RECOMMENDED}` reads it",
+        target.model
+    );
     let client = reqwest::Client::builder()
         .timeout(timeout)
         .user_agent(concat!("orochi/", env!("CARGO_PKG_VERSION")))
