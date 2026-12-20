@@ -2905,7 +2905,7 @@ dependencies = [
 
 [[package]]
 name = "orochi"
-version = "0.1.39"
+version = "0.1.40"
 dependencies = [
  "agent-client-protocol",
  "anyhow",
@@ -2933,7 +2933,7 @@ dependencies = [
 
 [[package]]
 name = "orochi-desktop"
-version = "0.1.39"
+version = "0.1.40"
 dependencies = [
  "anyhow",
  "axum",
