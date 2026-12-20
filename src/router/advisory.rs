@@ -249,6 +249,14 @@ pub async fn advise(
         purpose: "routing",
         consultations: vec![],
     };
+    // The scorer orders explicit preferences first. Advice, like exploration, may
+    // choose among peers only. A lone preferred route needs no consultation.
+    let preferred = candidates.iter().take_while(|c| c.spoken_for).count();
+    let candidates = if preferred > 0 {
+        &candidates[..preferred]
+    } else {
+        candidates
+    };
     if candidates.len() < 2 {
         return decision;
     }

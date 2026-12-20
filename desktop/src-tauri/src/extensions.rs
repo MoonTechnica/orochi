@@ -275,6 +275,86 @@ pub fn mcp_decide(data: &Path, root: &Path, name: &str, digest: &str, use_it: bo
     )
 }
 
+/// Only the dedicated editor reads local instructions and hook arguments.
+pub fn profiles(config: &Path) -> Result<Vec<orochi::profiles::Profile>> {
+    Ok(Config::load(config)?.profiles)
+}
+
+/// Order is significant. Save just this section and reject a stale edit, including
+/// one made in the CLI while the user had a form open.
+pub fn save_profiles(
+    config: &Path,
+    expected: &[orochi::profiles::Profile],
+    profiles: Vec<orochi::profiles::Profile>,
+) -> Result<()> {
+    Config::edit(config, &Config::default(), |loaded| {
+        if loaded.profiles != expected {
+            bail!("Execution profiles changed. Reload the profiles before saving.");
+        }
+        loaded.profiles = profiles;
+        Ok(())
+    })
+}
+
+#[derive(Default, Deserialize)]
+pub struct PreviewRequest {
+    pub root: std::path::PathBuf,
+    pub task: String,
+    pub agent: Option<String>,
+    pub model: Option<String>,
+    pub reasoning: Option<String>,
+    pub mode: Option<String>,
+    #[serde(default)]
+    pub read_only: bool,
+}
+
+/// Only an offline CLI preview. Bind IDs to their flags and always end option
+/// parsing before the task, even when an ID or pasted task starts with a dash.
+pub fn preview_profile(
+    binary: &Path,
+    config: &Path,
+    data: &Path,
+    request: &PreviewRequest,
+) -> Result<serde_json::Value> {
+    if request.task.trim().is_empty() {
+        bail!("Enter a task to preview");
+    }
+    let mut command = std::process::Command::new(binary);
+    command
+        .arg("--config")
+        .arg(config)
+        .arg("--data-dir")
+        .arg(data)
+        .arg("--cwd")
+        .arg(&request.root)
+        .args(["--dry-run", "--offline", "--json"]);
+    if let Some(agent) = &request.agent {
+        command.arg(format!("--agent={agent}"));
+    }
+    if let Some(model) = &request.model {
+        command.arg(format!("--model={model}"));
+    }
+    if let Some(level) = &request.reasoning {
+        command.arg(format!("--reasoning={level}"));
+    }
+    if let Some(mode) = &request.mode {
+        command.arg(format!("--mode={mode}"));
+    }
+    if request.read_only {
+        command.arg("--preview-read-only");
+    }
+    let output = command
+        .arg("--")
+        .arg(&request.task)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .context("starting offline preview")?;
+    if !output.status.success() {
+        bail!("{}", String::from_utf8_lossy(&output.stderr).trim());
+    }
+    serde_json::from_slice(&output.stdout).context("reading the offline plan")
+}
+
 #[derive(Debug, Serialize)]
 pub struct Extensions {
     /// Whether this machine's CLIs' own skills and plugins are used.
@@ -287,10 +367,11 @@ pub struct Extensions {
 
 pub fn extensions(config: &Path, data: &Path) -> Extensions {
     let loaded = Config::load(config).unwrap_or_default();
+    let plugins = orochi::plugins::all(data, &loaded.extensions);
     Extensions {
         machine: loaded.extensions.machine,
-        skills: orochi::skills::all(data, &loaded.extensions),
-        plugins: orochi::plugins::all(data, &loaded.extensions),
+        skills: orochi::skills::with_plugins(data, &loaded.extensions, &plugins),
+        plugins,
         by_agent: orochi::extend::added(data)
             .into_iter()
             .filter_map(|a| match a.kind {

@@ -243,6 +243,10 @@ fn a_plugin_installs_from_a_folder_or_a_marketplace_and_one_of_orochis_can_be_re
     let source = dir.path().join("src-kit");
     make_plugin(&source, "kit");
     let outcome = plugins::install(&data, source.to_str().unwrap(), None).unwrap();
+    assert_eq!(
+        serde_json::to_value(&outcome).unwrap()["plugin"]["servers"],
+        serde_json::json!([{"name": "kit"}])
+    );
     let plugins::Outcome::Installed { plugin } = outcome else {
         panic!("a plugin folder installs at once");
     };
@@ -353,4 +357,44 @@ fn orochis_own_skills_are_added_written_and_removed_but_nobody_elses() {
     assert!(skills::create(&data, "../x", "d", "b").is_err());
     skills::remove(&data, "triage").unwrap();
     assert!(skills::remove(&data, "triage").is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn extension_imports_are_staged_and_copy_only_internal_acyclic_links() {
+    use std::os::unix::fs::symlink;
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let source = dir.path().join("src");
+    skill(&source, "local", "local helper");
+    let local = source.join("local");
+    symlink(".", local.join("loop")).unwrap();
+    assert!(skills::add(&data, &local).is_err());
+    assert!(!skills::dir(&data).join("local").exists());
+    std::fs::remove_file(local.join("loop")).unwrap();
+    symlink("SKILL.md", local.join("copy.md")).unwrap();
+    let installed = skills::add(&data, &local).unwrap();
+    let copied = installed.path.with_file_name("copy.md");
+    assert!(copied.is_file() && !copied.is_symlink());
+
+    let plugin = source.join("kit");
+    make_plugin(&plugin, "kit");
+    plugins::install(&data, plugin.to_str().unwrap(), None).unwrap();
+    let path = plugins::dir(&data).join("kit");
+    let old = std::fs::read(path.join("skills/kit-design/SKILL.md")).unwrap();
+    skill(&plugin.join("skills"), "kit-design", "new version");
+    write(&source.join("outside"), "external file");
+    symlink("../outside", plugin.join("unrelated")).unwrap();
+    assert!(plugins::install(&data, plugin.to_str().unwrap(), None).is_err());
+    assert_eq!(
+        std::fs::read(path.join("skills/kit-design/SKILL.md")).unwrap(),
+        old
+    );
+    assert!(!path.join("unrelated").exists());
+    std::fs::remove_file(plugin.join("unrelated")).unwrap();
+    plugins::install(&data, plugin.to_str().unwrap(), None).unwrap();
+    assert_ne!(
+        std::fs::read(path.join("skills/kit-design/SKILL.md")).unwrap(),
+        old
+    );
 }

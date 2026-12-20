@@ -78,10 +78,11 @@ installed and signed in to, so at least one has to be there.
 ```sh
 orochi setup --check            # what this machine has: Node.js, each agent CLI, whether it is signed in
 orochi setup --install claude   # put in a CLI Orochi can install (claude, codex or antigravity)
-claude                          # sign in with the CLI's own login (codex login, agy, …)
+orochi login claude             # launch the installed Claude Code CLI for sign-in
 orochi agents --discover        # connect to each agent and list its models
 
 orochi --dry-run "Add input validation to the signup form"   # see the route and why, without running it
+orochi --dry-run --offline "Review the signup form"          # use saved capabilities without starting an agent
 orochi "Add input validation to the signup form"             # run it
 ```
 
@@ -100,10 +101,19 @@ milliseconds. Every (agent × model × reasoning level × mode) the installed ag
 then scored by expected cost against a minimum success probability, provider policy, usage
 quotas and what each route has actually achieved on this machine.
 
-**Never stops at a usage limit.**
-A rate limit, an expired sign-in or an outage cools that agent (or just that model) down with
-backoff, and the attempt is retried on the next candidate with a compact hand-over of the task
-and the files in progress. Remaining quota is read from the CLIs where they expose it.
+**Applies your settings to each execution.**
+[Execution profiles](docs/execution-profiles.md) match a task, agent, model or read-only seat.
+They can prefer a route, adjust reasoning effort, narrow skills and MCP servers, add instructions
+and run local hooks. Edit them under **Settings → Execution profiles** or in the user TOML file.
+The offline preview shows which settings would apply without using a model.
+
+**Hands unfinished work to another agent.**
+On a limit, outage, timeout or interrupted stream, Orochi looks for another eligible agent.
+The replacement gets the task, accepted updates, public progress and changes on disk.
+An expired sign-in pauses the affected work and offers [`/login`](docs/agent-sign-in.md).
+The user signs in through the original CLI or the agent's ACP authentication method.
+The [recovery guide](docs/agent-recovery.md) covers when Orochi switches agents, waits
+for quota or stops, how to cancel a wait, and how to check uncertain external actions.
 
 **Checks the work instead of trusting it.**
 After a run Orochi runs the project's own tests, type checks, lint and build. Only a run whose
@@ -138,9 +148,10 @@ headless browser, each session in its own context.
 | [Codex](https://github.com/agentclientprotocol/codex-acp) | the `codex` CLI through Codex ACP (installed automatically) |
 | [Antigravity](https://zed.dev/acp/agent/antigravity-acp) | its own ACP server |
 | [OpenCode](https://opencode.ai/docs/) | `opencode acp` — also the way to run **local models** (LM Studio, Ollama, llama.cpp) |
+| [Grok Build](https://docs.grok.com/build/overview) and [Cursor](https://cursor.com/docs/cli/acp) | Optional. Discover the installed CLI and enable it in the roster. |
 | Anything else that speaks ACP | `orochi agents add <id>` from the [ACP registry](https://agentclientprotocol.com/registry), or an `[[agents]]` entry with its command |
 
-A turn that breaks off on an API error is retried after a short wait in the session it broke off in, and a conversation whose agent keeps failing goes on with another. A message sent while an agent works — yours, or another agent's — is handed to the turn that is running where the agent takes one (Claude Code and Codex do), instead of waiting for its end. `orochi agents check` asks each agent what it supports over ACP and says what Orochi does about each answer; see [Harness management](docs/harness-management.md).
+A conversation normally continues on the same agent. If it stops mid-task, a different eligible agent can take over immediately. A message sent while an agent works — yours, or another agent's — is handed to the turn that is running where the agent takes one (Claude Code and Codex do), instead of waiting for its end. `orochi agents check` asks each agent what it supports over ACP and says what Orochi does about each answer; see [Harness management](docs/harness-management.md).
 
 ---
 
@@ -153,7 +164,7 @@ A turn that breaks off on an API error is retried after a short wait in the sess
             needs      reasoning   quota,    council     survivors streaming  build,      learning
                        levels      policy                                     diff
                                                        ▲                                    │
-                                                       └──────── retry on the next ◀────────┘
+                                                       └──────── handoff to another ◀────────┘
                                                                  candidate if it failed
 ```
 
@@ -203,6 +214,7 @@ More under [Desktop window](#desktop-window).
 |---|---|
 | Routing, learning, advisers, `orochi serve` | [Adaptive Routing and the ACP Gateway](docs/adaptive-routing.md) |
 | Describing, checking and adding agent harnesses | [Harness management](docs/harness-management.md) |
+| Effort, tools, instructions, hooks and offline previews | [Execution profiles](docs/execution-profiles.md) |
 | Multi-session work with `orochi collaborate` | [Session Collaboration](docs/session-collaboration.md) |
 | Agents talking to each other | [Agent Mailbox](docs/agent-mailbox.md) · [Team channel](docs/team-channel-design.md) |
 | Helpers in their own worktrees | [Session workspaces](docs/session-workspaces.md) · [Manager](docs/manager-design.md) |
@@ -231,6 +243,7 @@ Confirmed against real agents ([2026-09-16](docs/real-validation-20260916.md),
 - Running Orochi from Zed's agent panel through `orochi serve`
 - Two real Codex instances coordinating a function's specification over the mailbox
 - A 27B local model through OpenCode and LM Studio
+- [Profile instructions, hooks, skill hints and a local MCP handshake through Codex ACP](docs/routing-validation-20261220.md#live-acp-checks)
 
 Not yet confirmed: switching from a real Claude usage limit to Codex, a live Antigravity run, and
 several newer features that are covered by automated tests only — each section below says which.
@@ -245,7 +258,7 @@ The router, judge and council advisers are `[[agents]]` agents driven over ACP l
 
 Agents are started through a supervisor process: if Orochi is force-killed, the agent and its
 descendants are terminated, and if the supervisor dies too they are reclaimed at the next start.
-Orochi never handles credentials; each CLI keeps its own sign-in (a subscription or an API key).
+Agent sign-in stays with each CLI. Remote MCP authorization and sandbox credentials are managed separately.
 
 ---
 
@@ -271,14 +284,19 @@ The macOS bundle is signed and notarized when the signing secrets are set, and b
 
 ## Preparing Agents
 
-Install the CLIs you will use, and authenticate with **each Agent's own official login procedure**. Orochi neither collects credentials nor logs in on your behalf.
+Install the CLIs you want to use. `orochi login <agent>` opens the agent's own sign-in.
+In the terminal chat or desktop composer, use `/login grok cursor` to choose both or `/login`
+for all pending accounts. The desktop **Sign in…** action opens Terminal. Shared native profiles
+sign in once. Providers may require separate approvals. [Supported methods and boundaries](docs/agent-sign-in.md).
 
 | Agent ID | Detection / connection method | Source |
 |---|---|---|
 | `codex` | The `codex` CLI itself, or `codex-acp`. A missing adapter is installed automatically | [Codex ACP](https://github.com/agentclientprotocol/codex-acp) |
 | `claude` | The `claude` CLI itself, or `claude-agent-acp`. A missing adapter is installed automatically | [Claude Agent ACP](https://github.com/agentclientprotocol/claude-agent-acp) |
-| `antigravity` | `agy_acp_server.par` | [Antigravity ACP Registry listing](https://zed.dev/acp/agent/antigravity-acp) |
+| `antigravity` | `agy_acp_server.par` or `agy acp`. Sign in with `orochi login antigravity` | [Antigravity ACP](https://antigravity.google/docs/ide/extensions/acp/) |
 | `opencode` | `opencode acp` (the CLI is its own ACP server; no adapter) | [OpenCode](https://opencode.ai/docs/) |
+| `grok-build` | `grok agent stdio`. Sign in with `orochi login grok` | [Grok Build](https://docs.grok.com/build/cli/headless-scripting#acp) |
+| `cursor` | `cursor-agent acp`. Sign in with `orochi login cursor` | [Cursor ACP](https://cursor.com/docs/cli/acp) |
 
 Claude/Codex are detected even when only the CLI itself is installed. If the adapter is missing, it is prepared at the first discovery using Node.js 22 or later and npm.
 
@@ -287,10 +305,14 @@ orochi setup --check          # what this machine has: Node.js, each CLI, whethe
 orochi setup                  # the config file, Node.js and the GitHub CLI if there are none, the adapters, and the browser engine (large, so it is put in here and not in the app)
 orochi setup --install claude # also a CLI itself (claude, codex or antigravity)
 orochi setup --sandbox        # also the sandbox host: Lima if missing, then the VM, Incus and the image
+orochi login --list           # preview pending accounts without starting an agent
+orochi login                  # run the requested sign-ins in this terminal
+orochi agents detect --offline # list installed optional CLIs without a registry request
+orochi login --all --list     # preview all installed native sign-ins on the roster
 orochi agents --discover
 ```
 
-`orochi setup` is first-run setup, and it changes nothing on the system: Node.js goes under `<data>/toolchain/node/` from nodejs.org, checked against the release's `SHASUMS256.txt` before it is unpacked; Claude Code and Codex go under `<data>/toolchain/cli/<agent>/` from the npm registry with install scripts disabled, as the adapters are, and are reached through `<data>/toolchain/bin/`. Antigravity comes from its vendor's own two downloads: the ACP server the [ACP registry](https://github.com/agentclientprotocol/registry/blob/main/antigravity-acp/agent.json) lists (pinned, the archive's checksum pinned with it, since the registry publishes none) and the `agy` CLI its [install script](https://antigravity.google/docs/install?tab=cli) fetches (the manifest's SHA-512 checked, as the script checks it), with the script's shell-profile edits left out. Gemini CLI is not offered — Antigravity is its successor — but one already installed is still found. The GitHub CLI goes in on every setup where this machine has none, from [its release](https://github.com/cli/cli/releases) (pinned, checked against the release's checksums file) under `<data>/toolchain/gh/`: it is what opens a pull request from a helper's worktree (see [Worktrees for helpers](#worktrees-for-helpers)), and signing it in stays `gh auth login`. Signing in stays each CLI's own (`claude`, `codex login`, `agy`): it opens a browser and takes the result at the keyboard, so `setup` says which agents are not signed in and leaves that to you. `--sandbox` is `orochi init` with Lima taken care of first: Lima comes from [its release](https://github.com/lima-vm/lima/releases) (pinned, checked against the release's `SHA256SUMS`) under `<data>/toolchain/lima/`, so Homebrew is no longer needed for it; the VM, Incus and the container image follow as `init` makes them. Everything Orochi starts is looked up on its own toolchain, the process's `PATH`, the login shell's `PATH` where the process was started by no shell (a window opened from Finder has none), and `~/.local/bin`, `~/.opencode/bin`, `/opt/homebrew/bin` and `/usr/local/bin`; an agent's own `env.PATH` still replaces all of that.
+`orochi setup` is first-run setup, and it changes nothing on the system: Node.js goes under `<data>/toolchain/node/` from nodejs.org, checked against the release's `SHASUMS256.txt` before it is unpacked; Claude Code and Codex go under `<data>/toolchain/cli/<agent>/` from the npm registry with install scripts disabled, as the adapters are, and are reached through `<data>/toolchain/bin/`. Antigravity comes from its vendor's own two downloads: the ACP server the [ACP registry](https://github.com/agentclientprotocol/registry/blob/main/antigravity-acp/agent.json) lists (pinned, the archive's checksum pinned with it, since the registry publishes none) and the `agy` CLI its [install script](https://antigravity.google/docs/install?tab=cli) fetches (the manifest's SHA-512 checked, as the script checks it), with the script's shell-profile edits left out. Gemini CLI is not offered — Antigravity is its successor — but one already installed is still found. The GitHub CLI goes in on every setup where this machine has none, from [its release](https://github.com/cli/cli/releases) (pinned, checked against the release's checksums file) under `<data>/toolchain/gh/`: it is what opens a pull request from a helper's worktree (see [Worktrees for helpers](#worktrees-for-helpers)), and signing it in stays `gh auth login`. `orochi login` and the desktop sign-in action launch the installed CLI (`claude auth login`, `codex login` or `agy login`). Follow that program's instructions in the terminal or browser. For more agents and account options see [Agent sign-in](docs/agent-sign-in.md). `--sandbox` is `orochi init` with Lima taken care of first: Lima comes from [its release](https://github.com/lima-vm/lima/releases) (pinned, checked against the release's `SHA256SUMS`) under `<data>/toolchain/lima/`, so Homebrew is no longer needed for it; the VM, Incus and the container image follow as `init` makes them. Everything Orochi starts is looked up on its own toolchain, the process's `PATH`, the login shell's `PATH` where the process was started by no shell (a window opened from Finder has none), and `~/.local/bin`, `~/.opencode/bin`, `/opt/homebrew/bin` and `/usr/local/bin`; an agent's own `env.PATH` still replaces all of that.
 
 The presets detect executables on PATH. An existing ACP command takes precedence, and whatever is missing is installed into `adapters/` in the data directory at pinned versions (Codex ACP 1.10.0, Claude Agent ACP 0.77.0). Global installations and the target repository's dependencies are not modified. Installation is from the official npm registry with install scripts disabled, and a completed cache is reused. The CLI itself is passed to the adapter via `CODEX_PATH` / `CLAUDE_CODE_EXECUTABLE`. Explicitly configured env settings are kept.
 
@@ -312,7 +334,7 @@ setup_timeout_secs = 120 # separate from the ACP connection timeout
 
 ### The roster
 
-Which of each agent's models the scheduler may use is the **roster**: `[[agents]] models`, a list of model IDs as the agent advertises them (case-insensitive, whole) or globs with `*` for a family (`claude-opus-*`), empty for every model it has. Never a bare fragment: Claude advertises `opus` beside `claude-opus-5`, and a fragment that admits one would admit the other. It is a hard gate before scoring, so nothing off it is brought back by a preference, an adviser or the bandit; a model named with `--model` for one run is taken whether it is on the roster or not. `orochi roster show` lists every agent with what it last advertised here (kept in `<data>/discovered.json` by every full discovery) and marks what is on, `orochi roster set claude opus 'claude-sonnet-*'` writes one by hand (`--off` takes an agent out; no models puts every one back), and `orochi roster suggest` asks an agent to propose one from what each model is for, its price and what each route has measured here, **writes it down as the decision**, and leaves its reasons on the screen; adjust it with `set` afterwards, or look first with `--dry-run`. A proposal names only models the agent advertised, never switches an agent off, and may add up to three preferences to memory as lines Orochi wrote (so they fade unless they hold); what asking cost is recorded as a `roster` run. Both `set` and `suggest` rewrite the configuration file as `orochi config show` prints it, presets included, which is what the window has always done when it saves. Beside each model a **note** says what you want it for, in your words (`[[agents]] notes`, `orochi roster note claude opus design and review`, the field beside the model in the window): the classifier is shown it with the provider's description of the model and names that model as suited to work that fits — and because the note is your word, a model so named goes **before price**, where a mere tilt could never reach past a local model that costs nothing (measured 2026-10-16: a design question read as suited to Opus still ran locally at a tenth of the cost). It stays within the roster and the gates, and the other candidates stay behind it for a retry. A fit read from the provider's description alone remains a tilt (0.35×). The window's Settings page holds the same roster as checkboxes with the note fields, and `/roster`, `/roster set`, `/roster note` and `/roster suggest` are the same from the console, applying when an agent is next chosen (`/reroute`, or a new conversation): a conversation under way keeps the session it is in.
+Which of each agent's models the scheduler may use is the **roster**: `[[agents]] models`, a list of model IDs as the agent advertises them (case-insensitive, whole) or globs with `*` for a family (`claude-opus-*`), empty for every model it has. Never a bare fragment: Claude advertises `opus` beside `claude-opus-5`, and a fragment that admits one would admit the other. It is a hard gate before scoring, so nothing off it is brought back by a preference, an adviser or the bandit; a model named with `--model` for one run is taken whether it is on the roster or not. `orochi roster show` lists each agent's saved models, reasoning values and modes and marks which models are enabled, `orochi roster set claude opus 'claude-sonnet-*'` writes one by hand (`--off` takes an agent out; no models puts every one back), and `orochi roster suggest` asks an agent to propose one from what each model is for, its price and what each route has measured here, **writes it down as the decision**, and leaves its reasons on the screen; adjust it with `set` afterwards, or look first with `--dry-run`. A proposal names only models the agent advertised, never switches an agent off, and may add up to three preferences to memory as lines Orochi wrote (so they fade unless they hold); what asking cost is recorded as a `roster` run. Both `set` and `suggest` rewrite the configuration file as `orochi config show` prints it, presets included, which is what the window has always done when it saves. Beside each model a **note** says what you want it for, in your words (`[[agents]] notes`, `orochi roster note claude opus design and review`, the field beside the model in the window): the classifier is shown it with the provider's description of the model and names that model as suited to work that fits — and because the note is your word, a model so named goes **before price**, where a mere tilt could never reach past a local model that costs nothing (measured 2026-10-16: a design question read as suited to Opus still ran locally at a tenth of the cost). It stays within the roster and the gates, and the other candidates stay behind it for a retry. A fit read from the provider's description alone remains a tilt (0.35×). The window's Settings page holds the same roster as checkboxes with the note fields, and `/roster`, `/roster set`, `/roster note` and `/roster suggest` are the same from the console, with manual changes applied on the next turn. Disabling an active agent makes Orochi choose again.
 
 Preferences are memory ([Personalization design](docs/personalization-design.md)): `orochi memory --add "Small edits go to the local model"` writes a line of your own, which never expires, and the classifier reads it into `prefer` and `avoid` — a matching candidate costs 0.8× or 1.25×, and neither opens or closes a gate. A rule that must hold, such as a model that may never see this code, is a roster entry and not a sentence.
 
@@ -328,6 +350,10 @@ orochi -C /path/to/repository "Fix the bug"
 
 # Check the candidates and the reason for the choice without sending the prompt
 orochi --dry-run --json "Refactor this module"
+orochi --dry-run --offline --json "Refactor this module"
+orochi --dry-run --offline --preview-read-only "Review this change"
+orochi profiles                # list profiles in application order
+orochi extensions              # list skills and plugins with their IDs
 
 # Policy and quota constraints apply even when specifying an Agent or model
 orochi --agent claude "..."
@@ -432,13 +458,9 @@ orochi --yolo                       # approve every permission request once each
 ```
 
   Each peer gets its own color, and your own session is shown in the brand color. Joins and departures are shown as well. Messages that arrive while you are typing are shown together right after you send, so the input line is not broken. When your own Agent uses a mailbox tool, a status such as "Messaging another agent" is shown instead of a tool line. `/peers` lists the Agents currently running. Nothing is shown when `[mailbox] enabled = false`.
-<<<<<<< HEAD
-- **Background agents.** The agent leading a console turn may start helpers with the mailbox's `start_agent` tool — the one tool only a lead is offered. Orochi decides (at most `roles::MAX_SEATS` agents on a conversation, and only where a helper session is worth what work like this costs) and routes each one itself; the lead cannot pick the model. A helper reads everything and changes nothing, works past the lead's turn, and its report comes back to the lead as a turn Orochi writes — several that end while the lead is busy come back together. The console shows `● 2 background agents launched` with each helper's title, `✻ Waiting for 2 background agents to finish` at the prompt, and a finish line with the route and time for each. ↓ at an empty history lists them (`x` stops one, Enter shows what it has said so far), and Ctrl-X Ctrl-K twice stops them all, as in Claude Code; Esc stops only the lead. A helper that wants to run a command is asked about by name (`· from the spec agent`), whatever the approval mode; edits stay refused. Designed in [Supervising Background Agents](docs/supervision-design.md); **automated tests only** — whether real agents delegate sensibly is unverified.
+- **Background agents.** The agent leading a console turn may start helpers with the mailbox's `start_agent` tool — the one tool only a lead is offered. Orochi decides (at most `roles::MAX_SEATS` agents on a conversation, and only where a helper session is worth what work like this costs) and routes each one itself; the lead cannot pick the model. A helper reads everything and changes nothing unless the lead asked for `write: true`, in which case it works in a Git worktree of its own (below); it works past the lead's turn, and its report comes back to the lead as a turn Orochi writes — several that end while the lead is busy come back together. The console shows `● 2 background agents launched` with each helper's title, `✻ Waiting for 2 background agents to finish` at the prompt, and a finish line with the route and time for each. ↓ at an empty history lists them (`x` stops one, Enter shows what it has said so far), and Ctrl-X Ctrl-K twice stops them all, as in Claude Code; Esc stops only the lead. A helper that wants to run a command is asked about by name (`· from the spec agent`), whatever the approval mode; edits stay refused. Designed in [Supervising Background Agents](docs/supervision-design.md); **automated tests only** — whether real agents delegate sensibly is unverified.
 - **An organization of leads.** A lead may hire leads, which hire reports of their own, to a depth, headcount and fan-out set in `[org]`; each role (`[[org.roles]]`: instruction, writes, lead, `may_hire`) is data, so a company's chart is configuration. A report's worktree is cut from its lead's worktree and merges back into it, so only the lead in the user's tree writes the user's tree; a report's result reaches its lead as a message. Off by default (`org.enabled = false` keeps today's flat team). Designed in [The Agent Organization](docs/org-design.md); the first two levels run against the mock agent in `tests/cli_e2e.rs` (**automated tests only**: no real CLI has run a hierarchy yet).
 - **The lead as manager.** The lead of a console conversation also keeps the team's plan (`set_plan`, shown by `/work`), sees everything at once (`list_work`: helpers, worktrees and what they changed, merge trials, the worktrees other conversations run in this repository), stops a helper (`stop_agent`), and never merges a helper's worktree itself: it asks Orochi with `merge_trial`, which merges the worktree against the working tree as it is now in a worktree of its own (`git merge-tree`, Git 2.40 or newer), runs the project's checks there and reports files changed, files both sides touched, conflicts and check results as a turn of its own — `resolve = true` puts a helper in that worktree to clear the conflicts — and then `apply_merge`, which under `manager.apply = "ask"` (default) asks the user in the console, as a `prompts` row for a client, and under `"auto"` writes a clean trial whose real checks passed on the lead's word alone. The apply re-snapshots the tree, tries once more if it moved, and writes only the merged difference; HEAD, the branch and the index are never touched, and an applied trial closes the helper's worktree and its own, as `finish_workspace` does: no worktree outlives the conversation. Between turns the lead's name stays in the room as an inbox the console reads, so a helper's question wakes the lead (held a minute, at most three wakes per helper) instead of waiting for the user's next message; and a host or `--continue` resumes the recorded session, with the plan and the trials, rather than opening the agent cold. Designed in [The Lead as Manager](docs/manager-design.md); run once against the real CLIs ([real-validation-20261016.md](docs/real-validation-20261016.md)): a Codex lead and a Claude lead each planned, delegated, trialed and applied with no tool named to them, and a conflict with the user's own uncommitted edit was resolved by a seat in the trial's worktree and applied after the lead's review. `ask` answered from a client, a restarted host resuming with its plan, and the project in its sandbox (container mode with Codex inside, runner mode with Claude here and its tests through `sandbox_exec`) were run too; the console's own `ask` dialog is **automated tests only**.
-=======
-- **Background agents.** The agent leading a console turn may start helpers with the mailbox's `start_agent` tool — the one tool only a lead is offered. Orochi decides (at most `roles::MAX_SEATS` agents on a conversation, and only where a helper session is worth what work like this costs) and routes each one itself; the lead cannot pick the model. A helper reads everything and changes nothing unless the lead asked for `write: true`, in which case it works in a Git worktree of its own (below); it works past the lead's turn, and its report comes back to the lead as a turn Orochi writes — several that end while the lead is busy come back together. The console shows `● 2 background agents launched` with each helper's title, `✻ Waiting for 2 background agents to finish` at the prompt, and a finish line with the route and time for each. ↓ at an empty history lists them (`x` stops one, Enter shows what it has said so far), and Ctrl-X Ctrl-K twice stops them all, as in Claude Code; Esc stops only the lead. A helper that wants to run a command is asked about by name (`· from the spec agent`), whatever the approval mode; edits stay refused. Designed in [Supervising Background Agents](docs/supervision-design.md); **automated tests only** — whether real agents delegate sensibly is unverified.
->>>>>>> origin/main
 - **Residents and routines.** A *routine* wakes a conversation by itself on a schedule written in words (`daily at 08:00`, `weekdays at 09:00`, `every 2h from 09:00 to 19:00`, `in 90m`, `cron 0 8 * * 1-5`; local time) or when a command's output changes (`orochi routines add <thread> --watch "gh run list" --every 15m`). One *keeper* per machine (`orochi keeper status`) keeps time and writes an ordinary queued turn with `origin = routine`; a missed time runs once if it is recent. A routine's turn has nobody at the keyboard, so **nobody in it writes**: it is still a team where the work calls for one (the same read-only seats beside the lead a message would get, in one turn, with no design → implement split), with approval forced to ask and an unanswered question declined after `routines.ask_secs`; it never writes the user's tree. A *resident* (`orochi resident new <name>`) is a pinned conversation with a folder of its own whose notes (`NOTES.md`, kept by Orochi from the `<notes>` block it ends a reply with) are all it carries between wakes. A resident or a routine's own turn may ask to be woken later with the mailbox's `schedule` tool, which Orochi bounds (no more often than hourly, five per conversation, ending after 30 days unless kept). Bounded by `[routines]` (a daily token budget, a floor on how often). What a routine finds reaches the user as a *notice* — a row first, then this Mac's notification centre and, if the user turned it on and gave a key, a push to the paired phones through OneSignal at the level they chose (`[notify]`, `orochi notify test`); the keeper can start at login as a user LaunchAgent (`orochi keeper login on`, off by default, no root). There is no page of routines: on the desktop's Assistant page and the phone's Assistant tab the person asks for one, allows what the agent proposes, asks it to pause, resume or stop one, or pauses the resident; a routine whose turn fails three times in a row pauses itself and says so once; the settings for all of it are in the desktop's Settings. Designed in [Resident Agents](docs/resident-agent-design.md); **tested against the mock agent and a mock push server only** — no real agent CLI, OneSignal app or device has run it (§22 there lists what is and is not built).
 - **Folded lookups and `/model`.** Reads, searches and fetches in a row are drawn as one line (`Searched for 1 pattern, read 3 files`) while it is still the last thing on screen. `/model agent[/model] [effort]` pins what the next messages are routed to and `/model auto` hands the choice back, as Claude Code's `/model` does; the desktop window's route and effort chips send the same thing.
 - **Inside an agent host.** Run in an Orca terminal pane, the console tells Orca what it is doing — working, waiting on a permission question, done, the lead's model and running tool, and the agents seated beside it — with Orca's `OSC 9999` report, so Orca's sidebar shows the pane the way it shows a Claude Code pane. It never sends the request or any reply. The hooks Orca installs into Claude Code and Codex are silenced in every session Orochi launches, which would otherwise each report themselves as the pane's agent. `[console] host_status = false` turns the report off. Read from Orca 1.4.215's own code; how Orca draws it is **unverified** against a running Orca ([design](docs/supervision-design.md) §8).
@@ -455,9 +477,10 @@ Differences from a normal run:
 - The Agent and model are chosen on the first message, and from the second message on, that session is loaded with `session/load` and continued. The pinned versions Codex ACP 1.10.0 and Claude Agent ACP 0.77.0 advertise `loadSession` in their source. For an Agent that does not support `session/load`, the conversation so far (up to about 32 KiB, in memory) is passed as context to a new session with the same Agent and model.
 - Checks (evaluation) run only if files changed during that message. In a git repository this is determined from the files git tracks; elsewhere, from the size and modification time of files excluding `.git`, `node_modules` and `target`. A message with no changes is recorded as unverified (`partial_success`) and never counts as a verified result. What you do next labels it weakly instead: carrying on after reading the answer counts slightly for its route (0.2), and `/reroute` counts against it (0.3). Stopping a turn with Esc labels nothing by itself; only a `/reroute` after it does. These weights are Orochi's own heuristic, and `orochi calibrate` reports them apart from verified outcomes.
 - If a check fails after the Agent has finished its answer, the work is not handed over to another Agent automatically. The result is shown and it returns to waiting for input. An error in the middle of an answer, such as a usage limit, switches to another candidate as usual.
-- While a conversation continues, the Agent and model are pinned, so it does not switch to another Agent automatically even on a usage limit or similar. `/reroute` reroutes the next message while still passing the conversation so far as context.
+- A failed chat session can hand off to another agent even on a follow-up. The replacement gets its own model, effort, mode and permitted tools. A one-shot `--agent` constraint remains binding. `/reroute` changes the next route while keeping the conversation.
+- An authentication failure asks for `/login`. Once signed in, continue the conversation. The interrupted request is never resubmitted by the login command. Cancellation, refusal, denied permissions and turn limits stop the turn.
 - The repository lock is held only while a message is running.
-- Input history and the conversation are kept in memory only and are not saved to disk. As with a normal run, only run records without the text and session IDs are saved to SQLite.
+- Conversation history belongs to the local activity store. The separate telemetry database records execution metadata. Sign-in inputs are handled by the agent in a terminal.
 
 | Input | Action |
 |---|---|
@@ -471,6 +494,7 @@ Differences from a normal run:
 | `/status` | Working directory, the continuing Agent, model and session, and the answering policy |
 | `/memory` | What Orochi remembers about you and this repository. `/memory forget <id>` removes one item |
 | `/roster` | Which of each agent's models may be used, with what each last advertised here. `/roster set <agent> <models…\|off>` changes it and writes the configuration; `/roster suggest` has an agent propose one and keeps it. Either applies when an agent is next chosen (`/reroute`, or a new conversation) |
+| `/login [agents…]` | Handle pending sign-ins or name several agents to sign in through one terminal. `/login --all` includes installed native CLIs on the roster. |
 | `/mcp` | The MCP servers agents here are given and where each stands (signed in, pending approval, rejected). `/mcp login <name>` signs in through a browser, or by pasting back the address it ended up at; `/mcp logout <name>` forgets the token |
 | `/exit` (`/quit`) | Quit |
 | Typing `/` | Matching commands are listed above the input; ↑↓ select one, Tab or Enter takes it |
@@ -667,15 +691,23 @@ The default container image is prepared automatically; the optional VM tier stil
 
 **The VM is there only while it is used.** It powers itself off after `sandbox.vm_idle_minutes` (30; 0 keeps it running) once no agent's work is alive and nothing is connected: *use* is any process in any sandbox that Orochi started or that one of those started (an agent, its tools, a check, `enter`'s shell, and work an agent left running in the background after its turn, which it does not kill), an Incus operation in progress (an image being built), or a connection from this machine through the gateway or a focused port. A sandbox that merely runs (Supabase idling) is not use, and when the check cannot tell it counts as use. Orochi starts the VM again (about 15 s) when a run in a sandboxed project, or any `orochi sandbox` command that needs it, finds it stopped; looking (`status`, the desktop's screen) never starts it. `orochi sandbox status` says what keeps the VM up (`in use: agent work in demo (claude-agent-a, node)`) or how long it has been unused.
 
-**Agents inside are signed in with what this machine already has**, each the way its own documentation says a headless one should be (`src/sandbox/auth.rs`, `orochi sandbox auth` shows what each gets, by name only). Files a CLI keeps its login in are kept in step, not mounted: in before a run, a token the agent refreshed inside back after it, this machine's copy kept if both moved. Codex: `~/.codex/auth.json` ([its docs](https://learn.chatgpt.com/docs/auth) allow copying it). Claude Code keeps a login here in the macOS keychain, so `orochi sandbox login claude` runs `claude setup-token` and keeps the one-year token it prints ([its docs](https://code.claude.com/docs/en/iam)). Gemini CLI: `~/.gemini/.env`, its cached sign-in, gcloud ADC, `GEMINI_API_KEY` / `GOOGLE_*`. Antigravity keeps a Google sign-in only in the keychain; `modelProvider: "gemini"` with `GEMINI_API_KEY` is its documented alternative. Any other ACP agent lists its own in `sandbox_files` / `sandbox_env` on its `[[agents]]` entry. Variables come from `orochi sandbox secret set NAME` (the keychain), the agent's `env`, or this shell's environment, and reach the agent through a `0600` file in the sandbox's memory, never a command line; the agent's configured `env` goes the same way. **Local models**: `localhost` inside reaches this machine on `sandbox.host_ports` (Ollama 11434 and LM Studio 1234 by default), so an agent configured for one needs no change. The desktop's Sandboxes screen shows the same and opens Terminal for `claude setup-token`.
+**Sandbox credentials** depend on the agent and its documented headless mode. `orochi sandbox auth` shows the configured sources by name. See [agent sign-in](docs/agent-sign-in.md) for the distinction between a local CLI and sandbox execution.
+
+- Codex uses `~/.codex/auth.json` when configured. Orochi synchronizes declared files before and after a run, keeping the host's copy if both changed.
+- Claude Code handles the local login itself. Use an Anthropic API key or a supported cloud provider for headless use. Orochi excludes the Claude subscription OAuth variable and credentials file from sandbox synchronization.
+- Gemini CLI can use its cached sign-in, gcloud ADC or documented environment variables. Antigravity can use a Gemini API key with its Gemini model provider.
+- Other agents declare `sandbox_files` and `sandbox_env`. Variables come from `orochi sandbox secret set NAME`, the agent's `env` or the environment and reach the agent through a `0600` file in sandbox memory.
+- **Local models** on the host are reachable through `sandbox.host_ports` (Ollama 11434 and LM Studio 1234 by default).
 
 **Reaching services needs nothing set up on this machine and never root.** Every sandbox's HTTP services open at `http://<port>-<project>.localhost:1355` (Supabase Studio in project `demo`: `http://54323-demo.localhost:1355`), all projects at once: browsers and curl resolve `*.localhost` to the loopback address themselves, Lima forwards the VM's gateway port, and the gateway (`src/sandbox/gateway.py`, inside the VM) passes each request, WebSocket upgrades included, to `<project>.sbx:<port>`. For anything that is not HTTP (a database port) or a service bound to `127.0.0.1` inside, `focus` puts one project's ports at `127.0.0.1` as its tools print them.
 
-The desktop window asks where a new project runs (this Mac, a sandbox container or a sandbox VM) before its first thread, and its **Sandboxes** screen (account menu) does everything above: set up and stop the VM, build the image, switch a project between here / container / VM, focus, snapshot, reset and delete, with each operation's output. An operation there is the same `orochi sandbox …` command run in the background (`src/sandbox/jobs.rs`, output under `<data>/sandbox/jobs/`). A thread in a sandboxed project says so in its header. Inside a sandbox an agent logs in once (`orochi sandbox enter`, then `claude` / `codex`), and that login serves every sandbox. Verified on a real Lima VM on 2026-09-30 for the host, the image, Docker and Supabase inside a project's sandbox, focus, and a full run with the fixture agent ([record](docs/real-validation-20260930-2.md)); the gateway on 2026-10-01 with Supabase and a second project at once ([record](docs/real-validation-20261001.md)); the VM stopping itself and starting again on use the same day ([record](docs/real-validation-20261001-2.md)); agents signed in with this machine's sign-in, and a local server reached as `localhost` ([record](docs/real-validation-20261001-3.md)); runner mode's tools against the real VM ([record](docs/real-validation-20261001-4.md)); real agents logged in inside and the VM tier are **unverified**. The mailbox and stdio MCP servers are not available inside a sandbox (they are this machine's executables; reported per agent).
+The desktop window asks where a new project runs (this Mac, a sandbox container or a sandbox VM) before its first thread, and its **Sandboxes** screen (account menu) does everything above: set up and stop the VM, build the image, switch a project between here / container / VM, focus, snapshot, reset and delete, with each operation's output. An operation there is the same `orochi sandbox …` command run in the background (`src/sandbox/jobs.rs`, output under `<data>/sandbox/jobs/`). A thread in a sandboxed project says so in its header. Shared VM credential directories persist across sandboxes. The host's interactive login and the headless agent may need different credentials. Verified on a real Lima VM on 2026-09-30 for the host, the image, Docker and Supabase inside a project's sandbox, focus, and a full run with the fixture agent ([record](docs/real-validation-20260930-2.md)); the gateway on 2026-10-01 with Supabase and a second project at once ([record](docs/real-validation-20261001.md)); the VM stopping itself and starting again on use the same day ([record](docs/real-validation-20261001-2.md)); agents signed in with this machine's sign-in, and a local server reached as `localhost` ([record](docs/real-validation-20261001-3.md)); runner mode's tools against the real VM ([record](docs/real-validation-20261001-4.md)); real agents logged in inside and the VM tier are **unverified**. The mailbox and stdio MCP servers are not available inside a sandbox (they are this machine's executables; reported per agent).
 
 ### MCP servers
 
-The MCP servers declared here are attached to every agent session Orochi starts, whichever agent it picks, beside Orochi's own `orochi-mailbox` server. Routing advisers and the classifier get none: they run in an empty temporary directory with permissions denied and have nothing to call.
+Orochi offers these servers to the chosen execution session alongside its own `orochi-mailbox`.
+[Execution profiles](docs/execution-profiles.md) can narrow this list or require specific servers
+for a route. Routing advisers and the classifier receive no external servers.
 
 ```toml
 [mcp]
@@ -725,7 +757,7 @@ The shape follows the CLIs Orochi drives, checked against the installed `claude 
 - The answer is remembered for the repository, in Orochi's own data (`<data-dir>/mcp/choices.json`) because the repository is never written to. `orochi mcp reset-project-choices` forgets it, and the next console session asks again. `orochi mcp` lists an undecided server as `⏸ Pending approval` and a refused one as `✘ Rejected`
 - An approval covers the entry as written. If the file later rewrites an approved entry, it is asked about again: that rewrite is how a name you trusted would be made to start something else. (Claude Code approves by name only)
 - **A run nobody can be asked in** (a one-shot run, `serve`, `collaborate`, a headless host) uses undecided servers without asking, as Claude Code does in `-p` and SDK sessions, and says so once per repository (`using notes from this repository's .mcp.json without asking`). A refused server is never used anywhere
-- A repository cannot send an agent's own credentials to a server it names: in a remote entry's `url` and `headers`, `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `AWS_BEARER_TOKEN_BEDROCK`, `HTTPS_PROXY` and `NPM_TOKEN` (Claude Code's list), plus what the other agents Orochi drives sign in with (`OPENAI_API_KEY`, `CODEX_API_KEY`, `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `GOOGLE_APPLICATION_CREDENTIALS`, `CLAUDE_CODE_OAUTH_TOKEN`, the AWS keys) and the other proxy variables, read as empty. Other variables expand as usual
+- A repository cannot send an agent's own credentials to a server it names: in a remote entry's `url` and `headers`, `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `AWS_BEARER_TOKEN_BEDROCK`, `HTTPS_PROXY` and `NPM_TOKEN` (Claude Code's list), plus what the other agents Orochi drives sign in with (`OPENAI_API_KEY`, `CODEX_API_KEY`, `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `GOOGLE_APPLICATION_CREDENTIALS`, `CLAUDE_CODE_OAUTH_TOKEN`, the AWS keys), Grok and Cursor keys, each installed harness's declared sign-in variables and the other proxy variables, read as empty. Other variables expand as usual
 - A repository entry never replaces a server of the same name declared above, and one Orochi would not run (a relative command, the name `orochi-mailbox`, a plaintext URL to anything but localhost) is left out with the reason
 
 When Orochi itself runs as an ACP agent (`orochi serve`), the MCP servers the client passes on `session/new` are added to the ones configured here for that session's prompts. Orochi advertises no MCP transport beyond stdio, so a client sending `http` or `sse` is refused.
@@ -832,11 +864,16 @@ The E2E tests start Python 3 ACP fixtures as real child processes. The adviser i
 
 [examples/compare_live.py](examples/compare_live.py) runs the tasks of [examples/compare-suite.json](examples/compare-suite.json) three ways — each CLI alone as its owner configured it, and Orochi with both — scoring every arm by a hidden check and charging it every token its runs recorded, the classifier's included. `--validate` checks the suite without contacting an agent; `--execute` consumes quota.
 
-[examples/demo.py](examples/demo.py) lets you try the whole flow without an account.
+[examples/demo.py](examples/demo.py) creates a temporary profile and skill, previews the
+route offline, and verifies one mock prompt and both hooks. The demo and benchmark use
+an isolated home directory, with account checks and machine extensions turned off.
+[examples/benchmark_routing.py](examples/benchmark_routing.py) measures ACP requests and
+preview latency against a mock agent using a temporary database.
 
 ```sh
 cargo build --locked
 python3 examples/demo.py
+python3 examples/benchmark_routing.py --models 32 --runs 9
 ```
 
 The tests verify against the ACP contract. Compatibility with each real Provider in a logged-in environment should be checked separately, together with the adapter version you use.
@@ -892,6 +929,7 @@ src/activity/routines.rs  Routines and their firings in the conversation store
 src/activity/residents.rs Residents, notices and the settling of a routine's finished turn
 src/reclaim.rs      What deleted threads leave on disk, taken back: session directories, conversation sandboxes, unused thread worktrees
 src/setup.rs        First-run setup: what this machine has, and Node.js, the CLIs, the GitHub CLI and Lima put in under the data directory from checked downloads
+src/login.rs        Pending sign-ins, profile grouping and native CLI launches. `login/acp.rs` negotiates ACP sign-in
 src/quota_terminal.py Read-only quota retrieval from native CLIs
 src/quota_sources.rs CLI quota retrieval, statusline ingestion
 src/gateway.rs      Exposing Orochi over ACP v1 stdio; `gateway/hosted.rs` relays a session past `light`, which the console runs
@@ -930,9 +968,11 @@ The first line is not optional. The window looks for `orochi` beside its own exe
 
 **When the window opens it asks what is here** (`orochi setup --check`): Node.js, each agent's CLI and whether it is signed in, and whether the sandbox host exists. If nothing can be routed to, it opens Setup first — a list of what is missing, a box to tick for each CLI Orochi can install, a link for the one it cannot, a Sign in… button that opens Terminal on the CLI's own login, and the sandbox host (Lima, the VM, Incus, the image), **unticked**: it is downloaded and set up the first time a project is given a sandbox (`orochi sandbox create`/`mode`, or the window's choice of where a project runs), so a machine that never uses one never downloads it. Tick it to have it at once. Install runs `orochi setup` in the background, and the dialog shows the run as its steps: all of them listed before the first starts, the one under way marked, each done one timed, a count and a bar, the log behind Show details, and Cancel, which stops the whole job. Later closes it, and Setup stays in the account menu. Nothing is installed outside Orochi's data directory and nothing asks for an administrator.
 
-It is its own Cargo workspace, so the binary's `cargo test`, `clippy` and `fmt` never build a
-webview. Its appearance has not been verified against a screen; its behavior is covered by
-tests over fixture stores and recorded view output.
+The desktop has its own Cargo workspace. When building a release and testing the CLI
+at the same time, keep the default separate target directories. Tauri copies its bundled
+CLI beside the desktop executable and can replace a CLI under test in a shared directory.
+The [verification notes](docs/routing-validation-20261220.md#agent-handoff-and-sign-in)
+cover the Japanese desktop preview, fixture tests and local macOS bundle.
 
 ACP specification references: [Rust SDK](https://github.com/agentclientprotocol/rust-sdk), [Session Config Options](https://agentclientprotocol.com/protocol/v1/session-config-options).
 

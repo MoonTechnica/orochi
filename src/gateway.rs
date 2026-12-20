@@ -8,6 +8,7 @@ pub mod hosted;
 
 use crate::{
     acp::{ExecutionEvent, Progress},
+    agents::ErrorKind,
     config::Config,
     policy::Registry,
     scheduler::{self, RunOptions},
@@ -56,6 +57,12 @@ impl Drop for Running {
 }
 fn invalid() -> agent_client_protocol::Error {
     Error::invalid_params()
+}
+
+fn login_required() -> agent_client_protocol::Error {
+    let mut error = Error::auth_required();
+    error.message = "Sign in to the selected agent with orochi login, then continue.".into();
+    error
 }
 
 /// Opens (or continues) the thread a gateway session is, and the turn this prompt is. A
@@ -374,12 +381,22 @@ pub async fn serve(config: Config, config_path: PathBuf, data: PathBuf) -> anyho
     let workers: Arc<Mutex<Vec<std::thread::JoinHandle<()>>>> = Arc::new(Mutex::new(Vec::new()));
     let worker_handles = workers.clone();
     let result = Agent.builder().name("orochi")
-        .on_receive_request(async move |_: InitializeRequest, responder, _cx| {
+        .on_receive_request(async move |request: InitializeRequest, responder, _cx| {
             init.store(true, Ordering::Release);
             load_init.store(true, Ordering::Release);
+            // The editor launches the same program in a separate terminal.
+            // No credentials or user-authored command strings travel on ACP.
+            let mut methods = vec![];
+            if request.client_capabilities.auth.terminal {
+                methods.push(AuthMethod::Terminal(
+                    AuthMethodTerminal::new("orochi-login", "Sign in to pending agents")
+                        .args(vec!["--login".to_owned()]),
+                ));
+            }
             // Images and embedded text are taken whichever harness runs the prompt: one that
             // takes neither is given a link to the file instead (`acp::Client::prompt_with`).
             responder.respond(InitializeResponse::new(ProtocolVersion::V1)
+                .auth_methods(methods)
                 .agent_capabilities(AgentCapabilities::new()
                     .load_session(loads)
                     .prompt_capabilities(PromptCapabilities::new().image(true).embedded_context(true)))
@@ -521,6 +538,7 @@ pub async fn serve(config: Config, config_path: PathBuf, data: PathBuf) -> anyho
             let prompt_text = text.clone();
             let mut worker_cancel = cancellation.clone();
             let worker = std::thread::Builder::new().name("orochi-acp-run".into()).spawn(move || {
+                let mut turn = scheduler::Turn::default();
                 let result = (|| -> anyhow::Result<u8> {
                     let sent = tempfile::Builder::new().prefix("orochi-serve-").tempdir()?;
                     let mut attachments = vec![];
@@ -541,7 +559,7 @@ pub async fn serve(config: Config, config_path: PathBuf, data: PathBuf) -> anyho
                         let _ = opened_tx.send(recorded.as_ref().map(|(_, seat, _)| seat.thread.clone()));
                         let options = RunOptions { refit: false, task, descriptor: None, difficulty: None, overrides: Overrides { agent: pinned, ..Overrides::default() }, dry_run: false, json: false, resume: None, permission: config.scheduler.permission, interactive: false, attachments, peer: None, verify: true, read_only: false, place: None, seat: recorded.as_ref().map(|(_, seat, _)| seat.clone()), answerer: crate::activity::recorder::Answerer::Local(config.scheduler.permission), background: false, persist: false, steering: None };
                         let code = tokio::select! {
-                            result = scheduler::run_with_events(&config, &policies, &store, &root, options, Some(events)) => result,
+                            result = scheduler::run_tracked(&config, &policies, &store, &root, options, Some(events), &mut turn) => result,
                             _ = worker_cancel.wait_for(|v| *v) => Ok(130),
                         };
                         if let Some((activity, seat, host)) = &recorded {
@@ -558,7 +576,17 @@ pub async fn serve(config: Config, config_path: PathBuf, data: PathBuf) -> anyho
                         code
                     })
                 })();
-                let _ = finished.send(result.map_err(|e| e.to_string()));
+                let end = match (result, turn.interruption) {
+                    (Ok(0), _) => hosted::End::Done,
+                    (Ok(130), Some(ErrorKind::Refusal)) => hosted::End::Refusal,
+                    (Ok(130), Some(ErrorKind::TurnLimit)) => hosted::End::TurnLimit,
+                    (Ok(130), _) => hosted::End::Cancelled,
+                    (_, Some(ErrorKind::Authentication)) => hosted::End::Authentication,
+                    (_, Some(ErrorKind::RateLimit)) => hosted::End::RateLimit(turn.quota_reset),
+                    (Err(e), _) => hosted::End::Failed(e.to_string()),
+                    _ => hosted::End::Failed("task incomplete; evaluator failed or eligible agents exhausted".into()),
+                };
+                let _ = finished.send(end);
             });
             match worker {
                 Ok(worker) => {
@@ -651,9 +679,28 @@ async fn forward_hosted(
         } => unreachable!(),
     };
     drop(running);
+    respond(responder, end)
+}
+
+fn respond(
+    responder: Responder<PromptResponse>,
+    end: hosted::End,
+) -> agent_client_protocol::Result<()> {
     match end {
         hosted::End::Done => responder.respond(PromptResponse::new(StopReason::EndTurn)),
         hosted::End::Cancelled => responder.respond(PromptResponse::new(StopReason::Cancelled)),
+        hosted::End::Refusal => responder.respond(PromptResponse::new(StopReason::Refusal)),
+        hosted::End::TurnLimit => {
+            responder.respond(PromptResponse::new(StopReason::MaxTurnRequests))
+        }
+        hosted::End::RateLimit(reset) => {
+            let mut data = serde_json::json!({"status":429, "type":"rate_limit"});
+            if let Some(at) = reset {
+                data["resetAt"] = at.into();
+            }
+            responder.respond_with_error(Error::new(-32603, "Usage limit reached.").data(data))
+        }
+        hosted::End::Authentication => responder.respond_with_error(login_required()),
         hosted::End::Failed(error) => responder.respond_with_internal_error(error),
     }
 }
@@ -667,7 +714,7 @@ async fn forward(
     running: Running,
     mut cancel: watch::Receiver<bool>,
     mut events: mpsc::UnboundedReceiver<ExecutionEvent>,
-    mut done: oneshot::Receiver<Result<u8, String>>,
+    mut done: oneshot::Receiver<hosted::End>,
     opened_rx: oneshot::Receiver<Option<String>>,
     data: PathBuf,
 ) -> agent_client_protocol::Result<()> {
@@ -675,7 +722,7 @@ async fn forward(
     let mut tools = BTreeSet::new();
     let mut requested_cancel = false;
     let mut response_text = String::new();
-    let code = loop {
+    let end = loop {
         tokio::select! {
             biased;
             event = events.recv(), if !events.is_closed() || !events.is_empty() => {
@@ -698,6 +745,10 @@ async fn forward(
                         let _ = answer.send(choice);
                     }
                     Some(ExecutionEvent::Progress(progress)) => {
+                        if matches!(progress, Progress::Route { .. }) {
+                            response_text.clear();
+                            tools.clear();
+                        }
                         if let Some(update) = update_of(&progress, &mut tools) {
                             cx.send_notification(SessionNotification::new(id.clone(), update))?;
                         }
@@ -708,7 +759,7 @@ async fn forward(
             _ = request_cancel.cancelled(), if !requested_cancel => {
                 requested_cancel = true; let _ = running.cancel.send(true);
             }
-            result = &mut done => break result.unwrap_or_else(|_| Err("scheduler worker stopped".into())),
+            result = &mut done => break result.unwrap_or_else(|_| hosted::End::Failed("scheduler worker stopped".into())),
         }
     };
     // The worker has finished, and with it everything the store had in flight; what it
@@ -727,6 +778,10 @@ async fn forward(
                 ))?;
             }
             ExecutionEvent::Progress(progress) => {
+                if matches!(progress, Progress::Route { .. }) {
+                    response_text.clear();
+                    tools.clear();
+                }
                 if let Some(update) = update_of(&progress, &mut tools) {
                     cx.send_notification(SessionNotification::new(id.clone(), update))?;
                 }
@@ -736,11 +791,13 @@ async fn forward(
     }
     let opened = opened_rx.await.ok().flatten();
     if let Some(session) = running.sessions.lock().unwrap().get_mut(&id) {
-        session.history = format!(
-            "User: {}\nAgent: {}",
-            bounded_bytes(&text, 8192),
-            response_text
-        );
+        if matches!(end, hosted::End::Done) {
+            session.history = format!(
+                "User: {}\nAgent: {}",
+                bounded_bytes(&text, 8192),
+                response_text
+            );
+        }
         // The first prompt opened the thread; the ones after it are turns in the same thread.
         if session.thread.is_none() {
             if let Some(thread) = &opened
@@ -751,12 +808,5 @@ async fn forward(
             session.thread = opened;
         }
     }
-    match code {
-        Ok(0) => responder.respond(PromptResponse::new(StopReason::EndTurn)),
-        Ok(130) => responder.respond(PromptResponse::new(StopReason::Cancelled)),
-        Ok(_) => responder.respond_with_internal_error(
-            "task incomplete; evaluator failed or eligible agents exhausted",
-        ),
-        Err(error) => responder.respond_with_internal_error(error),
-    }
+    respond(responder, end)
 }

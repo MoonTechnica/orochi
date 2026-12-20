@@ -2,7 +2,7 @@
 use crate::{
     agents::{AgentError, ErrorKind},
     config::{AgentConfig, DiscoveryConfig, LeanConfig},
-    harness::{Adapter, Harness},
+    harness::{Adapter, Harness, name_of},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -58,9 +58,8 @@ impl Bridge {
     }
 }
 
-/// What an agent advertised the last time every model of it was enumerated here, kept so a
-/// roster can be offered without starting every agent again. Written by a full discovery
-/// only: a run pinned to one model enumerates one and would otherwise forget the rest.
+/// The advertised roster and the selectors of the models actually probed. A pinned run
+/// never overwrites this with its single model. Roster exclusions keep their display names.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Known {
     pub models: Vec<String>,
@@ -77,6 +76,18 @@ pub struct Known {
     /// Every model it advertised then, including any it could not be switched to.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub offered: Vec<String>,
+    /// Which ACP implementation supplied the selectors. Old files still serve the roster.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub identity: String,
+    /// Configured launch before wrapping an adapter or sandbox. No arguments are stored.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub source: String,
+    #[serde(default)]
+    pub mcp: crate::mcp::Support,
+    #[serde(default)]
+    pub declared: crate::types::Abilities,
+    #[serde(default)]
+    pub sandboxed: bool,
 }
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Shown {
@@ -122,33 +133,73 @@ pub fn known(data: &Path) -> std::collections::BTreeMap<String, Known> {
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .unwrap_or_default()
 }
-/// The list an agent advertised when `remember` last wrote what its models offer.
-pub fn remember_offered(data: &Path, agent: &str, offered: &[String]) -> anyhow::Result<()> {
-    let mut all = known(data);
-    let Some(entry) = all.get_mut(agent) else {
+/// Publish the roster and the corresponding selector snapshot together. Other workers
+/// may have discovered different agents in the meantime, so merge under the same lock.
+fn merge_known(
+    data: &Path,
+    entries: impl IntoIterator<Item = (String, Known)>,
+) -> anyhow::Result<()> {
+    let entries: Vec<_> = entries.into_iter().collect();
+    if entries.is_empty() {
         return Ok(());
-    };
-    entry.offered = offered.to_vec();
+    }
+    edit_known(data, |all| {
+        all.extend(entries);
+        true
+    })
+}
+
+fn edit_known(
+    data: &Path,
+    edit: impl FnOnce(&mut std::collections::BTreeMap<String, Known>) -> bool,
+) -> anyhow::Result<()> {
+    let _lock = crate::config::Config::lock(&known_path(data))?;
+    let mut all = known(data);
+    if !edit(&mut all) {
+        return Ok(());
+    }
     let mut file = tempfile::NamedTempFile::new_in(data)?;
-    use std::io::Write;
-    file.write_all(&serde_json::to_vec_pretty(&all)?)?;
+    serde_json::to_writer_pretty(&mut file, &all)?;
     file.persist(known_path(data))?;
     Ok(())
 }
-pub fn remember(
-    data: &Path,
-    agent: &str,
-    models: &[crate::acp::ModelCapabilities],
-    at: i64,
-) -> anyhow::Result<()> {
-    let mut all = known(data);
-    all.insert(
-        agent.to_owned(),
-        Known {
+
+fn source(agent: &AgentConfig) -> String {
+    crate::context::hash(&[
+        agent.provider.as_str().as_bytes(),
+        agent.command.as_bytes(),
+        &serde_json::to_vec(&agent.args).unwrap_or_default(),
+        agent.harness.as_deref().unwrap_or_default().as_bytes(),
+    ])
+}
+
+impl Known {
+    /// Widening the roster requires fresh probes before those models are scored.
+    pub(crate) fn covers(&self, agent: &AgentConfig, pinned: Option<&str>) -> bool {
+        if !self.source.is_empty() && self.source != source(agent) {
+            return false;
+        }
+        let probed = |model: &str| self.seen.iter().any(|m| m.model == model);
+        match pinned {
+            Some(model) => probed(model),
+            None => self
+                .models
+                .iter()
+                .all(|model| !agent.admits(model) || probed(model)),
+        }
+    }
+
+    fn snapshot(models: &[crate::acp::ModelCapabilities], at: i64) -> Self {
+        Self {
             models: models.iter().map(|m| m.model.clone()).collect(),
             at,
             seen: models.to_vec(),
             offered: Vec::new(),
+            identity: String::new(),
+            source: String::new(),
+            mcp: Default::default(),
+            declared: Default::default(),
+            sandboxed: false,
             shown: models
                 .iter()
                 .filter(|m| m.name.is_some() || m.description.is_some())
@@ -162,14 +213,85 @@ pub fn remember(
                     )
                 })
                 .collect(),
-        },
-    );
-    std::fs::create_dir_all(data)?;
-    let mut file = tempfile::NamedTempFile::new_in(data)?;
-    use std::io::Write;
-    file.write_all(&serde_json::to_vec_pretty(&all)?)?;
-    file.persist(known_path(data))?;
-    Ok(())
+        }
+    }
+}
+
+pub(crate) fn remember_clients(
+    data: &Path,
+    clients: &[crate::acp::Client],
+    configured: &[AgentConfig],
+    at: i64,
+) -> anyhow::Result<()> {
+    let entries = clients
+        .iter()
+        .filter(|client| !client.from_memory)
+        .map(|client| {
+            let mut snapshot = Known::snapshot(&client.capabilities.models, at);
+            snapshot.offered.clone_from(&client.offered);
+            if !client.unprobed.is_empty() {
+                snapshot.models = client
+                    .offered
+                    .iter()
+                    .filter(|model| {
+                        client.unprobed.contains_key(*model) || snapshot.models.contains(model)
+                    })
+                    .cloned()
+                    .collect();
+                snapshot.shown.extend(client.unprobed.clone());
+            }
+            snapshot.identity = client.discovery_identity();
+            if let Some(agent) = configured.iter().find(|agent| agent.id == client.config.id) {
+                snapshot.source = source(agent);
+            }
+            snapshot.mcp = client.capabilities.mcp;
+            snapshot.declared = client.capabilities.declared;
+            snapshot.sandboxed = client.config.sandboxed;
+            (client.config.id.clone(), snapshot)
+        });
+    merge_known(data, entries)
+}
+
+/// A live session can reject selectors on a non-default model even if the default
+/// still looks identical. Keep the roster, but force fresh probes next time.
+pub(crate) fn invalidate(data: &Path, client: &crate::acp::Client) {
+    if !client.from_memory {
+        return;
+    }
+    if let Err(error) = edit_known(data, |all| {
+        let Some(snapshot) = all.get_mut(&client.config.id) else {
+            return false;
+        };
+        if snapshot.identity != client.discovery_identity()
+            || snapshot.seen != client.capabilities.models
+        {
+            return false;
+        }
+        snapshot.seen.clear();
+        true
+    }) {
+        tracing::debug!(%error, "could not discard stale selectors");
+    }
+}
+
+/// For callers that learn the advertised list after saving the available selectors.
+pub fn remember_offered(data: &Path, agent: &str, offered: &[String]) -> anyhow::Result<()> {
+    edit_known(data, |all| {
+        let Some(entry) = all.get_mut(agent) else {
+            return false;
+        };
+        entry.offered = offered.to_vec();
+        true
+    })
+}
+
+pub fn remember(
+    data: &Path,
+    agent: &str,
+    models: &[crate::acp::ModelCapabilities],
+    at: i64,
+) -> anyhow::Result<()> {
+    merge_known(data, [(agent.to_owned(), Known::snapshot(models, at))])
 }
 
 /// What an isolated session that only answers a question is given so it costs like one.
@@ -222,7 +344,11 @@ pub fn lean(
         };
         launch.env.insert(key.clone(), value);
     }
-    match lean.meta.as_ref().map(|meta| fill(meta, instruction))? {
+    instruction_meta(lean.meta.as_ref()?, instruction)
+}
+
+pub(crate) fn instruction_meta(template: &Value, instruction: &str) -> Option<Meta> {
+    match fill(template, instruction) {
         Value::Object(map) => Some(map),
         _ => None,
     }
@@ -255,11 +381,10 @@ fn bridge(agent: &AgentConfig) -> Option<Bridge> {
     (agent.provider == harness.provider
         && agent.args == harness.args
         && (agent.command == harness.command
-            || harness.native.as_ref().is_some_and(|native| {
-                Path::new(&agent.command)
-                    .file_name()
-                    .is_some_and(|n| *n == *native.command)
-            })))
+            || harness
+                .native
+                .as_ref()
+                .is_some_and(|native| name_of(&agent.command) == native.command)))
     .then(|| Bridge(harness))
     .filter(Bridge::offered)
 }
@@ -267,7 +392,7 @@ fn bridge(agent: &AgentConfig) -> Option<Bridge> {
 /// Where this agent's executables are looked for: a `PATH` it was configured with, else
 /// `setup::search_path` — Orochi's own toolchain, the process's `PATH`, and what a window
 /// opened from Finder was never given.
-fn effective_path(agent: &AgentConfig, data: &Path) -> OsString {
+pub(crate) fn effective_path(agent: &AgentConfig, data: &Path) -> OsString {
     agent
         .env
         .get("PATH")
@@ -290,9 +415,21 @@ fn executable(path: &Path) -> bool {
     }
 }
 fn find(command: &str, path: &std::ffi::OsStr) -> Option<PathBuf> {
+    let resolve = |candidate: PathBuf| {
+        // The Windows registry entries use the same command names as Unix.
+        // Prefer a native executable over a shell wrapper of the same name.
+        #[cfg(windows)]
+        if candidate.extension().is_none() {
+            let exe = candidate.with_extension("exe");
+            if executable(&exe) {
+                return Some(exe);
+            }
+        }
+        executable(&candidate).then_some(candidate)
+    };
     let command = Path::new(command);
     if command.is_absolute() {
-        return executable(command).then(|| command.to_path_buf());
+        return resolve(command.to_path_buf());
     }
     if command.components().count() != 1 {
         return None;
@@ -301,7 +438,7 @@ fn find(command: &str, path: &std::ffi::OsStr) -> Option<PathBuf> {
     std::env::split_paths(path)
         .filter(|p| p.is_absolute())
         .map(|p| p.join(command))
-        .find(|p| executable(p))
+        .find_map(resolve)
 }
 
 /// What to run for this agent inside a project's sandbox, where the golden image installed the
@@ -349,7 +486,7 @@ pub struct Availability {
     pub adapter_package: Option<String>,
     pub detail: Option<String>,
     #[serde(skip)]
-    launch: Option<AgentConfig>,
+    pub(crate) launch: Option<AgentConfig>,
 }
 
 pub fn inspect(agent: &AgentConfig, config: &DiscoveryConfig, data: &Path) -> Availability {
@@ -363,10 +500,7 @@ pub fn inspect(agent: &AgentConfig, config: &DiscoveryConfig, data: &Path) -> Av
             .and_then(|variable| agent.env.get(variable))
             .map(String::as_str)
             .unwrap_or_else(|| {
-                if Path::new(&agent.command)
-                    .file_name()
-                    .is_some_and(|n| *n == *native.command)
-                {
+                if name_of(&agent.command) == native.command {
                     &agent.command
                 } else {
                     &native.command
@@ -374,7 +508,7 @@ pub fn inspect(agent: &AgentConfig, config: &DiscoveryConfig, data: &Path) -> Av
             });
         find(command, &path)
     });
-    let resolved = if let Some(b) = &bridge {
+    let mut resolved = if let Some(b) = &bridge {
         find(b.binary(), &path).or_else(|| {
             let cached = b.binary_at(&b.directory(data));
             executable(&cached).then_some(cached)
@@ -382,6 +516,23 @@ pub fn inspect(agent: &AgentConfig, config: &DiscoveryConfig, data: &Path) -> Av
     } else {
         find(&agent.command, &path)
     };
+    // Older installs have a separate ACP server. A current CLI can supply
+    // it itself. A configured path to a missing server is still authoritative.
+    let mut direct_args = None;
+    if bridge.is_none()
+        && let Some(harness) = crate::harness::of(agent)
+        && let Some(native) = &harness.native
+        && let Some(args) = &native.acp_args
+        && agent.provider == harness.provider
+        && agent.args == harness.args
+        && ((resolved.is_none() && agent.command == harness.command)
+            || name_of(&agent.command) == native.command)
+    {
+        if agent.command == harness.command {
+            resolved = find(&native.command, &path);
+        }
+        direct_args = Some(args.clone());
+    }
     // An ACP command that is its own CLI needs nothing found first to be put in.
     let installable = native_cli.is_some() || bridge.as_ref().is_some_and(|b| b.native().is_none());
     let npm = bridge.as_ref().is_some_and(|b| b.adapter().npm.is_some());
@@ -425,6 +576,9 @@ pub fn inspect(agent: &AgentConfig, config: &DiscoveryConfig, data: &Path) -> Av
     let launch = resolved.as_ref().map(|executable| {
         let mut launch = agent.clone();
         launch.command = executable.to_string_lossy().into_owned();
+        if let Some(args) = direct_args {
+            launch.args = args;
+        }
         // The bridges are `#!/usr/bin/env node` scripts: the process that runs one has to find
         // node where this lookup found it, which a window opened from Finder cannot otherwise.
         launch

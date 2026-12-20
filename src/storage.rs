@@ -15,13 +15,12 @@ const CLASSIFICATION_TTL: i64 = 30 * 24 * 3600;
 const SCHEMA_MINOR: i64 = 1;
 
 /// What a client reads telemetry through, so the numbers on its screens are the ones this
-/// crate computes rather than a second calculation that can drift from them. Recreated on
-/// every open, because a view is a definition and not data.
+/// crate computes. An open refreshes only definitions that have changed.
 ///
 /// The distinction `calibrate` makes is kept here: only a verified outcome is evidence, and a
 /// weak signal (what the user did next) is counted beside it, never inside it.
-const VIEWS: &str = r#"
-BEGIN IMMEDIATE;
+static VIEWS: Views = Views::new(
+    r#"
 DROP VIEW IF EXISTS v_runs;
 CREATE VIEW v_runs AS
 SELECT id, task_id, repository_id, task_type, agent, model, started_at,
@@ -81,8 +80,62 @@ SELECT q.agent,
        json_extract(w.value,'$.affects_routing') AS affects_routing,
        json_extract(w.value,'$.balance') AS balance
 FROM quota_snapshots q, json_each(q.record,'$.windows') w;
-COMMIT;
-"#;
+"#,
+);
+
+/// Compare definitions as SQLite stores them. CREATE VIEW accepts references to
+/// tables that do not exist yet, so compiling these definitions takes no fixture data.
+/// Extra views owned by other clients should never cause repeated schema changes.
+pub(crate) struct Views {
+    sql: &'static str,
+    defined: std::sync::OnceLock<BTreeMap<String, String>>,
+}
+
+impl Views {
+    pub const fn new(sql: &'static str) -> Self {
+        Self {
+            sql,
+            defined: std::sync::OnceLock::new(),
+        }
+    }
+
+    pub fn ensure(&self, connection: &Connection) -> Result<()> {
+        fn read(connection: &Connection) -> Result<BTreeMap<String, String>> {
+            let mut stmt =
+                connection.prepare("SELECT name, sql FROM sqlite_schema WHERE type='view'")?;
+            Ok(stmt
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<rusqlite::Result<_>>()?)
+        }
+        let defined = match self.defined.get() {
+            Some(defined) => defined,
+            None => {
+                let memory = Connection::open_in_memory()?;
+                memory.execute_batch(self.sql)?;
+                let views = read(&memory)?;
+                self.defined.get_or_init(|| views)
+            }
+        };
+        let current = |db: &Connection| -> Result<bool> {
+            let live = read(db)?;
+            Ok(defined
+                .iter()
+                .all(|(name, sql)| live.get(name) == Some(sql)))
+        };
+        if !current(connection)? {
+            // Another opener may have refreshed them before we got the lock.
+            let transaction = rusqlite::Transaction::new_unchecked(
+                connection,
+                rusqlite::TransactionBehavior::Immediate,
+            )?;
+            if !current(&transaction)? {
+                transaction.execute_batch(self.sql)?;
+            }
+            transaction.commit()?;
+        }
+        Ok(())
+    }
+}
 
 /// Columns the learning queries filter on, so the planner has an index to use instead of
 /// evaluating `json_extract` per row.
@@ -135,7 +188,7 @@ fn minor_migrations(connection: &Connection) -> Result<()> {
         .and_then(|value| value.parse().ok())
         .unwrap_or(0);
     if applied >= SCHEMA_MINOR {
-        return setup(connection, VIEWS);
+        return VIEWS.ensure(connection);
     }
     // What is already there is read inside the write transaction, not before it: two runs
     // starting at once would otherwise both find a column missing and both add it, and
@@ -163,9 +216,19 @@ fn minor_migrations(connection: &Connection) -> Result<()> {
     );
     transaction.execute_batch(&sql)?;
     transaction.commit()?;
-    // A view is a definition, not data: recreating it costs nothing and keeps an older
-    // binary's copy from outliving the columns it was written against.
-    setup(connection, VIEWS)
+    VIEWS.ensure(connection)
+}
+
+/// Every candidate of an agent uses the same window of recent executions.
+pub(crate) struct SessionFloors {
+    agent: Option<f64>,
+    models: BTreeMap<String, f64>,
+}
+
+impl SessionFloors {
+    pub(crate) fn get(&self, model: &str) -> Option<f64> {
+        self.models.get(model).copied().or(self.agent)
+    }
 }
 
 pub struct Store {
@@ -198,22 +261,40 @@ impl Store {
             version <= 2,
             "telemetry database is newer than this Orochi version"
         );
-        setup(&connection, "BEGIN IMMEDIATE;
-            CREATE TABLE IF NOT EXISTS runs (
+        let schema = "CREATE TABLE IF NOT EXISTS runs (
                 id TEXT PRIMARY KEY, task_id TEXT NOT NULL, repository_id TEXT NOT NULL,
                 task_type TEXT NOT NULL, agent TEXT NOT NULL, model TEXT NOT NULL,
                 started_at INTEGER NOT NULL, record TEXT NOT NULL);
             CREATE INDEX IF NOT EXISTS runs_history ON runs(agent, model, task_type, started_at);
+            CREATE INDEX IF NOT EXISTS runs_agent_recent ON runs(agent, started_at);
             CREATE TABLE IF NOT EXISTS runtime (agent TEXT NOT NULL, model TEXT NOT NULL, record TEXT NOT NULL, PRIMARY KEY(agent, model));
+            CREATE TABLE IF NOT EXISTS login_requests (agent TEXT PRIMARY KEY, observed_at INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS sessions (session_id TEXT NOT NULL, agent TEXT NOT NULL, repository_id TEXT NOT NULL,
                 updated_at INTEGER NOT NULL, record TEXT NOT NULL, PRIMARY KEY(agent, session_id));
+            CREATE INDEX IF NOT EXISTS sessions_repository ON sessions(repository_id, updated_at);
             CREATE TABLE IF NOT EXISTS quota_snapshots (agent TEXT PRIMARY KEY, record TEXT NOT NULL);
-            CREATE TABLE IF NOT EXISTS classifications (task_hash TEXT PRIMARY KEY, record TEXT NOT NULL, created_at INTEGER NOT NULL);
-            PRAGMA user_version=2; COMMIT;")?;
-        connection.execute(
-            "INSERT OR IGNORE INTO metadata VALUES ('repository_salt', ?1)",
-            [uuid::Uuid::new_v4().to_string()],
+            CREATE TABLE IF NOT EXISTS classifications (task_hash TEXT PRIMARY KEY, record TEXT NOT NULL, created_at INTEGER NOT NULL);";
+        if version < 2 {
+            setup(
+                &connection,
+                &format!("BEGIN IMMEDIATE; {schema} PRAGMA user_version=2; COMMIT;"),
+            )?;
+        } else {
+            // IF NOT EXISTS is a read when the schema is current. An offline preview
+            // can open the WAL while another agent is writing a result.
+            setup(&connection, schema)?;
+        }
+        let has_salt: bool = connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM metadata WHERE key='repository_salt')",
+            [],
+            |r| r.get(0),
         )?;
+        if !has_salt {
+            connection.execute(
+                "INSERT OR IGNORE INTO metadata VALUES ('repository_salt', ?1)",
+                [uuid::Uuid::new_v4().to_string()],
+            )?;
+        }
         minor_migrations(&connection)?;
         Ok(Self {
             connection,
@@ -222,6 +303,31 @@ impl Store {
     }
     pub fn data_dir(&self) -> &Path {
         &self.data
+    }
+    /// A login request contains only an agent ID and a timestamp. It can be
+    /// picked up from a terminal even if it originated in a desktop host.
+    pub fn request_login(&self, agent: &str) -> Result<()> {
+        self.connection.execute(
+            "INSERT OR REPLACE INTO login_requests(agent, observed_at) VALUES (?1, ?2)",
+            params![agent, crate::login::timestamp()],
+        )?;
+        Ok(())
+    }
+    pub fn login_requests(&self) -> Result<BTreeMap<String, i64>> {
+        let mut request = self
+            .connection
+            .prepare("SELECT agent, observed_at FROM login_requests")?;
+        Ok(request
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+    /// An older successful session cannot clear a newer authentication failure.
+    pub fn signed_in(&self, agent: &str, started: i64) -> Result<()> {
+        self.connection.execute(
+            "DELETE FROM login_requests WHERE agent = ?1 AND observed_at <= ?2",
+            params![agent, started],
+        )?;
+        Ok(())
     }
     /// For reading the `v_*` views. Telemetry is written only through the methods below, so
     /// this hands out a reader, not a way in.
@@ -265,7 +371,7 @@ impl Store {
     pub fn typical(&self, task_type: &str, complexity: Complexity) -> Result<Option<Typical>> {
         const SAMPLES: usize = 3;
         let mut statement = self.connection.prepare(
-            "SELECT record FROM runs WHERE json_extract(record, '$.purpose')='execution'
+            "SELECT record FROM runs WHERE purpose='execution'
              ORDER BY started_at DESC, rowid DESC LIMIT 128",
         )?;
         let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
@@ -307,37 +413,45 @@ impl Store {
     /// session and 21,882 on a small one, against the 1.6-to-0.65 the tiers price it at).
     /// `None` until enough sessions there have been measured.
     pub fn session_floor(&self, agent: &str, model: &str, limit: usize) -> Result<Option<f64>> {
-        const SAMPLES: usize = 4;
-        let mut statement = self.connection.prepare(
-            "SELECT model, record FROM runs WHERE purpose='execution' AND agent=?1
+        Ok(self.session_floors(agent, limit)?.get(model))
+    }
+
+    pub(crate) fn session_floors(&self, agent: &str, limit: usize) -> Result<SessionFloors> {
+        fn floor(mut values: Vec<f64>) -> Option<f64> {
+            if values.len() < 4 {
+                return None;
+            }
+            values.sort_by(f64::total_cmp);
+            Some(values[values.len() / 10])
+        }
+        let mut statement = self.connection.prepare_cached(
+            "SELECT model, json_extract(record, '$.usage') FROM runs
+             WHERE purpose='execution' AND agent=?1
              ORDER BY started_at DESC, rowid DESC LIMIT ?2",
         )?;
         let rows = statement.query_map(params![agent, limit as i64], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
         })?;
-        let (mut own, mut anywhere) = (vec![], vec![]);
+        let mut all = Vec::new();
+        let mut by_model = BTreeMap::<String, Vec<f64>>::new();
         for row in rows {
-            let (ran, record) = row?;
-            let Ok(run) = serde_json::from_str::<RunRecord>(&record) else {
-                continue;
-            };
-            let Some(total) = run.usage.weighted() else {
-                continue;
-            };
-            anywhere.push(total);
-            if ran == model {
-                own.push(total);
+            let (model, usage) = row?;
+            if let Some(total) = usage
+                .and_then(|json| serde_json::from_str::<Usage>(&json).ok())
+                .and_then(|usage| usage.weighted())
+            {
+                all.push(total);
+                by_model.entry(model).or_default().push(total);
             }
         }
-        // A model nobody has run opens the same kind of session as its agent's others, which
-        // is a better guess than the policy tier: `haiku` and `luna` are priced the same there
-        // and measured 6.3× apart. Another agent's sessions say nothing about this one.
-        let mut measured = if own.len() >= SAMPLES { own } else { anywhere };
-        if measured.len() < SAMPLES {
-            return Ok(None);
-        }
-        measured.sort_by(f64::total_cmp);
-        Ok(Some(measured[measured.len() / 10]))
+        // The agent's other models are the fallback until this model has enough samples.
+        Ok(SessionFloors {
+            agent: floor(all),
+            models: by_model
+                .into_iter()
+                .filter_map(|(model, values)| Some((model, floor(values)?)))
+                .collect(),
+        })
     }
 
     /// What asking each agent for advice has cost lately: the mean total tokens of its most
@@ -486,7 +600,7 @@ impl Store {
         candidate: &ExecutionCandidate,
         task: &TaskDescriptor,
     ) -> Result<Vec<RunRecord>> {
-        let mut stmt = self.connection.prepare(
+        let mut stmt = self.connection.prepare_cached(
             "SELECT record FROM runs WHERE agent=?1 AND model=?2 AND task_type=?3
             AND purpose='execution'
             AND language=?4
@@ -526,7 +640,7 @@ impl Store {
         task: &TaskDescriptor,
         same_tier: impl Fn(&str) -> bool,
     ) -> Result<Vec<RunRecord>> {
-        let mut stmt = self.connection.prepare(
+        let mut stmt = self.connection.prepare_cached(
             "SELECT record FROM runs WHERE model!=?1 AND task_type=?2
             AND purpose='execution'
             AND provider=?3
@@ -562,7 +676,7 @@ impl Store {
         candidate: &ExecutionCandidate,
         task: &TaskDescriptor,
     ) -> Result<Vec<RunRecord>> {
-        let mut stmt = self.connection.prepare(
+        let mut stmt = self.connection.prepare_cached(
             "SELECT record FROM runs WHERE agent=?1 AND model=?2
             AND purpose='execution'
             AND reasoning_level IS ?3
@@ -647,8 +761,57 @@ impl Store {
     }
 
     pub fn save_quota_snapshot(&self, snapshot: &crate::quota_sources::Snapshot) -> Result<()> {
-        self.connection.execute("INSERT INTO quota_snapshots VALUES (?1,?2) ON CONFLICT(agent) DO UPDATE SET record=excluded.record",
-            params![snapshot.agent, serde_json::to_string(snapshot)?])?;
+        // A slow probe can finish after a newer native status-line reading.
+        self.connection.execute(
+            "INSERT INTO quota_snapshots VALUES (?1,?2)
+             ON CONFLICT(agent) DO UPDATE SET record=excluded.record
+             WHERE json_extract(quota_snapshots.record, '$.observed_at') <= ?3
+                OR json_extract(quota_snapshots.record, '$.observed_at') > ?4",
+            params![
+                snapshot.agent,
+                serde_json::to_string(snapshot)?,
+                snapshot.observed_at,
+                now()
+            ],
+        )?;
+        Ok(())
+    }
+    /// Indexed reads for preflight. Recheck the same account after waiting for
+    /// another process without decoding every other agent's windows again.
+    pub(crate) fn quota_state(
+        &self,
+        agent: &str,
+    ) -> Result<(Option<RuntimeState>, Option<crate::quota_sources::Snapshot>)> {
+        let (runtime, snapshot): (Option<String>, Option<String>) = self
+            .connection
+            .prepare_cached(
+                "SELECT (SELECT record FROM runtime WHERE agent=?1 AND model='*'),
+                    (SELECT record FROM quota_snapshots WHERE agent=?1)",
+            )?
+            .query_row([agent], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok((
+            runtime.as_deref().map(serde_json::from_str).transpose()?,
+            snapshot.as_deref().map(serde_json::from_str).transpose()?,
+        ))
+    }
+    /// A failed reader is independent of the account's availability. Remember
+    /// only its timestamp, without command output, paths or error strings.
+    pub(crate) fn last_empty_probe(&self, agent: &str) -> Result<Option<i64>> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT CAST(value AS INTEGER) FROM metadata WHERE key=?1",
+                [format!("quota_empty:{agent}")],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+    pub(crate) fn record_empty_probe(&self, agent: &str) -> Result<()> {
+        self.connection.execute(
+            "INSERT INTO metadata(key,value) VALUES (?1,?2)
+             ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            params![format!("quota_empty:{agent}"), now()],
+        )?;
         Ok(())
     }
     pub fn quota_snapshots(&self) -> Result<Vec<crate::quota_sources::Snapshot>> {
@@ -715,11 +878,42 @@ impl Store {
         Ok(())
     }
     pub fn sessions(&self, repo: Option<&str>) -> Result<Vec<SessionRecord>> {
-        let mut stmt = self.connection.prepare("SELECT record FROM sessions WHERE (?1 IS NULL OR repository_id=?1) ORDER BY updated_at DESC LIMIT 100")?;
+        let query = match repo {
+            Some(_) => {
+                "SELECT record FROM sessions WHERE repository_id=?1 ORDER BY updated_at DESC LIMIT 100"
+            }
+            None => {
+                "SELECT record FROM sessions WHERE ?1 IS NULL ORDER BY updated_at DESC LIMIT 100"
+            }
+        };
+        let mut stmt = self.connection.prepare_cached(query)?;
         stmt.query_map([repo], |r| r.get::<_, String>(0))?
             .map(|s| Ok(serde_json::from_str(&s?)?))
             .collect()
     }
+    /// An explicit resume may name a session older than the recent list used for affinity.
+    pub(crate) fn resume_session(
+        &self,
+        repo: &str,
+        id: &str,
+        agent: Option<&str>,
+    ) -> Result<SessionRecord> {
+        let mut stmt = self.connection.prepare(
+            "SELECT record FROM sessions WHERE repository_id=?1 AND session_id=?2
+             AND (?3 IS NULL OR agent=?3) LIMIT 2",
+        )?;
+        let mut rows = stmt.query(params![repo, id, agent])?;
+        let record = rows
+            .next()?
+            .map(|row| row.get::<_, String>(0))
+            .transpose()?;
+        ensure!(
+            record.is_some() && rows.next()?.is_none(),
+            "--resume must identify one recorded session in this repository (add --agent if ambiguous)"
+        );
+        Ok(serde_json::from_str(&record.expect("one session"))?)
+    }
+
     pub fn get_session(&self, agent: &str, id: &str, repo: &str) -> Result<Option<SessionRecord>> {
         let value: Option<String> = self
             .connection

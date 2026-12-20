@@ -1,5 +1,9 @@
 # Real Validation: Agents Signed In with This Machine's Sign-In (2026-10-01, 3)
 
+> Historical record. Claude Code setup tokens are no longer supported by Orochi.
+> For a Claude sandbox, use an API key or a supported cloud provider as described
+> in [Agent sign-in](agent-sign-in.md#account-boundaries).
+
 Agents inside a sandbox use the sign-in this machine already has, and a local model server here
 is reached as `localhost` inside, at the user's request ([Per-Project Sandboxes](sandbox-design.md)
 §15). Same machine and VM as [the gateway's record](real-validation-20261001.md).

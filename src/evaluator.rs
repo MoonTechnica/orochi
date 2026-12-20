@@ -80,12 +80,12 @@ pub fn checks(config: &EvaluatorConfig, root: &Path) -> Vec<CheckCommand> {
 }
 
 #[cfg_attr(not(unix), allow(dead_code))]
-struct ProcessGuard(Option<u32>);
+pub(crate) struct ProcessGuard(pub(crate) Option<u32>);
 impl Drop for ProcessGuard {
     fn drop(&mut self) {
         #[cfg(unix)]
         if let Some(pid) = self.0 {
-            // Each evaluator is a new process group; kill descendants on cancellation too.
+            // Each check or hook is a new process group. Stop descendants on cancellation too.
             unsafe {
                 libc::kill(-(pid as i32), libc::SIGKILL);
             }

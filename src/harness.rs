@@ -66,6 +66,10 @@ pub struct Harness {
     pub adapter: Option<Adapter>,
     #[serde(default, skip_serializing_if = "LeanConfig::is_empty")]
     pub lean: LeanConfig,
+    /// _meta template on an execution session, with {instruction} replaced by
+    /// additional system instructions. Independent of bare routing questions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_meta: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Errors::is_empty")]
     pub errors: Errors,
     #[serde(default, skip_serializing_if = "UsageShape::is_empty")]
@@ -110,6 +114,9 @@ pub struct Native {
     /// The variable the ACP command reads the CLI's path from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub env: Option<String>,
+    /// The CLI can also speak ACP directly if its standalone bridge is absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acp_args: Option<Vec<String>>,
 }
 
 /// A pinned ACP command: an npm package installed with its scripts disabled, or an archive
@@ -270,6 +277,10 @@ pub struct SignIn {
     /// The command that signs it in, which only a terminal can run.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub login: Option<String>,
+    /// Noninteractive methods that select credentials already held by the CLI,
+    /// in order of preference. Never guess a method from its display text.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub acp: Vec<StoredLogin>,
     /// Files that show a sign-in on this machine but are not carried anywhere.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub here: Vec<String>,
@@ -290,6 +301,15 @@ pub struct SignIn {
     /// Its documented way to make a credential a headless session can use.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub token: Option<Token>,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StoredLogin {
+    pub method: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requires_env: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub headless: bool,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -333,11 +353,23 @@ pub struct Listed {
     pub version: String,
 }
 
-fn name_of(command: &str) -> String {
-    Path::new(command)
+/// Registry command names omit the Windows executable suffix. Keep the
+/// original path for launch, even when a native CLI is configured by path.
+pub(crate) fn name_of(command: &str) -> &str {
+    let name = Path::new(command)
         .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default()
+        .and_then(|s| s.to_str())
+        .unwrap_or_default();
+    if cfg!(windows)
+        && name
+            .as_bytes()
+            .last_chunk::<4>()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case(b".exe"))
+    {
+        &name[..name.len() - 4]
+    } else {
+        name
+    }
 }
 fn word(text: &str, extra: &str) -> bool {
     !text.is_empty()
@@ -380,6 +412,22 @@ impl Harness {
             "{}: command must be a bare name or an absolute path",
             self.id
         );
+        if let Some(template) = &self.prompt_meta {
+            fn has_slot(value: &serde_json::Value) -> bool {
+                use serde_json::Value;
+                match value {
+                    Value::Object(properties) => properties.values().any(has_slot),
+                    Value::Array(items) => items.iter().any(has_slot),
+                    Value::String(text) => text.contains("{instruction}"),
+                    _ => false,
+                }
+            }
+            ensure!(
+                template.is_object() && has_slot(template),
+                "{}: prompt_meta must be a table containing {{instruction}}",
+                self.id
+            );
+        }
         for alias in &self.aliases {
             ensure!(word(alias, "._-"), "{}: invalid alias {alias:?}", self.id);
         }
@@ -483,6 +531,24 @@ impl Harness {
                 self.id
             );
         }
+        if let Some(login) = &self.signin.login {
+            ensure!(
+                crate::login::descriptor_command(self, login).is_some(),
+                "{}: signin.login must use the native CLI or an alias with fixed sign-in arguments",
+                self.id
+            );
+        }
+        for stored in &self.signin.acp {
+            ensure!(
+                word(&stored.method, "._-:")
+                    && stored
+                        .requires_env
+                        .as_ref()
+                        .is_none_or(|v| self.signin.env.contains(v)),
+                "{}: ACP sign-in needs a method ID and, if required, a declared sign-in variable",
+                self.id
+            );
+        }
         if let Some(package) = &self.install.npm {
             ensure!(
                 word(package, "@/._-") && !package.starts_with('-') && !package.contains(".."),
@@ -536,6 +602,7 @@ impl Harness {
             native: None,
             adapter: None,
             lean: Default::default(),
+            prompt_meta: None,
             errors: Default::default(),
             usage: Default::default(),
             subagents: Default::default(),
@@ -566,12 +633,14 @@ pub struct Set {
     /// Installed files that were not taken, and why.
     pub problems: Vec<(PathBuf, String)>,
 }
-const BUNDLED: [&str; 5] = [
+const BUNDLED: [&str; 7] = [
     include_str!("../harnesses/codex.toml"),
     include_str!("../harnesses/claude.toml"),
     include_str!("../harnesses/antigravity.toml"),
     include_str!("../harnesses/opencode.toml"),
     include_str!("../harnesses/gemini.toml"),
+    include_str!("../harnesses/grok-build.toml"),
+    include_str!("../harnesses/cursor.toml"),
 ];
 pub fn directory(data: &Path) -> PathBuf {
     data.join("harnesses")
@@ -619,9 +688,20 @@ impl Set {
         }
         set
     }
-    fn put(&mut self, harness: Harness) {
+    fn put(&mut self, mut harness: Harness) {
         match self.harnesses.iter_mut().find(|h| h.id == harness.id) {
-            Some(existing) => *existing = Arc::new(harness),
+            Some(existing) => {
+                // Files discovered before this CLI was bundled had no sign-in
+                // information. Preserve their install pin and roster settings.
+                if harness.registry.is_some()
+                    && harness.signin.is_empty()
+                    && harness.command == existing.command
+                    && !existing.signin.acp.is_empty()
+                {
+                    harness.signin = existing.signin.clone();
+                }
+                *existing = Arc::new(harness);
+            }
             None => self.harnesses.push(Arc::new(harness)),
         }
     }

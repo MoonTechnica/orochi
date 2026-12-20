@@ -146,7 +146,7 @@ pub fn describe(request: &str, payload: &Value) -> String {
     }
 }
 
-/// Everything every agent is given now: servers, skills and plugins, and which an agent added.
+/// The shared catalog before per-route profile filters, including additions made by agents.
 pub fn list(config: &Config, data: &Path) -> Value {
     let by_agents = added(data);
     let by_agent =
@@ -163,7 +163,8 @@ pub fn list(config: &Config, data: &Path) -> Value {
             json!({"name": s.name, "type": s.transport, "from": format!("plugin {plugin}")})
         }))
         .collect();
-    let skills: Vec<Value> = crate::skills::all(data, &config.extensions)
+    let plugins = crate::plugins::all(data, &config.extensions);
+    let skills: Vec<Value> = crate::skills::with_plugins(data, &config.extensions, &plugins)
         .into_iter()
         .map(|s| {
             json!({"name": s.name, "description": s.description, "from": s.origin,
@@ -171,7 +172,7 @@ pub fn list(config: &Config, data: &Path) -> Value {
                    "added_by_agent": s.origin == "orochi" && by_agent(Kind::Skill, &s.name)})
         })
         .collect();
-    let plugins: Vec<Value> = crate::plugins::all(data, &config.extensions)
+    let plugins: Vec<Value> = plugins
         .into_iter()
         .map(|p| {
             json!({"name": p.name, "id": p.id, "description": p.description, "from": p.origin,
@@ -252,7 +253,7 @@ pub fn install_plugin(data: &Path, payload: &Value, thread: Option<&str>) -> Res
                 "skills": plugin.skills.iter().map(|s| s.name.clone()).collect::<Vec<_>>(),
                 "mcp_servers": plugin.servers.iter().map(|s| s.name.clone()).collect::<Vec<_>>(),
                 "left_out": plugin.left_out,
-                "note": "Its skills and MCP servers reach every agent Orochi starts from now on; what is left out works in one CLI only."
+                "note": "Its skills and MCP servers are available subject to execution profiles. Items marked left out are specific to one CLI."
             }))
         }
         crate::plugins::Outcome::Choose { offers } => Ok(json!({

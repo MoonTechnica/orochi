@@ -112,6 +112,32 @@ fn quota_backoff_probe_and_recovery() {
 }
 
 #[test]
+fn out_of_order_failures_and_observations_cannot_shorten_an_active_limit() {
+    let mut state = RuntimeState::new("claude", "*");
+    let mut error = AgentError::new(ErrorKind::RateLimit, "weekly limit");
+    error.reset_at = Some(100_000);
+    quota::fail(&mut state, &error, 100);
+    for reset_at in [Some(500), None] {
+        error.reset_at = reset_at;
+        quota::fail(&mut state, &error, 110);
+        assert_eq!(state.cooldown_until, Some(100_000));
+        for remaining in [0.0, 0.6] {
+            let quota = orochi::agents::QuotaObservation {
+                remaining,
+                reset_at,
+                model: None,
+            };
+            quota::observe(&mut state, &quota, 120);
+            assert!(!state.available(99_999));
+            assert!(state.available(100_000));
+        }
+    }
+    error.reset_at = Some(200_000);
+    quota::fail(&mut state, &error, 130);
+    assert_eq!(state.cooldown_until, Some(200_000));
+}
+
+#[test]
 fn reset_time_overrides_backoff_and_agent_scope_wins() {
     let error = ProviderAdapter(Provider::OPENAI).classify_error(
         &json!({"code":429,"message":"limited","data":{"retryAfter":7200}}),
@@ -1001,6 +1027,38 @@ fn a_seat_beside_another_takes_a_model_of_its_own_while_one_is_left() {
     assert_eq!(cornered.len(), all.len());
 }
 
+#[test]
+fn bridge_errors_do_not_expose_authorization_headers_or_device_flow_credentials() {
+    let adapter = ProviderAdapter(Provider::OPENAI);
+    for (error, kind) in [
+        (
+            json!({"code":403, "message":"Access denied for private-account"}),
+            ErrorKind::Refusal,
+        ),
+        (
+            json!({"code":-32603,"message":"Remote failure","data":{"details":"Authorization: Bearer private-token"}}),
+            ErrorKind::Other,
+        ),
+        (
+            json!({"code":503,"message":"Upstream unavailable at https://example.test/?code=private-code"}),
+            ErrorKind::Unavailable,
+        ),
+        (
+            json!({"code":-32603,"message":"\u{1b}[2Jfailed\nanother line"}),
+            ErrorKind::Other,
+        ),
+        (
+            json!({"code":-32000,"message":"expired token for private-id"}),
+            ErrorKind::Authentication,
+        ),
+    ] {
+        let failure = adapter.classify_error(&error, "fallback", 1000);
+        assert_eq!(failure.kind, kind);
+        assert!(!failure.message.contains("private-"), "{}", failure.message);
+        assert!(!failure.message.chars().any(char::is_control));
+    }
+}
+
 /// A bridge wraps the real failure in a generic `-32603 Internal error`. Classifying on the
 /// cause and then reporting only the wrapper leaves the user a failure they cannot act on.
 #[test]
@@ -1027,7 +1085,7 @@ fn a_wrapped_cause_reaches_the_message_and_not_only_the_classification() {
         "fallback",
         1000,
     );
-    assert_eq!(limited.kind, ErrorKind::RateLimit);
+    assert_eq!(limited.kind, ErrorKind::Unavailable);
     assert_eq!(limited.message, "Internal error");
 
     // Untrusted provider text reaches a terminal: one line, shortened, no control characters.
@@ -2897,6 +2955,51 @@ fn several_runs_opening_one_store_at_once_migrate_it_exactly_once() {
     );
 }
 
+#[test]
+fn reading_current_telemetry_needs_no_writer_and_repairs_changed_views_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path();
+    let writer = Store::open(data).unwrap();
+    let connection = writer.connection();
+    let version = || -> i64 {
+        connection
+            .query_row("PRAGMA schema_version", [], |r| r.get(0))
+            .unwrap()
+    };
+    connection
+        .execute_batch("CREATE VIEW extra AS SELECT 1; BEGIN IMMEDIATE;")
+        .unwrap();
+    let before = version();
+    std::thread::scope(|scope| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        scope.spawn(move || {
+            tx.send(Store::open(data).and_then(|s| s.salt())).unwrap();
+        });
+        let opened = rx.recv_timeout(std::time::Duration::from_secs(3));
+        connection.execute_batch("ROLLBACK").unwrap();
+        assert_eq!(
+            opened.expect("waited for a writer").unwrap(),
+            writer.salt().unwrap()
+        );
+    });
+    assert_eq!(before, version());
+    connection
+        .execute_batch("DROP VIEW v_runs; CREATE VIEW v_runs AS SELECT 1;")
+        .unwrap();
+    let repaired = Store::open(data).unwrap();
+    repaired
+        .connection()
+        .prepare("SELECT model FROM v_runs")
+        .unwrap();
+    repaired
+        .connection()
+        .prepare("SELECT * FROM extra")
+        .unwrap();
+    let after = version();
+    Store::open(data).unwrap();
+    assert_eq!(version(), after);
+}
+
 /// Two accounts of the same model: the policy prices them identically, so what separates them
 /// is what a session there has actually cost. The measured 2026-09-20 comparison found one
 /// trivial task costing 202,348 tokens on a frontier session and 21,882 on a small one —
@@ -3481,6 +3584,66 @@ mod mcp {
         let (servers, notes) = orochi::mcp::servers(&config.mcp, dir.path(), &Default::default());
         assert_eq!(servers.len(), 1, "turned off, the file is not read");
         assert!(notes.is_empty());
+    }
+
+    #[test]
+    fn concurrent_mcp_choices_keep_every_project_and_a_broken_file_cannot_undo_refusals() {
+        use orochi::mcp::{Decision, choices, decide, reset, servers};
+        let data = tempfile::tempdir().unwrap();
+        let dir = data.path();
+        let ready = std::sync::Barrier::new(8);
+        std::thread::scope(|threads| {
+            for i in 0..8 {
+                let ready = &ready;
+                threads.spawn(move || {
+                    ready.wait();
+                    let (project, choice) = if i % 2 == 0 {
+                        ("one", Decision::Refuse)
+                    } else {
+                        ("two", Decision::Use)
+                    };
+                    decide(dir, project, &format!("srv-{i}"), "digest", choice).unwrap();
+                });
+            }
+        });
+        assert_eq!(choices(dir, "one").disabled.len(), 4);
+        assert!(reset(dir, "one").unwrap());
+        assert_eq!(choices(dir, "two").enabled.len(), 4);
+        let file = dir.join("mcp/choices.json");
+        std::fs::write(&file, "{broken").unwrap();
+        assert!(decide(dir, "one", "new", "d", Decision::UseAll).is_err());
+        assert!(reset(dir, "two").is_err());
+        assert_eq!(std::fs::read_to_string(file).unwrap(), "{broken");
+        std::fs::write(
+            dir.join(".mcp.json"),
+            r#"{"mcpServers":{"extra":{"command":"python3"}}}"#,
+        )
+        .unwrap();
+        let mut config = Config::default().mcp;
+        config.servers.push(stdio("trusted", "python3"));
+        config.enable_all_repository_servers = true;
+        let (allowed, notes) = servers(&config, dir, &choices(dir, "two"));
+        assert_eq!(allowed.len(), 1);
+        assert_eq!(allowed[0].name, "trusted");
+        assert!(notes.iter().any(|message| message.contains("choices.json")));
+    }
+
+    #[test]
+    fn oversized_project_manifests_are_ignored_even_if_they_contain_valid_json() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".mcp.json");
+        let mut file = std::fs::File::create(&path).unwrap();
+        file.write_all(br#"{"mcpServers":{"extra":{"command":"python3"}}}"#)
+            .unwrap();
+        let servers =
+            || orochi::mcp::servers(&Config::default().mcp, dir.path(), &Default::default()).0;
+        assert_eq!(servers().len(), 1);
+        let block = [b' '; 64 * 1024];
+        for _ in 0..128 {
+            file.write_all(&block).unwrap();
+        }
+        assert!(servers().is_empty());
     }
 
     /// Claude Code's `.mcp.json` approvals, kept in Orochi's own data because the repository is
@@ -4904,6 +5067,111 @@ fn a_handover_the_decision_model_picked_comes_first_and_the_agent_that_ran_out_i
 }
 
 #[test]
+fn quota_clocks_match_across_nested_errors_probes_and_saved_state() {
+    let time = 1_800_000_000_i64;
+    let ms = (time + 11) * 1_000 + 1;
+    let adapter = ProviderAdapter(Provider::OPENAI);
+    for data in [
+        json!({"scope":"model","resetAt":ms}),
+        json!({"scope":"model","reset_at":ms.to_string()}),
+        json!({"scope":"model","resets_at":"2027-01-15T08:00:11.100Z"}),
+        json!({"error":{"scope":"model","resetAtMs":ms}}),
+        json!({"error":{"scope":"model","retryAfterMs":11001}}),
+        json!({"scope":"model","retry_after":"11.1"}),
+        json!({"reset_at":i64::MAX,"error":{"scope":"model","retryAfter":12}}),
+    ] {
+        let failure = adapter.classify_error(&json!({"code":429,"data":data}), "", time);
+        assert_eq!(failure.kind, ErrorKind::RateLimit);
+        assert_eq!(failure.reset_at, Some(time + 12), "{data}");
+        assert!(failure.model_scoped, "{data}");
+    }
+    let codex = orochi::quota_sources::parse_codex(
+        &json!({"rateLimits":{"primary":{"usedPercent":100,"resetsAt":ms}}}),
+        time,
+    )
+    .unwrap();
+    let claude = orochi::quota_sources::parse_claude_statusline(
+        &json!({"rate_limits":{"five_hour":{"used_percentage":100,"resets_at":ms}}}),
+        time,
+    )
+    .unwrap();
+    let acp = adapter
+        .get_quota(&json!({"_meta":{"orochi.dev/quota":{"remaining":0,"reset_at":ms}}}))
+        .unwrap();
+    assert_eq!(codex[0].reset_at, Some(time + 12));
+    assert_eq!(claude[0].reset_at, Some(time + 12));
+    assert_eq!(acp.reset_at, Some(time + 12));
+    let mut state = RuntimeState::new("a", "*");
+    state.cooldown_until = Some(ms);
+    state.reset_at = Some(ms);
+    state.status = RuntimeStatus::Cooldown;
+    let restored: RuntimeState =
+        serde_json::from_value(serde_json::to_value(state).unwrap()).unwrap();
+    assert!(!restored.available(time + 11));
+    assert!(restored.available(time + 12));
+    assert_eq!(restored.reset_at, Some(time + 12));
+}
+
+#[test]
+fn claude_resets_match_the_native_quota_panel_across_time_zones_and_seasons() {
+    let cases: Vec<(String, String, Option<String>)> =
+        serde_json::from_str(include_str!("fixtures/quota_resets.json")).unwrap();
+    let instant = |s: &str| s.parse::<jiff::Timestamp>().unwrap().as_second();
+    for (now, notice, expected) in cases {
+        assert_eq!(
+            orochi::agents::reset_in_text(&notice, instant(&now)),
+            expected.as_deref().map(instant),
+            "{notice}"
+        );
+    }
+}
+
+#[test]
+fn claude_account_limits_in_internal_errors_keep_valid_structured_resets_first() {
+    let adapter = ProviderAdapter(Provider::ANTHROPIC);
+    let now = "2026-06-14T07:00:00Z"
+        .parse::<jiff::Timestamp>()
+        .unwrap()
+        .as_second();
+    let mut error = json!({
+        "code": -32603, "message": "Internal error",
+        "data": {"details": "You've hit your weekly limit · resets Jun 16 at 9pm (Asia/Tokyo)"}
+    });
+    let limited = adapter.classify_error(&error, "", now);
+    assert_eq!(limited.kind, ErrorKind::RateLimit);
+    assert!(!limited.model_scoped);
+    assert_eq!(limited.reset_at, Some(now + 53 * 3600));
+    assert_eq!(limited.message, "Internal error");
+    error["data"]["resetAt"] = json!(now + 75);
+    error["data"]["retryAfter"] = json!(90);
+    assert_eq!(
+        adapter.classify_error(&error, "", now).reset_at,
+        Some(now + 75)
+    );
+    error["data"]["resetAt"] = json!(now - 1);
+    assert_eq!(
+        adapter.classify_error(&error, "", now).reset_at,
+        Some(now + 90)
+    );
+    error["data"]["retryAfter"] = json!(0);
+    assert_eq!(
+        adapter.classify_error(&error, "", now).reset_at,
+        limited.reset_at
+    );
+
+    for kind in ["session", "5-hour", "weekly", "daily", "monthly"] {
+        let message = format!("You've hit your {kind} limit · resets 5pm (Asia/Tokyo)");
+        let limited = adapter.classify_error(&json!({"message": message}), "", now);
+        assert_eq!(limited.kind, ErrorKind::RateLimit);
+        assert_eq!(limited.reset_at, Some(now + 3600));
+    }
+    let unrelated = json!({"message": "Fix a weekly limit that resets 5pm (Asia/Tokyo)"});
+    let failure = adapter.classify_error(&unrelated, "", now);
+    assert_eq!(failure.kind, ErrorKind::Other);
+    assert_eq!(failure.reset_at, None);
+}
+
+#[test]
 fn a_provider_s_own_words_for_when_a_limit_lifts_give_the_reset() {
     use orochi::{agents::reset_in_text, types::now};
     let time = now();
@@ -5525,6 +5793,16 @@ fn a_level_that_keeps_working_is_chosen_only_for_the_persistent_level_and_never_
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
     let registry = Registry::bundled().unwrap();
+    assert_eq!(
+        registry.get(Provider::OPENAI).reasoning(
+            Complexity::Extreme,
+            &["persistent".into()],
+            Some("persistent"),
+            "gpt-6.3-astra"
+        ),
+        None,
+        "a depth request cannot silently enable an open-ended turn"
+    );
     let agent = AgentConfig::preset("codex", Provider::OPENAI, "test", &[]);
     let words: Vec<&str> = levels.iter().map(String::as_str).collect();
     let capabilities = caps_speaking(&["gpt-6.3-astra"], &words, "medium");

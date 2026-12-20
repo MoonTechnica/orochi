@@ -159,9 +159,9 @@ const LABELS = {
 /// has no words for gets English; nothing is half-translated.
 const WORDS = {
   ja: {
-    "No agent has been started here yet, so there are no models to choose from. Refresh models starts each one once (about twenty seconds) and lists what it offers; until then every agent may use every model it has.": "まだエージェントを一度も起動していないため、選べるモデルがありません。「モデルを更新」で各エージェントを一度起動し（約20秒）、使えるモデルを一覧にします。それまでは、どのエージェントも持っているモデルをすべて使えます。",
+    "Sign in and select the agents you want to use. Refresh models reads the model list from each enabled agent.": "使用するエージェントにサインインしてチェックを入れます。「モデルを更新」で有効なエージェントからモデル一覧を取得できます。",
     "what you want it for…": "何に使いたいか…",
-    "Orochi picks among what is checked, by cost and by what each has done here. Unchecked is never used. A note beside a model says what you want it for, in your words, and sends work that fits there sooner. \"Propose a roster\" has an agent choose from what each model is for and what it has measured; the choice is kept and you adjust it here.": "Orochi はチェックされたものの中から、コストとここでの実績で選びます。チェックのないものは使いません。モデルの横のメモには、何に使いたいかをあなたの言葉で書けます。合う作業がそこへ早く回ります。「ロスターを提案」では、各モデルの用途と実測からエージェントが選び、その結果を保存します。調整はここで行えます。",
+    "Orochi selects checked models by cost and past results. Notes beside a model guide which tasks it gets. Propose a roster uses a model to select and save a list you can edit.": "チェックを入れたモデルから、コストと過去の実績に応じて選びます。モデルの横に用途を書くと、その作業で優先されます。「AIで候補を提案」はモデルを使って選択内容を保存します。後から変更できます。",
     "One line each, in your own words. For example:\nSmall edits go to the local model.\nDesign questions go to Claude.\nKeep diffs small.": "1行に1つ、あなたの言葉で。例:\n小さな修正はローカルモデルに。\n設計の相談は Claude に。\n差分は小さく。",
     "Your preferences": "あなたの好み",
     "Read when a task is routed: a preference tilts the choice toward or away from an agent or model, and never overrides the list under Agents and models. Agents never write this, and it is never sent to a routing adviser.": "作業の振り分け時に読まれます。好みは、あるエージェントやモデルを選びやすく／選びにくくするだけで、「エージェントとモデル」の一覧を覆すことはありません。エージェントがここに書き込むことはなく、ルーティングの助言役に送られることもありません。",
@@ -183,8 +183,32 @@ const WORDS = {
     "Rename…": "名前を変更…",
     "This conversation was not divided into parts.": "この会話は分割されていません。",
     "Who may do the work": "作業を任せる相手",
-    "Propose a roster": "ロスターを提案",
+    "Propose a roster": "AIで候補を提案",
     "Refresh models": "モデルを更新",
+    "Find installed CLIs": "インストール済みのCLIを検出",
+    "Check this computer without starting an agent or contacting the registry.": "エージェントの起動やレジストリへの接続なしで、この端末を確認します。",
+    "Found on this computer": "この端末で検出",
+    "No new CLIs found.": "新しいCLIは見つかりませんでした。",
+    "Sign in to {name}…": "{name} にサインイン…",
+    "Harnesses": "ハーネス",
+    "Add from the ACP registry…": "ACPレジストリから追加…",
+    "Reading the ACP registry…": "ACPレジストリを取得しています…",
+    "The registry lists nothing.": "レジストリに登録がありません。",
+    "Check {name}": "{name} の接続を確認",
+    "Enable this agent above to check it.": "上の一覧で有効にすると接続を確認できます。",
+    "Asking the agent what it offers…": "エージェントの機能を確認しています…",
+    "could not be asked": "接続を確認できませんでした",
+    "authentication": "サインインが必要です",
+    "found on this machine — off until you turn it on above": "この端末で検出 · 上の一覧で有効にできます",
+    "detected on this machine": "この端末で検出",
+    "No configured agent uses it.": "このハーネスを使うエージェントは未設定です。",
+    "built in": "組み込み",
+    "added": "追加済み",
+    "Adding": "追加中",
+    "Added": "追加しました",
+    "Add": "追加",
+    "models": "モデル",
+    "not installed by Orochi": "手動インストールが必要",
     "No agents are configured.": "エージェントが設定されていません。",
     "No models listed yet.": "モデルはまだ一覧にありません。",
     "Not on this machine": "このマシンにはありません",
@@ -334,12 +358,85 @@ const WORDS = {
     "MCP servers": "MCP サーバー",
     Skills: "スキル",
     Plugins: "プラグイン",
-    "Every agent Orochi starts gets these servers, whichever CLI it is. A remote server is signed in to once, here, for all of them.":
-      "Orochi が起動するエージェントは、どの CLI でもここのサーバーを使えます。リモートのサーバーへのログインもここで一度するだけで、全エージェントに効きます。",
-    "Every agent Orochi starts is told of these skills at the start of a conversation and reads one when the work calls for it, whichever CLI it is.":
-      "Orochi が起動するエージェントには、どの CLI でも会話の始めにこれらのスキルが伝えられ、必要なときに読まれます。",
-    "A plugin's skills, commands and MCP servers reach every agent. Hooks, sub-agents and LSP servers belong to one CLI and are left out.":
-      "プラグインのスキル・コマンド・MCP サーバーは全エージェントに渡ります。フック・サブエージェント・LSP は特定の CLI 専用なので使いません。",
+    "Execution profiles": "実行プロファイル",
+    "Offline preview": "オフラインプレビュー",
+    "No saved capabilities for this selection. Run orochi agents --discover before previewing.": "この条件で使えるモデル情報がありません。事前に orochi agents --discover で取得してください。",
+    "Agents without saved capabilities": "モデル情報のないエージェント",
+    "Agent ID": "エージェント ID",
+    "Model ID": "モデル ID",
+    "Automatic": "自動選択",
+    "Preview a read-only seat": "読み取り専用の担当として確認",
+    "Task classification": "依頼の分類",
+    "Other eligible routes": "ほかの候補",
+    "Unmet profile requirements": "満たせなかったプロファイルの条件",
+    "Hooks cannot run inside a sandbox. A before hook will block the request.": "サンドボックス内ではフックを使えません。送信前のフックがあると依頼が止まります。",
+    "Describe a task to try with the saved profiles": "保存済みの設定で試したい依頼を入力",
+    "Preview route": "選択結果を確認",
+    "Choose a folder and enter a task.": "フォルダを選び、依頼を入力してください。",
+    "Matched profiles": "適用プロファイル",
+    "Skipped servers": "利用できないサーバー",
+    "Hooks": "フック",
+    "System instructions": "システム指示",
+    "characters": "文字",
+    "Native append": "アダプター経由の追記",
+    "Prompt preamble": "プロンプトの先頭に追加",
+    "Capabilities saved": "能力情報の保存日時",
+    "Uses saved capabilities. No agent, model or hook runs.": "保存済みの能力情報を使います。エージェント・モデル・フックは起動しません。",
+    "Reload profiles": "再読み込み",
+    "New profile": "新規プロファイル",
+    "Profiles apply in order. Matching tool lists intersect. The last matching effort wins.": "上から順に適用します。スキルと MCP は一致した設定すべてで許可したものに絞り、推論強度は最後の指定を使います。",
+    "No profiles yet. You can preview the current defaults below.": "プロファイルはまだありません。下のプレビューで現在の設定を試せます。",
+    "Preferred": "優先",
+    "Move up": "上に移動",
+    "Move down": "下に移動",
+    "Read-only seats": "読み取り専用の担当",
+    "Other seats": "通常の担当",
+    "All routes": "すべての組み合わせ",
+    "Required MCP servers": "必須 MCP サーバー",
+    "e.g. API review": "例　API レビュー",
+    "Match routes": "適用条件",
+    "Agent IDs": "エージェント ID",
+    "Model IDs": "モデル ID",
+    "Task types": "タスクの種類",
+    "Languages": "言語",
+    "Task complexity": "タスクの難易度",
+    "Seat": "担当",
+    "Any seat": "すべての担当",
+    "Separate values with commas. Empty filters match all. Use * in names. Complexity accepts the four levels shown.": "複数の値はカンマで区切ります。空欄はすべてに一致します。名前には * が使えます。難易度は表示の4段階から指定します。",
+    "Routing": "実行先の選択",
+    "Reasoning effort": "推論強度",
+    "Session mode": "セッションモード",
+    "Exact adapter value": "アダプターの値を指定",
+    "Required reasoning value": "必須の推論強度",
+    "Only models offering this exact value can be selected. Use the agent and model filters to limit this rule.": "指定した値を使えるモデルだけが候補になります。適用範囲はエージェント・モデルの条件で絞れます。",
+    "Enter a reasoning value.": "推論強度の値を入力してください。",
+    "Inherit": "引き継ぐ",
+    "simple": "低",
+    "normal": "標準",
+    "complex": "高",
+    "extreme": "最高",
+    "Prefer matching routes": "一致する組み合わせを優先する",
+    "Tools": "ツール",
+    "Only selected": "指定したものだけ",
+    "Names": "名前",
+    "Enter names for each selected list.": "「指定したものだけ」を選んだ場合は名前を入力してください。",
+    "Orochi appends these instructions through the adapter when supported. Other agents receive a prompt preamble.": "対応するアダプターではシステム指示に追記し、その他ではプロンプトの先頭に追加します。",
+    "Use trusted local commands. Before hooks can stop dispatch or add context. After hooks report the result.": "信頼できるローカルコマンドを指定してください。実行前のフックは送信を止めたり、補足情報を加えたりできます。実行後のフックには結果を渡します。",
+    "Event": "実行タイミング",
+    "Before prompt": "プロンプト送信前",
+    "After prompt": "応答後",
+    "Timeout in seconds": "制限時間（秒）",
+    "Executable name or absolute path": "実行ファイル名または絶対パス",
+    "Arguments as a JSON array": "引数（JSON 配列）",
+    "Send task text to this hook": "このフックに依頼文を渡す",
+    "Hook arguments must be an array of strings.": "フックの引数は文字列の配列で入力してください。",
+    "Remove hook": "フックを削除",
+    "Add hook": "フックを追加",
+    "Save profile": "プロファイルを保存",
+    "Remove this profile?": "プロファイルを削除しますか？",
+    "Execution profiles can limit which servers a session gets. A remote sign-in is shared by agents using that server.": "実行プロファイルで、各セッションに渡すサーバーを絞り込めます。リモートのログイン情報は、そのサーバーを使うエージェントで共有します。",
+    "Execution profiles can narrow the skill list. Agents read a skill file when the work calls for it.": "実行プロファイルでスキルを絞り込めます。エージェントは作業に必要なスキルのファイルを読みます。",
+    "Execution profiles can filter plugin skills, commands and MCP servers. Configure local hooks separately in a profile.": "プラグインのスキル、コマンド、MCP サーバーを実行プロファイルで絞り込めます。ローカルのフックはプロファイルに別途設定してください。",
     "Use what this machine's CLIs have": "この Mac の CLI に入っているものも使う",
     "Skills in ~/.claude/skills, ~/.codex/skills and ~/.agents/skills, and the plugins Claude Code has installed.":
       "~/.claude/skills・~/.codex/skills・~/.agents/skills のスキルと、Claude Code に入っているプラグインです。",
@@ -452,6 +549,7 @@ const WORDS = {
     "Cmd-Enter to send · Enter for a new line": "⌘Enter で送信 · Enter で改行",
     Send: "送信",
     Stop: "停止",
+    "Cancel wait": "待機を取り消す",
     "Message…": "メッセージ…",
     "How far should Orochi take each request?": "Orochi が各依頼をどこまで進めるか",
     "One agent, one pass: quick answers and small changes": "一人で一回。すぐ答える質問や小さな変更に",
@@ -640,6 +738,15 @@ const WORDS = {
     Install: "インストール",
     "How to install": "インストール方法",
     "Sign in…": "サインイン…",
+    "Sign in to continue": "サインインが必要です",
+    "Sign in to pending agents": "認証が必要なエージェントにサインイン",
+    "Each agent handles sign-in in Terminal.": "ターミナルで各エージェントの案内に従ってください。",
+    "Finish signing in in Terminal, then continue here.": "ターミナルで認証を済ませてから、この会話を続けてください。",
+    "No pending sign-ins. Use /login <agent> to choose one.": "認証待ちはありません。個別に指定するには /login エージェント名 を入力してください。",
+    "Use /login, /login <agents> or /login --all.": "/login、/login エージェント名（複数可）、/login --all のいずれかを入力してください。",
+    "Sign in again…": "再サインイン…",
+    "Sign in together…": "まとめてサインイン…",
+    "Agent accounts": "エージェントのアカウント",
     "Installing…": "インストール中…",
     "Installing. Node.js and the CLIs chosen go under Orochi's data directory; nothing on the system is changed.":
       "インストール中です。Node.js と選んだ CLI は Orochi のデータディレクトリに入り、システムには何も変更を加えません。",
@@ -720,8 +827,6 @@ const WORDS = {
     config: "設定",
     "this Mac's environment": "このコンピューターの環境変数",
     "nothing carried": "引き継ぐものなし",
-    "Get a token": "トークンを取得",
-    "Renew token": "トークンを更新",
     "localhost inside reaches this Mac on": "中の localhost からこのコンピューターに届くポート:",
     value: "値",
     "Store key": "キーを保存",
@@ -1601,7 +1706,7 @@ function place(project, { cwd, threads, branch }, showFolder) {
     marks.append(agents);
     marks.append(text("span", "more", `${threads.length} ${t("conversations")}`));
     const count = (status) => threads.filter((th) => th.status === status).length;
-    for (const status of ["needs_you", "working", "background"]) {
+    for (const status of ["needs_you", "working", "background", "held"]) {
       if (count(status)) {
         const flag = drawn(MARKS[status], "state");
         flag.dataset.status = status;
@@ -1989,8 +2094,8 @@ async function moveOn(ids) {
 function threadMenu(project, thread) {
   // A turn still running, or a terminal sitting in the thread, holds it: deleting it under
   // them is refused by the core, so the line says why instead of failing afterwards.
-  const held = ["working", "needs_you", "queued", "background"].includes(thread.status);
-  const running = ["working", "needs_you", "background"].includes(thread.status);
+  const held = ["working", "needs_you", "queued", "background", "held"].includes(thread.status);
+  const running = ["working", "needs_you", "background", "held"].includes(thread.status);
   return [
     {
       key: "rename", label: "Rename", icon: "pencil",
@@ -2030,11 +2135,11 @@ function threadMenu(project, thread) {
     // screen stops them.
     ...(running
       ? [{
-          key: "stop", label: "Stop", icon: "square",
+          key: "stop", label: thread.status === "held" ? "Cancel wait" : "Stop", icon: "square",
           run: () =>
             thread.status === "background"
               ? call("stop_seat", { thread: thread.id, seat: null })
-              : call("interrupt", { thread: thread.id }),
+              : stopThread(thread.id, thread),
         }]
       : []),
     {
@@ -2070,7 +2175,7 @@ function threadMenu(project, thread) {
 function placeMenu(project, { cwd, threads, branch }, { primary, folded, toggle }) {
   const own = threads.length > 0 && threads.every((th) => th.worktree);
   const held = threads.some((th) =>
-    ["working", "needs_you", "queued", "background"].includes(th.status) || th.terminal,
+    ["working", "needs_you", "queued", "background", "held"].includes(th.status) || th.terminal,
   );
   return [
     ...(primary
@@ -2257,7 +2362,7 @@ function tabMenu(id, g) {
 function projectMenu(project) {
   const inside = project.threads.map((th) => th.id);
   const held = project.threads.some((th) =>
-    ["working", "needs_you", "background"].includes(th.status) || th.terminal,
+    ["working", "needs_you", "background", "held"].includes(th.status) || th.terminal,
   );
   return [
     { key: "new", label: "New thread", icon: "plus", run: () => startIn(project.root, false, true) },
@@ -2943,6 +3048,7 @@ function watchSizes(host, held) {
 
 function projectCheckStatus(routine) {
   if (routine.last_skipped === "unchanged") return "No project changes";
+  if (routine.last_state === "held") return STATES.held;
   if (routine.last_skipped === "failed" || ["failed", "interrupted"].includes(routine.last_state)) return "Check failed";
   if (routine.last_skipped) return "Check skipped";
   if (routine.last_state === "reported") return "Report posted";
@@ -4747,19 +4853,33 @@ async function drawSetup(fresh) {
         });
         action = link;
       }
-    } else if (agent.signed_in === false) {
+    } else if (agent.signed_in === false || loginNames.includes(agent.id)) {
       note = t("installed · not signed in");
       const button = document.createElement("button");
       button.type = "button";
       button.textContent = t("Sign in…");
       button.title = t("Sign-in opens in Terminal: the CLI opens a browser and takes the result at the keyboard.");
-      button.addEventListener("click", () => call("setup_login", { agent: agent.id }));
+      button.addEventListener("click", () => startLogin(agent.id));
       action = button;
     } else {
       note = t(agent.signed_in ? "installed · signed in" : "installed");
       done = true;
+      if (agent.login || agent.signed_in == null) {
+        const button = text("button", null, t(agent.signed_in ? "Sign in again…" : "Sign in…"));
+        button.type = "button";
+        button.addEventListener("click", () => startLogin(agent.id));
+        action = button;
+      }
     }
     rows.append(setupRow(agent.id, note, done, action));
+  }
+  const toSignIn = view.agents.filter((agent) => INSTALLED.has(agent.status) &&
+    (loginNames.includes(agent.id) || (agent.signed_in !== true && agent.login))).map((agent) => agent.id);
+  if (toSignIn.length > 1) {
+    const button = text("button", null, t("Sign in together…"));
+    button.type = "button";
+    button.addEventListener("click", () => startLogin(toSignIn.join(" ")));
+    rows.append(setupRow(t("Agent accounts"), toSignIn.join(", "), false, button));
   }
   // The sandbox host is offered beside the agents: a project's tests, servers and Docker run
   // in it. Unticked: it is set up the first time a project is given one, since most never are.
@@ -5308,15 +5428,6 @@ function drawSignIn(view) {
     ];
     row.append(text("span", carried.length ? "where" : "where missing", carried.length ? carried.join(", ") : t("nothing carried")));
     if (!carried.length && r.hint) row.append(text("span", "sbx-hint", r.hint));
-    if (r.agent.includes("claude")) {
-      row.append(sandboxAction(carried.length ? "Renew token" : "Get a token", async () => {
-        try {
-          await invoke("sandbox_login", { agent: r.agent });
-        } catch (error) {
-          report(String(error));
-        }
-      }));
-    }
     box.append(row);
   }
   if (view.host_ports?.length) {
@@ -5974,6 +6085,7 @@ const BUCKETS = [
   ["Needs you", (th) => th.status === "needs_you"],
   ["Working", (th) => th.status === "working" || th.status === "queued"],
   ["In the background", (th) => th.status === "background"],
+  [STATES.held, (th) => th.status === "held"],
   ["Done", () => true],
 ];
 
@@ -6013,6 +6125,7 @@ function drawActivity(host) {
         (!state.unreadOnly || th.unread > 0) &&
         !(name === "Done" && state.cleared.get(th.id) === th.updated_at),
     );
+    if (name === STATES.held && !shown.length) continue;
     if (name === "Done") done.push(...shown);
     const bucket = text("section", "bucket");
     bucket.dataset.bucket = name;
@@ -6029,7 +6142,8 @@ function drawActivity(host) {
       row.className = "row";
       row.append(drawn(MARKS[th.status] || "circle", "state"));
       const title = th.title || t("New conversation");
-      row.title = title;
+      row.title = th.status === "held" && th.held_until
+        ? title + " · " + new Date(th.held_until * 1000).toLocaleString() : title;
       row.append(text("span", "name", title));
       if (th.unread > 0) row.append(text("span", "unread", String(th.unread)));
       row.append(text("span", "where", th.where));
@@ -7734,6 +7848,7 @@ function drawRoster(host, roster) {
     report(t("Starting every agent once to read what it offers…"));
     try {
       await call("refresh_models", {});
+      await refreshLogins();
       report("");
       await drawScreen();
     } catch (error) {
@@ -7741,7 +7856,25 @@ function drawRoster(host, roster) {
       refresh.disabled = false;
     }
   });
-  head.append(propose, refresh);
+  const detect = text("button", null, t("Find installed CLIs"));
+  detect.type = "button";
+  detect.title = t("Check this computer without starting an agent or contacting the registry.");
+  detect.dataset.action = "detect-installed";
+  detect.addEventListener("click", async () => {
+    detect.disabled = true;
+    try {
+      const changes = await invoke("detect_installed", {});
+      await drawScreen();
+      report(changes?.found?.length
+        ? t("Found on this computer") + " · " + changes.found.join(", ")
+        : t("No new CLIs found."));
+    } catch (error) {
+      report(String(error));
+    } finally {
+      detect.disabled = false;
+    }
+  });
+  head.append(detect, refresh, propose);
   section.append(head);
   const all = (roster?.agents || []).filter((a) => !a.routing_only);
   const entries = all.filter((a) => a.installed !== false);
@@ -7758,7 +7891,7 @@ function drawRoster(host, roster) {
       text(
         "p",
         "caveat first-look",
-        t("No agent has been started here yet, so there are no models to choose from. Refresh models starts each one once (about twenty seconds) and lists what it offers; until then every agent may use every model it has."),
+        t("Sign in and select the agents you want to use. Refresh models reads the model list from each enabled agent."),
       ),
     );
   }
@@ -7774,8 +7907,16 @@ function drawRoster(host, roster) {
       await call("set_roster", { agent: agent.id, models: agent.models, off: !on.checked });
       await drawScreen();
     });
-    who.append(on, text("strong", null, agent.id), text("span", "where", agent.provider));
-    card.append(who);
+    who.append(on, text("strong", null, agent.id));
+    if (agent.provider && agent.provider !== agent.id) who.append(text("span", "where", agent.provider));
+    const account = text("div", "roster-account");
+    const sign = text("button", null, t("Sign in…"));
+    sign.type = "button";
+    sign.dataset.login = agent.id;
+    sign.setAttribute("aria-label", t("Sign in to {name}…").replace("{name}", agent.id));
+    sign.addEventListener("click", () => startLogin(agent.id));
+    account.append(who, sign);
+    card.append(account);
     if (!agent.known.length) {
       card.append(text("p", "caveat", t("No models listed yet.")));
       section.append(card);
@@ -7820,6 +7961,11 @@ function drawRoster(host, roster) {
         await drawScreen();
       });
       row.append(note);
+      const selectors = [
+        [t("Reasoning effort"), model.reasoning], [t("Session mode"), model.modes],
+      ].filter(([, values]) => values?.length);
+      if (selectors.length) row.append(text("div", "roster-selectors",
+        selectors.map(([label, values]) => label + "  " + values.join(", ")).join("  ·  ")));
       list.append(row);
     }
     card.append(list);
@@ -7829,7 +7975,7 @@ function drawRoster(host, roster) {
     text(
       "p",
       "caveat",
-      t("Orochi picks among what is checked, by cost and by what each has done here. Unchecked is never used. A note beside a model says what you want it for, in your words, and sends work that fits there sooner. \"Propose a roster\" has an agent choose from what each model is for and what it has measured; the choice is kept and you adjust it here."),
+      t("Orochi selects checked models by cost and past results. Notes beside a model guide which tasks it gets. Propose a roster uses a model to select and save a list you can edit."),
     ),
   );
   // An agent Orochi knows of but this machine does not have: nothing to choose, so it is not
@@ -7854,7 +8000,8 @@ function drawRoster(host, roster) {
 // The harnesses under the roster: every agent CLI Orochi knows how to drive, what each said
 // about itself when last asked, and the way to add one from the ACP registry. A check opens
 // a session and reads what the agent advertises; it sends no prompt, so it spends nothing.
-function drawHarnesses(host, rows) {
+function drawHarnesses(host, rows, agents) {
+  const enabled = new Map(agents.map((a) => [a.id, a.enabled]));
   const section = text("div", "roster-screen harness-screen");
   const head = text("div", "roster-head");
   head.append(text("h3", null, t("Harnesses")));
@@ -7865,7 +8012,14 @@ function drawHarnesses(host, rows) {
   const findings = (report) => {
     const list = text("div", "harness-findings");
     if (report.failed) {
-      list.append(text("div", "finding gap", `${report.agent}: ${t("could not be asked")} (${report.failed})`));
+      list.append(text("div", "finding gap", `${report.agent} · ${t("could not be asked")} (${report.failed === "authentication" ? t("authentication") : report.failed})`));
+      if (report.failed === "authentication") {
+        const login = text("button", "link", t("Sign in…"));
+        login.type = "button";
+        login.setAttribute("aria-label", t("Sign in to {name}…").replace("{name}", report.agent));
+        login.addEventListener("click", () => startLogin(report.agent));
+        list.append(login);
+      }
       return list;
     }
     const who = [report.name, report.version].filter(Boolean).join(" ");
@@ -7881,22 +8035,40 @@ function drawHarnesses(host, rows) {
     const card = text("div", "card harness");
     card.dataset.harness = row.id;
     const who = text("div", "who");
-    who.append(text("strong", null, row.name || row.id), text("span", "where", row.provider));
-    if (row.detected) who.append(text("span", "where", t("found on this machine — off until you turn it on above")));
-    else if (row.added) who.append(text("span", "where", t("added")));
+    const label = row.name || row.id;
+    who.append(text("strong", null, label));
+    if (row.provider && row.provider !== label) who.append(text("span", "where", row.provider));
+    if (row.detected) {
+      const active = row.agents.some((id) => enabled.get(id));
+      who.append(text("span", "where", t(active ? "detected on this machine" : "found on this machine — off until you turn it on above")));
+    } else if (row.added) who.append(text("span", "where", t("added")));
     card.append(who);
     if (!row.agents.length) card.append(text("p", "caveat", t("No configured agent uses it.")));
     const results = text("div", "harness-results");
-    for (const report of row.checked || []) results.append(findings(report));
+    const checked = new Map((row.checked || []).map((r) => [r.agent, r]));
+    for (const report of checked.values()) results.append(findings(report));
     for (const agent of row.agents) {
-      const check = text("button", "link", `${t("Check")} ${agent}`);
+      const check = text("button", "link", t("Check {name}").replace("{name}", agent));
       check.dataset.check = agent;
+      if (enabled.get(agent) === false) {
+        check.disabled = true;
+        check.title = t("Enable this agent above to check it.");
+      }
       check.addEventListener("click", async () => {
         check.disabled = true;
         report(t("Asking the agent what it offers…"));
         try {
           const answered = await call("check_agent", { agent });
           report("");
+          if (answered?.failed) {
+            // Only successful checks are kept on disk. Show the current failure
+            // in place of a stale success without losing other agents' results.
+            checked.set(agent, answered);
+            results.replaceChildren(...Array.from(checked.values(), findings));
+            check.disabled = false;
+            if (answered.failed === "authentication") await refreshLogins();
+            return;
+          }
           await drawScreen();
           if (!answered) check.disabled = false;
         } catch (error) {
@@ -8181,6 +8353,7 @@ const SETTINGS_PAGES = [
   ["general", "General"],
   ["sep"],
   ["roster", "Agents and models"],
+  ["profiles", "Execution profiles"],
   ["roles", "Agent roles"],
   ["preferences", "Preferences"],
   ["accounts", "Accounts"],
@@ -8253,7 +8426,7 @@ async function drawSettings() {
   el("settings-title").textContent =
     t(SETTINGS_PAGES.find(([p]) => p === state.settings)?.[1] || "Settings");
   const host = el("settings-body");
-  if (state.settings === "roles" && host.dataset.page === "roles" && host.children?.length) return;
+  if (["roles", "profiles"].includes(state.settings) && host.dataset.page === state.settings && host.children?.length) return;
   host.dataset.page = state.settings;
   // A key half typed into the sign-in form is not redrawn away.
   if (state.settings === "sandboxes" && state.secretTyping && host.children?.length) return;
@@ -8354,7 +8527,7 @@ const MCP_STATE = {
 const APPROVAL = { approved: "Approved", pending: "Not decided", rejected: "Refused" };
 
 async function drawMcp(host) {
-  host.append(text("p", "caveat", t("Every agent Orochi starts gets these servers, whichever CLI it is. A remote server is signed in to once, here, for all of them.")));
+  host.append(text("p", "caveat", t("Execution profiles can limit which servers a session gets. A remote sign-in is shared by agents using that server.")));
   const add = document.createElement("button");
   add.type = "button";
   add.className = "mcp-add";
@@ -8524,12 +8697,424 @@ function toggleSwitch(on, onChange) {
   return box;
 }
 
+// Execution profiles are ordered. The editor saves the list it actually read so a
+// second window or a CLI edit cannot be silently overwritten.
+function profileButton(label, style, action) {
+  const button = text("button", style, t(label));
+  button.type = "button";
+  button.addEventListener("click", action);
+  return button;
+}
+
+function profilePreview(host, roster) {
+  const card = text("div", "card profile-preview");
+  const top = text("div", "where", t("Offline preview"));
+  const root = text("span", "profile-root", state.cwd || state.folders[0]?.root || "");
+  const pick = profileButton("Choose a folder", "profile-folder", async () => {
+    const choice = await pickFolder();
+    if (choice) {
+      root.textContent = choice;
+      invalidate();
+    }
+  });
+  const folder = text("div", "profile-row");
+  folder.append(root, pick);
+  const task = text("textarea", "profile-task");
+  task.rows = 2;
+  task.placeholder = t("Describe a task to try with the saved profiles");
+  task.setAttribute("aria-label", task.placeholder);
+  const result = text("div", "profile-result");
+  result.setAttribute("aria-live", "polite");
+  let revision = 0;
+  function invalidate() {
+    revision++;
+    result.replaceChildren();
+  }
+  task.addEventListener("input", invalidate);
+  const filters = text("div", "profile-grid");
+  const select = (caption, cls, parent = filters) => {
+    const label = text("label", "profile-field", t(caption));
+    const box = text("select", cls);
+    label.append(box);
+    parent.append(label);
+    box.addEventListener("change", invalidate);
+    return box;
+  };
+  const choices = (box, ids) => {
+    box.replaceChildren();
+    for (const id of ["", ...ids]) {
+      const option = text("option", null, id || t("Automatic"));
+      option.value = id;
+      box.append(option);
+    }
+    box.value = "";
+  };
+  const enabled = (roster?.agents || []).filter((a) => a.enabled && !a.routing_only);
+  const agent = select("Agent ID", "preview-agent");
+  const model = select("Model ID", "preview-model");
+  const axes = text("div", "profile-grid preview-axes");
+  const reasoning = select("Reasoning effort", "preview-reasoning", axes);
+  const mode = select("Session mode", "preview-mode", axes);
+  const seatLabel = text("label", "profile-check");
+  const read = text("input", "preview-read-only");
+  read.type = "checkbox";
+  const known = () => enabled.find((a) => a.id === agent.value)?.known || [];
+  const updateAxes = () => {
+    const current = known().find((m) => m.id === model.value);
+    choices(reasoning, current?.reasoning || []);
+    choices(mode, current?.modes || []);
+    reasoning.disabled = !current?.reasoning?.length;
+    mode.disabled = read.checked || !current?.modes?.length;
+    axes.hidden = !current?.reasoning?.length && !current?.modes?.length;
+  };
+  choices(agent, enabled.map((a) => a.id));
+  const updateModels = () => {
+    const ids = known().filter((m) => m.chosen).map((m) => m.id);
+    choices(model, ids);
+    model.disabled = !ids.length;
+    updateAxes();
+  };
+  agent.addEventListener("change", updateModels);
+  model.addEventListener("change", updateAxes);
+  updateModels();
+  read.addEventListener("change", () => {
+    invalidate();
+    mode.disabled = read.checked || !known().find((m) => m.id === model.value)?.modes?.length;
+  });
+  seatLabel.append(read, text("span", null, t("Preview a read-only seat")));
+  const run = profileButton("Preview route", "profile-run", async () => {
+    const request = {
+      root: root.textContent, task: task.value.trim(),
+      agent: agent.value || null, model: model.value || null, read_only: !!read.checked,
+      reasoning: reasoning.value || null, mode: mode.disabled ? null : mode.value || null,
+    };
+    const submitted = revision;
+    result.replaceChildren();
+    if (!request.root || !request.task) {
+      result.append(text("div", "note", t("Choose a folder and enter a task.")));
+      return;
+    }
+    run.disabled = true;
+    try {
+      const plan = await invoke("preview_profile", { request });
+      if (submitted !== revision) return;
+      const best = plan.candidates[0];
+      const info = plan.execution;
+      const line = (label, list) => {
+        const row = text("div", "profile-detail");
+        row.append(text("span", "note", t(label)), text("span", null, list.join(", ") || t("None")));
+        result.append(row);
+      };
+      const route = (c) => [c.agent, c.model, c.reasoning_level, c.mode].filter(Boolean).join(" / ");
+      result.append(text("strong", "profile-choice", route(best)));
+      const descriptor = plan.descriptor;
+      if (descriptor) line("Task classification", [descriptor.task_type, descriptor.language, t(descriptor.complexity)]);
+      line("Matched profiles", info.profiles);
+      line("Skills", info.skills);
+      line("MCP servers", info.mcp);
+      if (info.skipped_mcp.length) line("Skipped servers", info.skipped_mcp);
+      if (plan.profile_blocks?.length) line("Unmet profile requirements", plan.profile_blocks);
+      line("Hooks", info.hooks.map((event) => t(event === "before_prompt" ? "Before prompt" : "After prompt")));
+      if (info.sandboxed && info.hooks.length) result.append(text("div", "note error",
+        t("Hooks cannot run inside a sandbox. A before hook will block the request.")));
+      if (plan.candidates.length > 1) line("Other eligible routes", plan.candidates.slice(1, 4).map(route));
+      if (plan.discovery_failures?.length) {
+        line("Agents without saved capabilities", plan.discovery_failures.map((f) => f.agent));
+      }
+      if (info.system_prompt_chars) line("System instructions", [
+        String(info.system_prompt_chars) + " " + t("characters"),
+        t(info.native_system_prompt ? "Native append" : "Prompt preamble"),
+      ]);
+      result.append(text("div", "note", t("Capabilities saved") + " " + new Date(plan.cached_at * 1000).toLocaleString()));
+    } catch (error) {
+      const reason = String(error);
+      if (submitted !== revision) return;
+      result.append(text("div", "note error", reason.includes("no saved ACP capabilities")
+        ? t("No saved capabilities for this selection. Run orochi agents --discover before previewing.")
+        : reason));
+    } finally {
+      run.disabled = false;
+      if (submitted === revision) result.scrollIntoView?.({ block: "nearest" });
+    }
+  });
+  const actions = text("div", "profile-row");
+  actions.append(text("span", "note", t("Uses saved capabilities. No agent, model or hook runs.")), run);
+  card.append(top, folder, filters, axes, seatLabel, task, actions, result);
+  host.append(card);
+}
+
+async function drawProfiles(host) {
+  const [profiles, roster] = await Promise.all([call("execution_profiles", {}), call("roster", {})]);
+  if (state.settings !== "profiles") return;
+  host.replaceChildren();
+  const reload = () => drawProfiles(host);
+  if (!profiles) {
+    host.append(profileButton("Reload profiles", "profile-reload", reload));
+    return;
+  }
+  let saving = false;
+  const persist = async (next, error) => {
+    if (saving) return false;
+    saving = true;
+    error.textContent = "";
+    try {
+      await invoke("save_execution_profiles", { expected: profiles, profiles: next });
+      await reload();
+      return true;
+    } catch (reason) {
+      error.textContent = String(reason);
+      return false;
+    } finally {
+      saving = false;
+    }
+  };
+  const edit = (index) => {
+    host.replaceChildren();
+    profileEditor(host, profiles, index, persist, reload, roster);
+    host.scrollTop = 0;
+  };
+  const actions = text("div", "actions");
+  const create = profileButton("New profile", "primary profile-new", () => edit(profiles.length));
+  actions.append(create, profileButton("Reload profiles", "profile-reload", reload));
+  host.append(text("p", "caveat", t("Profiles apply in order. Matching tool lists intersect. The last matching effort wins.")), actions);
+  const error = text("div", "note error");
+  error.setAttribute("role", "alert");
+  host.append(error);
+  if (!profiles.length) host.append(text("p", "empty", t("No profiles yet. You can preview the current defaults below.")));
+  profiles.forEach((p, i) => {
+    const card = text("div", "card extension profile-card");
+    const row = text("div", "where");
+    const toggle = toggleSwitch(!p.disabled, async (enabled) => {
+      toggle.disabled = true;
+      const next = profiles.slice();
+      next[i] = { ...p, disabled: !enabled };
+      if (!(await persist(next, error))) {
+        toggle.checked = !p.disabled;
+        toggle.disabled = false;
+      }
+    });
+    toggle.setAttribute("aria-label", p.name);
+    row.append(toggle, text("strong", "profile-name", p.name));
+    if (p.prefer) row.append(text("span", "badge", t("Preferred")));
+    if (p.effort) row.append(text("span", "badge", t(p.effort)));
+    if (p.reasoning) row.append(text("span", "badge", p.reasoning));
+    const move = (index) => {
+      const next = profiles.slice();
+      [next[i], next[index]] = [next[index], next[i]];
+      return persist(next, error);
+    };
+    const up = profileButton("↑", "profile-up", () => move(i - 1));
+    const down = profileButton("↓", "profile-down", () => move(i + 1));
+    up.disabled = i === 0;
+    down.disabled = i === profiles.length - 1;
+    up.setAttribute("aria-label", t("Move up") + " " + p.name);
+    down.setAttribute("aria-label", t("Move down") + " " + p.name);
+    row.append(up, down, profileButton("Edit", "profile-edit", () => edit(i)));
+    const summary = [
+      ...p.agents, ...p.models, ...p.tasks, ...p.languages, ...p.complexities.map(t),
+      p.read_only == null ? "" : t(p.read_only ? "Read-only seats" : "Other seats"),
+    ].filter(Boolean);
+    card.append(row, text("div", "note", summary.join(" · ") || t("All routes")));
+    const scopes = [];
+    if (p.skills != null) scopes.push(t("Skills") + " " + (p.skills.join(", ") || t("None")));
+    if (p.mcp != null) scopes.push("MCP " + (p.mcp.join(", ") || t("None")));
+    if (p.require_mcp.length) scopes.push(t("Required MCP servers") + " " + p.require_mcp.join(", "));
+    if (p.system_prompt) scopes.push(t("System instructions"));
+    if (p.hooks.length) scopes.push(t("Hooks") + " " + p.hooks.length);
+    if (scopes.length) card.append(text("div", "note", scopes.join(" · ")));
+    host.append(card);
+  });
+  profilePreview(host, roster);
+}
+
+function profileEditor(host, profiles, index, persist, cancel, roster) {
+  const original = profiles[index] || {};
+  const card = text("div", "card profile-form");
+  host.append(card);
+  const section = (caption) => {
+    card.append(text("h3", null, t(caption)));
+    const grid = text("div", "profile-grid");
+    card.append(grid);
+    return grid;
+  };
+  function field(parent, caption, key, control, value) {
+    const label = text("label", "profile-field");
+    label.append(text("span", null, t(caption)), control);
+    control.className = "profile-" + key;
+    control.value = value ?? "";
+    parent.append(label);
+    return control;
+  }
+  function input(parent, caption, key, value, hint) {
+    const box = document.createElement("input");
+    box.type = "text";
+    box.spellcheck = false;
+    box.placeholder = hint || "";
+    return field(parent, caption, key, box, value);
+  }
+  function dropdown(parent, caption, key, selected, choices) {
+    const select = document.createElement("select");
+    for (const [value, label] of choices) {
+      const option = text("option", null, t(label));
+      option.value = value;
+      select.append(option);
+    }
+    return field(parent, caption, key, select, selected);
+  }
+  const check = (parent, caption, key, value) => {
+    const label = text("label", "profile-check");
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    box.className = "profile-" + key;
+    box.checked = !!value;
+    label.append(box, text("span", null, t(caption)));
+    parent.append(label);
+    return box;
+  };
+  const list = (parent, caption, key, hint) => {
+    const source = original[key] || [];
+    const box = input(parent, caption, key, source.join(", "), hint);
+    return () => box.value === source.join(", ") ? source : box.value.split(",").map((x) => x.trim()).filter(Boolean);
+  };
+  const name = input(card, "Name", "name", original.name, t("e.g. API review"));
+  const matches = section("Match routes");
+  const agents = list(matches, "Agent IDs", "agents", "codex, claude");
+  const models = list(matches, "Model IDs", "models", "gpt-*, claude-*");
+  const tasks = list(matches, "Task types", "tasks", "review, implementation");
+  const languages = list(matches, "Languages", "languages", "rust, python");
+  const complexities = list(matches, "Task complexity", "complexities", "simple, normal, complex, extreme");
+  const read = dropdown(matches, "Seat", "seat", String(original.read_only ?? ""), [
+    ["", "Any seat"], ["true", "Read-only seats"], ["false", "Other seats"],
+  ]);
+  card.append(text("div", "note", t("Separate values with commas. Empty filters match all. Use * in names. Complexity accepts the four levels shown.")));
+  const route = section("Routing");
+  const effort = dropdown(route, "Reasoning effort", "effort", original.reasoning ? "exact" : original.effort, [
+    ["", "Inherit"], ...["simple", "normal", "complex", "extreme"].map((level) => [level, level]),
+    ["exact", "Exact adapter value"],
+  ]);
+  const prefer = check(route, "Prefer matching routes", "prefer", original.prefer);
+  const exact = text("div", "profile-exact");
+  const reasoning = input(exact, "Required reasoning value", "reasoning", original.reasoning, "xhigh");
+  const levels = document.createElement("datalist");
+  levels.id = "profile-reasoning-values";
+  for (const value of new Set((roster?.agents || []).flatMap((a) =>
+    (a.known || []).flatMap((m) => m.reasoning || [])))) {
+    const option = document.createElement("option");
+    option.value = value;
+    levels.append(option);
+  }
+  reasoning.setAttribute("list", levels.id);
+  exact.append(levels, text("div", "note", t("Only models offering this exact value can be selected. Use the agent and model filters to limit this rule.")));
+  const showExact = () => { exact.hidden = effort.value !== "exact"; };
+  showExact();
+  effort.addEventListener("change", showExact);
+  card.append(exact);
+  const tools = section("Tools");
+  function allow(caption, key, hint) {
+    const before = original[key];
+    const mode = dropdown(tools, caption, key + "-mode", before == null ? "inherit" : before.length ? "select" : "none", [
+      ["inherit", "Inherit"], ["select", "Only selected"], ["none", "None"],
+    ]);
+    const names = list(tools, caption + " · " + t("Names"), key, hint);
+    const box = tools.querySelectorAll(".profile-" + key)[0];
+    const update = () => { box.disabled = mode.value !== "select"; };
+    update();
+    mode.addEventListener("change", update);
+    return () => {
+      if (mode.value === "inherit") return null;
+      if (mode.value === "none") return [];
+      if (!names().length) throw new Error(t("Enter names for each selected list."));
+      return names();
+    };
+  }
+  const skills = allow(t("Skills"), "skills", "review*, docs");
+  const mcp = allow(t("MCP servers"), "mcp", "docs, search-*");
+  const required = list(card, "Required MCP servers", "require_mcp", "docs");
+  const instructions = field(card, "System instructions", "instructions", document.createElement("textarea"), original.system_prompt);
+  instructions.rows = 4;
+  card.append(text("div", "note", t("Orochi appends these instructions through the adapter when supported. Other agents receive a prompt preamble.")));
+  const hooks = [];
+  card.append(text("h3", null, t("Hooks")));
+  card.append(text("div", "note", t("Use trusted local commands. Before hooks can stop dispatch or add context. After hooks report the result.")));
+  const hookList = text("div", "profile-hooks");
+  card.append(hookList);
+  function addHook(hook = {}) {
+    const panel = text("div", "profile-hook");
+    const grid = text("div", "profile-grid");
+    panel.append(grid);
+    const event = dropdown(grid, "Event", "event", hook.event || "before_prompt", [
+      ["before_prompt", "Before prompt"], ["after_prompt", "After prompt"],
+    ]);
+    const seconds = input(grid, "Timeout in seconds", "timeout", hook.timeout_secs ?? 10);
+    seconds.type = "number";
+    seconds.min = "1";
+    seconds.max = "300";
+    const command = input(panel, "Command", "command", hook.command, t("Executable name or absolute path"));
+    const args = input(panel, "Arguments as a JSON array", "args", JSON.stringify(hook.args || []));
+    const include = check(panel, "Send task text to this hook", "include", hook.include_task);
+    const collect = () => {
+      const values = JSON.parse(args.value || "[]");
+      if (!Array.isArray(values) || !values.every((v) => typeof v === "string")) {
+        throw new Error(t("Hook arguments must be an array of strings."));
+      }
+      return { event: event.value, command: command.value.trim(), args: values, include_task: include.checked, timeout_secs: Number(seconds.value) };
+    };
+    hooks.push(collect);
+    panel.append(profileButton("Remove hook", "profile-unhook", () => {
+      hooks.splice(hooks.indexOf(collect), 1);
+      panel.remove();
+    }));
+    hookList.append(panel);
+  }
+  for (const hook of original.hooks || []) addHook(hook);
+  card.append(profileButton("Add hook", "profile-add-hook", () => addHook()));
+  const error = text("div", "note error");
+  error.setAttribute("role", "alert");
+  const actions = text("div", "profile-row");
+  const save = profileButton("Save profile", "primary profile-save", async () => {
+    save.disabled = true;
+    try {
+      const next = profiles.slice();
+      const native = effort.value === "exact";
+      if (native && !reasoning.value.trim()) throw new Error(t("Enter a reasoning value."));
+      next[index] = {
+        name: name.value.trim(), disabled: !!original.disabled,
+        agents: agents(), models: models(), tasks: tasks(), languages: languages(), complexities: complexities(),
+        read_only: read.value === "" ? null : read.value === "true",
+        prefer: prefer.checked, effort: native ? null : effort.value || null,
+        reasoning: native ? reasoning.value.trim() : null,
+        skills: skills(), mcp: mcp(), require_mcp: required(),
+        system_prompt: instructions.value, hooks: hooks.map((read) => read()),
+      };
+      await persist(next, error);
+    } catch (reason) {
+      error.textContent = String(reason);
+    } finally {
+      save.disabled = false;
+    }
+  });
+  actions.append(save, profileButton("Cancel", "profile-cancel", cancel));
+  if (index < profiles.length) {
+    const remove = profileButton("Remove", "profile-remove", () => {
+      if (remove.dataset.sure !== "yes") {
+        remove.dataset.sure = "yes";
+        remove.textContent = t("Remove this profile?");
+        return;
+      }
+      return persist(profiles.filter((_, i) => i !== index), error);
+    });
+    actions.append(remove);
+  }
+  card.append(error, actions);
+  name.focus?.();
+}
+
 async function drawExtensions(host, page) {
   const found = await call("extensions", {});
   if (!found) return;
   host.append(text("p", "caveat", t(page === "skills"
-    ? "Every agent Orochi starts is told of these skills at the start of a conversation and reads one when the work calls for it, whichever CLI it is."
-    : "A plugin's skills, commands and MCP servers reach every agent. Hooks, sub-agents and LSP servers belong to one CLI and are left out.")));
+    ? "Execution profiles can narrow the skill list. Agents read a skill file when the work calls for it."
+    : "Execution profiles can filter plugin skills, commands and MCP servers. Configure local hooks separately in a profile.")));
   const machine = text("label", "card machine");
   machine.append(toggleSwitch(found.machine, async (on) => {
     await call("extensions_machine", { on });
@@ -9029,8 +9614,7 @@ async function drawPhone(host) {
   const admin = (tool, args) => call("browser_admin", { tool, args: args || {} });
   const save = async (change, restart) => {
     change();
-    const saved = await call("save_settings", { settings: config });
-    if (saved === null) return;
+    if (!(await did("save_section", { section: "browser.remote", value: remote }))) return;
     if (restart) {
       state.phone.pairing = null;
       await admin("remote_stop");
@@ -9277,8 +9861,13 @@ async function drawSettingsPage(page, host) {
     return row;
   };
   if (page === "roster") {
-    drawRoster(host, await call("roster", {}));
-    drawHarnesses(host, (await call("harnesses", {})) || []);
+    const roster = await call("roster", {});
+    drawRoster(host, roster);
+    drawHarnesses(host, (await call("harnesses", {})) || [], roster?.agents || []);
+    return;
+  }
+  if (page === "profiles") {
+    await drawProfiles(host);
     return;
   }
   if (page === "roles") {
@@ -9341,8 +9930,8 @@ async function drawSettingsPage(page, host) {
     keep.type = "number";
     keep.value = String(activity.retention_days ?? 30);
     keep.addEventListener("change", async () => {
-      config.activity.retention_days = Number(keep.value);
-      await call("save_settings", { settings: config });
+      activity.retention_days = Number(keep.value);
+      await did("save_section", { section: "activity", value: activity });
       await drawScreen();
     });
     host.append(field(t("Keep conversations for (days; 0 keeps them until deleted)"), keep));
@@ -9351,8 +9940,8 @@ async function drawSettingsPage(page, host) {
     on.type = "checkbox";
     on.checked = activity.enabled !== false;
     on.addEventListener("change", async () => {
-      config.activity.enabled = on.checked;
-      await call("save_settings", { settings: config });
+      activity.enabled = on.checked;
+      await did("save_section", { section: "activity", value: activity });
       await drawScreen();
     });
     host.append(field(t("Record conversations at all"), on));
@@ -13937,12 +14526,73 @@ async function select(id) {
   if (id !== state.thread) {
     closeMember();
     state.members = [];
+    el("interrupt").hidden = true;
   }
   state.workspace = null;
   state.thread = id;
   syncDraft();
   await call("seen", { thread: id, notifications: document.hasFocus?.() ?? true });
   await refresh(true);
+}
+
+// A local action only. Never interpret a login link, command or account
+// supplied in an assistant message. The list comes from the scheduler.
+let loginNames = [];
+let openingLogin = false;
+let loginRead = 0;
+let loginDismissed = "";
+async function refreshLogins() {
+  const read = ++loginRead;
+  const requests = await call("pending_logins", {});
+  if (read !== loginRead || !Array.isArray(requests)) return;
+  loginNames = requests.flatMap((request) => request.agents);
+  const box = el("login-requests");
+  const names = loginNames.join(", ");
+  const notice = JSON.stringify(requests.map(({ agents, observed_at }) => [agents, observed_at]));
+  if (!names) loginDismissed = "";
+  box.hidden = !names || notice === loginDismissed;
+  box.replaceChildren();
+  if (box.hidden) return;
+  const copy = text("div", "login-copy");
+  const count = loginNames.length > 3 ? " (" + loginNames.length + ")" : "";
+  const title = text("span", null, t("Sign in to continue") + count + " · " + names);
+  title.title = names;
+  copy.append(title);
+  copy.append(text("small", null, t("Each agent handles sign-in in Terminal.")));
+  const sign = text("button", "primary", t("Sign in…"));
+  sign.type = "button";
+  sign.addEventListener("click", () => startLogin());
+  const later = text("button", null, t("Later"));
+  later.type = "button";
+  later.addEventListener("click", () => {
+    loginDismissed = notice;
+    box.hidden = true;
+  });
+  box.append(copy, sign, later);
+}
+
+async function startLogin(agent = null) {
+  if (openingLogin) return;
+  if (agent !== null && agent !== "--all" && !/^[a-zA-Z0-9_-]+(?:[ \t]+[a-zA-Z0-9_-]+)*$/.test(agent)) {
+    report(t("Use /login, /login <agents> or /login --all."));
+    return;
+  }
+  openingLogin = true;
+  try {
+    if (!agent) {
+      await refreshLogins();
+      if (!loginNames.length) {
+        report(t("No pending sign-ins. Use /login <agent> to choose one."));
+        return;
+      }
+    }
+    await invoke("setup_login", { agent });
+    report(t("Finish signing in in Terminal, then continue here."));
+  } catch (error) {
+    report(String(error));
+  } finally {
+    openingLogin = false;
+  }
 }
 
 async function refresh(full) {
@@ -13973,6 +14623,7 @@ async function refresh(full) {
   // again once the seats and tasks that mark it are known. Nothing slower stands before it.
   if (!state.firstPaint) {
     state.firstPaint = true;
+    void refreshLogins();
     state.tasks = state.tasks || [];
     drawSidebar();
   }
@@ -14027,8 +14678,9 @@ async function refresh(full) {
   }
   if (!full) return;
   const workViewAt = Date.now();
-  const thread = await call("thread", { id: state.thread });
-  if (!thread) return;
+  const requestedThread = state.thread;
+  const thread = await call("thread", { id: requestedThread });
+  if (!thread || state.thread !== requestedThread) return;
   state.resident = state.residents.find((resident) => resident.thread_id === thread.thread.id) || null;
   el("app").dataset.resident = String(Boolean(state.resident));
   const brain = isBrain(state.resident?.name);
@@ -14046,9 +14698,13 @@ async function refresh(full) {
   el("thread-title").textContent = state.resident
     ? residentLabel(state.resident.name)
     : thread.thread.title || t("New conversation");
-  el("thread-status").textContent = brain ? t(STATES[thread.thread.status] || thread.thread.status) : thread.thread.status;
+  const waitingForQuota = thread.thread.status === "held";
+  el("thread-status").textContent = t(STATES[thread.thread.status] || thread.thread.status);
+  el("thread-status").title = waitingForQuota && thread.thread.held_until
+    ? new Date(thread.thread.held_until * 1000).toLocaleString() : "";
   state.cwd = thread.thread.cwd;
-  el("interrupt").hidden = thread.thread.status !== "working";
+  el("interrupt").hidden = thread.thread.status !== "working" && !waitingForQuota;
+  el("interrupt").textContent = t(waitingForQuota ? "Cancel wait" : "Stop");
   el("level-picker").hidden = false;
   if (el("level-menu").hidden) showLevel(thread.level);
   // A host can stop while this window stays open — its machine sleeps, it is killed, it
@@ -14080,6 +14736,11 @@ async function refresh(full) {
   if (state.tree.thread !== thread.thread.id) state.tree = freshTree(thread.thread.id);
   syncTabs(thread.thread.id);
   const ended = state.tree.status === "working" && thread.thread.status !== "working";
+  const loginTurn = [thread.thread.id, thread.thread.status, thread.thread.updated_at].join("/");
+  if (ended || state.loginTurn !== loginTurn) {
+    state.loginTurn = loginTurn;
+    if (thread.thread.status !== "working") void refreshLogins();
+  }
   state.tree.status = thread.thread.status;
   if (filesShown() && (ended || !state.tree.dirs.has(""))) await drawFiles(true);
   // Looking at a conversation is what makes it read; the office behind it is not looking.
@@ -14200,7 +14861,8 @@ function sizeBox(box) {
 // the window and is never sent; anything else starting with `/` is a message like any other.
 const SLASH = [
   ["new", "Start a new conversation here", () => press(el("new-thread"))],
-  ["stop", "Stop the agent", () => state.thread && call("interrupt", { thread: state.thread })],
+  ["login", "Sign in to pending agents", () => startLogin()],
+  ["stop", "Stop the agent", () => stopThread()],
   ["terminal", "Open a terminal tab", () => openTerminalTab()],
   ["browser", "Open a browser tab", () => openBrowserTab()],
   ["simulator", "Open the simulator", () => openSimulatorTab()],
@@ -14237,6 +14899,15 @@ el("composer").addEventListener("submit", async (event) => {
   event.preventDefault();
   const box = el("message");
   const value = box.value.trim();
+  if (/^\/login(?:\s|$)/.test(value)) {
+    box.value = "";
+    sizeBox(box);
+    closeMentions();
+    drafts.kept.delete(state.thread);
+    if (state.thread) forgetDraft(state.thread);
+    await startLogin(value.slice(6).trim() || null);
+    return;
+  }
   if (/^\/[a-z]+$/.test(value) && runSlash(value.slice(1))) return;
   const files = outgoing.files.map((f) => f.path);
   if ((!value && !files.length) || !state.thread) return;
@@ -14271,7 +14942,7 @@ el("message").addEventListener("input", (event) => {
   event.target.style.height = "auto";
   event.target.style.height = `${event.target.scrollHeight}px`;
   const thread = state.thread;
-  if (!thread || !event.target.value.trim() || Date.now() - (warmed.get(thread) ?? 0) < 60_000) return;
+  if (!thread || !event.target.value.trim() || event.target.value.trimStart().startsWith("/") || Date.now() - (warmed.get(thread) ?? 0) < 60_000) return;
   warmed.set(thread, Date.now());
   invoke("ensure_host", { thread }).catch(() => {});
 });
@@ -14304,13 +14975,20 @@ el("message").addEventListener("keydown", (event) => {
   } else if (event.key === "Escape" && empty && state.thread && !el("interrupt").hidden) {
     // As in the terminal console: Esc with nothing typed stops the turn.
     event.preventDefault();
-    call("interrupt", { thread: state.thread });
+    stopThread();
   } else if (event.key.length === 1) {
     sentBefore.at = -1;
   }
 });
 
-el("interrupt").addEventListener("click", () => call("interrupt", { thread: state.thread }));
+function stopThread(thread = state.thread, row = state.view?.thread) {
+  if (!thread) return;
+  if (row?.status === "held" && row.held_since != null) {
+    return call("cancel_wait", { thread, since: row.held_since });
+  }
+  return call("interrupt", { thread });
+}
+el("interrupt").addEventListener("click", () => stopThread());
 
 // A newer version of the window, offered as soon as it is found while it downloads behind the
 // card (its signature is checked before anything is installed); "Update" pressed early waits
@@ -14382,6 +15060,9 @@ el("update-go").addEventListener("click", async () => {
 setInterval(checkUpdate, 60 * 60 * 1000);
 window.addEventListener("focus", () => {
   if (Date.now() - update.looked > UPDATE_RETRY_MS) checkUpdate();
+  void refreshLogins().then(() => {
+    if (state.setup.open) void drawSetup(true);
+  });
 });
 
 // A quiet tick costs one query over the change feed; the conversation is re-read only when

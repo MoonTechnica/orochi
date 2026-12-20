@@ -93,18 +93,27 @@ class Screen:
 
 def reset_at(text, now):
     # Claude displays a timezone explicitly. Never infer it from the machine locale.
-    m = re.search(r'Resets\s+(?:(\w{3})\s+(\d{1,2})\s+at\s+)?(\d{1,2})(?::(\d{2}))?(am|pm)\s+\(([^)]+)\)', text)
+    m = re.search(r'\bresets\s+(?:([a-z]{3})\s+(\d{1,2})\s+at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)\s+\(([^)]+)\)', text, re.I)
     if not m: return None
     month, day, hour, minute, ampm, zone = m.groups()
     try:
         current = datetime.datetime.fromtimestamp(now, ZoneInfo(zone))
-        hour = int(hour) % 12 + (12 if ampm == 'pm' else 0)
+        if not 1 <= int(hour) <= 12: return None
+        hour = int(hour) % 12 + (12 if ampm.lower() == 'pm' else 0)
         value = current.replace(hour=hour, minute=int(minute or 0), second=0, microsecond=0)
-        if month: value = value.replace(month=time.strptime(month, '%b').tm_mon, day=int(day))
-        if value.timestamp() <= now:
-            value = value.replace(year=value.year+1) if month else value + datetime.timedelta(days=1)
-        return int(value.timestamp())
-    except (ValueError, KeyError): return None
+        if month:
+            months = 'jan feb mar apr may jun jul aug sep oct nov dec'.split()
+            md = (months.index(month.lower()) + 1, int(day))
+            year = current.year + int(md < (current.month, current.day))
+            value = value.replace(year=year, month=md[0], day=md[1])
+        elif value.timestamp() <= now:
+            value += datetime.timedelta(days=1)
+        # Match the ACP parser. An ambiguous or nonexistent local clock and a
+        # stale yearless date cannot safely set a long cooldown.
+        if value.replace(fold=0).utcoffset() != value.replace(fold=1).utcoffset(): return None
+        at = int(value.timestamp())
+        return at if 0 < at - now <= 32 * 86400 else None
+    except (ValueError, KeyError, OverflowError, OSError): return None
 
 
 def antigravity_pools(text):

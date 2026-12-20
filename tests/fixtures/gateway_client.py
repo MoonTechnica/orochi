@@ -49,8 +49,16 @@ def rpc(id, method, params):
 try:
     value=rpc(0,'session/new',{'cwd':root,'mcpServers':[]})
     assert 'error' in value,value
-    value=rpc(1,'initialize',{'protocolVersion':1,'clientCapabilities':{},'clientInfo':{'name':'test','version':'1'}})
+    caps = {"auth": {"terminal": True}} if mode.endswith("auth") else {}
+    value=rpc(1,'initialize',{'protocolVersion':1,'clientCapabilities':caps,'clientInfo':{'name':'test','version':'1'}})
     assert value['result']['protocolVersion']==1,value
+    methods=value['result'].get('authMethods',[])
+    if caps:
+        assert len(methods)==1 and methods[0]['type']=='terminal',methods
+        assert methods[0]['args']==['--login'] and not methods[0].get('env'),methods
+        assert 'command' not in methods[0],methods
+    else:
+        assert not methods,methods
     # A session is a thread in the conversation store, so it can be loaded again; and what
     # a client may put in a prompt does not depend on which harness the prompt is routed to.
     assert value['result']['agentCapabilities']['loadSession'] is True,value
@@ -99,6 +107,8 @@ try:
                 raise AssertionError(value)
         p.stdin.close()
         p.wait(timeout=20)
+        if ending=='auth':
+            assert value['error']['code']==-32000 and 'orochi login' in value['error']['message'],value
         print(json.dumps({'ok':True,'mode':mode,'response':value,'asked':asked,'updates':updates}))
         sys.exit(0)
     value=rpc(3,'session/prompt',{'sessionId':'unknown','prompt':[{'type':'text','text':'x'}]})
@@ -131,6 +141,9 @@ try:
             kinds.append(value['params']['update'])
             streamed=True
         elif value.get('id')==4:
+            if mode=='auth':
+                assert value['error']['code']==-32000 and 'orochi login' in value['error']['message'],value
+                break
             reason=value['result']['stopReason']
             assert reason==('cancelled' if mode in ('deny','cancel') else 'end_turn'),value
             break
@@ -138,7 +151,7 @@ try:
             raise AssertionError(value)
     if mode in ('allow','deny'):
         assert permission_seen
-    if mode not in ('deny','cancel'):
+    if mode not in ('deny','cancel','auth'):
         assert streamed
         send(dict(id=5,method='session/prompt',params={'sessionId':session,'prompt':[{'type':'text','text':'Continue the same session'}]}))
         while True:

@@ -103,7 +103,7 @@ fn docs(agent: &AgentConfig) -> Option<String> {
 }
 /// The command that signs an agent in.
 fn login(agent: &AgentConfig) -> Option<String> {
-    crate::harness::of(agent)?.signin.login.clone()
+    crate::login::command(agent)
 }
 
 /// Antigravity, as its vendor ships it: the ACP server the ACP registry lists
@@ -490,6 +490,14 @@ fn signed_in(agent: &AgentConfig, keychain: bool) -> Option<bool> {
             .as_ref()
             .and_then(|h| h.signin.keychain.as_deref())
             .is_some_and(keychain_item);
+    // An OAuth-capable CLI may keep all its state in an opaque, vendor-owned
+    // store. Absence of its optional API key says nothing about a local login.
+    if !variable
+        && files.is_empty()
+        && signin.is_some_and(|s| s.keychain.is_none() && s.login.is_some())
+    {
+        return None;
+    }
     Some(file || variable || item)
 }
 /// Whether opencode's own config names a provider of its own -- a local server (LM Studio,

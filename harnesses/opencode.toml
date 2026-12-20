@@ -20,6 +20,7 @@ model_scoped = true
 # Keys added with `/connect` are stored in auth.json; a local provider in opencode.json needs
 # none.
 [signin]
+login = "opencode auth login"
 files = [".local/share/opencode/auth.json", ".config/opencode/opencode.json"]
 env = ["OPENCODE_API_KEY"]
 # The config file is carried for its local providers; having one is not a sign-in, but a

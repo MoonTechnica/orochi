@@ -1,0 +1,23 @@
+# Registered on discovery, off until the user enables it.
+id = "grok-build"
+name = "Grok Build"
+provider = "xai"
+command = "grok"
+args = ["agent", "stdio"]
+sources = [
+    "https://docs.grok.com/build/cli/headless-scripting#acp",
+    "https://docs.grok.com/build/overview",
+    "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json",
+]
+
+[signin]
+login = "grok login"
+env = ["XAI_API_KEY"]
+acp = [
+    { method = "xai.api_key", requires_env = "XAI_API_KEY", headless = true },
+    { method = "cached_token", headless = true },
+]
+hint = "Run grok login on this machine. Use a separate API key for a headless environment."
+
+[install]
+docs = "https://x.ai/cli"

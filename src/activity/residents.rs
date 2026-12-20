@@ -134,10 +134,16 @@ impl Activity {
     }
 
     pub fn set_resident_paused(&self, thread: &str, paused: bool) -> Result<bool> {
-        Ok(self.connection.execute(
+        let tx = self.connection.unchecked_transaction()?;
+        let changed = tx.execute(
             "UPDATE residents SET paused=?2 WHERE thread_id=?1",
             params![thread, i64::from(paused)],
-        )? == 1)
+        )? == 1;
+        if changed && paused {
+            self.cancel_scheduled_hold(None, Some(thread))?;
+        }
+        tx.commit()?;
+        Ok(changed)
     }
 
     pub fn set_resident_instruction(&self, thread: &str, instruction: &str) -> Result<bool> {
@@ -155,9 +161,9 @@ impl Activity {
                 "SELECT f.due_at,
                         COALESCE((SELECT i.text FROM items i WHERE i.turn_id=f.turn_id
                                   AND i.kind='agent_message' ORDER BY i.id DESC LIMIT 1), '')
-                 FROM firings f JOIN turns t ON t.id=f.turn_id
-                 WHERE f.routine_id=?1 AND t.state NOT IN ('queued','running')
-                 ORDER BY f.id DESC LIMIT ?2",
+                 FROM v_firings f
+                 WHERE f.routine_id=?1 AND f.turn_state NOT IN ('queued','running','held')
+                 ORDER BY f.firing_id DESC LIMIT ?2",
             )?
             .query_map(params![routine, n as i64], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<rusqlite::Result<_>>()?;
@@ -184,9 +190,9 @@ impl Activity {
         Ok(self
             .connection
             .prepare(
-                "SELECT f.id, f.routine_id, r.name, r.notify, r.thread_id, t.id, t.state
-                 FROM firings f JOIN routines r ON r.id=f.routine_id JOIN turns t ON t.id=f.turn_id
-                 WHERE f.settled=0 AND t.state NOT IN ('queued','running')
+                "SELECT f.id, f.routine_id, r.name, r.notify, r.thread_id, f.turn_id, v.turn_state
+                 FROM firings f JOIN routines r ON r.id=f.routine_id JOIN v_firings v ON v.firing_id=f.id
+                 WHERE f.settled=0 AND v.turn_state NOT IN ('queued','running','held')
                    AND (f.waiting=0 OR f.started_at < ?1) ORDER BY f.id",
             )?
             .query_map([now - WAIT_FOR_HELPERS], |r| {

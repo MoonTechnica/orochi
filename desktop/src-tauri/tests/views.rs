@@ -257,6 +257,38 @@ fn a_message_carries_the_files_sent_with_it_and_a_pasted_image_is_kept_beside_th
 }
 
 #[test]
+fn a_stale_cancel_button_cannot_cancel_a_later_hold_with_the_same_reset() {
+    let dir = tempfile::tempdir().unwrap();
+    let (thread, _) = fixture(dir.path());
+    let client = Client::open(dir.path()).unwrap();
+    let db = Activity::attach(dir.path(), 30).unwrap();
+    let wake = now() + 50;
+    let since = || {
+        client
+            .thread(&thread)
+            .unwrap()
+            .unwrap()
+            .thread
+            .held_since
+            .unwrap()
+    };
+    db.set_hold(&thread, wake, "first request").unwrap();
+    let first = since();
+    db.set_hold(&thread, wake, "next request").unwrap();
+    let second = since();
+    assert_ne!(first, second);
+    assert!(!client.cancel_wait(&thread, first).unwrap());
+    assert_eq!(
+        db.held(&thread).unwrap(),
+        Some((wake, "next request".into()))
+    );
+    assert!(client.cancel_wait(&thread, second).unwrap());
+    assert!(!client.cancel_wait(&thread, second).unwrap());
+    assert!(db.held(&thread).unwrap().is_none());
+    assert!(db.take_control(&thread).unwrap().is_none());
+}
+
+#[test]
 fn sending_a_message_queues_a_turn_for_whoever_is_hosting_the_thread() {
     let dir = tempfile::tempdir().unwrap();
     let (thread, _) = fixture(dir.path());
@@ -1683,6 +1715,120 @@ fn opening_a_conversation_in_a_terminal_is_a_command_naming_its_folder_and_its_t
             "{bad}"
         );
     }
+}
+
+#[test]
+fn desktop_reads_the_cli_login_queue_without_exposing_account_paths_or_commands() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path();
+    let config = data.join("config.toml");
+    let mut cfg = orochi::config::Config::default();
+    let mut codex = cfg.agents.remove(0);
+    assert_eq!(codex.id, "codex");
+    codex
+        .env
+        .insert("CODEX_HOME".into(), "/private/account".into());
+    let mut reviewer = codex.clone();
+    reviewer.id = "reviewer".into();
+    cfg.agents = vec![codex, reviewer];
+    cfg.save(&config).unwrap();
+    let window = Client::open(data).unwrap().with_config(&config);
+    let cli = orochi::storage::Store::open(data).unwrap();
+    assert!(window.pending_logins().unwrap().is_empty());
+    cli.request_login("codex").unwrap();
+    cli.request_login("reviewer").unwrap();
+    let shown = window.pending_logins().unwrap();
+    let last = cli.login_requests().unwrap()["reviewer"];
+    assert_eq!(
+        serde_json::to_value(shown).unwrap(),
+        serde_json::json!([
+            {"agents":["codex","reviewer"],"observed_at":last}
+        ])
+    );
+    for account in ["codex", "reviewer"] {
+        cli.signed_in(account, last).unwrap();
+    }
+    assert!(window.pending_logins().unwrap().is_empty());
+}
+
+#[test]
+fn desktop_login_keeps_paths_out_of_the_agent_list_on_every_platform() {
+    use std::ffi::OsStr;
+    let dir = tempfile::tempdir().unwrap();
+    let binary = dir.path().join("Orochi App/orochi");
+    let config = dir.path().join("Jane's $(ignored) config.toml");
+    let data = dir.path().join("Orochi data; testing");
+    let make = |names| view::login_invocation(&binary, &config, &data, names);
+    for (names, suffix) in [
+        (None, vec![]),
+        (Some("--all"), vec!["--all"]),
+        (Some("grok cursor"), vec!["--", "grok", "cursor"]),
+    ] {
+        let launch = make(names).unwrap();
+        assert_eq!(launch.get_program(), binary);
+        let mut args = launch.get_args();
+        for expected in [
+            OsStr::new("--config"),
+            config.as_os_str(),
+            OsStr::new("--data-dir"),
+            data.as_os_str(),
+            OsStr::new("login"),
+        ] {
+            assert_eq!(args.next(), Some(expected));
+        }
+        assert!(args.eq(suffix));
+    }
+    assert!(make(Some("grok --data-dir filesystem")).is_err());
+    assert!(
+        view::login_terminal_command(&dir.path().join("bad\nname"), &config, &data, None).is_err()
+    );
+}
+
+#[test]
+fn desktop_login_only_passes_a_known_account_to_the_local_foreground_command() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("Orochi's config.toml");
+    let binary = dir.path().join("Orochi App/orochi");
+    let open = |id| view::login_terminal_command(&binary, &config, dir.path(), id);
+    let batch = open(None).unwrap();
+    assert!(batch.ends_with(" login") && batch.contains("Orochi'\\''s config.toml'"));
+    assert_eq!(
+        open(Some("cursor grok")).unwrap(),
+        format!("{batch} -- cursor grok")
+    );
+    assert_eq!(open(Some("--all")).unwrap(), format!("{batch} --all"));
+    for id in [
+        "grok",
+        "grok-build",
+        "cursor",
+        "codex",
+        "claude",
+        "kiro",
+        "copilot",
+    ] {
+        assert_eq!(open(Some(id)).unwrap(), format!("{batch} -- {id}"));
+    }
+    for bad in [
+        "",
+        "cursor; echo bad",
+        "grok login",
+        "unknown",
+        "$(login)",
+        "grok --all",
+        "grok codex;echo",
+        "../bin/codex",
+    ] {
+        assert!(open(Some(bad)).is_err());
+    }
+    let mut cfg = orochi::config::Config::default();
+    cfg.agents[0].id = "custom-agent".into();
+    cfg.agents[0].command = "example-acp".into();
+    cfg.save(&config).unwrap();
+    assert!(
+        open(Some("custom-agent"))
+            .unwrap()
+            .ends_with(" login -- custom-agent")
+    );
 }
 
 #[test]

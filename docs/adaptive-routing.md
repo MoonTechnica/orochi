@@ -136,10 +136,22 @@ orochi quota-ingest --agent claude < claude-statusline.json
 
 ```toml
 [quota]
-refresh_before_run = true     # default true. Before a run, reads each agent whose reading has run out (at most once per max_age_secs). Also on dry-run
+refresh_before_run = true     # also applies to a live route preview
 max_age_secs = 300
 timeout_secs = 30
 ```
+
+An automatic check skips accounts in cooldown and reuses valid readings. An agent-specific
+preview or a run pinned to both agent and model checks only that agent. Offline previews
+start no checks. A check that fails or returns no windows pauses automatic checks for that
+agent for up to 30 seconds, capped by `max_age_secs`. Unknown quota leaves the agent
+eligible. Use `orochi quota --refresh` after fixing a login to check again immediately.
+
+Each refresh runs up to four checks at once and returns results in configuration order.
+Runs sharing a data directory coordinate by agent ID. Waiting for another check counts
+toward `timeout_secs`. A late result cannot replace a newer observation. A manual refresh
+can update the displayed quota while a limit reported during execution still holds.
+See the [local measurements](routing-validation-20261220.md) for the cost of these checks.
 
 ### Codex
 
@@ -219,7 +231,7 @@ session_overhead_tokens = 29000
 | `session_overhead_tokens` | 20000 | Additional tokens per turn from the system prompt and the like |
 
 - `agent` must be the ID of an enabled `[[agents]]` entry. An agent with `routing_only = true` is excluded from execution discovery, candidates, `--agent` and `collaborate`, and is used only as an adviser.
-- Authentication follows each CLI (a subscription login, or an API key the CLI supports). Orochi itself does not read credentials. Orochi's environment variables and `[agents.env]` are passed on to the CLI.
+- Use the [agent's own sign-in](agent-sign-in.md) and an account permitted for the integration. For Claude Agent SDK products, use an API key or a supported cloud provider. The agent's environment includes inherited variables and `[agents.env]`.
 - Every call starts a new session in an empty temporary directory, and permission requests are always denied. Only task attributes, at most 12 candidate summaries and peer votes are sent. Task text, filenames and repository paths are not sent. However, some CLIs can read outside the working directory without asking for permission, so not using tools is an instruction, not an OS-level guarantee.
 - The only exception is `[classifier]` (next section). Classification alone cannot work without the task text, so the task text is sent only when explicitly opted in.
 
@@ -251,7 +263,7 @@ meta = { instructions = "{instruction}" }            # sent as `_meta` on sessio
 env = { ACME_SYSTEM_MD = "{instruction_file}" }      # set on the launch; the file holds the instruction
 ```
 
-**The fastest answerer is asked first, on its fastest model, and a spent account is skipped.** Each answer is recorded as a `classification` run with its wall time, session start included, and `classifier::agents` orders the enabled agents by the median of their recent answered times — an agent nobody has timed goes first, so its time becomes known; a refused answer is not timed, since a limit fails fast. Within an agent the scorer's cheapest eligible model is asked, and once another of its models has been measured to answer faster it is taken instead, whatever the policy says the two cost — which is how an agent from a vendor no policy describes still settles on its fastest model (`model` pins one). An agent whose account hit a rate limit or an authentication error is in cooldown (the execution side shares the account, so the cooldown is the same one) and is not started at all; the next fastest is asked instead, within one agent's worth of time in total. This is how the classifier keeps answering when one subscription's credit runs out: it moves to the other.
+**The fastest answerer is asked first, on its fastest model, and a spent account is skipped.** Each answer is recorded as a `classification` run with its wall time, session start included, and `classifier::agents` orders the enabled agents by the median of their recent answered times — an agent nobody has timed goes first, so its time becomes known; a refused answer is not timed, since a limit fails fast. Within an agent the scorer's cheapest eligible model is asked, and once another of its models has been measured to answer faster it is taken instead, whatever the policy says the two cost — which is how an agent from a vendor no policy describes still settles on its fastest model (`model` pins one). An account-wide quota limit places an agent in cooldown. The classifier can then ask the next available agent within the original time budget. Authentication failures record a [sign-in request](agent-sign-in.md) without setting a timer.
 
 **Asking costs a session of its own, so it has to be worth it.** Measured on 2026-09-20 with real CLIs: the same question cost 37,630 tokens on Claude and 23,800 on Codex, almost all of it the session's fixed cost rather than the question ([pilot](real-validation-20260920.md)). So what each answer costs is recorded as a `classification` run — never an execution, so it never teaches the router — and once both sides are measured, a question that would take more than `max_cost_share` of what work like this has cost is not asked at all: the local profile stands, the evaluator still checks the result, and a failure still moves to another candidate. Until there is something to weigh, Orochi asks.
 
@@ -273,7 +285,7 @@ This follows the asymmetry that underestimating does real harm ("routed to a mod
 
 **Effect on cost.** A failure (cooldown, rate limit, timeout, invalid reply) always falls back to the heuristic result, so classification never stops a run. However, the latency of one CLI startup is added to every run. From the second time onward, the same text is served from the cache (30 days). Also, when `complexity` is raised to `Complex`/`Extreme`, `roles::seats` seats a second, read-only agent, so in chat the cost of a turn can double.
 - Only the JSON `{"candidate_id": "..."}` at the end of the answer is accepted (notices the CLI prints first are ignored). It is not adopted unless it is one of the presented candidate IDs and within 1.25× the minimum expected cost.
-- When an adviser hits an account-wide limit or an authentication error, or is unreachable, this is recorded in that agent's cooldown. Because the execution side uses the same account, the scheduler rechecks quota before execution. An adviser in cooldown is not started.
+- An account-wide limit or outage puts the adviser in cooldown. An authentication failure records a pending [sign-in](agent-sign-in.md) without starting a timer. Because the execution side uses the same account, the scheduler rechecks quota before execution. An adviser in cooldown is not started.
 - When `model` is omitted, the difficulty of advising is fixed per role, and the cheapest eligible model and reasoning are chosen under the same Policy (success-probability lower bound, constraints, cost) and quota as execution candidates. The Router is treated as simple, each Council seat as normal, and the Frontier Judge as complex. Under the current Policy this gives the Router a small model with reasoning low, the Council a small model with reasoning medium, and the Frontier Judge a mid-tier model with reasoning high. The mapping from role to difficulty is Orochi's own rule of thumb, and coding track records are not used for the choice. Models in cooldown are not chosen. If only `reasoning` is specified, the choice is made among the models that support that reasoning.
 - Advice is recorded in `runs` with the actual adviser's agent, the model (actually used), usage, and the failure reason (`rate_limit`, `authentication`, `timeout`, `cooldown`, `invalid_advice`, etc.). Because its purpose is not `execution`, it is not used for learning implementation quality.
 

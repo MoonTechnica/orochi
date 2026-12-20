@@ -1,7 +1,48 @@
 use clap::Parser;
 
+/// On macOS a concurrent spawn can inherit the write end of a pipe between pipe()
+/// and setting FD_CLOEXEC. In a parallel run this kept a finished git command's
+/// stderr open for the lifetime of an ACP worker, blocking the thread driving both.
+/// The internal workers communicate over standard IO or sockets. Run before starting
+/// any threads or opening the lease, and leave the directory iterator's own fd alone.
+#[cfg(target_os = "macos")]
+fn close_inherited_pipes() {
+    let Ok(entries) = std::fs::read_dir("/dev/fd") else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Some(fd) = entry
+            .file_name()
+            .to_str()
+            .and_then(|s| s.parse::<i32>().ok())
+        else {
+            continue;
+        };
+        if fd <= libc::STDERR_FILENO {
+            continue;
+        }
+        // SAFETY: no other thread or Rust IO object owns an inherited pipe at entry.
+        unsafe {
+            let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
+            if libc::fcntl(fd, libc::F_GETFD) == 0
+                && libc::fstat(fd, stat.as_mut_ptr()) == 0
+                && stat.assume_init().st_mode & libc::S_IFMT == libc::S_IFIFO
+            {
+                libc::close(fd);
+            }
+        }
+    }
+}
+
 fn main() -> std::process::ExitCode {
     let args: Vec<_> = std::env::args_os().collect();
+    #[cfg(target_os = "macos")]
+    if args
+        .get(1)
+        .is_some_and(|a| a.as_encoded_bytes().starts_with(b"--internal-"))
+    {
+        close_inherited_pipes();
+    }
     if args
         .get(1)
         .is_some_and(|a| a == orochi::decision::local::SERVE_FLAG)

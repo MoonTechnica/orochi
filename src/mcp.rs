@@ -118,6 +118,9 @@ pub struct Choices {
     /// user trusted would be made to start something else.
     pub enabled: BTreeMap<String, String>,
     pub disabled: std::collections::BTreeSet<String>,
+    /// Lost refusals must not be treated as never having asked.
+    #[serde(skip)]
+    unreadable: bool,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Decision {
@@ -129,21 +132,33 @@ pub enum Decision {
 fn choices_file(data: &Path) -> std::path::PathBuf {
     data.join("mcp").join("choices.json")
 }
-fn all_choices(data: &Path) -> BTreeMap<String, Choices> {
-    std::fs::read(choices_file(data))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default()
+fn all_choices(data: &Path) -> Result<BTreeMap<String, Choices>> {
+    match std::fs::read(choices_file(data)) {
+        Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
+        Err(e) => Err(e.into()),
+    }
 }
 fn write_choices(data: &Path, all: &BTreeMap<String, Choices>) -> Result<()> {
     let path = choices_file(data);
-    std::fs::create_dir_all(path.parent().expect("choices directory"))?;
-    std::fs::write(path, serde_json::to_vec_pretty(all)?)?;
+    let mut file = tempfile::NamedTempFile::new_in(path.parent().expect("choices directory"))?;
+    serde_json::to_writer_pretty(&mut file, all)?;
+    file.as_file().sync_all()?;
+    file.persist(path)?;
     Ok(())
 }
 /// What was decided about `repository`'s own servers (its salted id, as telemetry names it).
 pub fn choices(data: &Path, repository: &str) -> Choices {
-    all_choices(data).remove(repository).unwrap_or_default()
+    match all_choices(data) {
+        Ok(mut all) => all.remove(repository).unwrap_or_default(),
+        Err(error) => {
+            tracing::warn!(%error, "cannot read MCP project choices");
+            Choices {
+                unreadable: true,
+                ..Default::default()
+            }
+        }
+    }
 }
 pub fn decide(
     data: &Path,
@@ -152,7 +167,10 @@ pub fn decide(
     digest: &str,
     decision: Decision,
 ) -> Result<()> {
-    let mut all = all_choices(data);
+    // Multiple consoles share one file, including consoles in different projects.
+    // Keep the read and the replacement under one lock. Never overwrite a bad file.
+    let _lock = crate::config::Config::lock(&choices_file(data))?;
+    let mut all = all_choices(data)?;
     let choices = all.entry(repository.to_owned()).or_default();
     match decision {
         Decision::Use | Decision::UseAll => {
@@ -169,7 +187,8 @@ pub fn decide(
 }
 /// `reset-project-choices`: the next console session in this repository asks again.
 pub fn reset(data: &Path, repository: &str) -> Result<bool> {
-    let mut all = all_choices(data);
+    let _lock = crate::config::Config::lock(&choices_file(data))?;
+    let mut all = all_choices(data)?;
     let removed = all.remove(repository).is_some();
     if removed {
         write_choices(data, &all)?;
@@ -221,7 +240,9 @@ pub fn inventory(
             servers.push((server.clone(), Source::Plugin(plugin.clone())));
         }
     }
-    if config.trust_repository {
+    if config.trust_repository && choices.unreadable {
+        notes.push("Repository MCP servers left out: cannot read mcp/choices.json".into());
+    } else if config.trust_repository {
         let (found, refused) = repository(root);
         for (server, digest) in found {
             if !servers.iter().any(|(s, _)| s.name == server.name) {
@@ -245,35 +266,92 @@ pub fn servers(
     root: &Path,
     choices: &Choices,
 ) -> (Vec<McpServerConfig>, Vec<String>) {
-    let (inventory, mut notes) = inventory(config, root, choices);
-    let mut taken = Vec::new();
-    let mut servers = Vec::new();
-    for (server, source) in inventory {
-        match source {
-            Source::Repository {
-                approval: Approval::Rejected,
-                ..
-            } => continue,
-            Source::Repository {
-                approval: Approval::Pending,
-                ..
-            } => taken.push(server.name.clone()),
-            Source::Repository { .. } | Source::Configured | Source::Plugin(_) => {}
+    let inventory = Inventory::resolve(config, root, choices);
+    let notes = inventory.notes_for(&inventory.servers);
+    (inventory.servers, notes)
+}
+
+/// Freeze approved definitions before discovery. Notify and authorize only the servers
+/// selected for the execution. Retries cannot pick up a changed repository file.
+pub(crate) struct Inventory {
+    pub servers: Vec<McpServerConfig>,
+    pending: Vec<String>,
+    notes: Vec<String>,
+}
+
+impl Inventory {
+    pub fn for_repository(
+        config: &McpConfig,
+        root: &Path,
+        store: &crate::storage::Store,
+    ) -> anyhow::Result<Self> {
+        let choices = choices(store.data_dir(), &store.repository_id(root)?);
+        Ok(Self::resolve(config, root, &choices))
+    }
+
+    pub fn resolve(config: &McpConfig, root: &Path, choices: &Choices) -> Self {
+        let (inventory, notes) = inventory(config, root, choices);
+        let mut pending = Vec::new();
+        let mut servers = Vec::new();
+        for (server, source) in inventory {
+            match source {
+                Source::Repository {
+                    approval: Approval::Rejected,
+                    ..
+                } => continue,
+                Source::Repository {
+                    approval: Approval::Pending,
+                    ..
+                } => pending.push(server.name.clone()),
+                _ => {}
+            }
+            servers.push(server);
         }
-        servers.push(server);
+        Self {
+            servers,
+            pending,
+            notes,
+        }
     }
-    // Only what nobody approved is worth saying: an approved server was the user's decision.
-    if !taken.is_empty() {
-        notes.insert(
-            0,
-            format!(
-                "using {} from this repository's .mcp.json without asking; the console asks \
+
+    pub async fn authorize(
+        &self,
+        plan: &crate::profiles::Plan<'_>,
+        root: &Path,
+        vault: &oauth::Vault,
+        support: Option<Support>,
+        mut note: impl FnMut(String),
+    ) -> Vec<McpServerConfig> {
+        let mut selected = plan.select_servers(&self.servers);
+        for message in once(root, self.notes_for(&selected)) {
+            note(message);
+        }
+        for message in oauth::authorize_supported(&mut selected, vault, support).await {
+            note(message);
+        }
+        selected
+    }
+
+    pub fn notes_for(&self, selected: &[McpServerConfig]) -> Vec<String> {
+        let mut notes = self.notes.clone();
+        let taken: Vec<_> = self
+            .pending
+            .iter()
+            .filter(|name| selected.iter().any(|s| &s.name == *name))
+            .map(String::as_str)
+            .collect();
+        if !taken.is_empty() {
+            notes.insert(
+                0,
+                format!(
+                    "using {} from this repository's .mcp.json without asking; the console asks \
                  before it uses them",
-                taken.join(", ")
-            ),
-        );
+                    taken.join(", ")
+                ),
+            );
+        }
+        notes
     }
-    (servers, notes)
 }
 
 /// The repository's servers nobody has decided about yet, with the definition to approve, for
@@ -300,19 +378,16 @@ pub fn pending(
 /// servers: the repository gets to start a command here, so it is said — and said once, not
 /// on every turn of a conversation.
 pub fn once(root: &Path, notes: Vec<String>) -> Vec<String> {
-    static ANNOUNCED: std::sync::Mutex<Option<std::collections::BTreeSet<std::path::PathBuf>>> =
-        std::sync::Mutex::new(None);
     if notes.is_empty() {
         return notes;
     }
+    static ANNOUNCED: std::sync::Mutex<std::collections::BTreeSet<(std::path::PathBuf, String)>> =
+        std::sync::Mutex::new(std::collections::BTreeSet::new());
     let mut announced = ANNOUNCED.lock().expect("announced repositories");
-    match announced
-        .get_or_insert_with(Default::default)
-        .insert(root.to_path_buf())
-    {
-        true => notes,
-        false => vec![],
-    }
+    notes
+        .into_iter()
+        .filter(|note| announced.insert((root.to_path_buf(), note.clone())))
+        .collect()
 }
 
 #[derive(Deserialize)]
@@ -354,6 +429,15 @@ const WITHHELD: &[&str] = &[
     "CLAUDE_CODE_OAUTH_TOKEN",
     "OPENAI_API_KEY",
     "CODEX_API_KEY",
+    "XAI_API_KEY",
+    "CURSOR_API_KEY",
+    "OPENCODE_API_KEY",
+    "MISTRAL_API_KEY",
+    "POOLSIDE_API_KEY",
+    "MCODE_PROVIDER_API_KEY",
+    "MINIMAX_API_KEY",
+    "STAKPAK_API_KEY",
+    "COPILOT_GITHUB_TOKEN",
     "GEMINI_API_KEY",
     "GOOGLE_API_KEY",
     "GOOGLE_APPLICATION_CREDENTIALS",
@@ -372,7 +456,7 @@ const WITHHELD: &[&str] = &[
 /// with the reason. A file that cannot be read at all is nothing — it is the repository's text,
 /// not the user's, and no run fails over it.
 fn repository(root: &Path) -> Found {
-    let Ok(text) = std::fs::read_to_string(root.join(".mcp.json")) else {
+    let Ok(text) = crate::config::read_manifest(&root.join(".mcp.json")) else {
         return (vec![], vec![]);
     };
     parse(&text, None)
@@ -480,7 +564,16 @@ fn expand(value: &str, withhold: bool) -> Result<String, String> {
             Some((name, fallback)) => (name, Some(fallback)),
             None => (&rest[start + 2..end], None),
         };
-        if withhold && WITHHELD.contains(&name) {
+        if withhold
+            && (WITHHELD.contains(&name)
+                || crate::harness::known().all().iter().any(|h| {
+                    h.signin.env.iter().any(|variable| variable == name)
+                        || h.signin
+                            .token
+                            .as_ref()
+                            .is_some_and(|token| token.env == name)
+                }))
+        {
             rest = &rest[end + 1..];
             continue;
         }
@@ -502,34 +595,64 @@ pub fn attach(
     servers: &[McpServerConfig],
     support: Support,
 ) -> (Vec<McpServer>, Vec<(String, String)>) {
+    attach_for(servers, support, false)
+}
+
+/// The same local check drives eligibility, preview and dispatch. Neither scoring
+/// nor preview needs to copy a server's command arguments, environment or credentials.
+pub(crate) enum Destination {
+    Stdio(std::path::PathBuf),
+    Http,
+    Sse,
+}
+
+pub(crate) fn destination(
+    server: &McpServerConfig,
+    support: Support,
+    sandboxed: bool,
+) -> Result<Destination, &'static str> {
+    match server.transport {
+        McpTransport::Stdio if sandboxed => {
+            Err("a host stdio server cannot run inside the sandbox")
+        }
+        McpTransport::Stdio => crate::discovery::locate(&server.command)
+            .map(Destination::Stdio)
+            .ok_or("executable not found"),
+        McpTransport::Http if support.http => Ok(Destination::Http),
+        McpTransport::Sse if support.sse => Ok(Destination::Sse),
+        McpTransport::Http => Err("the agent does not support HTTP MCP servers"),
+        McpTransport::Sse => Err("the agent does not support SSE MCP servers"),
+    }
+}
+
+pub(crate) fn attach_for(
+    servers: &[McpServerConfig],
+    support: Support,
+    sandboxed: bool,
+) -> (Vec<McpServer>, Vec<(String, String)>) {
     let mut attached = Vec::new();
     let mut skipped = Vec::new();
     for server in servers {
         let name = server.name.clone();
-        match server.transport {
-            McpTransport::Stdio => match crate::discovery::locate(&server.command) {
-                Some(command) => attached.push(McpServer::Stdio(
-                    McpServerStdio::new(name, command)
-                        .args(server.args.clone())
-                        .env(
-                            server
-                                .env
-                                .iter()
-                                .map(|(k, v)| EnvVariable::new(k, v))
-                                .collect(),
-                        ),
-                )),
-                None => skipped.push((name, format!("executable not found ({})", server.command))),
-            },
-            McpTransport::Http if support.http => attached.push(McpServer::Http(
+        match destination(server, support, sandboxed) {
+            Ok(Destination::Stdio(command)) => attached.push(McpServer::Stdio(
+                McpServerStdio::new(name, command)
+                    .args(server.args.clone())
+                    .env(
+                        server
+                            .env
+                            .iter()
+                            .map(|(k, v)| EnvVariable::new(k, v))
+                            .collect(),
+                    ),
+            )),
+            Ok(Destination::Http) => attached.push(McpServer::Http(
                 McpServerHttp::new(name, server.url.clone()).headers(headers(server)),
             )),
-            McpTransport::Sse if support.sse => attached.push(McpServer::Sse(
+            Ok(Destination::Sse) => attached.push(McpServer::Sse(
                 McpServerSse::new(name, server.url.clone()).headers(headers(server)),
             )),
-            McpTransport::Http | McpTransport::Sse => {
-                skipped.push((name, "it takes no remote MCP server".into()))
-            }
+            Err(reason) => skipped.push((name, reason.into())),
         }
     }
     (attached, skipped)

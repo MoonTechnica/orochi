@@ -6,6 +6,28 @@ pub(super) const DESIGN: usize = 0;
 pub(super) const IMPLEMENT: usize = 1;
 pub(super) const REVIEW: usize = 2;
 
+/// Phase inputs at the point where all eligible agents ran out of room.
+/// A completed plan, deliverable or review need not be generated again.
+#[derive(Debug, Default, Clone, serde::Serialize, serde::Deserialize)]
+pub(super) struct Checkpoint {
+    pub steps: Vec<usize>,
+    pub index: usize,
+    pub handover: String,
+    pub plan: String,
+    pub deliverable: String,
+}
+
+impl Checkpoint {
+    pub fn valid(&self) -> bool {
+        self.index < self.steps.len()
+            && self.steps.len() <= 5
+            && self
+                .steps
+                .iter()
+                .all(|s| matches!(*s, DESIGN | IMPLEMENT | REVIEW))
+    }
+}
+
 pub(super) fn steps(mode: Steps, task: &TaskDescriptor) -> Vec<usize> {
     match mode {
         Steps::Solo => vec![],

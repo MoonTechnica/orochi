@@ -149,7 +149,13 @@ Paths excluded from copying, such as `.git`, `.env*` and `node_modules`, are nev
 ```
 
 - `agent`, `model`, `reasoning` and `mode` are the preferred settings to try first. Omitting `agent` means automatic selection from the start.
-- `fallback` defaults to `true`. On unavailability, a limit, insufficient credits, a dropped connection, a timeout or an evaluation failure, another available candidate is tried.
+- `fallback` defaults to `true`. After an outage, a limit, insufficient credits, a dropped
+  connection, a timeout or an evaluation failure, Orochi prefers an eligible agent that
+  has not tried this stage. If none is left, another eligible model can take over.
+- An authentication failure on the selected agent blocks the stage and requests
+  [sign-in](agent-sign-in.md). Use `orochi login` or the desktop sign-in action, then
+  `collaborate-resume` with the original output directory. Signing in never replays
+  an assignment or clears a usage limit.
 - `allowed_agents` is the range of candidates, including handoff targets. When omitted, the enabled Agents in the user's config are the targets. Nothing is sent outside that range.
 - To pin the choice, use `fallback: false`. An explicit cancellation or a permission denial also stops the run without a handoff.
 - A model-scoped limit excludes that model. An account-scoped limit excludes the whole Agent, and later stages refer to the same cooldown.

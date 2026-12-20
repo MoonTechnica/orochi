@@ -33,7 +33,7 @@ pub const RESULT_CHARS: usize = 4_000;
 /// What a helper needs from the session, without borrowing the session.
 #[derive(Clone)]
 pub struct Env<'a> {
-    pub config: &'a Config,
+    pub config: std::sync::Arc<Config>,
     /// User configuration, for role changes made during a conversation.
     pub config_path: Option<std::path::PathBuf>,
     pub store: &'a Store,
@@ -344,7 +344,8 @@ impl<'a> Background<'a> {
                 .flatten();
             let mut config = env.config.clone();
             if crate::sandbox::placement(env.data, env.root, config.sandbox.force)?.is_some() {
-                config.sandbox.session_root = Some(env.workspace.clone());
+                std::sync::Arc::make_mut(&mut config).sandbox.session_root =
+                    Some(env.workspace.clone());
             }
             let _lock = if options.read_only || offered.in_place {
                 None
@@ -476,11 +477,36 @@ impl<'a> Background<'a> {
         let Some(helper) = self.helpers.iter_mut().find(|h| h.name == name) else {
             return;
         };
+        Self::observe(helper, event);
+    }
+
+    // The scheduler can finish with the final events still in the channel. Process
+    // those in exactly the same order, including route changes and trust markers.
+    fn observe(helper: &mut Helper, event: &ExecutionEvent) {
         match event {
-            ExecutionEvent::Text(text, _) if helper.reply.len() < RESULT_CHARS * 4 => {
-                helper.reply.push_str(text);
+            ExecutionEvent::Text(text, _) => {
+                // Keep the conclusion, even when the agent streams a very long report.
+                // Trim in batches so small chunks need no repeated UTF-8 scans.
+                const KEEP: usize = RESULT_CHARS * 4;
+                if text.len() >= KEEP * 2 {
+                    helper.reply.clear();
+                    helper
+                        .reply
+                        .push_str(&text[text.floor_char_boundary(text.len() - KEEP)..]);
+                } else {
+                    helper.reply.push_str(text);
+                    if helper.reply.len() > KEEP * 2 {
+                        let start = helper.reply.floor_char_boundary(helper.reply.len() - KEEP);
+                        helper.reply.drain(..start);
+                    }
+                }
             }
             ExecutionEvent::Progress(crate::acp::Progress::Route { agent, model, .. }) => {
+                // A failed draft is context for the replacement, never its result.
+                // Untrusted input, on the other hand, may have crossed the handoff.
+                helper.reply.clear();
+                helper.doing = None;
+                helper.tasks.clear();
                 helper.route = Some(format!("{agent} · {model}"));
             }
             ExecutionEvent::Progress(crate::acp::Progress::Tool(update)) => {
@@ -551,9 +577,7 @@ impl<'a> Background<'a> {
         let index = self.helpers.iter().position(|h| h.name == name)?;
         let mut helper = self.helpers.remove(index);
         while let Ok(event) = helper.receiver.try_recv() {
-            if let ExecutionEvent::Text(text, _) = event {
-                helper.reply.push_str(&text);
-            }
+            Self::observe(&mut helper, &event);
         }
         if let Some(learn) = &helper.learn {
             if matches!(ending, Ending::Finished) {
@@ -899,4 +923,83 @@ async fn pace(
     let _ = sender.send(crate::acp::ExecutionEvent::Progress(
         crate::acp::Progress::Note(line),
     ));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::acp::{Progress, ToolUpdate};
+
+    #[test]
+    fn helper_handoff_keeps_only_the_last_report_even_if_the_queue_is_drained_at_exit() {
+        let root = tempfile::tempdir().unwrap();
+        for queued in [true, false] {
+            let mut background = Background::default();
+            let (tx, receiver) = mpsc::unbounded_channel();
+            let (abort, _) = AbortHandle::new_pair();
+            background.helpers.push(Helper {
+                name: "helper".into(),
+                post: Post::default(),
+                title: "check".into(),
+                started: Instant::now(),
+                started_at: 0,
+                route: None,
+                doing: None,
+                tasks: vec![],
+                seat: None,
+                workspace: None,
+                descriptor: crate::router::profiler::profile("check", root.path()),
+                learn: None,
+                untrusted: false,
+                reply: String::new(),
+                receiver,
+                abort,
+            });
+            let route = |name: &str| {
+                ExecutionEvent::Progress(Progress::Route {
+                    agent: name.into(),
+                    provider: crate::types::Provider::OPENAI,
+                    model: "model".into(),
+                    reasoning: None,
+                    resumed: false,
+                })
+            };
+            let text = |s: &str| ExecutionEvent::Text(s.to_owned(), None);
+            background.heard("helper", &route("old"));
+            background.heard("helper", &text("old incomplete answer"));
+            background.heard(
+                "helper",
+                &ExecutionEvent::Progress(Progress::Tool(Box::new(ToolUpdate {
+                    id: "old".into(),
+                    title: Some("web_search".into()),
+                    subagent: true,
+                    ..Default::default()
+                }))),
+            );
+            assert_eq!(background.tasks(), 1);
+            for event in [route("next"), text("new report")] {
+                if queued {
+                    assert!(tx.send(event).is_ok());
+                } else {
+                    background.heard("helper", &event);
+                }
+            }
+            if !queued {
+                assert_eq!(background.tasks(), 0);
+                assert!(background.helpers[0].doing.is_none());
+                assert!(background.helpers[0].untrusted);
+                assert_eq!(background.said_so_far("helper", 100), "new report");
+                background.heard("helper", &text(&"📝文".repeat(RESULT_CHARS * 2)));
+                background.heard("helper", &text("最終結論"));
+            }
+            let report = background.ended("helper", Ending::Finished).unwrap();
+            assert_eq!(report.route.as_deref(), Some("next · model"));
+            if queued {
+                assert_eq!(report.result, "new report");
+            } else {
+                assert!(report.result.ends_with("最終結論"));
+                assert_eq!(report.result.chars().count(), RESULT_CHARS + 1);
+            }
+        }
+    }
 }

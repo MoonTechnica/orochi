@@ -22,6 +22,7 @@ pub mod harness;
 pub mod interrupt;
 pub mod keeper;
 pub mod learning;
+pub mod login;
 pub mod mailbox;
 pub mod mcp;
 pub mod media;
@@ -35,6 +36,7 @@ pub mod plugins;
 pub mod policy;
 #[cfg(unix)]
 pub mod process;
+pub mod profiles;
 #[cfg(unix)]
 pub mod simulator;
 /// Off Unix nothing is supervised, but the mailbox and the activity store still record who owns

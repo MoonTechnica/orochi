@@ -34,25 +34,52 @@ BINARY = os.environ.get("OROCHI_BIN", str(TESTS.parent / "target/debug/orochi"))
 # for it on macOS CI (2026-09-24), which failed in a different test each time it ran.
 START, TURN = 60, 180
 
+# Only the local fixtures may run. The developer's tools, account probes and
+# notifications must not affect the terminal or consume the developer's quota.
+ISOLATED = """
+[discovery]
+auto_add = false
+detect = false
+auto_install = false
+[extensions]
+machine = false
+[quota]
+refresh_before_run = false
+[research]
+enabled = false
+[notify]
+mac = false
+keychain = false
+[mcp]
+keychain = false
+sign_in = false
+[browser]
+enabled = false
+[simulator]
+enabled = false
+[android]
+enabled = false
+"""
+
+
+def scratch():
+    folder = tempfile.TemporaryDirectory()
+    unittest.addModuleCleanup(folder.cleanup)
+    return Path(folder.name)
+
 
 def config(
     dir: Path, lines: int, delay: float = 0.01, finish: float = 0.0, seats: int = 0
 ) -> Path:
     path = dir / "config.toml"
     path.write_text(f"""
-[discovery]
-auto_add = false
+{ISOLATED}
 [evaluator]
 auto = false
-[extensions]
-machine = false
-
 [decision]
 backend = "off"
 [classifier]
 enabled = false
-[quota]
-refresh_before_run = false
 [mailbox]
 enabled = {"true" if seats else "false"}
 [scheduler]
@@ -79,7 +106,7 @@ def chat(messages, lines, wait=True, delay=0.01, finish=0.0, seats=0, env=None, 
     """Sends each message and returns every row the session drew, oldest first. With
     `wait=False` the next message is typed while the agent is still streaming, so it queues.
     `env` adds to the session's environment; `raw`, a list, receives every byte it wrote."""
-    dir = Path(tempfile.mkdtemp())
+    dir = scratch()
     (dir / "repo").mkdir()
     master, slave = pty.openpty()
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", ROWS, COLS, 0, 0))
@@ -151,7 +178,7 @@ def chat(messages, lines, wait=True, delay=0.01, finish=0.0, seats=0, env=None, 
 def typing(chunks, lines=1, during_turn=False):
     """Types each chunk into a live session and returns the screen after each one, so a test
     can see the pinned area grow and shrink rather than only its final state."""
-    dir = Path(tempfile.mkdtemp())
+    dir = scratch()
     (dir / "repo").mkdir()
     master, slave = pty.openpty()
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", ROWS, COLS, 0, 0))
@@ -205,7 +232,7 @@ def divided(env="", stop_at=None, answer=b"\n", follow=None, raw=None, host=Fals
     pressed once that text is on screen; `follow` is sent as the next message; `raw`, a list,
     receives every byte written, and `host` runs the session in an agent host's pane. Returns
     every row drawn, the repository, the data directory and the prompts the agents received."""
-    dir = Path(tempfile.mkdtemp())
+    dir = scratch()
     repo = dir / "repo"
     repo.mkdir()
     meeting = dir / "rendezvous"
@@ -218,23 +245,17 @@ def divided(env="", stop_at=None, answer=b"\n", follow=None, raw=None, host=Fals
     design = "Build alpha and beta side by side, then gamma.\n```json\n" + json.dumps({"parts": parts}) + "\n```\n"
     path = dir / "config.toml"
     path.write_text(f"""
-[discovery]
-auto_add = false
+{ISOLATED}
 [evaluator]
 auto = false
 [[evaluator.checks]]
 name = "integrated"
 command = "python3"
 args = ["-c", "from pathlib import Path; assert Path('completed.txt').read_text() == 'integrated'"]
-[extensions]
-machine = false
-
 [decision]
 backend = "off"
 [classifier]
 enabled = false
-[quota]
-refresh_before_run = false
 [mailbox]
 enabled = false
 [scheduler]
@@ -282,9 +303,12 @@ MOCK_LOG = "{dir / 'agent.jsonl'}"
                 return
             if raw is not None:
                 raw.append(data)
+            if follow:
+                follow_output.extend(data)
             screen.feed(data.decode("utf-8", "replace"))
 
     shown = lambda text: lambda s: any(text in row for row in s.text())
+    follow_output = bytearray()
     try:
         pump(START, until=shown("What would you like to work on?"))
         os.write(master, b"rewrite the entire architecture from scratch")
@@ -308,8 +332,17 @@ MOCK_LOG = "{dir / 'agent.jsonl'}"
             for start in range(0, len(follow), 8):
                 os.write(master, follow[start:start + 8].encode())
                 pump(0.05)
+            follow_output.clear()
             os.write(master, b"\n")
-            pump(TURN, until=completed(done + 1))
+            # A continuation after Esc can produce another design. The
+            # terminal waits for a choice there, so waiting for an answer
+            # to finish instead used the entire 180-second test timeout.
+            question = b"This divides into parts"
+            pump(TURN, until=lambda s: completed(done + 1)(s) or question in follow_output)
+            if question in follow_output:
+                follow_output.clear()
+                os.write(master, b"\x1b")
+                pump(TURN, until=lambda _: b"keeping the design" in follow_output)
         os.write(master, b"\x04\x04")
         pump(5)
     finally:
@@ -339,7 +372,7 @@ class Console:
         """`host` runs the session as an agent host's pane runs it, so `reports()` has what it
         was told. `backup` adds a second, working agent beside the first, whose prompts land in
         `self.backup_log`."""
-        self.dir = Path(tempfile.mkdtemp())
+        self.dir = scratch()
         self.raw = []
         self.repo = self.dir / "repo"
         self.repo.mkdir()
@@ -375,13 +408,12 @@ MOCK_MODELS = "sol-test,astra-test"
 MOCK_LOG = "{self.backup_log}"
 """ if backup else "")
         # A decision model that answers from `decision_endpoint` (a fake System One server), or none.
-        decision_block = '[extensions]\nmachine = false\n\n' + (f'[decision]\nbackend = "local"\nmodel = "lev"\nendpoint = {json.dumps(decision_endpoint)}\n'
+        decision_block = (f'[decision]\nbackend = "local"\nmodel = "lev"\nendpoint = {json.dumps(decision_endpoint)}\n'
                           if decision_endpoint else '[decision]\nbackend = "off"\n')
         extra = "\n".join(f"{key} = {json.dumps(value)}" for key, value in (env or {}).items())
         path = self.dir / "config.toml"
         path.write_text(f"""
-[discovery]
-auto_add = false
+{ISOLATED}
 [evaluator]
 auto = false
 {decision_block}
@@ -518,12 +550,45 @@ def _prompts(path):
             if r.get("method") == "session/prompt"]
 
 
+def _answered_host(common, thread, work, *, after="", timeout=150):
+    """Wait for the completed turn. Only HeldRequest needs the host's idle timeout."""
+    path = work / "host.log"
+    with path.open("w") as log:
+        host = subprocess.Popen([*common, "host", "--thread", thread], stdout=log,
+                                stderr=subprocess.STDOUT)
+        db = sqlite3.connect(work / "data" / "activity.sqlite3")
+        try:
+            end = time.monotonic() + timeout
+            while time.monotonic() < end:
+                text = path.read_text(errors="replace")
+                answer = text.partition(after)[2] if after else text
+                if "Fixture completed" in answer:
+                    last = db.execute(
+                        "SELECT state FROM turns WHERE thread_id=? ORDER BY ordinal DESC LIMIT 1",
+                        (thread,),
+                    ).fetchone()
+                    if last == ("completed",):
+                        subprocess.run([*common, "threads", "stop", thread], check=True,
+                                       capture_output=True, timeout=15)
+                        host.wait(timeout=15)
+                        return path.read_text()
+                if host.poll() is not None:
+                    break
+                time.sleep(0.1)
+            raise AssertionError("host never recorded the answer:\n" + path.read_text(errors="replace"))
+        finally:
+            db.close()
+            if host.poll() is None:
+                host.terminate()
+                host.wait(timeout=10)
+
+
 class HeldRequest(unittest.TestCase):
     def test_a_request_held_for_a_limit_keeps_its_host_up_until_the_limit_lifts(self):
         # A host with nothing to do stops after host_idle_secs (60 s at the least). A request held
         # for a limit keeps the host up until the limit lifts; the request then goes on and
         # completes, and the host stops once it has been idle again.
-        work = Path(tempfile.mkdtemp())
+        work = scratch()
         repo = work / "repo"
         repo.mkdir()
         (repo / "README.md").write_text("# readme\n")
@@ -532,21 +597,15 @@ class HeldRequest(unittest.TestCase):
             subprocess.run(["git", *args], cwd=repo, check=True)
         config = work / "config.toml"
         config.write_text(f"""
-[discovery]
-auto_add = false
+{ISOLATED}
 [evaluator]
 auto = false
-[extensions]
-machine = false
-
 [decision]
 backend = "off"
 [classifier]
 enabled = false
 [mailbox]
 enabled = false
-[quota]
-refresh_before_run = false
 [scheduler]
 discovery_timeout_secs = 20
 prompt_timeout_secs = 40
@@ -596,9 +655,9 @@ MOCK_RESET_IN = "90"
 class HeldRequestAfterRefusals(unittest.TestCase):
     def test_a_request_whose_agents_refuse_is_held_and_completes_when_one_has_room(self):
         # Two agents accept the design and refuse everything after it; the first agent is out of
-        # quota for a minute after its first refusal. With nobody to take the implementation the
+        # quota for 20 s after its first refusal. With nobody to take the implementation the
         # request is held, and it completes once the first agent has room again.
-        work = Path(tempfile.mkdtemp())
+        work = scratch()
         repo = work / "repo"
         repo.mkdir()
         (repo / "README.md").write_text("# readme\n")
@@ -619,27 +678,21 @@ MOCK_RESET_IN = "{reset}"
 """
         config = work / "config.toml"
         config.write_text(f"""
-[discovery]
-auto_add = false
+{ISOLATED}
 [evaluator]
 auto = false
-[extensions]
-machine = false
-
 [decision]
 backend = "off"
 [classifier]
 enabled = false
 [mailbox]
 enabled = false
-[quota]
-refresh_before_run = false
 [scheduler]
 discovery_timeout_secs = 20
 prompt_timeout_secs = 40
 [activity]
 host_idle_secs = 60
-{agent("test", "rate_once", 60)}{agent("zz-second", "rate_after_design", 3600)}{agent("zz-third", "rate_after_design", 3600)}""")
+{agent("test", "rate_once", 20)}{agent("zz-second", "rate_after_design", 3600)}{agent("zz-third", "rate_after_design", 3600)}""")
         common = [BINARY, "--config", str(config), "--data-dir", str(work / "data"), "-C", str(repo)]
         subprocess.run([*common, "threads", "new"], check=True, capture_output=True)
         listed = json.loads(subprocess.run([*common, "threads", "--json"], check=True,
@@ -670,7 +723,7 @@ class HeldTeamChain(unittest.TestCase):
         # carries the step on with the next agent with room. Two agents refuse every
         # implementation, the third refuses its first one; with all three refused the step is held
         # until the third has room again, and it completes then.
-        work = Path(tempfile.mkdtemp())
+        work = scratch()
         repo = work / "repo"
         repo.mkdir()
         (repo / "README.md").write_text("# readme\n")
@@ -692,28 +745,22 @@ MOCK_RESET_IN = "{reset}"
 """
         config = work / "config.toml"
         config.write_text(f"""
-[discovery]
-auto_add = false
+{ISOLATED}
 [evaluator]
 auto = false
-[extensions]
-machine = false
-
 [decision]
 backend = "off"
 [classifier]
 enabled = false
 [mailbox]
 enabled = false
-[quota]
-refresh_before_run = false
 [scheduler]
 discovery_timeout_secs = 20
 prompt_timeout_secs = 40
 max_attempts = 1
 [activity]
 host_idle_secs = 60
-{agent("zz-second", "rate_after_design", 3600)}{agent("zz-third", "rate_after_design", 3600)}{agent("test", "rate_implement_once", 60, f'MOCK_LIMIT_MARK = "{work / "test.mark"}"')}""")
+{agent("zz-second", "rate_after_design", 3600)}{agent("zz-third", "rate_after_design", 3600)}{agent("test", "rate_implement_once", 20, f'MOCK_LIMIT_MARK = "{work / "test.mark"}"')}""")
         common = [BINARY, "--config", str(config), "--data-dir", str(work / "data"), "-C", str(repo)]
         subprocess.run([*common, "threads", "new"], check=True, capture_output=True)
         listed = json.loads(subprocess.run([*common, "threads", "--json"], check=True,
@@ -723,34 +770,24 @@ host_idle_secs = 60
         subprocess.run([*common, "threads", "send", "--no-host", thread,
                         "Rewrite the entire architecture from scratch across the repository"],
                        check=True, capture_output=True)
-        log = open(work / "host.log", "w")
-        host = subprocess.Popen([*common, "host", "--thread", thread], stdout=log,
-                                stderr=subprocess.STDOUT)
-        try:
-            # The host stops once the held request has completed and it has been idle again.
-            try:
-                host.wait(timeout=240)
-            except subprocess.TimeoutExpired:
-                pass
-            text = (work / "host.log").read_text()
-            self.assertIn("implement step", text, text)
-            self.assertIn("every agent is out of quota", text)
-            self.assertIn("resuming the request held", text)
-            self.assertIn("Fixture completed", text)
-            # Each refusal went back to the team as a step carried on by the next agent.
-            self.assertGreaterEqual(text.count("carrying this step on with another agent"), 2, text)
-        finally:
-            if host.poll() is None:
-                host.terminate()
-                host.wait(timeout=10)
-            log.close()
+        text = _answered_host(common, thread, work, after="resuming the request held", timeout=240)
+        self.assertIn("implement step", text, text)
+        self.assertIn("every agent is out of quota", text)
+        self.assertIn("resuming the request held", text)
+        self.assertIn("Fixture completed", text)
+        # Count both transfers even when the terminal wrapped a long notice.
+        self.assertGreaterEqual(" ".join(text.split()).count("carrying this step on with another agent"), 2, text)
+        prompts = [r["params"]["prompt"][0]["text"]
+                   for log in work.glob("*.jsonl") for r in map(json.loads, log.read_text().splitlines())
+                   if r.get("method") == "session/prompt"]
+        self.assertEqual(sum("Plan the work first" in p for p in prompts), 1, text)
 
 
 class HeldRequestPersists(unittest.TestCase):
     def test_a_request_held_for_a_limit_resumes_in_a_host_started_after_the_first_stopped(self):
         # The hold is kept in the store: a host that stops while the request waits does not lose
         # it, and a host started later resumes it when the limit lifts.
-        work = Path(tempfile.mkdtemp())
+        work = scratch()
         repo = work / "repo"
         repo.mkdir()
         (repo / "README.md").write_text("# readme\n")
@@ -759,21 +796,15 @@ class HeldRequestPersists(unittest.TestCase):
             subprocess.run(["git", *args], cwd=repo, check=True)
         config = work / "config.toml"
         config.write_text(f"""
-[discovery]
-auto_add = false
+{ISOLATED}
 [evaluator]
 auto = false
-[extensions]
-machine = false
-
 [decision]
 backend = "off"
 [classifier]
 enabled = false
 [mailbox]
 enabled = false
-[quota]
-refresh_before_run = false
 [scheduler]
 discovery_timeout_secs = 20
 prompt_timeout_secs = 40
@@ -788,7 +819,8 @@ args = ["{TESTS / 'fixtures/mock_acp.py'}"]
 MOCK_BEHAVIOR = "rate_once"
 MOCK_MODELS = "sol-test,astra-test"
 MOCK_LOG = "{work / 'agent.jsonl'}"
-MOCK_RESET_IN = "60"
+MOCK_RESET_IN = "20"
+MOCK_TOOL_UPDATES = '[{{"sessionUpdate":"tool_call","toolCallId":"hidden","title":"hidden","kind":"execute","status":"pending","rawInput":"never-in-resume"}}]'
 """)
         common = [BINARY, "--config", str(config), "--data-dir", str(work / "data"), "-C", str(repo)]
         subprocess.run([*common, "threads", "new"], check=True, capture_output=True)
@@ -820,6 +852,11 @@ MOCK_RESET_IN = "60"
             text = (work / "host2.log").read_text()
             self.assertIn("resuming the request held", text)
             self.assertIn("Fixture completed", text)
+            prompts = [r["params"]["prompt"][0]["text"] for r in map(
+                json.loads, (work / "agent.jsonl").read_text().splitlines()) if r.get("method") == "session/prompt"]
+            self.assertIn('"unknown":1', prompts[-1])
+            self.assertIn("verify the external state", prompts[-1])
+            self.assertNotIn("never-in-resume", prompts[-1])
         finally:
             for proc in (first, second):
                 if proc is not None and proc.poll() is None:
@@ -838,7 +875,7 @@ class LimitTextSaysWhenItLifts(unittest.TestCase):
         lifts = datetime.datetime.now().replace(hour=4, minute=54, second=0, microsecond=0) \
             + datetime.timedelta(days=1)
         said = f"{lifts:%b} {lifts.day}th, {lifts.year} 4:54 AM"
-        work = Path(tempfile.mkdtemp())
+        work = scratch()
         repo = work / "repo"
         repo.mkdir()
         (repo / "README.md").write_text("# readme\n")
@@ -847,21 +884,15 @@ class LimitTextSaysWhenItLifts(unittest.TestCase):
             subprocess.run(["git", *args], cwd=repo, check=True)
         config = work / "config.toml"
         config.write_text(f"""
-[discovery]
-auto_add = false
+{ISOLATED}
 [evaluator]
 auto = false
-[extensions]
-machine = false
-
 [decision]
 backend = "off"
 [classifier]
 enabled = false
 [mailbox]
 enabled = false
-[quota]
-refresh_before_run = false
 [scheduler]
 discovery_timeout_secs = 20
 prompt_timeout_secs = 40
@@ -909,7 +940,7 @@ class PinnedAgentAlreadySpent(unittest.TestCase):
     def test_a_conversation_pinned_to_an_agent_already_out_of_quota_goes_to_the_one_the_decision_model_picks(self):
         # Before the request is even tried: the conversation is pinned to an agent whose account is
         # already cooling down. The decision model names the agent with room, and it carries on.
-        work = Path(tempfile.mkdtemp())
+        work = scratch()
         repo = work / "repo"
         repo.mkdir()
         (repo / "README.md").write_text("# readme\n")
@@ -923,11 +954,11 @@ class PinnedAgentAlreadySpent(unittest.TestCase):
             [sys.executable, str(TESTS / "fixtures/fake_systemone.py")],
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
             env=dict(os.environ, MOCK_SYSTEMONE_ANSWERS=str(answers), MOCK_SYSTEMONE_LOG=str(decisions)))
-        url = fake.stdout.readline().strip() + "/v1/systemone"
+        with fake.stdout as ready:
+            url = ready.readline().strip() + "/v1/systemone"
         config = work / "config.toml"
         config.write_text(f"""
-[discovery]
-auto_add = false
+{ISOLATED}
 [evaluator]
 auto = false
 [decision]
@@ -938,8 +969,6 @@ endpoint = "{url}"
 enabled = false
 [mailbox]
 enabled = false
-[quota]
-refresh_before_run = false
 [scheduler]
 discovery_timeout_secs = 20
 prompt_timeout_secs = 40
@@ -998,16 +1027,7 @@ MOCK_LOG = "{work / 'third.jsonl'}"
             con.close()
             subprocess.run([*common, "threads", "send", "--no-host", thread, "Summarize the README"], check=True,
                            capture_output=True)
-            log = open(work / "host.log", "w")
-            host = subprocess.Popen([*common, "host", "--thread", thread], stdout=log,
-                                    stderr=subprocess.STDOUT)
-            try:
-                host.wait(timeout=150)
-            except subprocess.TimeoutExpired:
-                host.terminate()
-                host.wait(timeout=10)
-            log.close()
-            text = (work / "host.log").read_text()
+            text = _answered_host(common, thread, work)
             self.assertIn("test is out of quota for now", text)
             self.assertIn("the decision model picks zz-backup to carry this on", text)
             self.assertIn("Fixture completed", text)
@@ -1026,6 +1046,43 @@ MOCK_LOG = "{work / 'third.jsonl'}"
 
 
 class FailedTurns(unittest.TestCase):
+    def test_esc_or_a_new_conversation_gives_up_the_held_request(self):
+        for leave in ("escape", "new"):
+            with self.subTest(leave=leave):
+                c = Console(behavior="rate_once", env={"MOCK_RESET_IN": "4"})
+                try:
+                    c.type("Summarize the README")
+                    c.key(b"\r")
+                    c.wait("every agent is out of quota", seconds=20)
+                    if leave == "escape":
+                        c.key(b"\x1b")
+                    else:
+                        c.type("/new")
+                        c.key(b"\r")
+                    c.wait("cancelled the held request", seconds=7)
+                    c.pump(5)
+                    self.assertEqual(len(c.prompts()), 1, c.rows())
+                finally:
+                    c.close()
+
+    def test_a_held_request_keeps_accepted_updates_once(self):
+        c = Console(env={"MOCK_STEERING": "20", "MOCK_FAIL_AFTER_STEER": "quota"})
+        try:
+            c.type("Summarize the README")
+            c.key(b"\r")
+            c.wait("working", seconds=20)
+            c.type("Only use the second section")
+            c.key(b"\r")
+            c.wait("every agent is out of quota", seconds=25)
+            c.wait("resuming the request held", seconds=20)
+            c.wait("Fixture completed", seconds=25)
+            prompts = c.prompts()
+            self.assertEqual(len(prompts), 2, c.rows())
+            self.assertEqual(prompts[-1].count("Only use the second section"), 1, prompts[-1])
+            self.assertIn("verify the external state", prompts[-1])
+        finally:
+            c.close()
+
     def test_a_turn_no_agent_could_take_leaves_the_conversation_open(self):
         c = Console(behavior="auth")
         try:
@@ -1101,7 +1158,7 @@ class FailedTurns(unittest.TestCase):
     def test_a_team_phase_is_given_to_the_agent_the_decision_model_picks(self):
         # A request the classifier reads as complex runs as a team; the decision model (a fake one
         # here) names the backup for the first phase, and the log shows it was asked.
-        work = Path(tempfile.mkdtemp())
+        work = scratch()
         answers = work / "answers.json"
         answers.write_text(json.dumps({"handover": "zz-backup"}))
         decisions = work / "decisions.jsonl"
@@ -1109,7 +1166,8 @@ class FailedTurns(unittest.TestCase):
             [sys.executable, str(TESTS / "fixtures/fake_systemone.py")],
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
             env=dict(os.environ, MOCK_SYSTEMONE_ANSWERS=str(answers), MOCK_SYSTEMONE_LOG=str(decisions)))
-        url = fake.stdout.readline().strip() + "/v1/systemone"
+        with fake.stdout as ready:
+            url = ready.readline().strip() + "/v1/systemone"
         c = Console(behavior="success", backup=True, decision_endpoint=url)
         try:
             c.type("Rewrite the entire architecture from scratch across the repository")
@@ -1127,7 +1185,7 @@ class FailedTurns(unittest.TestCase):
         # The conversation is pinned to `test`, which is refused the request while it runs (a
         # rate limit). The decision model, here a fake one, names one of the agents with room, and
         # it is offered only those: `test` is not among them, and the request completes there.
-        work = Path(tempfile.mkdtemp())
+        work = scratch()
         repo = work / "repo"
         repo.mkdir()
         (repo / "README.md").write_text("# readme\n")
@@ -1141,7 +1199,8 @@ class FailedTurns(unittest.TestCase):
             [sys.executable, str(TESTS / "fixtures/fake_systemone.py")],
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
             env=dict(os.environ, MOCK_SYSTEMONE_ANSWERS=str(answers), MOCK_SYSTEMONE_LOG=str(decisions)))
-        url = fake.stdout.readline().strip() + "/v1/systemone"
+        with fake.stdout as ready:
+            url = ready.readline().strip() + "/v1/systemone"
         config = work / "config.toml"
         agent = lambda name, behavior: f"""
 [[agents]]
@@ -1156,8 +1215,7 @@ MOCK_LOG = "{work / (name + '.jsonl')}"
 MOCK_RATE_ON = "Summarize"
 """
         config.write_text(f"""
-[discovery]
-auto_add = false
+{ISOLATED}
 [evaluator]
 auto = false
 [decision]
@@ -1168,8 +1226,6 @@ endpoint = "{url}"
 enabled = false
 [mailbox]
 enabled = false
-[quota]
-refresh_before_run = false
 [scheduler]
 discovery_timeout_secs = 20
 prompt_timeout_secs = 40
@@ -1191,16 +1247,7 @@ host_idle_secs = 60
             con.close()
             subprocess.run([*common, "threads", "send", "--no-host", thread, "Summarize the README"], check=True,
                            capture_output=True)
-            log = open(work / "host.log", "w")
-            host = subprocess.Popen([*common, "host", "--thread", thread], stdout=log,
-                                    stderr=subprocess.STDOUT)
-            try:
-                host.wait(timeout=150)
-            except subprocess.TimeoutExpired:
-                host.terminate()
-                host.wait(timeout=10)
-            log.close()
-            text = (work / "host.log").read_text()
+            text = _answered_host(common, thread, work)
             self.assertIn("test hit its usage limit", text)
             self.assertIn("the decision model picks zz-backup to carry this on", text)
             self.assertIn("Fixture completed", text)
@@ -1359,8 +1406,8 @@ class BackgroundAgents(unittest.TestCase):
             lead = [p for p in c.prompts() if "answered the user directly" in p]
             self.assertEqual(len(lead), 1, [p[-200:] for p in c.prompts()])
             self.assertIn("The user told `spec` directly, in the channel", lead[0])
-            import sqlite3
-            db = sqlite3.connect(str(c.dir / "data" / "activity.sqlite3"))
+            db = sqlite3.connect(c.dir / "data" / "activity.sqlite3")
+            self.addCleanup(db.close)
             self.assertEqual(
                 db.execute("SELECT seats FROM v_members WHERE name='spec'").fetchall(), [(2,)]
             )
@@ -1397,8 +1444,8 @@ class BackgroundAgents(unittest.TestCase):
             c.key(b"\r")
             c.esc()
             c.esc()
-            import sqlite3
-            db = sqlite3.connect(str(c.dir / "data" / "activity.sqlite3"))
+            db = sqlite3.connect(c.dir / "data" / "activity.sqlite3")
+            self.addCleanup(db.close)
             rows = db.execute(
                 "SELECT member, via, body FROM messages WHERE body LIKE '%use the cache%'"
             ).fetchall()

@@ -2912,6 +2912,7 @@ dependencies = [
  "base64 0.22.1",
  "clap",
  "futures",
+ "jiff",
  "libc",
  "reqwest 0.12.28",
  "rusqlite",

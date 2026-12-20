@@ -770,10 +770,23 @@ async fn refresh(credentials: &Credentials) -> Result<Credentials> {
 /// expire. The token travels to the agent in the server's headers, which is the point: the
 /// agent is what connects. Anything worth saying comes back as a line.
 pub async fn authorize(servers: &mut [McpServerConfig], vault: &Vault) -> Vec<String> {
+    authorize_supported(servers, vault, None).await
+}
+
+/// Skip keychain lookups and refresh requests for transports the chosen agent cannot use.
+/// For a direct load its capabilities are not known until after authorization.
+pub(super) async fn authorize_supported(
+    servers: &mut [McpServerConfig],
+    vault: &Vault,
+    support: Option<super::Support>,
+) -> Vec<String> {
     let mut notes = Vec::new();
     for server in servers.iter_mut() {
-        if !matches!(server.transport, McpTransport::Http | McpTransport::Sse) {
-            continue;
+        match server.transport {
+            McpTransport::Stdio => continue,
+            McpTransport::Http if support.is_some_and(|s| !s.http) => continue,
+            McpTransport::Sse if support.is_some_and(|s| !s.sse) => continue,
+            _ => {}
         }
         // A token the user put in the configuration themselves is theirs to manage.
         if server

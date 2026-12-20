@@ -1,8 +1,15 @@
 //! Provider-only observations live here; transport and session logic live in `acp`.
 //! Nonstandard quota support is opt-in under `_meta["orochi.dev/quota"]`.
 use crate::types::{Provider, Usage};
+use jiff::{
+    Timestamp,
+    civil::{Date, Time},
+    tz::TimeZone,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+pub(crate) mod quota_time;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -13,9 +20,16 @@ pub enum ErrorKind {
     Configuration,
     Timeout,
     Cancelled,
+    Refusal,
+    TurnLimit,
     Other,
 }
 impl ErrorKind {
+    /// ACP stops that require a new user turn. Never retry or hand them to another model.
+    pub fn stops_turn(self) -> bool {
+        matches!(self, Self::Cancelled | Self::Refusal | Self::TurnLimit)
+    }
+
     pub fn key(self) -> &'static str {
         match self {
             Self::RateLimit => "rate_limit",
@@ -24,6 +38,8 @@ impl ErrorKind {
             Self::Configuration => "configuration",
             Self::Timeout => "timeout",
             Self::Cancelled => "cancelled",
+            Self::Refusal => "refusal",
+            Self::TurnLimit => "turn_limit",
             Self::Other => "other",
         }
     }
@@ -45,11 +61,27 @@ impl AgentError {
             model_scoped: false,
         }
     }
+
+    /// A rejected login belongs to the person using this account. Keep the
+    /// guidance local to its harness and never quote provider tokens or URLs.
+    pub(crate) fn for_agent(mut self, agent: &crate::config::AgentConfig) -> Self {
+        if self.kind == ErrorKind::Authentication {
+            let action = crate::login::command(agent)
+                .map(|cmd| format!("run `{cmd}` in a terminal to sign in"))
+                .unwrap_or_else(|| "sign in again using the agent's own CLI".into());
+            self.message = format!(
+                "{} needs sign-in · use /login in Orochi, or {action}, then continue",
+                agent.id
+            );
+        }
+        self
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct QuotaObservation {
     pub remaining: f64,
+    #[serde(default, deserialize_with = "quota_time::stored")]
     pub reset_at: Option<i64>,
     pub model: Option<String>,
 }
@@ -61,131 +93,401 @@ pub trait AgentAdapter {
 }
 pub struct ProviderAdapter(pub Provider);
 
-/// When a provider says a limit lifts, as its own text prints it: "try again at Nov 16th, 2026 4:54
-/// AM" (the date and the local time) or "try again at 9:11 PM" (the next such time).
+/// Read the provider's clock. Claude names the time zone, while Codex prints local
+/// time. Only a clock without a date can mean tomorrow.
 pub fn reset_in_text(text: &str, time: i64) -> Option<i64> {
-    dated_retry(text)
-        .or_else(|| retry_clock(text, time))
-        .filter(|t| *t > time)
+    let lower = text.to_ascii_lowercase();
+    if let Some((_, retry)) = lower.split_once("try again at ") {
+        return local_retry(retry, time);
+    }
+    // Keep the original zone name. No changes to the process time zone while
+    // other agents and the scheduler may be running.
+    let mut words = text.split_whitespace();
+    words.find(|word| word.eq_ignore_ascii_case("resets"))?;
+    let first = words.next()?;
+    let (date, clock) = if let Some(month) = month_number(first) {
+        let day = words.next()?.parse::<i8>().ok()?;
+        if !words.next()?.eq_ignore_ascii_case("at") {
+            return None;
+        }
+        (Some((month, day)), words.next()?)
+    } else {
+        (None, first)
+    };
+    let mut zone = words.next()?;
+    let suffix = if zone.starts_with('(') {
+        None
+    } else {
+        let suffix = zone;
+        zone = words.next()?;
+        Some(suffix)
+    };
+    let clock = parse_clock(clock, suffix, true)?;
+    let name = zone.strip_prefix('(')?.split_once(')')?.0;
+    let zone = TimeZone::get(name).ok()?;
+    let now = zone.to_datetime(Timestamp::from_second(time).ok()?);
+    let Some((month, day)) = date else {
+        return next_clock(&zone, now.date(), clock, time);
+    };
+    let year = now.year() + i16::from((month, day) < (now.month(), now.day()));
+    let at = timestamp(&zone, Date::new(year, month, day).ok()?, clock)?;
+    // A yearless reset is at most one monthly window away. A stale day in
+    // yesterday's message must never put the account on hold for a year.
+    (at > time && at - time <= 32 * 86_400).then_some(at)
 }
 
-/// "try again at Nov 16th, 2026 4:54 AM", in local time.
-fn dated_retry(text: &str) -> Option<i64> {
-    let rest = &text[text.find("try again at ")? + "try again at ".len()..];
-    let mut words = rest.split_whitespace();
-    let month = match words.next()?.get(..3)?.to_ascii_lowercase().as_str() {
-        "jan" => 0,
-        "feb" => 1,
-        "mar" => 2,
-        "apr" => 3,
-        "may" => 4,
-        "jun" => 5,
-        "jul" => 6,
-        "aug" => 7,
-        "sep" => 8,
-        "oct" => 9,
-        "nov" => 10,
-        "dec" => 11,
-        _ => return None,
-    };
-    let day: i32 = words
-        .next()?
-        .trim_end_matches(|c: char| !c.is_ascii_digit())
-        .parse()
-        .ok()?;
-    let year: i32 = words.next()?.trim_end_matches(',').parse().ok()?;
-    let clock = words.next()?;
-    let (hour, minute) = clock.split_once(':')?;
-    let mut hour: i32 = hour.parse().ok()?;
-    let minute: i32 = minute.parse().ok()?;
-    let suffix = words
-        .next()?
+fn month_number(name: &str) -> Option<i8> {
+    const MONTHS: [&str; 12] = [
+        "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
+    ];
+    MONTHS
+        .iter()
+        .position(|m| name.eq_ignore_ascii_case(m))
+        .map(|i| (i + 1) as i8)
+}
+
+fn parse_clock(clock: &str, suffix: Option<&str>, require_period: bool) -> Option<Time> {
+    let clock = clock.trim_end_matches(['.', ',', ')']).to_ascii_lowercase();
+    let suffix = suffix
+        .unwrap_or("")
         .trim_end_matches(['.', ',', ')'])
         .to_ascii_lowercase();
-    match suffix.as_str() {
-        "pm" if (1..12).contains(&hour) => hour += 12,
-        "am" if hour == 12 => hour = 0,
-        "am" | "pm" => {}
+    let (digits, period) = if let Some(hm) = clock.strip_suffix("pm") {
+        (hm, "pm")
+    } else if let Some(hm) = clock.strip_suffix("am") {
+        (hm, "am")
+    } else {
+        (clock.as_str(), suffix.as_str())
+    };
+    let (hour, minute) = match digits.split_once(':') {
+        Some((h, m)) if m.len() == 2 => (h, m.parse().ok()?),
+        None if !period.is_empty() => (digits, 0),
         _ => return None,
-    }
-    local_at(year, month, day, hour, minute)
+    };
+    let h = hour.parse::<i8>().ok()?;
+    let h = match period {
+        "am" | "pm" if (1..=12).contains(&h) => h % 12 + if period == "pm" { 12 } else { 0 },
+        "" if !require_period => h,
+        _ => return None,
+    };
+    Time::new(h, minute, 0, 0).ok()
 }
 
-#[cfg(unix)]
-fn local_at(year: i32, month: i32, day: i32, hour: i32, minute: i32) -> Option<i64> {
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    tm.tm_year = year - 1900;
-    tm.tm_mon = month;
-    tm.tm_mday = day;
-    tm.tm_hour = hour;
-    tm.tm_min = minute;
-    tm.tm_isdst = -1;
-    let at = unsafe { libc::mktime(&mut tm) } as i64;
-    (at > 0).then_some(at)
-}
-#[cfg(not(unix))]
-fn local_at(_: i32, _: i32, _: i32, _: i32, _: i32) -> Option<i64> {
-    None
+/// Codex prints "try again at Nov 16th, 2026 4:54 AM" or "try again at 9:11 PM".
+fn local_retry(retry: &str, time: i64) -> Option<i64> {
+    let mut words = retry.split_whitespace();
+    let first = words.next()?;
+    let zone = TimeZone::try_system().ok()?;
+    if let Some(month) = month_number(first) {
+        let day = words
+            .next()?
+            .trim_end_matches(',')
+            .trim_end_matches(char::is_alphabetic);
+        let year = words.next()?.trim_end_matches(',').parse().ok()?;
+        let date = Date::new(year, month, day.parse().ok()?).ok()?;
+        let clock = parse_clock(words.next()?, words.next(), true)?;
+        return timestamp(&zone, date, clock).filter(|at| *at > time);
+    }
+    let suffix = words
+        .next()
+        .filter(|word| word.starts_with("am") || word.starts_with("pm"));
+    let clock = parse_clock(first, suffix, false)?;
+    let today = zone.to_datetime(Timestamp::from_second(time).ok()?).date();
+    next_clock(&zone, today, clock, time)
 }
 
-/// Next local occurrence of "try again at 9:11 PM", as printed by Codex usage limits.
-fn retry_clock(text: &str, time: i64) -> Option<i64> {
-    let rest = &text[text.find("try again at ")? + "try again at ".len()..];
-    let (clock, suffix) = rest.split_once(' ').unwrap_or((rest, ""));
-    let (hour, minute) = clock.split_once(':')?;
-    let mut hour: i32 = hour.parse().ok()?;
-    let minute: i32 = minute
-        .trim_end_matches(|c: char| !c.is_ascii_digit())
-        .parse()
-        .ok()?;
-    match suffix.get(..2) {
-        Some("pm") if (1..12).contains(&hour) => hour += 12,
-        Some("am") if hour == 12 => hour = 0,
-        _ => {}
+fn next_clock(zone: &TimeZone, today: Date, clock: Time, time: i64) -> Option<i64> {
+    let at = timestamp(zone, today, clock)?;
+    if at > time {
+        Some(at)
+    } else {
+        timestamp(zone, today.tomorrow().ok()?, clock).filter(|t| *t > time)
     }
-    if !(0..24).contains(&hour) || !(0..60).contains(&minute) {
-        return None;
-    }
-    local_clock(time, hour, minute)
 }
 
-#[cfg(unix)]
-fn local_clock(time: i64, hour: i32, minute: i32) -> Option<i64> {
-    let now = time as libc::time_t;
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    if unsafe { libc::localtime_r(&now, &mut tm) }.is_null() {
-        return None;
-    }
-    tm.tm_hour = hour;
-    tm.tm_min = minute;
-    tm.tm_sec = 0;
-    tm.tm_isdst = -1;
-    let at = unsafe { libc::mktime(&mut tm) } as i64;
-    (at > 0).then(|| if at <= time { at + 86_400 } else { at })
-}
-#[cfg(not(unix))]
-fn local_clock(_: i64, _: i32, _: i32) -> Option<i64> {
-    None
+fn timestamp(zone: &TimeZone, date: Date, clock: Time) -> Option<i64> {
+    // Missing or repeated civil times at a DST transition are not reliable
+    // reset times. Let the scheduler use its normal backoff instead.
+    zone.to_ambiguous_timestamp(date.to_datetime(clock))
+        .unambiguous()
+        .ok()
+        .map(|t| t.as_second())
 }
 
 fn number(v: &Value, names: &[&str]) -> Option<u64> {
     names.iter().find_map(|k| v[*k].as_u64())
 }
+/// Messages can appear in the terminal, the activity store and a handoff.
+/// Classify the original, then keep only a safe single line for those consumers.
+fn diagnostic(kind: ErrorKind, message: &str, detail: Option<&str>) -> String {
+    match kind {
+        ErrorKind::Authentication => return "agent requires sign-in".into(),
+        ErrorKind::Refusal => return "agent declined the request".into(),
+        ErrorKind::Cancelled => return "agent cancelled the request".into(),
+        ErrorKind::TurnLimit => return "agent reached its request limit for this turn".into(),
+        _ => {}
+    }
+    let line = |text: &str, limit: usize| {
+        let normalized = text.to_ascii_lowercase();
+        if [
+            "bearer ",
+            "authorization:",
+            "access_token",
+            "refresh_token",
+            "id_token",
+            "device_code",
+            "user_code",
+            "client_secret",
+            "code_verifier",
+            "token=",
+            "api_key",
+            "api-key",
+            "apikey=",
+            "cookie:",
+            "?code=",
+            "&code=",
+            "sk-ant-",
+        ]
+        .iter()
+        .any(|marker| normalized.contains(marker))
+        {
+            return "[sensitive diagnostic omitted]".to_owned();
+        }
+        text.replace('\u{1b}', "\\x1b")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(limit)
+            .collect::<String>()
+    };
+    let mut shown = line(message, 1000);
+    if let Some(detail) = detail {
+        let detail = line(detail, 200);
+        if !detail.is_empty() && !shown.contains(&detail) {
+            shown.push_str(": ");
+            shown.push_str(&detail);
+        }
+    }
+    crate::context::bounded(&shown, 1000)
+}
+
+impl ProviderAdapter {
+    /// Treat the command in an error as evidence of an expired sign-in only.
+    /// The actual program and arguments always come from the local harness.
+    fn login_instruction(line: &str) -> bool {
+        let Some(args) = line
+            .strip_prefix("run ")
+            .or_else(|| line.strip_prefix("please run "))
+        else {
+            return false;
+        };
+        let mut words = args
+            .split_ascii_whitespace()
+            .map(|word| word.trim_matches(['`', '\'', '"', '.', ',']));
+        let Some(program) = words.next() else {
+            return false;
+        };
+        if matches!(program, "/login" | "/auth") {
+            return true;
+        }
+        if program.is_empty()
+            || !program
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+        {
+            return false;
+        }
+        match words.next() {
+            Some("login") => true,
+            Some("auth") => words.next() == Some("login"),
+            _ => false,
+        }
+    }
+
+    /// OAuth error codes and their CLI equivalents can be wrapped by an
+    /// adapter. Keep them distinct from an unreachable authentication service.
+    fn needs_sign_in(text: &str) -> bool {
+        let normalized = text.replace(['_', '-'], " ");
+        [
+            "token expired",
+            "expired token",
+            "token has expired",
+            "expired access token",
+            "credentials have expired",
+            "credentials expired",
+            "no cached token",
+            "no saved credentials",
+            "no stored credentials",
+            "refresh token reused",
+            "invalid grant",
+            "not logged in",
+            "not signed in",
+            "not authenticated",
+            "unauthenticated",
+            "oauth session has expired",
+            "oauth session expired",
+            "login required",
+            "please log in",
+            "please sign in",
+            "run /login",
+            "sign in required",
+            "unauthorized",
+            "invalid token",
+            "invalid access token",
+            "invalid api key",
+            "auth required",
+            "authentication required",
+            "authentication error",
+            "authentication failed",
+            "failed to authenticate",
+        ]
+        .iter()
+        .any(|phrase| normalized.contains(phrase))
+            || text.contains("session_expired")
+            || text
+                .match_indices("run ")
+                .any(|(i, _)| Self::login_instruction(&text[i..]))
+    }
+
+    /// Only the start of a provider notice is authoritative. A partial
+    /// answer about writing a login screen can also mention these words.
+    fn sign_in_notice(line: &str) -> bool {
+        let lower = line.trim_start().to_ascii_lowercase();
+        [
+            "not logged in",
+            "not signed in",
+            "not authenticated",
+            "login required",
+            "please log in again",
+            "please sign in again",
+            "authentication required",
+            "your oauth session has expired",
+            "your session has expired. please",
+            "oauth token has expired",
+            "oauth token expired",
+            "credentials have expired",
+            "no cached token",
+            "api error: 401",
+        ]
+        .iter()
+        .any(|prefix| lower.starts_with(prefix))
+            || Self::login_instruction(&lower)
+    }
+
+    fn limit_notice(&self, line: &str) -> bool {
+        let lower = line.trim_start().to_ascii_lowercase();
+        let Some(claim) = lower
+            .strip_prefix("you've ")
+            .or_else(|| lower.strip_prefix("you’ve "))
+        else {
+            return false;
+        };
+        claim.starts_with("hit your usage limit")
+            || crate::harness::known()
+                .limits(self.0)
+                .iter()
+                .any(|phrase| phrase.starts_with("hit your ") && claim.starts_with(phrase))
+    }
+
+    /// Only public assistant text is useful to a replacement. The bridge's
+    /// final quota message and any account links below it stay with its owner.
+    pub(crate) fn partial_reply(&self, reply: &str) -> String {
+        reply
+            .lines()
+            .take_while(|line| !self.limit_notice(line) && !Self::sign_in_notice(line))
+            .collect::<Vec<_>>()
+            .join("\n")
+            .trim()
+            .to_string()
+    }
+
+    /// Some ACP bridges only stream the provider's notice and then return
+    /// -32603. Read it only on a failed prompt, never from a previous turn or
+    /// from a successful answer discussing quotas.
+    pub(crate) fn apply_failure_reply(&self, error: &mut AgentError, reply: &str, time: i64) {
+        if error.kind == ErrorKind::Other {
+            if reply.lines().any(Self::sign_in_notice) {
+                error.kind = ErrorKind::Authentication;
+            } else if reply.lines().any(|line| self.limit_notice(line)) {
+                error.kind = ErrorKind::RateLimit;
+            }
+        }
+        if error.kind == ErrorKind::RateLimit && error.reset_at.is_none() {
+            error.reset_at = reset_in_text(reply, time);
+        }
+    }
+}
+
 impl AgentAdapter for ProviderAdapter {
     fn classify_error(&self, error: &Value, fallback: &str, time: i64) -> AgentError {
         let message = error["message"].as_str().unwrap_or(fallback);
         // Bridges often wrap provider failures in a generic -32603 whose data carries the cause.
-        let text = format!(
-            "{} {} {} {} {} {}",
-            message,
-            error["data"]["type"],
-            error["data"]["code"],
-            error["data"]["codexErrorInfo"],
-            crate::context::bounded(error["data"]["message"].as_str().unwrap_or(""), 4000),
-            crate::context::bounded(error["data"]["details"].as_str().unwrap_or(""), 4000)
-        )
-        .to_lowercase();
+        let data = &error["data"];
+        let causes = [data, &data["error"], &data["cause"]];
+        let mut raw = crate::context::bounded(message, 4000);
+        for cause in causes {
+            for part in [
+                cause,
+                &cause["type"],
+                &cause["code"],
+                &cause["message"],
+                &cause["details"],
+            ] {
+                if let Some(value) = part.as_str() {
+                    raw.push(' ');
+                    raw.extend(value.chars().take(4000));
+                }
+            }
+        }
+        if let Some(info) = data.get("codexErrorInfo") {
+            raw.push(' ');
+            raw.extend(info.to_string().chars().take(4000));
+        }
+        let text = raw.to_lowercase();
         let code = error["code"].as_i64();
+        let status = causes
+            .into_iter()
+            .flat_map(|cause| {
+                [
+                    "status",
+                    "statusCode",
+                    "httpStatus",
+                    "status_code",
+                    "http_status",
+                    "code",
+                ]
+                .into_iter()
+                .map(move |key| &cause[key])
+            })
+            .filter_map(|v| v.as_i64().or_else(|| v.as_str()?.parse().ok()))
+            .find(|n| (400..600).contains(n))
+            .or(code);
+        // Some bridges return a JSON-RPC error for an explicit stop. Only
+        // interpret machine fields, never a quotation in the assistant's reply.
+        let signal = |names: &[&str]| {
+            causes.iter().any(|cause| {
+                [
+                    "code",
+                    "type",
+                    "reason",
+                    "stopReason",
+                    "stop_reason",
+                    "finish_reason",
+                    "finishReason",
+                ]
+                .iter()
+                .filter_map(|key| cause[*key].as_str())
+                .any(|v| names.iter().any(|name| name.eq_ignore_ascii_case(v)))
+            })
+        };
+        let model_unavailable = signal(&[
+            "model_not_found",
+            "model_not_available",
+            "model_not_supported",
+            "unsupported_model",
+        ]);
         // Each provider's own wording for an account with nothing left (`Harness::errors`). A
         // provider nobody has written down is read against all of them: every one of these
         // phrases means a limit whoever says it, and the alternative -- an unknown provider's
@@ -196,7 +498,32 @@ impl AgentAdapter for ProviderAdapter {
             .limits(self.0)
             .iter()
             .any(|phrase| text.contains(phrase));
-        let kind = if matches!(code, Some(402 | 429))
+        let kind = if code == Some(-32800)
+            || signal(&[
+                "cancelled",
+                "canceled",
+                "user_cancelled",
+                "user_canceled",
+                "request_cancelled",
+                "request_canceled",
+                "user_denied",
+                "user_rejected",
+                "denied_by_user",
+            ]) {
+            ErrorKind::Cancelled
+        } else if signal(&[
+            "refusal",
+            "content_filter",
+            "content_policy_violation",
+            "safety",
+            "blocked_by_policy",
+        ]) {
+            ErrorKind::Refusal
+        } else if signal(&["max_turn_requests"]) {
+            ErrorKind::TurnLimit
+        } else if code == Some(-32000) || status == Some(401) {
+            ErrorKind::Authentication
+        } else if matches!(status, Some(402 | 429))
             || text.contains("rate_limit")
             || text.contains("rate limit")
             || text.contains("insufficient_quota")
@@ -207,74 +534,58 @@ impl AgentAdapter for ProviderAdapter {
             || provider_limit
         {
             ErrorKind::RateLimit
-        } else if matches!(code, Some(401 | 403 | -32000))
-            && (code != Some(-32000) || text.contains("auth"))
-            || text.contains("authentication")
-            || text.contains("not logged in")
-            || text.contains("login required")
-        {
-            ErrorKind::Authentication
-        } else if matches!(code, Some(-32601 | -32602)) {
-            ErrorKind::Configuration
-        } else if text.contains("connection closed")
+        } else if matches!(status, Some(408 | 504)) || text.contains("request timed out") {
+            ErrorKind::Timeout
+        } else if matches!(status, Some(500..=599))
+            || text.contains("overloaded_error")
+            || text.contains("service unavailable")
+            || text.contains("connection closed")
+            || text.contains("connection reset")
+            || text.contains("transport closed")
+            || text.contains("econnreset")
             || text.contains("broken pipe")
             || text.contains("failed to spawn")
             || unreachable(&text)
         {
             ErrorKind::Unavailable
+        } else if Self::needs_sign_in(&text) {
+            ErrorKind::Authentication
+        } else if model_unavailable {
+            ErrorKind::Configuration
+        } else if status == Some(403) || signal(&["permission_denied", "insufficient_scope"]) {
+            // A permission boundary is not an expired login. Do not try to
+            // perform the denied action through another account.
+            ErrorKind::Refusal
+        } else if matches!(code, Some(-32601 | -32602)) {
+            ErrorKind::Configuration
         } else {
             ErrorKind::Other
         };
-        let data = &error["data"];
-        // A classified failure says what to do about it, and the nested detail it was read
-        // from can carry provider request IDs, so it stays hidden. An unclassified one says
-        // nothing at all — "Internal error" is not something a user can act on — so there the
-        // cause is worth showing, on one line, shortened, and stripped of control characters.
-        // Only `kind` is ever persisted; this reaches stderr and the screen and nothing else.
+        // Only an unclassified wrapper needs its cause to be actionable.
         let detail = (kind == ErrorKind::Other)
             .then(|| {
                 ["details", "message", "type"]
                     .iter()
                     .find_map(|key| data[*key].as_str())
             })
-            .flatten()
-            .map(|detail| {
-                // Shown the way mailbox bodies are: an escape is made visible and inert
-                // rather than dropped, which would leave its parameters as stray text.
-                detail
-                    .replace('\u{1b}', "\\x1b")
-                    .split_whitespace()
-                    .collect::<Vec<_>>()
-                    .join(" ")
-                    .chars()
-                    .filter(|c| !c.is_control())
-                    .take(200)
-                    .collect::<String>()
-            })
-            .filter(|detail| !detail.is_empty() && !message.contains(detail.as_str()));
-        let message = match &detail {
-            Some(detail) => &format!("{message}: {detail}"),
-            None => message,
-        };
-        let reset_at = number(data, &["reset_at", "resetAt", "resetsAt"])
-            .and_then(|n| i64::try_from(n).ok())
-            .or_else(|| {
-                number(data, &["retry_after", "retryAfter"])
-                    .and_then(|n| i64::try_from(n).ok())
-                    .map(|n| time.saturating_add(n))
-            })
-            .or_else(|| retry_clock(&text, time))
-            .filter(|t| *t > time);
+            .flatten();
+        let reset_at = quota_time::deadline(&causes, time).or_else(|| {
+            (kind == ErrorKind::RateLimit)
+                .then(|| reset_in_text(&raw, time))
+                .flatten()
+        });
         AgentError {
             kind,
-            message: crate::context::bounded(message, 1000),
+            message: diagnostic(kind, message, detail),
             reset_at,
             // An agent in front of many upstreams (OpenCode: each model ID names its own,
             // `opencode/…` its gateway, `lmstudio/…` this machine, `anthropic/…` a key) says
             // nothing about the others when one is spent or unreachable, and must not cool
             // down the agent: the scope is the model, as the next narrowest thing the runtime
             // has.
-            model_scoped: data["scope"].as_str() == Some("model") || known.model_scoped(self.0),
+            model_scoped: model_unavailable
+                || causes.iter().any(|c| c["scope"] == "model")
+                || known.model_scoped(self.0),
         }
     }
     fn get_usage(&self, payload: &Value) -> Option<Usage> {

@@ -318,7 +318,8 @@ impl ProviderPolicy {
         model: &str,
     ) -> Option<String> {
         let rules = &self.reasoning_rules[complexity.key()];
-        let permitted = |r: &str| self.permits(model, Some(r));
+        // Persistence is a separate opt-in even if the provider lists it first or alone.
+        let permitted = |r: &str| !crate::effort::persists(r) && self.permits(model, Some(r));
         if let Some(named) = rules
             .iter()
             .find(|r| available.contains(r) && permitted(r))
@@ -339,7 +340,7 @@ impl ProviderPolicy {
             return Some(found.to_owned());
         }
         current
-            .filter(|r| permitted(r) && !crate::effort::persists(r))
+            .filter(|r| available.iter().any(|value| value == r) && permitted(r))
             .map(String::from)
             .or_else(|| available.iter().find(|r| permitted(r)).cloned())
     }

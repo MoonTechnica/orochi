@@ -1,10 +1,20 @@
+import datetime
 import importlib.util
+import json
 from pathlib import Path
 import unittest
 s=importlib.util.spec_from_file_location('quota_terminal', Path(__file__).resolve().parents[1]/'src/quota_terminal.py')
 m=importlib.util.module_from_spec(s);s.loader.exec_module(m)
 
 class QuotaTerminal(unittest.TestCase):
+    def test_resets_match_the_acp_error_parser(self):
+        cases = Path(__file__).parent / 'fixtures' / 'quota_resets.json'
+        def instant(s):
+            return int(datetime.datetime.fromisoformat(s.replace('Z', '+00:00')).timestamp())
+        for now, notice, expected in json.loads(cases.read_text()):
+            with self.subTest(notice=notice):
+                self.assertEqual(m.reset_at(notice, instant(now)), instant(expected) if expected else None)
+
     def test_partial_ansi_updates_replace_old_percentages(self):
         s=m.Screen()
         s.feed('Current session\r\n40% used\r\nResets 3:40am (Asia/Tokyo)')

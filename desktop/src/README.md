@@ -16,6 +16,9 @@ continued across two seats, an assignment with its bar, an `@you` mention and an
 
 `preview.html?office` draws the home screen, the office, from `tests/office.json` (three floors, one team asking, sub-agents beside their seats).
 
+**Settings → Execution profiles** lets you edit a sample profile in memory. Open the desktop
+app for route previews, which use the bundled CLI and its saved capabilities.
+
 ```sh
 node desktop/tests/make-preview.mjs
 cd desktop/src && python3 -m http.server 8731   # then open /preview.html
@@ -97,6 +100,21 @@ issue, a commit. A project's row also has a `…` button that opens the same men
 Orochi's own is deleted from its card, which deletes the conversations in it after a question.
 Where nothing has a menu, the webview's own is shown only in a field, on selected text and on a
 picture; elsewhere it would offer "Reload", so nothing is shown.
+
+## Agent sign-in
+
+In **Settings → Agents and models**, **Find installed CLIs** looks for supported programs such
+as Grok and Cursor on this computer. Detection leaves routing off. Use **Sign in…**
+on the agent's row and enable it with the checkbox when ready. If **Check** reports
+an authentication failure, you can sign in directly from the result.
+
+Use **Sign in…** above the composer or type `/login` to handle the accounts that asked
+for authentication. Type `/login grok cursor` to choose several, or use **Sign in together…**
+in Setup. The app opens the bundled Orochi CLI in a single Terminal window. It hands
+sign-in over to each installed program and checks the pending list again on focus.
+Selecting **Later** dismisses that request until another sign-in failure arrives.
+The desktop receives the account names and the time of the request. No model prompt
+or password field is involved. See [Agent sign-in](../../docs/agent-sign-in.md).
 
 ## Issues
 

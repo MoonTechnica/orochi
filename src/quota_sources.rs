@@ -1,10 +1,11 @@
 //! Read-only CLI quota probes. Credentials stay with the installed CLI.
 use crate::{
-    config::{Config, QuotaProbe, QuotaProbeKind},
+    config::{AgentConfig, Config, QuotaProbe, QuotaProbeKind},
     storage::Store,
     types::*,
 };
 use anyhow::{Context, Result, ensure};
+use futures::{StreamExt, TryStreamExt, stream};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, process::Stdio, time::Duration};
@@ -15,6 +16,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 pub struct Window {
     pub bucket: String,
     pub remaining: f64,
+    #[serde(default, deserialize_with = "crate::agents::quota_time::stored")]
     pub reset_at: Option<i64>,
     pub model: Option<String>,
     /// Unknown Codex bucket-to-model mappings are displayed but never guessed.
@@ -64,7 +66,7 @@ pub fn parse_codex(value: &Value, time: i64) -> Result<Vec<Window>> {
                 used.is_finite() && (0.0..=100.0).contains(&used),
                 "invalid quota percentage"
             );
-            let reset_at = v["resetsAt"].as_i64();
+            let reset_at = crate::agents::quota_time::reset(&v["resetsAt"]);
             if reset_at.is_some_and(|t| t <= time) {
                 continue;
             }
@@ -119,7 +121,7 @@ pub fn parse_claude_statusline(value: &Value, time: i64) -> Result<Vec<Window>> 
             used.is_finite() && used >= 0.0 && (bucket == "spend_limit" || used <= 100.0),
             "invalid Claude quota percentage"
         );
-        let reset_at = v["resets_at"].as_i64();
+        let reset_at = crate::agents::quota_time::reset(&v["resets_at"]);
         if reset_at.is_some_and(|t| t <= time) {
             continue;
         }
@@ -160,12 +162,14 @@ pub fn apply(map: &mut RuntimeMap, snapshot: &Snapshot, time: i64) {
         if window.remaining <= 0.0 && window.reset_at.is_some_and(|t| t > time) {
             state.status = RuntimeStatus::Cooldown;
             state.cooldown_until = window.reset_at;
+            state.cooldown_reason = Some(crate::agents::ErrorKind::RateLimit);
             state.quota_estimate = Some(0.0);
             state.reset_at = window.reset_at;
         } else {
             // Spent no longer, or never: the pool is not holding anything back.
             state.status = RuntimeStatus::Available;
             state.cooldown_until = None;
+            state.cooldown_reason = None;
             state.quota_estimate = Some(window.remaining);
             state.reset_at = window.reset_at;
         }
@@ -202,8 +206,6 @@ pub fn apply(map: &mut RuntimeMap, snapshot: &Snapshot, time: i64) {
                     .min(snapshot.valid_until),
             )
         };
-        // Preserve live error cooldowns. Source expiry never clears a separately observed rate limit.
-        let error_cooldown = state.cooldown_until.filter(|t| *t > time);
         crate::scheduler::quota::observe(
             state,
             &crate::agents::QuotaObservation {
@@ -213,10 +215,6 @@ pub fn apply(map: &mut RuntimeMap, snapshot: &Snapshot, time: i64) {
             },
             time,
         );
-        if let Some(until) = error_cooldown {
-            state.cooldown_until = Some(state.cooldown_until.unwrap_or(until).max(until));
-            state.status = RuntimeStatus::Cooldown;
-        }
     }
 }
 
@@ -235,15 +233,11 @@ impl Drop for ProcessGuard {
 
 async fn probe(
     probe: &QuotaProbe,
+    agent: &AgentConfig,
     config: &Config,
     time: i64,
     workspace: &std::path::Path,
 ) -> Result<Snapshot> {
-    let agent = config
-        .agents
-        .iter()
-        .find(|a| a.id == probe.agent)
-        .context("unknown quota agent")?;
     // Antigravity asks once whether to trust a folder, and remembers the answer for that folder:
     // a fresh temporary folder would ask every time, so its probe runs in one kept under the
     // data directory. Every other probe starts in an empty temporary folder.
@@ -381,122 +375,203 @@ async fn probe(
             windows,
         })
     };
-    let result = tokio::time::timeout(Duration::from_secs(config.quota.timeout_secs), work).await;
+    let result = work.await;
     let _ = child.kill().await;
     let _ = child.wait().await;
-    result.context("quota probe timed out")?
+    result
 }
 
 /// Every configured probe, now: what `/usage` and `orochi quota` ask for.
 pub async fn refresh(config: &Config, store: &Store) -> Result<Vec<ProbeResult>> {
-    refresh_agents(config, store, true).await
+    refresh_agents(config, store, true, None).await
 }
 
-/// The probes whose last reading has run out. A run starts with this, so an agent is probed at
-/// most once per `quota.max_age_secs` however many runs start in that time.
+/// Reuse a successful reading for `quota.max_age_secs`, even across concurrent runs.
 pub async fn refresh_stale(config: &Config, store: &Store) -> Result<Vec<ProbeResult>> {
-    refresh_agents(config, store, false).await
+    refresh_for_run(config, store, None).await
 }
 
-async fn refresh_agents(config: &Config, store: &Store, force: bool) -> Result<Vec<ProbeResult>> {
-    let mut results = vec![];
-    for agent in config.agents.iter().filter(|a| a.enabled) {
-        if !force {
-            let time = now();
-            let fresh = store
-                .quota_snapshots()?
-                .iter()
-                .any(|s| s.agent == agent.id && s.observed_at <= time && s.valid_until > time);
-            if fresh {
-                results.push(ProbeResult {
-                    agent: agent.id.clone(),
-                    status: "fresh",
-                    detail: Some("read within quota.max_age_secs".into()),
-                    snapshot: None,
-                });
-                continue;
-            }
+pub(crate) async fn refresh_for_run(
+    config: &Config,
+    store: &Store,
+    only: Option<&str>,
+) -> Result<Vec<ProbeResult>> {
+    refresh_agents(config, store, false, only).await
+}
+
+async fn refresh_agents(
+    config: &Config,
+    store: &Store,
+    force: bool,
+    only: Option<&str>,
+) -> Result<Vec<ProbeResult>> {
+    // A slow first CLI must not keep a free slot idle. Restore the configured
+    // order only when reporting. Cancelling the run drops all pending probes.
+    let agents = config
+        .agents
+        .iter()
+        .filter(|a| a.enabled && only.is_none_or(|id| a.id == id));
+    let mut results: Vec<_> = stream::iter(agents.enumerate())
+        .map(|(index, agent)| async move {
+            refresh_agent(config, store, agent, force)
+                .await
+                .map(|result| (index, result))
+        })
+        .buffer_unordered(4)
+        .try_collect()
+        .await?;
+    results.sort_unstable_by_key(|(index, _)| *index);
+    Ok(results.into_iter().map(|(_, result)| result).collect())
+}
+
+fn cached(store: &Store, agent: &str) -> Result<Option<ProbeResult>> {
+    let (runtime, snapshot) = store.quota_state(agent)?;
+    let time = now();
+    let (status, detail) = if runtime.is_some_and(|s| !s.available(time)) {
+        ("cooldown", "account in cooldown")
+    } else if snapshot.is_some_and(|s| s.observed_at <= time && s.valid_until > time) {
+        ("fresh", "read within quota.max_age_secs")
+    } else {
+        return Ok(None);
+    };
+    Ok(Some(ProbeResult {
+        agent: agent.to_owned(),
+        status,
+        detail: Some(detail.into()),
+        snapshot: None,
+    }))
+}
+
+fn source(config: &Config, store: &Store, agent: &AgentConfig) -> Option<QuotaProbe> {
+    if let Some(p) = config.quota.probes.iter().find(|p| p.agent == agent.id) {
+        return Some(p.clone());
+    }
+    let harness = crate::harness::of(agent).filter(|h| h.provider == agent.provider)?;
+    let source = harness.quota.as_ref()?;
+    let path = match &source.command {
+        Some(command) => {
+            let native = AgentConfig {
+                command: command.clone(),
+                args: vec![],
+                harness: None,
+                ..agent.clone()
+            };
+            crate::discovery::inspect(&native, &config.discovery, store.data_dir()).executable
         }
-        // What this harness's account is read from (`Harness::quota`): its native CLI, or
-        // the command the descriptor names for it.
-        let auto = crate::harness::of(agent)
-            .filter(|harness| harness.provider == agent.provider)
-            .and_then(|harness| {
-                let source = harness.quota.as_ref()?;
-                let path = match &source.command {
-                    Some(command) => {
-                        let native = crate::config::AgentConfig {
-                            command: command.clone(),
-                            args: vec![],
-                            harness: None,
-                            ..agent.clone()
-                        };
-                        crate::discovery::inspect(&native, &config.discovery, store.data_dir())
-                            .executable
-                    }
-                    None => {
-                        crate::discovery::inspect(agent, &config.discovery, store.data_dir())
-                            .native_cli
-                    }
-                }?;
-                Some(QuotaProbe {
-                    agent: agent.id.clone(),
-                    kind: source.probe,
-                    command: path.to_string_lossy().into_owned(),
-                    args: match source.probe {
-                        QuotaProbeKind::ClaudeUsage => vec![
-                            "--tools".into(),
-                            "".into(),
-                            "--strict-mcp-config".into(),
-                            "--mcp-config".into(),
-                            "{\"mcpServers\":{}}".into(),
-                        ],
-                        _ => vec![],
-                    },
-                })
-            });
-        let Some(p) = config
-            .quota
-            .probes
-            .iter()
-            .find(|p| p.agent == agent.id)
-            .or(auto.as_ref())
-        else {
-            results.push(ProbeResult {
-                agent: agent.id.clone(),
-                status: "unsupported",
-                detail: Some(
-                    "No configured direct quota source; ACP runtime observations remain available."
-                        .into(),
-                ),
-                snapshot: None,
-            });
-            continue;
-        };
-        let workspace = store.data_dir().join("quota").join(&agent.id);
-        match probe(p, config, now(), &workspace).await {
-            Ok(snapshot) => {
-                if !snapshot.windows.is_empty() {
-                    store.save_quota_snapshot(&snapshot)?;
-                }
-                results.push(ProbeResult {
-                    agent: agent.id.clone(),
-                    status: if snapshot.windows.is_empty() {
-                        "unknown"
-                    } else {
-                        "fresh"
-                    },
-                    detail: None,
-                    snapshot: Some(snapshot),
-                });
+        None => crate::discovery::inspect(agent, &config.discovery, store.data_dir()).native_cli,
+    }?;
+    Some(QuotaProbe {
+        agent: agent.id.clone(),
+        kind: source.probe,
+        command: path.to_string_lossy().into_owned(),
+        args: match source.probe {
+            QuotaProbeKind::ClaudeUsage => vec![
+                "--tools".into(),
+                "".into(),
+                "--strict-mcp-config".into(),
+                "--mcp-config".into(),
+                "{\"mcpServers\":{}}".into(),
+            ],
+            _ => vec![],
+        },
+    })
+}
+
+/// A process may be running a conversation in another checkout with the
+/// same account. Serialize only that account's readers, never the whole DB.
+async fn probe_lock(store: &Store, agent: &str) -> Result<std::fs::File> {
+    let dir = store.data_dir().join("locks");
+    std::fs::create_dir_all(&dir)?;
+    let key = crate::context::hash(&[agent.as_bytes()]);
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(dir.join(format!("quota-{key}.lock")))?;
+    loop {
+        match lock.try_lock() {
+            Ok(()) => return Ok(lock),
+            Err(std::fs::TryLockError::WouldBlock) => {
+                tokio::time::sleep(Duration::from_millis(40)).await;
             }
-            Err(error) => results.push(ProbeResult {
-                agent: agent.id.clone(),
-                status: "unavailable",
-                detail: Some(error.to_string()),
-                snapshot: None,
-            }),
+            Err(std::fs::TryLockError::Error(error)) => return Err(error.into()),
         }
     }
-    Ok(results)
+}
+
+async fn refresh_agent(
+    config: &Config,
+    store: &Store,
+    agent: &AgentConfig,
+    force: bool,
+) -> Result<ProbeResult> {
+    if !force && let Some(hit) = cached(store, &agent.id)? {
+        return Ok(hit);
+    }
+    let status = |status, detail: String| ProbeResult {
+        agent: agent.id.clone(),
+        status,
+        detail: Some(detail),
+        snapshot: None,
+    };
+    let Some(p) = source(config, store, agent) else {
+        return Ok(status(
+            "unsupported",
+            "No configured direct quota source; ACP runtime observations remain available.".into(),
+        ));
+    };
+    let budget = Duration::from_secs(config.quota.timeout_secs);
+    // Waiting for a concurrent reader uses the same timeout as launching the CLI.
+    let start = tokio::time::Instant::now();
+    let _lock = match tokio::time::timeout(budget, probe_lock(store, &agent.id)).await {
+        Ok(Ok(lock)) => lock,
+        Ok(Err(error)) => return Ok(status("unavailable", error.to_string())),
+        Err(_) => return Ok(status("unavailable", "quota reader is busy".into())),
+    };
+    if !force {
+        if let Some(hit) = cached(store, &agent.id)? {
+            return Ok(hit);
+        }
+        // A service that yields no reading must not turn a burst of requests
+        // into a queue of identical timeouts. It can still be used for work.
+        let retry = config.quota.max_age_secs.min(30);
+        if store
+            .last_empty_probe(&agent.id)?
+            .is_some_and(|at| (0..retry).contains(&now().saturating_sub(at)))
+        {
+            return Ok(status(
+                "deferred",
+                "recent quota check returned no reading".into(),
+            ));
+        }
+    }
+    let workspace = store.data_dir().join("quota").join(&agent.id);
+    let result = tokio::time::timeout(
+        budget.saturating_sub(start.elapsed()),
+        probe(&p, agent, config, now(), &workspace),
+    )
+    .await
+    .context("quota probe timed out")
+    .and_then(|result| result);
+    match result {
+        Ok(snapshot) => {
+            let empty = snapshot.windows.is_empty();
+            if empty {
+                store.record_empty_probe(&agent.id)?;
+            } else {
+                store.save_quota_snapshot(&snapshot)?;
+            }
+            Ok(ProbeResult {
+                agent: agent.id.clone(),
+                status: if empty { "unknown" } else { "fresh" },
+                detail: None,
+                snapshot: Some(snapshot),
+            })
+        }
+        Err(error) => {
+            store.record_empty_probe(&agent.id)?;
+            Ok(status("unavailable", error.to_string()))
+        }
+    }
 }

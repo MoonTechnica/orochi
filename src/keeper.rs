@@ -201,10 +201,13 @@ pub fn serve(args: &[OsString]) -> std::process::ExitCode {
 
 #[cfg(unix)]
 async fn run(config_path: &Path, data: &Path, clock: Clock) -> Result<()> {
-    let Some(_lock) = lock(&dir(data).join("keeper.lock"))? else {
+    use std::os::unix::fs::MetadataExt;
+    let lock_path = dir(data).join("keeper.lock");
+    let Some(held) = lock(&lock_path)? else {
         // Another keeper has the machine; two would fire everything twice.
         return Ok(());
     };
+    let lock_identity = held.metadata()?;
     let started = clock.now();
     std::fs::write(
         dir(data).join("keeper.json"),
@@ -223,7 +226,13 @@ async fn run(config_path: &Path, data: &Path, clock: Clock) -> Result<()> {
     crate::brain::checks::provision(&activity, clock.now())?;
     loop {
         let at = clock.now();
-        if !config.routines.enabled {
+        // A deleted or replaced data directory no longer owns this keeper. In
+        // particular, do not wake routines from an unlinked SQLite file forever.
+        if !config.routines.enabled
+            || !lock_path
+                .metadata()
+                .is_ok_and(|m| m.dev() == lock_identity.dev() && m.ino() == lock_identity.ino())
+        {
             return Ok(());
         }
         if let Some((turn, thread)) = crate::brain::checks::pending_turn(&activity)?

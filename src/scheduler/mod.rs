@@ -7,6 +7,7 @@ use crate::{
     context::{self, TaskEnvelope},
     discovery, evaluator,
     policy::Registry,
+    profiles::{self, Invocation, Plan},
     router::{
         advisory, profiler,
         scorer::{self, ScoringContext},
@@ -27,6 +28,8 @@ use std::{
 pub struct DiscoveryFailure {
     pub agent: String,
     pub error: String,
+    #[serde(skip)]
+    pub kind: ErrorKind,
     /// The agent's CLI is not installed (an unused preset rather than a problem).
     #[serde(skip)]
     pub missing: bool,
@@ -97,7 +100,7 @@ async fn discover_agents(
     let runtime = store.runtime()?;
     let timeout = Duration::from_secs(config.scheduler.discovery_timeout_secs);
     // Read at most a day old: what a model offers changes with the agent's releases.
-    let known = if model.is_none() {
+    let known = if model.is_none() && !include_advisers {
         discovery::known(store.data_dir())
     } else {
         Default::default()
@@ -126,6 +129,7 @@ async fn discover_agents(
         if !inside && !matches!(availability.status, "ready" | "adapter_required") {
             failures.push(DiscoveryFailure {
                 agent: agent.id.clone(),
+                kind: ErrorKind::Unavailable,
                 missing: availability.status == "not_installed",
                 error: availability
                     .detail
@@ -134,6 +138,7 @@ async fn discover_agents(
         } else if !quota::available(&runtime, &agent.id, "*", now()) {
             failures.push(DiscoveryFailure {
                 agent: agent.id.clone(),
+                kind: quota::cooldown_reason(&runtime, &agent.id, "*", now()),
                 error: "agent/account is in cooldown".into(),
                 missing: false,
             });
@@ -195,14 +200,28 @@ async fn discover_agents(
                     read_only,
                     mcp,
                     resume,
-                    known
-                        .get(&agent.id)
-                        .filter(|known| now() - known.at < SEEN_SECS)
-                        .map(|known| crate::acp::Seen {
-                            models: &known.seen,
-                            offered: &known.offered,
-                        })
-                        .unwrap_or_default(),
+                    crate::acp::Seen {
+                        roster_only: !include_advisers,
+                        ..known
+                            .get(&agent.id)
+                            .filter(|known| {
+                                // A failed probe is retried soon. Roster exclusions did not fail.
+                                let ttl = if known.models.len() == known.offered.len() {
+                                    SEEN_SECS
+                                } else {
+                                    300
+                                };
+                                (0..ttl).contains(&now().saturating_sub(known.at))
+                                    && known.covers(&agent, None)
+                            })
+                            .map(|known| crate::acp::Seen {
+                                models: &known.seen,
+                                offered: &known.offered,
+                                identity: &known.identity,
+                                ..Default::default()
+                            })
+                            .unwrap_or_default()
+                    },
                 ),
             )
             .await
@@ -223,32 +242,27 @@ async fn discover_agents(
         match result {
             Ok(client) => {
                 save_quota(store, &client)?;
-                if model.is_none() && !client.from_memory {
-                    let _ = discovery::remember(
-                        store.data_dir(),
-                        &client.config.id,
-                        &client.capabilities.models,
-                        now(),
-                    );
-                    let _ = discovery::remember_offered(
-                        store.data_dir(),
-                        &client.config.id,
-                        &client.offered,
-                    );
-                    crate::research::spawn_if_due(config, store.data_dir());
-                    crate::harness::detect::spawn_if_due(config, store.data_dir());
-                }
                 clients.push(client);
             }
             Err(error) => {
-                update_failure(store, &agent.id, "*", &error)?;
+                update_failure(store, &agent.id, model.unwrap_or("*"), &error)?;
                 failures.push(DiscoveryFailure {
                     agent: agent.id,
                     error: error.to_string(),
+                    kind: error.kind,
                     missing: false,
                 });
             }
         }
+    }
+    if model.is_none() && clients.iter().any(|client| !client.from_memory) {
+        if let Err(error) =
+            discovery::remember_clients(store.data_dir(), &clients, &config.agents, now())
+        {
+            tracing::debug!(%error, "could not save model discovery");
+        }
+        crate::research::spawn_if_due(config, store.data_dir());
+        crate::harness::detect::spawn_if_due(config, store.data_dir());
     }
     clients.sort_by(|a, b| a.config.id.cmp(&b.config.id));
     failures.sort_by(|a, b| a.agent.cmp(&b.agent));
@@ -269,6 +283,14 @@ pub(crate) fn update_failure(
     model: &str,
     error: &AgentError,
 ) -> Result<()> {
+    // A fresh login can fix this immediately. Never block a reauthenticated
+    // account on a timer, or clear a real quota window to let it back in.
+    if error.kind == ErrorKind::Authentication {
+        return store.request_login(agent);
+    }
+    if error.kind.stops_turn() {
+        return Ok(());
+    }
     // A limit met on a model whose own pool is spent (Claude's Fable week) is that model's: the
     // account's other models have not been shown to be out of anything.
     let tier_spent = error.kind == ErrorKind::RateLimit
@@ -286,10 +308,8 @@ pub(crate) fn update_failure(
     }
     let scope = if error.model_scoped
         || tier_spent
-        || !matches!(
-            error.kind,
-            ErrorKind::RateLimit | ErrorKind::Authentication | ErrorKind::Unavailable
-        ) {
+        || !matches!(error.kind, ErrorKind::RateLimit | ErrorKind::Unavailable)
+    {
         model
     } else {
         "*"
@@ -364,6 +384,10 @@ pub struct RoutePlan {
     pub descriptor: TaskDescriptor,
     pub candidates: Vec<ExecutionCandidate>,
     pub discovery_failures: Vec<DiscoveryFailure>,
+    pub execution: profiles::Preview,
+    pub profile_blocks: BTreeSet<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cached_at: Option<i64>,
 }
 
 pub async fn run(
@@ -416,6 +440,34 @@ pub async fn run_turn(
     events: Option<crate::acp::EventSink>,
     continuation: &mut Option<Continuation>,
 ) -> Result<u8> {
+    let mut turn = Turn::default();
+    let result = run_tracked(config, policies, store, root, options, events, &mut turn).await;
+    *continuation = turn.continuation;
+    result
+}
+
+/// The seat that owns this work also owns its interruption. Another seat or
+/// process finishing at the same time cannot change this turn's outcome.
+#[derive(Default)]
+pub(crate) struct Turn {
+    pub continuation: Option<Continuation>,
+    pub interruption: Option<ErrorKind>,
+    pub unfinished: context::Handoff,
+    pub quota_reset: Option<i64>,
+    /// A loaded session already has this history. Only its replacement needs a copy.
+    pub history: Option<String>,
+    pub step: bool,
+}
+
+pub(crate) async fn run_tracked(
+    config: &Config,
+    policies: &Registry,
+    store: &Store,
+    root: &Path,
+    options: RunOptions,
+    events: Option<crate::acp::EventSink>,
+    turn: &mut Turn,
+) -> Result<u8> {
     // With a seat to fill, everything this run emits passes through the store on its way to
     // the caller. Without one nothing is written, which is what an adviser, a classifier and
     // `activity.enabled = false` all are.
@@ -442,7 +494,7 @@ pub async fn run_turn(
         root,
         options,
         downstream,
-        continuation,
+        turn,
         tee.as_ref(),
     )
     .await;
@@ -462,7 +514,7 @@ async fn run_recorded(
     root: &Path,
     mut options: RunOptions,
     events: Option<crate::acp::EventSink>,
-    continuation: &mut Option<Continuation>,
+    turn: &mut Turn,
     tee: Option<&crate::activity::recorder::Tee>,
 ) -> Result<u8> {
     ensure!(!options.task.trim().is_empty(), "task must not be empty");
@@ -483,9 +535,21 @@ async fn run_recorded(
             let _ = events.send(ExecutionEvent::Progress(progress));
         }
     };
-    if config.quota.refresh_before_run {
+    let offline = config.discovery.offline;
+    ensure!(
+        !offline || options.dry_run,
+        "offline discovery requires a dry run"
+    );
+    if !offline && config.quota.refresh_before_run {
+        // A pinned preview or an exact agent/model run cannot route to a
+        // different account and asks no ACP adviser to choose one.
+        let only = options
+            .overrides
+            .agent
+            .as_deref()
+            .filter(|_| options.dry_run || options.overrides.model.is_some());
         let results = tokio::select! {
-            result = crate::quota_sources::refresh_stale(config, store) => result?,
+            result = crate::quota_sources::refresh_for_run(config, store, only) => result?,
             _ = since.wait() => return Ok(130),
         };
         for result in results.iter().filter(|r| loud && r.status == "unavailable") {
@@ -497,7 +561,7 @@ async fn run_recorded(
         }
     }
     let repository_id = store.repository_id(root)?;
-    let descriptor = match options.descriptor.take() {
+    let mut descriptor = match options.descriptor.take() {
         Some(descriptor) => descriptor,
         None => {
             let mut descriptor = profiler::profile(&options.task, root);
@@ -507,7 +571,7 @@ async fn run_recorded(
             let pinned = options.overrides.agent.is_some() && options.overrides.model.is_some();
             let decided = options.dry_run || pinned;
             // A decision model starts no agent, so a dry run shows what it would decide.
-            if options.dry_run && !options.read_only && !pinned {
+            if options.dry_run && !offline && !options.read_only && !pinned {
                 crate::decision::refine(
                     config,
                     policies,
@@ -543,22 +607,8 @@ async fn run_recorded(
     let previous = store.sessions(Some(&repository_id))?;
     let mut held: Option<(String, String)> = None;
     if let Some(id) = &options.resume {
-        let records: Vec<_> = previous
-            .iter()
-            .filter(|s| {
-                s.session_id == *id
-                    && options
-                        .overrides
-                        .agent
-                        .as_ref()
-                        .is_none_or(|a| a == &s.agent)
-            })
-            .collect();
-        ensure!(
-            records.len() == 1,
-            "--resume must identify one recorded session in this repository (add --agent if ambiguous)"
-        );
-        let record = records[0];
+        let record =
+            store.resume_session(&repository_id, id, options.overrides.agent.as_deref())?;
         ensure!(
             options
                 .overrides
@@ -571,7 +621,19 @@ async fn run_recorded(
         held = Some((record.agent.clone(), record.model.clone()));
         if !options.refit || options.overrides.reasoning.is_some() {
             options.overrides.model = Some(record.model.clone());
-            if options.overrides.reasoning.is_none() {
+            // The previous effort is a default. An explicit flag, then a rule for
+            // this request, take precedence even when we keep the recorded model.
+            if options.overrides.reasoning.is_none()
+                && Plan::matching(
+                    config,
+                    &descriptor,
+                    &record.agent,
+                    &record.model,
+                    options.read_only,
+                )
+                .effort_rule()
+                .is_none()
+            {
                 options.overrides.reasoning = record.reasoning.clone();
             }
             if options.overrides.mode.is_none() {
@@ -587,45 +649,105 @@ async fn run_recorded(
             descriptor.complexity.key()
         );
     }
-    // Resolved once: every seat of this run, and any agent restarted after a failure, is given
-    // the same servers, whatever the repository's own file says afterwards.
     let choices = crate::mcp::choices(store.data_dir(), &repository_id);
-    let (mut mcp, mut sources) = crate::mcp::servers(&config.mcp, root, &choices);
-    // The token Orochi holds travels to the agent in the server's headers: the agent is what
-    // connects. A sign-in that cannot be renewed is said here rather than at the agent's 401.
+    let inventory = crate::mcp::Inventory::resolve(&config.mcp, root, &choices);
     let vault = crate::mcp::oauth::Vault::new(store.data_dir(), &config.mcp);
-    let stale = crate::mcp::oauth::authorize(&mut mcp, &vault).await;
-    for note in stale {
+    let notify = |note: String| {
         if loud {
             eprintln!("{note}");
-        } else {
-            report(Progress::Note(note));
+        } else if let Some(events) = &events {
+            let _ = events.send(ExecutionEvent::Progress(Progress::Note(note)));
         }
-    }
-    for note in crate::mcp::once(root, std::mem::take(&mut sources)) {
-        if loud {
-            eprintln!("{note}");
-        } else {
-            report(Progress::Note(note));
-        }
+    };
+    let mut direct_servers = None;
+    let mut direct_meta = None;
+    if !options.dry_run
+        && options.resume.is_some()
+        && let Some(agent) = options.overrides.agent.as_deref()
+        && Plan::can_load_directly(
+            config,
+            &descriptor,
+            agent,
+            options.overrides.model.as_deref(),
+            options.read_only,
+        )
+    {
+        let plan = Plan::resolve(
+            config,
+            &descriptor,
+            agent,
+            options.overrides.model.as_deref().unwrap_or_default(),
+            options.read_only,
+        );
+        direct_servers = Some(tokio::select! {
+            result = inventory.authorize(&plan, root, &vault, None, notify) => result,
+            _ = since.wait() => return Ok(130),
+        });
+        direct_meta = plan.meta;
     }
     let direct_resume = options
         .resume
         .as_deref()
-        .filter(|_| {
-            !options.dry_run
-                && options.overrides.agent.is_some()
-                // Chosen again for the task: the models are read in the session itself, so no
-                // other session is opened to look.
-                && (options.overrides.model.is_some() || options.refit)
-        })
-        .map(|id| ResumeSession { id, servers: &mcp });
-    let (mut clients, failures) = tokio::select! {
-        result = discover_agents(config, root, store, options.overrides.agent.as_deref(), options.permission, events.clone(), options.overrides.model.as_deref(), false, options.peer.as_deref(), options.read_only, &[], direct_resume) => result?,
-        _ = since.wait() => return Ok(130),
+        .zip(direct_servers.as_deref())
+        .map(|(id, servers)| ResumeSession {
+            id,
+            servers,
+            meta: direct_meta.as_ref(),
+        });
+    let mut cached = Vec::new();
+    let (mut clients, mut failures) = if offline {
+        let mut known = discovery::known(store.data_dir());
+        let sandboxed = crate::sandbox::placement_for(store.data_dir(), root, &config.sandbox)?
+            .is_some_and(|p| p.mode.agent_inside());
+        let mut failures = Vec::new();
+        for agent in config.agents.iter().filter(|a| {
+            a.enabled
+                && !a.routing_only
+                && options
+                    .overrides
+                    .agent
+                    .as_ref()
+                    .is_none_or(|id| id == &a.id)
+        }) {
+            let Some(saved) = known.remove(&agent.id).filter(|k| {
+                !k.seen.is_empty()
+                    && k.sandboxed == sandboxed
+                    && k.covers(agent, options.overrides.model.as_deref())
+            }) else {
+                failures.push(DiscoveryFailure {
+                    agent: agent.id.clone(),
+                    kind: ErrorKind::Unavailable,
+                    missing: true,
+                    error: "no saved capabilities for this environment".into(),
+                });
+                continue;
+            };
+            let mut agent = agent.clone();
+            agent.sandboxed = sandboxed;
+            cached.push((
+                agent,
+                crate::acp::Capabilities {
+                    models: saved.seen,
+                    mcp: saved.mcp,
+                    declared: saved.declared,
+                    ..Default::default()
+                },
+                saved.at,
+            ));
+        }
+        ensure!(
+            !cached.is_empty(),
+            "no saved ACP capabilities for this selection; run orochi agents --discover first"
+        );
+        (vec![], failures)
+    } else {
+        tokio::select! {
+            result = discover_agents(config, root, store, options.overrides.agent.as_deref(), options.permission, events.clone(), options.overrides.model.as_deref(), false, options.peer.as_deref(), options.read_only, &[], direct_resume) => result?,
+            _ = since.wait() => return Ok(130),
+        }
     };
-    if !options.dry_run {
-        for failure in &failures {
+    let report_failures = |failures: &[DiscoveryFailure]| {
+        for failure in failures {
             if loud {
                 eprintln!("Unavailable: {}: {}", failure.agent, failure.error);
             } else if !failure.missing {
@@ -635,40 +757,71 @@ async fn run_recorded(
                 });
             }
         }
+    };
+    if !options.dry_run {
+        report_failures(&failures);
     }
-    // A tool that was meant for this run and an agent cannot take is said beside the agents
-    // that could not be started at all, naming the one that could not take it.
-    for (agent, name, reason) in clients
-        .iter()
-        .filter(|client| !client.resumed_at_start)
-        .flat_map(|client| {
-            client
-                .mcp_skipped()
-                .iter()
-                .map(|(name, reason)| (&client.config.id, name, reason))
-        })
-    {
-        let note = format!("MCP server {name} left out for {agent}: {reason}");
-        if loud {
-            eprintln!("{note}");
-        } else {
-            report(Progress::Note(note));
-        }
-    }
-    let mut execution_servers_attached = BTreeSet::new();
+    let mut limits = quota::Limits::default();
+    limits.discovered(&failures);
     let mut attempted = BTreeSet::new();
     let mut retryable = BTreeSet::new();
+    let mut failed_agents = BTreeSet::new();
+    let mut failed_models = BTreeSet::new();
+    let mut spare_model_agent: Option<String> = None;
+    let mut previous_agent: Option<String> = None;
+    let mut initial_tree = None;
     // The session an attempt broke off in, by agent: a retry on that agent carries on in it
     // where the agent can load one, with what it had read and done, instead of starting over.
     let mut carry: Option<(String, String, &'static str)> = None;
-    let mut envelope = TaskEnvelope::new(&options.task, root);
+    let mut envelope = None;
     let task_id = uuid::Uuid::new_v4().to_string();
     let mut last_failure = None;
-    for attempt in 0..config.scheduler.max_attempts {
+    let catalog = profiles::Catalog::default();
+    // A conversation may pass a step to each available agent once, even
+    // where the budget for retries on the same route is one. There is one
+    // workspace lock, event stream, seat and telemetry task for all of them.
+    let retries = config.scheduler.max_attempts;
+    let limit = if options.interactive {
+        retries.max(config.agents.len())
+    } else {
+        retries
+    };
+    let mut attempts = 0;
+    loop {
+        if attempts >= limit {
+            break;
+        }
+        if options.interactive && previous_agent.is_some() && options.overrides.agent.is_some() {
+            // A loaded session only discovered its own agent. Defer probing
+            // alternatives until it actually fails. No session ID, mode,
+            // reasoning selector or MCP authorization follows it across.
+            let mut others = config.clone();
+            for agent in &mut others.agents {
+                agent.enabled &= !failed_agents.contains(&agent.id);
+            }
+            options.overrides = Overrides::default();
+            options.resume = None;
+            options.refit = false;
+            held = None;
+            direct_servers = None;
+            descriptor.handover = None;
+            carry = None;
+            for client in &mut clients {
+                client.stop().await;
+            }
+            (clients, failures) = tokio::select! {
+                result = discover_agents(&others, root, store, None, options.permission, events.clone(), None, false, options.peer.as_deref(), options.read_only, &[], None) => result?,
+                _ = since.wait() => return Ok(130),
+            };
+            limits.discovered(&failures);
+            report_failures(&failures);
+        }
+        let attempt = attempts;
         let runtime = store.runtime()?;
         let refs: Vec<_> = clients
             .iter()
             .map(|c| (&c.config, &c.capabilities))
+            .chain(cached.iter().map(|(agent, caps, _)| (agent, caps)))
             .collect();
         if let Some(place) = &options.place {
             tokio::select! {
@@ -678,8 +831,9 @@ async fn run_recorded(
         }
         let taken = crate::mailbox::busy_routes(options.peer.as_deref());
         let busy: Vec<String> = taken.iter().map(|(agent, _)| agent.clone()).collect();
-        let score = |overrides: &Overrides| {
-            scorer::candidates(
+        let mut profile_blocks = BTreeSet::new();
+        let mut score = |overrides: &Overrides| {
+            scorer::for_execution(
                 &refs,
                 &ScoringContext {
                     task: &descriptor,
@@ -697,11 +851,15 @@ async fn run_recorded(
                     persist: options.persist,
                     held: held.as_ref().filter(|_| options.refit),
                 },
+                &inventory.servers,
+                options.read_only,
+                options.permission,
+                &mut profile_blocks,
             )
         };
         let mut ranked = score(&options.overrides)?;
         // A session mode carried over from an earlier turn may not exist for this model.
-        if ranked.is_empty() && options.overrides.mode.take().is_some() {
+        if ranked.is_empty() && !refs.is_empty() && options.overrides.mode.take().is_some() {
             if loud {
                 eprintln!("The chosen mode is unavailable here; continuing without it.");
             } else {
@@ -711,6 +869,105 @@ async fn run_recorded(
                 });
             }
             ranked = score(&options.overrides)?;
+        }
+        // Different reasoning or mode selectors cannot repair a rejected model.
+        if !failed_models.is_empty() {
+            ranked.retain(|c| !failed_models.contains(&(c.agent.clone(), c.model.clone())));
+        }
+        // A configured replacement may not be installed, or may fail the
+        // task's profile/MCP gates. Only then reopen an account known to
+        // offer another model. Never restart the rejected model itself.
+        if ranked.is_empty()
+            && let Some(agent) = spare_model_agent.take()
+        {
+            let (mut reopened, unavailable) = tokio::select! {
+                result = discover_agents(config, root, store, Some(&agent), options.permission, events.clone(), None, false, options.peer.as_deref(), options.read_only, &[], None) => result?,
+                _ = since.wait() => return Ok(130),
+            };
+            report_failures(&unavailable);
+            if let Some(stop) = unavailable.iter().find(|f| f.kind.stops_turn()) {
+                turn.interruption = Some(stop.kind);
+                return Ok(130);
+            }
+            limits.discovered(&unavailable);
+            failures.extend(unavailable);
+            if !reopened.is_empty() {
+                clients.append(&mut reopened);
+                continue;
+            }
+        }
+        // Also applies to the second discovery, when a pinned conversation
+        // has just run out of room. A connected but ineligible client (e.g.
+        // missing a required MCP server) cannot take over the work.
+        // Do not put that conversation to sleep behind the original limit.
+        if !options.dry_run
+            && ranked.is_empty()
+            && failures.iter().any(|f| f.kind == ErrorKind::Authentication)
+        {
+            turn.interruption = Some(ErrorKind::Authentication);
+            bail!("no eligible execution candidate · sign in with /login or orochi login");
+        }
+        if ranked.is_empty() && !options.dry_run && attempt == 0 && previous_agent.is_none() {
+            for client in &clients {
+                limits.offered(client, options.overrides.model.as_deref());
+            }
+            let reset = limits.wake(config, &runtime, now());
+            let pinned = options.overrides.agent.as_deref();
+            let pinned_reset = pinned.and_then(|id| limits.agent_reset(id, &runtime, now()));
+            let first = failures.iter().find(|f| pinned == Some(&f.agent));
+            if let Some(failure) = first.filter(|f| f.kind.stops_turn()) {
+                turn.interruption = Some(failure.kind);
+                return Ok(130);
+            }
+            if !loud && let Some(f) = first.filter(|f| f.missing) {
+                report(Progress::Unavailable {
+                    agent: f.agent.clone(),
+                    error: f.error.clone(),
+                });
+            }
+            if let Some(agent) = pinned.filter(|id| {
+                options.interactive
+                    && config
+                        .agents
+                        .iter()
+                        .any(|a| a.id == *id && !a.routing_only && a.enabled)
+                    && (first.is_some()
+                        || held.is_some()
+                        || pinned_reset.is_some()
+                        || !profile_blocks.is_empty())
+            }) {
+                let model = options
+                    .overrides
+                    .model
+                    .as_deref()
+                    .or_else(|| held.as_ref().map(|(_, model)| model.as_str()))
+                    .unwrap_or("*");
+                let kind = first.map(|f| f.kind).unwrap_or_else(|| {
+                    if pinned_reset.is_some() {
+                        ErrorKind::RateLimit
+                    } else if !quota::available(&runtime, agent, model, now()) {
+                        quota::cooldown_reason(&runtime, agent, model, now())
+                    } else {
+                        ErrorKind::Configuration
+                    }
+                });
+                previous_agent = Some(agent.to_owned());
+                failed_agents.insert(agent.to_owned());
+                turn.interruption = Some(kind);
+                continue;
+            }
+            if reset.is_some()
+                || clients.is_empty() && failures.iter().any(|f| f.kind == ErrorKind::RateLimit)
+            {
+                turn.interruption = Some(ErrorKind::RateLimit);
+                turn.quota_reset = reset;
+                if options.interactive {
+                    return Ok(1);
+                }
+            }
+        }
+        if ranked.iter().any(|c| !failed_agents.contains(&c.agent)) || attempt >= retries {
+            ranked.retain(|c| !failed_agents.contains(&c.agent));
         }
         if ranked.iter().any(|c| !attempted.contains(&c.id)) {
             ranked.retain(|c| !attempted.contains(&c.id));
@@ -740,26 +997,84 @@ async fn run_recorded(
             }
         }
         if ranked.is_empty() {
+            for client in &clients {
+                limits.offered(client, options.overrides.model.as_deref());
+            }
             for failure in failures.iter().filter(|_| loud) {
                 eprintln!("  {}: {}", failure.agent, failure.error);
             }
-            if attempt == 0 {
+            if attempt == 0 && previous_agent.is_none() {
+                if !profile_blocks.is_empty() {
+                    bail!(
+                        "no eligible execution candidate. {}",
+                        profile_blocks.into_iter().collect::<Vec<_>>().join("\n")
+                    );
+                }
                 bail!(
-                    "no eligible execution candidate: check adapter installation/login, quota, capability flags, explicit overrides, and scheduler.required_success"
+                    "no eligible execution candidate: check adapter installation/login, quota, capability flags, required MCP servers, explicit overrides, and scheduler.required_success"
                 );
             }
             break;
         }
         if options.dry_run {
+            let candidate = &ranked[0];
+            let &(agent, capabilities) = refs
+                .iter()
+                .find(|(agent, _)| agent.id == candidate.agent)
+                .expect("ranked agent");
+            let profile = Plan::resolve(
+                config,
+                &descriptor,
+                &candidate.agent,
+                &candidate.model,
+                options.read_only,
+            );
+            let fresh = options.resume.is_none();
+            let note = catalog.note(
+                &profile,
+                &config.extensions,
+                store.data_dir(),
+                agent.sandboxed,
+                &options.task,
+                fresh,
+            );
             let plan = RoutePlan {
+                execution: profile.preview(
+                    note,
+                    &inventory.servers,
+                    capabilities.mcp,
+                    agent.sandboxed,
+                    options.read_only,
+                ),
+                cached_at: cached
+                    .iter()
+                    .find(|(a, _, _)| a.id == candidate.agent)
+                    .map(|(_, _, at)| *at),
                 descriptor,
                 candidates: ranked,
                 discovery_failures: failures,
+                profile_blocks,
             };
             if options.json {
                 println!("{}", serde_json::to_string_pretty(&plan)?);
             } else {
+                if let Some(at) = plan.cached_at {
+                    eprintln!(
+                        "Offline preview · capabilities saved {}s ago · local task profile",
+                        now().saturating_sub(at)
+                    );
+                }
                 print_route(&plan.candidates[0]);
+                let execution = &plan.execution;
+                eprintln!(
+                    "  profiles [{}] · {} instruction chars · {} skills ({} chars) · MCP [{}] · {} hooks",
+                    execution.profiles.join(", "),
+                    execution.system_prompt_chars,
+                    execution.skills.len(),
+                    execution.skill_chars,
+                    execution.mcp.join(", "),
+                    execution.hooks.len()
+                );
                 for candidate in &plan.candidates {
                     eprintln!(
                         "  {} / {} / {}: expected cost {:.0}",
@@ -772,14 +1087,44 @@ async fn run_recorded(
                         candidate.expected_cost
                     );
                 }
+                for reason in &plan.profile_blocks {
+                    eprintln!("  {reason}");
+                }
                 for failure in &plan.discovery_failures {
                     eprintln!("  {}: {}", failure.agent, failure.error);
                 }
             }
             return Ok(0);
         }
+        let envelope = envelope.get_or_insert_with(|| TaskEnvelope::new(&options.task, root));
+        if previous_agent.is_some()
+            && let Some(history) = turn.history.take()
+        {
+            envelope.original_task = format!(
+                "Previous conversation (context):\n{history}\nCurrent user request:\n{}",
+                options.task
+            );
+        }
         let mut advised = false;
-        if attempt == 0 {
+        if options.interactive && previous_agent.is_some() {
+            let offered: Vec<_> = ranked
+                .iter()
+                .map(|c| c.agent.clone())
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect();
+            if offered.len() > 1
+                && let Some(picked) = tokio::select! {
+                    choice = crate::decision::handover(&config.decision, store.data_dir(), &options.task, &offered) => choice,
+                    _ = since.wait() => return Ok(130),
+                }
+            {
+                notify(format!(
+                    "the decision model picks {picked} to carry this on"
+                ));
+                ranked.retain(|c| c.agent == picked);
+            }
+        } else if attempt == 0 && failed_models.is_empty() {
             let started = now();
             let decision = tokio::select! {
                 decision = advisory::advise(config, policies, &descriptor, &ranked, store) => decision,
@@ -861,11 +1206,58 @@ async fn run_recorded(
                 report(Progress::Note(note));
             }
         }
-        // Check persisted quota again after a potentially slow router request.
-        if !quota::available(&store.runtime()?, &candidate.agent, &candidate.model, now()) {
-            attempted.insert(candidate.id);
+        // A parallel run can use the last slot during a slow router request.
+        // Nothing has been dispatched. Keep the execution budget, skip the
+        // rejected model and rank the remaining choices without a second vote.
+        let current = store.runtime()?;
+        let at = now();
+        if !quota::available(&current, &candidate.agent, &candidate.model, at) {
+            turn.interruption = Some(quota::cooldown_reason(
+                &current,
+                &candidate.agent,
+                &candidate.model,
+                at,
+            ));
+            for client in &clients {
+                limits.offered(client, options.overrides.model.as_deref());
+            }
+            if !quota::available(&current, &candidate.agent, "*", at)
+                || options.interactive
+                    && options.overrides.agent.is_some()
+                    && options.overrides.model.is_some()
+            {
+                failed_agents.insert(candidate.agent.clone());
+                previous_agent = Some(candidate.agent.clone());
+            }
+            failed_models.insert((candidate.agent, candidate.model));
             continue;
         }
+        if let Some(from) = previous_agent
+            .take()
+            .filter(|from| from != &candidate.agent)
+        {
+            let why = match turn.interruption {
+                Some(ErrorKind::RateLimit) => "hit its usage limit",
+                Some(ErrorKind::Timeout) => "timed out",
+                Some(ErrorKind::Unavailable) => "is unavailable",
+                Some(ErrorKind::Configuration) => "cannot run this configuration",
+                Some(ErrorKind::Other) => "stopped before finishing",
+                _ => "did not finish",
+            };
+            let work = if turn.step {
+                "this step"
+            } else {
+                "the request"
+            };
+            notify(format!(
+                "{from} {why} · carrying {work} on with another agent ({})",
+                candidate.agent
+            ));
+        }
+        turn.interruption = None;
+        turn.continuation = None;
+        spare_model_agent = None;
+        attempts += 1;
         attempted.insert(candidate.id.clone());
         // Taken at the choice itself, before anything is awaited: the next seat to choose sees
         // it at once, where the mailbox would show it only after this session is set up.
@@ -880,9 +1272,12 @@ async fn run_recorded(
             .as_ref()
             .filter(|(agent, _, _)| *agent == candidate.agent)
             .map(|(_, session, _)| session.clone());
+        if carried.is_none() {
+            carry = None;
+        }
         // A resumed session already carries what was remembered when it began, and so does
         // one that is carried on.
-        let fresh = resume.is_none() && carried.is_none();
+        let mut fresh = resume.is_none() && carried.is_none();
         // The place and the keys of the notes this run was shown, for `Memory::withdraw_worse`.
         let mut noted: Option<(String, Vec<String>)> = None;
         if resume.is_some() {
@@ -891,6 +1286,30 @@ async fn run_recorded(
                 .reasons
                 .push("continues the recorded session".into());
         }
+        let plan = Plan::resolve(
+            config,
+            &descriptor,
+            &candidate.agent,
+            &candidate.model,
+            options.read_only,
+        );
+        // Remember the project as the agent saw it, before the work itself can
+        // change AGENTS.md or other files that open a session.
+        let cache_key = profiles::Prefix::new(
+            root,
+            &store.salt()?,
+            config,
+            &inventory.servers,
+            options.read_only,
+        )?
+        .key(&clients[index].config, &plan)?;
+        let mcp = match direct_servers.take() {
+            Some(servers) => servers,
+            None => tokio::select! {
+                result = inventory.authorize(&plan, root, &vault, Some(clients[index].capabilities.mcp), notify) => result,
+                _ = since.wait() => return Ok(130),
+            },
+        };
         // One attempt per pass of this loop, opened before the route is reported so that the
         // report is filed under the attempt it describes. A failover is the next attempt in
         // the same seat, not a second turn.
@@ -941,123 +1360,106 @@ async fn run_recorded(
             provider: candidate.provider,
             model: candidate.model.clone(),
             reasoning: candidate.reasoning_level.clone(),
-            resumed: resume.is_some(),
+            resumed: !fresh,
         });
-        let mut plain_mode = None;
-        if options.read_only
-            && let Some(mode) = clients[index]
-                .capabilities
-                .models
-                .iter()
-                .find(|m| m.model == candidate.model)
-                .and_then(|m| m.modes.as_ref())
-                .and_then(|modes| {
-                    modes.values.iter().find(|value| {
-                        let value = value.to_ascii_lowercase().replace(['-', '_', ' '], "");
-                        value.contains("readonly") || value.contains("plan")
-                    })
-                })
-        {
-            plain_mode = candidate.mode.clone();
-            candidate.mode = Some(mode.clone());
-            candidate
-                .reasons
-                .push("a seat that only reads takes the agent's own read-only mode".into());
-        } else if !options.read_only
-            && options.permission == PermissionMode::Allow
-            && options.overrides.mode.is_none()
-            && let Some(unattended) = config
-                .agents
-                .iter()
-                .find(|agent| agent.id == candidate.agent)
-                .and_then(crate::harness::of)
-                .and_then(|harness| harness.unattended_mode.clone())
-            && let Some(mode) = clients[index]
-                .capabilities
-                .models
-                .iter()
-                .find(|m| m.model == candidate.model)
-                .and_then(|m| m.modes.as_ref())
-                .and_then(|modes| modes.values.iter().find(|mode| mode.as_str() == unattended))
-        {
-            candidate.mode = Some(mode.clone());
-            candidate
-                .reasons
-                .push("YOLO uses the agent's advertised full-access mode".into());
-        }
         let started = now();
+        let login_cutoff = crate::login::timestamp();
         let clock = Instant::now();
         let mut checks = Vec::new();
         let mut owed = false;
         // What the failed checks printed. It reaches the conversation store and nothing else.
         let mut check_output = evaluator::Output::default();
-        let before = if options.interactive {
-            context::tree_fingerprint(root)
-        } else {
-            None
-        };
+        if options.interactive && attempt == 0 {
+            initial_tree = context::tree_fingerprint(root);
+        }
         let setup = tokio::select! {
             result = async {
-                let mut carried_on = false;
+                let already_resumed = clients[index].resumed();
+                let changed = !already_resumed && clients[index].prepare_execution(mcp, plan.meta.as_ref());
+                for (name, reason) in clients[index].mcp_skipped() {
+                    notify(format!("MCP server {name} left out for {}: {reason}", candidate.agent));
+                }
                 if let Some(session) = &carried {
-                    clients[index].attach_execution_servers(mcp.clone());
-                    carried_on = clients[index].load_session(session, root).await.is_ok();
-                    if carried_on {
-                        execution_servers_attached.insert(candidate.agent.clone());
-                    }
-                }
-                if !carried_on {
-                    carry = None;
-                }
-                if carried_on {
-                } else if !execution_servers_attached.contains(&candidate.agent) {
-                    let already_resumed = clients[index].resumed_at_start;
-                    let changed = !already_resumed && clients[index].attach_execution_servers(mcp.clone());
-                    for (name, reason) in clients[index].mcp_skipped() {
-                        let note = format!("MCP server {name} left out for {}: {reason}", candidate.agent);
-                        if loud { eprintln!("{note}"); } else { report(Progress::Note(note)); }
-                    }
-                    if let Some(id) = resume.as_deref().filter(|_| !already_resumed) {
-                        clients[index].load_session(id, root).await?;
-                    } else if changed {
+                    if let Err(error) = clients[index].load_session(session, root).await {
+                        if error.kind != ErrorKind::Configuration {
+                            return Err(error);
+                        }
+                        // A failed load leaves the SDK observing the wrong session. Open a
+                        // real new one and restore the fresh-session context exactly once.
+                        carry = None;
+                        fresh = true;
                         clients[index].new_session(root).await?;
                     }
-                    execution_servers_attached.insert(candidate.agent.clone());
-                } else if let Some(id) = resume.as_deref() {
+                } else if let Some(id) = resume.as_deref().filter(|_| !already_resumed) {
                     clients[index].load_session(id, root).await?;
+                } else if changed {
+                    clients[index].new_session(root).await?;
+                }
+                if configure_session(&mut clients[index], root, &mut candidate, options.read_only).await? {
+                    fresh = true;
+                    carry = None;
+                    candidate.session_strategy = "fresh".into();
                 }
                 if let (Some(id), Some(seat)) = (&recorded_attempt, &options.seat) {
-                    let _ = seat.store.lock().expect("activity store").attempt_session(id, &clients[index].capabilities.session_id, clients[index].peer_id());
-                }
-                let mut done = clients[index].configure(&candidate).await;
-                // Claude's plan mode moves the session to another model (measured 2026-11-23:
-                // haiku asked for, sonnet kept). A seat that only reads is refused every write
-                // here anyway, so it goes on in a fresh session without the mode, on the model
-                // the route chose.
-                if let (Err(error), Some(plain)) = (&done, &plain_mode)
-                    && error.kind == ErrorKind::Configuration
-                {
-                    candidate.mode = Some(plain.clone());
-                    candidate.reasons.push(
-                        "the read-only mode moved the session to another model, so it is not used".into(),
+                    let _ = seat.store.lock().expect("activity store").attempt_ready(
+                        id, &clients[index].capabilities.session_id, candidate.mode.as_deref(), !fresh,
                     );
-                    clients[index].new_session(root).await?;
-                    done = clients[index].configure(&candidate).await;
                 }
-                done
+                Ok(())
             } => result,
             _ = since.wait() => Err(AgentError::new(ErrorKind::Cancelled, "interrupted during session setup")),
         };
+        let invocation = Invocation {
+            root,
+            candidate: &candidate,
+            descriptor: &descriptor,
+            task: &options.task,
+            attempt: attempt + 1,
+            resumed: !fresh,
+            read_only: options.read_only,
+            sandboxed: clients[index].config.sandboxed,
+            since,
+        };
+        if setup
+            .as_ref()
+            .is_err_and(|e| e.kind == ErrorKind::Configuration)
+        {
+            discovery::invalidate(store.data_dir(), &clients[index]);
+        }
+        let dispatched = setup.is_ok();
         let result = match setup {
             Ok(()) => {
+                let hook_context = match invocation.before(&plan).await {
+                    Ok(context) => context,
+                    Err(error) => {
+                        clients[index].stop().await;
+                        let cancelled = since.interrupted();
+                        if let (Some(id), Some(seat)) = (&recorded_attempt, &options.seat) {
+                            let _ = seat.store.lock().expect("activity store").attempt_finished(
+                                id,
+                                None,
+                                Some(if cancelled { "cancelled" } else { "failure" }),
+                                Some("hook"),
+                                Some(&format!("{error:#}")),
+                                None,
+                                None,
+                            );
+                        }
+                        if cancelled {
+                            return Ok(130);
+                        }
+                        return Err(error);
+                    }
+                };
                 let mut text = if options.interactive && attempt == 0 {
-                    options.task.clone()
+                    envelope.original_task.clone()
                 } else if let Some((_, _, kind)) = carry
                     .as_ref()
                     .filter(|(agent, _, _)| *agent == candidate.agent)
                 {
                     format!(
-                        "Your last turn in this session was cut off before it finished (the cause was reported as: {kind}). Nothing is wrong with the request. Look at what you had already done, carry on from where it stopped and finish; do not start over.\n\nThe request was:\n{}",
+                        "Your last turn in this session was cut off before it finished (previous attempt: {kind}). Look at what you had already done and finish the remaining work without starting over. {}\n\nThe request was:\n{}",
+                        context::CHECK_EXTERNAL,
                         options.task
                     )
                 } else {
@@ -1104,14 +1506,15 @@ async fn run_recorded(
                         text = format!("{}\n\n{text}", parts.join("\n\n"));
                     }
                 }
-                // Skills reach every agent the same way, whichever CLI it is; a sandboxed one
-                // cannot read this machine's files, so it is not told of them.
-                if fresh
-                    && !clients[index].config.sandboxed
-                    && let Some(note) = crate::skills::note(store.data_dir(), &config.extensions)
-                {
-                    text = format!("{note}\n\n{text}");
-                }
+                let note = catalog.note(
+                    &plan,
+                    &config.extensions,
+                    store.data_dir(),
+                    clients[index].config.sandboxed,
+                    &options.task,
+                    fresh,
+                );
+                text = plan.prompt(note, &hook_context, text);
                 // A turn is stopped for going quiet, never for working long: an agent cut off at
                 // a wall clock while its tools were still running lost the turn to a fresh
                 // session that knew none of it. The whole budget is the same for every turn.
@@ -1131,6 +1534,9 @@ async fn run_recorded(
         };
         // Freeze agent-side writes before running checks or starting a fallback.
         clients[index].stop().await;
+        if dispatched {
+            invocation.after(&plan, &result, notify).await;
+        }
         // A sign-in the agent refreshed inside goes back to this machine now, before anything
         // here uses the copy it replaced.
         if clients[index].config.sandboxed
@@ -1146,7 +1552,8 @@ async fn run_recorded(
         let outcome = match &result {
             Ok(completed) => {
                 // A chat turn that changed nothing has nothing to verify; it stays unlabeled.
-                let unchanged = || before.is_some() && before == context::tree_fingerprint(root);
+                let unchanged =
+                    || initial_tree.is_some() && initial_tree == context::tree_fingerprint(root);
                 owed = *completed && options.verify && !unchanged();
                 if owed {
                     if !loud && !evaluator::checks(&config.evaluator, root).is_empty() {
@@ -1166,10 +1573,14 @@ async fn run_recorded(
                 }
                 evaluator::outcome(*completed, &checks)
             }
-            Err(error) if error.kind == ErrorKind::Cancelled => Outcome::Cancelled,
+            Err(error) if error.kind.stops_turn() => Outcome::Cancelled,
             Err(_) => Outcome::Failure,
         };
-        let error_kind = result.as_ref().err().map(|e| e.kind.key().into());
+        let error_kind = match &result {
+            Err(error) => Some(error.kind.key().into()),
+            Ok(false) => Some("max_tokens".into()),
+            Ok(true) => None,
+        };
         report(Progress::Attempt {
             outcome: outcome.clone(),
             checks: checks.clone(),
@@ -1178,24 +1589,20 @@ async fn run_recorded(
             usage: clients[index].usage(),
             output: std::mem::take(&mut check_output.0),
         });
-        let session_id = clients[index].capabilities.session_id.clone();
-        let cache_key = context::cache_key(
-            root,
-            &store.salt()?,
-            &serde_json::to_string(&clients[index].config)?,
-        );
-        // Agents may announce a provider-side model switch while executing. Attribute actual usage correctly.
-        if let Some(actual) = clients[index].current_model()
-            && actual != candidate.model
-        {
-            candidate.reasons.push(format!(
-                "agent switched from {} to {actual}",
-                candidate.model
-            ));
-            candidate.model = actual;
+        if dispatched {
+            // Agents may announce a provider-side model switch while executing. Attribute actual usage correctly.
+            if let Some(actual) = clients[index].current_model()
+                && actual != candidate.model
+            {
+                candidate.reasons.push(format!(
+                    "agent switched from {} to {actual}",
+                    candidate.model
+                ));
+                candidate.model = actual;
+            }
+            candidate.reasoning_level = clients[index].current_reasoning();
+            candidate.mode = clients[index].current_mode();
         }
-        candidate.reasoning_level = clients[index].current_reasoning();
-        candidate.mode = clients[index].current_mode();
         let record = make_record(
             &task_id,
             &repository_id,
@@ -1247,27 +1654,34 @@ async fn run_recorded(
         {
             tracing::debug!(%error, "attempt outcome not recorded");
         }
-        let session = SessionRecord {
-            session_id,
-            repository_id: repository_id.clone(),
-            agent: candidate.agent.clone(),
-            model: candidate.model.clone(),
-            reasoning: candidate.reasoning_level.clone(),
-            mode: candidate.mode.clone(),
-            cache_key,
-            updated_at: now(),
-            outcome: outcome.clone(),
-        };
-        store.session(&session)?;
-        *continuation = Some(Continuation {
-            session,
-            run_id: record.id,
-            loadable: clients[index].capabilities.load_session,
-            modes: clients[index].modes(),
-            efforts: clients[index].efforts(),
-            kept: false,
-        });
+        // Failed configuration never turns an empty discovery session into a continuation.
+        if dispatched {
+            let session_id = clients[index].capabilities.session_id.clone();
+            let session = SessionRecord {
+                session_id,
+                repository_id: repository_id.clone(),
+                agent: candidate.agent.clone(),
+                model: candidate.model.clone(),
+                reasoning: candidate.reasoning_level.clone(),
+                mode: candidate.mode.clone(),
+                cache_key,
+                updated_at: now(),
+                outcome: outcome.clone(),
+            };
+            store.session(&session)?;
+            turn.continuation = Some(Continuation {
+                session,
+                run_id: record.id,
+                loadable: clients[index].capabilities.load_session,
+                modes: clients[index].modes(),
+                efforts: clients[index].efforts(),
+                kept: false,
+            });
+        }
         save_quota(store, &clients[index])?;
+        if result.is_ok() {
+            store.signed_in(&candidate.agent, login_cutoff)?;
+        }
         match outcome {
             Outcome::Success | Outcome::PartialSuccess => {
                 update_success(store, &candidate.agent, &candidate.model)?;
@@ -1286,13 +1700,20 @@ async fn run_recorded(
                 return Ok(0);
             }
             Outcome::Cancelled => {
+                turn.interruption = result.as_ref().err().map(|e| e.kind);
                 if loud {
+                    if let Err(error) = &result {
+                        eprintln!("Stopped: {}", error.message);
+                    }
                     eprintln!("Stopped; current files preserved.");
                 }
                 return Ok(130);
             }
             Outcome::Failure => {
-                let finished = result.is_ok();
+                // MaxTokens ends a response, but leaves work in its session. Only an
+                // actual end_turn followed by failed checks counts as finished here.
+                let finished = matches!(result, Ok(true));
+                let cut_short = matches!(result, Ok(false));
                 let error = result.err().unwrap_or_else(|| {
                     AgentError::new(
                         ErrorKind::Other,
@@ -1300,27 +1721,59 @@ async fn run_recorded(
                     )
                 });
                 update_failure(store, &candidate.agent, &candidate.model, &error)?;
-                if error.kind == ErrorKind::Other {
-                    retryable.insert(candidate.id.clone());
+                if error.kind == ErrorKind::RateLimit {
+                    limits.offered(&clients[index], options.overrides.model.as_deref());
+                }
+                if dispatched {
+                    envelope
+                        .handoff
+                        .tool_activity
+                        .include(clients[index].tool_activity());
                 }
                 if loud {
                     eprintln!("Attempt failed: {error}");
+                    if error.kind == ErrorKind::RateLimit
+                        && let Some(at) = error.reset_at.and_then(quota::reset_label)
+                    {
+                        eprintln!("{} reported a quota reset at {at}.", candidate.agent);
+                    }
                 }
                 // The user reviews a finished chat turn; another agent must not "fix" it unasked.
                 if options.interactive && finished {
                     return Ok(1);
                 }
+                if !finished {
+                    turn.interruption = Some(error.kind);
+                    if error.kind == ErrorKind::Authentication {
+                        return Ok(1);
+                    }
+                    previous_agent = Some(candidate.agent.clone());
+                    failed_agents.insert(candidate.agent.clone());
+                    if dispatched {
+                        if let Some(steering) = &options.steering {
+                            envelope.handoff.user_updates = steering.accepted();
+                        }
+                        envelope.handoff.add_draft(&clients[index].partial_reply());
+                    }
+                }
                 last_failure = Some(error.to_string());
                 envelope.refresh(
                     root,
-                    &format!("previous attempt: {}", error.kind.key()),
+                    &format!(
+                        "previous attempt: {}",
+                        if cut_short {
+                            "max_tokens"
+                        } else {
+                            error.kind.key()
+                        }
+                    ),
                     checks,
                 );
                 // Kill the failed process before any other agent touches the shared repository.
-                execution_servers_attached.remove(&candidate.agent);
                 let mut failed_client = clients.remove(index);
                 let failed_config = failed_client.config.clone();
-                carry = (!finished
+                carry = (dispatched
+                    && !finished
                     && matches!(error.kind, ErrorKind::Other | ErrorKind::Timeout)
                     && failed_client.capabilities.load_session
                     && !failed_client.capabilities.session_id.is_empty())
@@ -1328,15 +1781,64 @@ async fn run_recorded(
                     (
                         candidate.agent.clone(),
                         failed_client.capabilities.session_id.clone(),
-                        error.kind.key(),
+                        if cut_short {
+                            "max_tokens"
+                        } else {
+                            error.kind.key()
+                        },
                     )
                 });
                 failed_client.stop().await;
-                if attempt + 1 < config.scheduler.max_attempts
+                let runtime = store.runtime()?;
+                if !finished && error.model_scoped && error.kind != ErrorKind::Other {
+                    failed_models.insert((candidate.agent.clone(), candidate.model.clone()));
+                }
+                // Start another agent first. In particular, do not relaunch
+                // a broken adapter merely to discover it again and leave it idle.
+                let alternative = if options.interactive && options.overrides.agent.is_some() {
+                    config.agents.iter().any(|a| {
+                        a.enabled
+                            && !a.routing_only
+                            && !failed_agents.contains(&a.id)
+                            && quota::available(&runtime, &a.id, "*", now())
+                    })
+                } else {
+                    clients
+                        .iter()
+                        .any(|c| !failed_agents.contains(&c.config.id))
+                };
+                if !finished && alternative {
+                    if failed_agents.len() == 1
+                        && attempt + 1 < retries
+                        && options.overrides.model.is_none()
+                        && (error.model_scoped || error.kind == ErrorKind::RateLimit)
+                        && scorer::roster_models(&failed_config, &failed_client.capabilities, None)
+                            .any(|m| {
+                                m.model != candidate.model
+                                    && quota::available(
+                                        &runtime,
+                                        &failed_config.id,
+                                        &m.model,
+                                        now(),
+                                    )
+                            })
+                    {
+                        spare_model_agent = Some(failed_config.id.clone());
+                    }
+                    continue;
+                }
+                if options.interactive && !alternative {
+                    previous_agent = None;
+                }
+                if failed_agents.len() <= 1
+                    && attempt + 1 < retries
                     && (matches!(error.kind, ErrorKind::Other | ErrorKind::Configuration)
                         || error.model_scoped)
-                    && quota::available(&store.runtime()?, &failed_config.id, "*", now())
+                    && quota::available(&runtime, &failed_config.id, "*", now())
                 {
+                    if error.kind == ErrorKind::Other {
+                        retryable.insert(candidate.id.clone());
+                    }
                     let timeout = Duration::from_secs(config.scheduler.discovery_timeout_secs);
                     let mut restart_servers = Vec::new();
                     if let Ok(Some(place)) =
@@ -1347,16 +1849,64 @@ async fn run_recorded(
                     {
                         restart_servers.push(server);
                     }
+                    // A truncated response does not invalidate a successful probe.
+                    // Verify the new adapter's identity and live selectors as on a
+                    // warm start. A configuration error does require fresh probes.
+                    let identity = failed_client.discovery_identity();
+                    let seen = crate::acp::Seen {
+                        roster_only: true,
+                        models: if error.kind == ErrorKind::Configuration {
+                            &[]
+                        } else {
+                            &failed_client.capabilities.models
+                        },
+                        offered: &failed_client.offered,
+                        identity: &identity,
+                    };
+                    let restart = Client::start_named_with_resume(
+                        failed_config,
+                        root,
+                        options.permission,
+                        timeout,
+                        events.clone(),
+                        options.overrides.model.as_deref(),
+                        options.peer.as_deref(),
+                        options.read_only,
+                        restart_servers,
+                        None,
+                        seen,
+                    );
                     let restarted = tokio::select! {
-                        result = tokio::time::timeout(timeout, Client::start_named(failed_config, root, options.permission, timeout, events.clone(), None, options.peer.as_deref(), options.read_only, restart_servers)) => result,
+                        result = tokio::time::timeout(timeout, restart) => result,
                         _ = since.wait() => return Ok(130),
                     };
-                    if let Ok(Ok(client)) = restarted {
-                        clients.push(client);
+                    match restarted {
+                        Ok(Ok(client)) => {
+                            save_quota(store, &client)?;
+                            clients.push(client);
+                        }
+                        Ok(Err(problem)) => {
+                            notify(problem.to_string());
+                            update_failure(store, &candidate.agent, &candidate.model, &problem)?;
+                            turn.interruption = Some(problem.kind);
+                            if problem.kind.stops_turn() {
+                                return Ok(130);
+                            }
+                            if problem.kind == ErrorKind::Authentication {
+                                return Ok(1);
+                            }
+                        }
+                        Err(_) => turn.interruption = Some(ErrorKind::Timeout),
                     }
                 }
             }
         }
+    }
+    if let Some(envelope) = envelope {
+        turn.unfinished = envelope.handoff;
+    }
+    if turn.interruption == Some(ErrorKind::RateLimit) {
+        turn.quota_reset = limits.wake(config, &store.runtime()?, now());
     }
     if loud {
         eprintln!(
@@ -1367,6 +1917,40 @@ async fn run_recorded(
         );
     }
     Ok(1)
+}
+
+/// Some adapters switch to a different model in plan mode. Both the chat
+/// scheduler and a team must keep the selected model. ACP write permissions
+/// stay denied by the client in the new session as well. Returns true on reopen.
+pub(crate) async fn configure_session(
+    client: &mut Client,
+    root: &Path,
+    candidate: &mut ExecutionCandidate,
+    read_only: bool,
+) -> Result<bool, AgentError> {
+    let original = client
+        .capabilities
+        .models
+        .iter()
+        .find(|m| m.model == candidate.model)
+        .and_then(|m| m.modes.as_ref())
+        .map(|s| &s.current);
+    let result = client.configure(candidate).await;
+    if read_only
+        && let Some(plain) = original.filter(|value| Some(*value) != candidate.mode.as_ref())
+        && result
+            .as_ref()
+            .is_err_and(|e| e.kind == ErrorKind::Configuration)
+    {
+        candidate.mode = Some(plain.clone());
+        candidate.reasons.push(
+            "the adapter could not set the read-only mode on this model, so Orochi enforces read-only permissions".into(),
+        );
+        client.new_session(root).await?;
+        client.configure(candidate).await?;
+        return Ok(true);
+    }
+    result.map(|_| false)
 }
 
 fn print_route(candidate: &ExecutionCandidate) {

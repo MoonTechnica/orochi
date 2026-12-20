@@ -15,11 +15,12 @@ description = "Adaptive agent and model scheduler for ACP coding agents"
 license = "MIT"
 
 [dependencies]
-agent-client-protocol = { version = "=2.0.0", features = ["unstable_elicitation"] }
+agent-client-protocol = { version = "=2.0.0", features = ["unstable_elicitation", "unstable_auth_methods"] }
 anyhow = "1"
 base64 = "0.22"
 clap = { version = "4", features = ["derive", "env"] }
 futures = "0.3"
+jiff = "0.2"
 libc = "0.2"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 rusqlite = { version = "0.38", features = ["bundled"] }

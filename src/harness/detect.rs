@@ -55,11 +55,33 @@ pub fn dismiss(data: &Path, id: &str) -> Result<()> {
 }
 
 /// How an entry's agent is started where it is already installed.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Found {
     pub command: String,
     pub args: Vec<String>,
+    #[serde(default)]
     pub env: BTreeMap<String, String>,
+}
+
+/// A compact list of known ACP launch commands for the first offline scan.
+/// Versions identify the source metadata, never a version of a local binary.
+/// No downloads or package installation are possible from this list.
+#[derive(Deserialize)]
+struct Local {
+    id: String,
+    name: String,
+    version: String,
+    docs: Option<String>,
+    #[serde(flatten)]
+    launch: Found,
+}
+
+fn commands() -> &'static [Local] {
+    static COMMANDS: OnceLock<Vec<Local>> = OnceLock::new();
+    COMMANDS.get_or_init(|| {
+        serde_json::from_str(include_str!("../../harnesses/acp-commands.json"))
+            .expect("bundled ACP commands")
+    })
 }
 
 fn plain(name: &str) -> Option<String> {
@@ -102,7 +124,21 @@ pub fn find(entry: &registry::Entry, installed: &dyn Fn(&str) -> bool) -> Option
             .as_ref()
             .and_then(|p| Some((named(&p.package)?, &p.args, &p.env))),
     ];
+    // A package or platform archive can be named differently from its
+    // installed command (qwen-code → qwen, duo-darwin-arm64 → duo).
+    let known = commands().iter().find(|local| local.id == entry.id);
     ways.into_iter().flatten().find_map(|(command, args, env)| {
+        if let Some(local) = known
+            && local.launch.args == *args
+            && local.launch.command != command
+            && installed(&local.launch.command)
+        {
+            return Some(Found {
+                command: local.launch.command.clone(),
+                args: args.clone(),
+                env: env.clone(),
+            });
+        }
         installed(&command).then(|| Found {
             command,
             args: args.clone(),
@@ -113,10 +149,26 @@ pub fn find(entry: &registry::Entry, installed: &dyn Fn(&str) -> bool) -> Option
 
 /// The descriptor of an agent found here: started where it is, listed, and off.
 pub fn describe(entry: &registry::Entry, found: Found) -> Result<Harness> {
+    descriptor(
+        &entry.id,
+        &entry.name,
+        &entry.version,
+        entry.website.clone().or(entry.repository.clone()),
+        found,
+    )
+}
+
+fn descriptor(
+    id: &str,
+    name: &str,
+    version: &str,
+    docs: Option<String>,
+    found: Found,
+) -> Result<Harness> {
     let harness = Harness {
-        id: entry.id.clone(),
-        name: crate::context::bounded(&entry.name, 80),
-        provider: registry::provider_for(&entry.id)?,
+        id: id.into(),
+        name: crate::context::bounded(name, 80),
+        provider: registry::provider_for(id)?,
         command: found.command,
         args: found.args,
         env: found.env,
@@ -124,12 +176,12 @@ pub fn describe(entry: &registry::Entry, found: Found) -> Result<Harness> {
         off: true,
         detected: true,
         install: super::Install {
-            docs: entry.website.clone().or(entry.repository.clone()),
+            docs,
             ..Default::default()
         },
         registry: Some(Listed {
-            id: entry.id.clone(),
-            version: entry.version.clone(),
+            id: id.into(),
+            version: version.into(),
         }),
         sources: vec![registry::INDEX.into()],
         ..Harness::blank()
@@ -154,6 +206,14 @@ pub fn sync(
     entries: &[registry::Entry],
     installed: &dyn Fn(&str) -> bool,
 ) -> Result<Changes> {
+    scan(data, Some(entries), installed)
+}
+
+fn scan(
+    data: &Path,
+    registry: Option<&[registry::Entry]>,
+    installed: &dyn Fn(&str) -> bool,
+) -> Result<Changes> {
     let mut changes = Changes::default();
     let mut state = state(data);
     let bundled = Set::bundled();
@@ -164,7 +224,7 @@ pub fn sync(
             changes.gone.push(harness.id.clone());
         }
     }
-    // A harness Orochi describes but does not list by default (Gemini CLI) is listed the
+    // A harness Orochi describes but does not list by default is listed the
     // same way where its command is here: what is known of it stays, and it starts off.
     for known in bundled.all() {
         if known.preset
@@ -181,12 +241,32 @@ pub fn sync(
         super::save(data, &harness)?;
         changes.found.push(harness.id);
     }
+    let skip = |id: &str| {
+        registry::bundled_id(id).is_some()
+            || bundled.get(id).is_some()
+            || on_disk(id)
+            || state.dismissed.iter().any(|removed| removed == id)
+    };
+    // An offline scan must not postpone the next registry update.
+    let Some(entries) = registry else {
+        for local in commands() {
+            if skip(&local.id) || !installed(&local.launch.command) {
+                continue;
+            }
+            let harness = descriptor(
+                &local.id,
+                &local.name,
+                &local.version,
+                local.docs.clone(),
+                local.launch.clone(),
+            )?;
+            super::save(data, &harness)?;
+            changes.found.push(harness.id);
+        }
+        return Ok(changes);
+    };
     for entry in entries {
-        if entry.built_in().is_some()
-            || bundled.get(&entry.id).is_some()
-            || on_disk(&entry.id)
-            || state.dismissed.contains(&entry.id)
-        {
+        if skip(&entry.id) {
             continue;
         }
         let Some(found) = find(entry, installed) else {
@@ -204,6 +284,15 @@ pub fn sync(
     Ok(changes)
 }
 
+/// Only inspect commands on the local search path. Run no CLI and make no
+/// registry request, even on a first launch without a cache.
+pub fn local(data: &Path) -> Result<Changes> {
+    let path = crate::setup::search_path(Some(data));
+    scan(data, None, &|command| {
+        crate::discovery::find_in(command, &path).is_some()
+    })
+}
+
 /// Whether the daily look is due.
 pub fn due(data: &Path) -> bool {
     now() - state(data).at >= EVERY_SECS
@@ -215,9 +304,20 @@ pub async fn run(data: &Path) -> Result<Changes> {
     let mut stamped = state(data);
     stamped.at = now();
     keep(data, &stamped)?;
-    let entries = registry::fetch().await?;
+    let entries = match registry::fetch().await {
+        Ok(entries) => entries,
+        Err(error) => {
+            let changes = local(data)?;
+            if changes.found.is_empty() && changes.gone.is_empty() {
+                return Err(error);
+            }
+            eprintln!("Registry unavailable. Only installed commands were checked.");
+            return Ok(changes);
+        }
+    };
+    let path = crate::setup::search_path(Some(data));
     sync(data, &entries, &|command| {
-        crate::discovery::locate(command).is_some()
+        crate::discovery::find_in(command, &path).is_some()
     })
 }
 

@@ -2111,8 +2111,125 @@ fn a_channel_post_to_finished_members_continues_them_without_joining_their_threa
     );
 }
 
-/// A request held for an agent's limit shows in the sidebar as held, until when, and is no
-/// longer held once it is given up.
+#[test]
+fn a_held_routine_stays_busy_until_it_resumes_or_its_owner_cancels_it() {
+    use orochi::activity::{TurnState, routines::NewRoutine};
+    for action in ["pause", "remove", "resident", "finish"] {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Activity::open(dir.path(), 30).unwrap();
+        let (thread, turn, _) = thread_with_a_turn(&db);
+        let add = |name| {
+            db.add_routine(&NewRoutine {
+                thread: &thread,
+                name,
+                instruction: "inspect",
+                schedule: Some(("daily", "{}".into())),
+                watch: None,
+                access: "read",
+                notify: "never",
+                catch_up: "once",
+                descriptor: None,
+                made_by: "user",
+                expires_at: None,
+                next_at: None,
+                now: now(),
+                proposed: false,
+            })
+            .unwrap()
+        };
+        let owner = add("first");
+        let other = add("other");
+        let firing = db.begin_firing(&owner, now(), None, None, now()).unwrap();
+        db.firing_turn(firing, &turn).unwrap();
+        db.turn_origin(&turn, "routine").unwrap();
+        let request = serde_json::json!({"text":"inspect","checkpoint":{"turn":turn}}).to_string();
+        db.set_hold(&thread, now() + 120, &request).unwrap();
+        db.turn_state(&turn, TurnState::Failed).unwrap();
+        assert!(db.routine_busy(&owner).unwrap());
+        assert!(
+            db.routine_busy(&other).unwrap(),
+            "a second schedule must not replace this wait"
+        );
+        assert!(db.unsettled(now()).unwrap().is_empty());
+        assert!(db.reports(&owner, 5).unwrap().is_empty());
+        let latest = || {
+            db.firings(&owner, 1).unwrap()[0]
+                .turn_state
+                .clone()
+                .unwrap()
+        };
+        assert_eq!(latest(), "held");
+        let last: String = db
+            .connection()
+            .query_row(
+                "SELECT last_state FROM v_routines WHERE routine_id=?1",
+                [&owner],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(last, "held");
+        db.set_routine_paused(&other, true).unwrap();
+        db.delete_routine(&other).unwrap();
+        assert!(db.held(&thread).unwrap().is_some());
+        match action {
+            "pause" => {
+                db.set_routine_paused(&owner, true).unwrap();
+                assert_eq!(latest(), "interrupted");
+                db.set_routine_paused(&owner, false).unwrap();
+            }
+            "resident" => {
+                db.add_resident(&thread, "reviewer", "/tmp", "", "read")
+                    .unwrap();
+                db.set_resident_paused(&thread, true).unwrap();
+                assert_eq!(latest(), "interrupted");
+            }
+            "remove" => {
+                db.delete_routine(&owner).unwrap();
+            }
+            _ => {
+                db.turn_state(&turn, TurnState::Running).unwrap();
+                db.clear_hold(&thread).unwrap();
+                assert!(db.unsettled(now()).unwrap().is_empty());
+                db.turn_state(&turn, TurnState::Completed).unwrap();
+                let finished = db.unsettled(now()).unwrap();
+                assert_eq!(finished.len(), 1);
+                assert_eq!(finished[0].state, "completed");
+                db.settle(firing).unwrap();
+                assert!(db.unsettled(now()).unwrap().is_empty());
+            }
+        }
+        assert!(db.held(&thread).unwrap().is_none());
+        assert!(db.unsettled(now()).unwrap().is_empty());
+        assert!(!db.routine_busy(&owner).unwrap());
+        assert!(db.take_control(&thread).unwrap().is_none());
+    }
+}
+
+#[test]
+fn interrupting_a_quota_hold_without_a_host_does_not_target_the_next_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Activity::open(dir.path(), 30).unwrap();
+    let (thread, turn, _) = thread_with_a_turn(&db);
+    db.turn_state(&turn, orochi::activity::TurnState::Failed)
+        .unwrap();
+    let request = serde_json::json!({"text":"pending","checkpoint":{"turn":turn}}).to_string();
+    db.set_hold(&thread, now() + 120, &request).unwrap();
+    db.control(&thread, "interrupt", None).unwrap();
+    assert!(db.held(&thread).unwrap().is_none());
+    assert!(db.take_control(&thread).unwrap().is_none());
+    let state: String = db
+        .connection()
+        .query_row("SELECT state FROM turns WHERE id=?1", [&turn], |r| r.get(0))
+        .unwrap();
+    assert_eq!(state, "interrupted");
+    db.control(&thread, "interrupt", None).unwrap();
+    assert_eq!(
+        db.take_control(&thread).unwrap(),
+        Some(("interrupt".into(), None))
+    );
+}
+
+/// A request held for an agent's limit shows in the sidebar as held until it is given up.
 #[test]
 fn a_held_request_is_a_held_thread_in_the_sidebar_until_it_resumes() {
     let dir = tempfile::tempdir().unwrap();

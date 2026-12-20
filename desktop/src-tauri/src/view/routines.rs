@@ -402,13 +402,15 @@ impl Client {
         }))
     }
 
-    /// Writes one section of the configuration: `notify`, `routines` or `residents`. A file
+    /// Writes only the section this editor owns, retaining concurrent roster and tool edits. A file
     /// that is there and cannot be read is refused, never replaced: starting from the defaults
     /// then wrote every other setting away with the one section saved (2026-12-13, when saving
     /// Notifications reset the places, the rosters and the rest).
     pub fn save_section(&self, section: &str, value: &Value) -> Result<()> {
         Config::edit(&self.config, &Config::default(), |config| {
             match section {
+                "activity" => config.activity = serde_json::from_value(value.clone())?,
+                "browser.remote" => config.browser.remote = serde_json::from_value(value.clone())?,
                 "notify" => config.notify = serde_json::from_value(value.clone())?,
                 "routines" => config.routines = serde_json::from_value(value.clone())?,
                 "residents" => config.residents = serde_json::from_value(value.clone())?,

@@ -17,13 +17,15 @@ use std::{
 };
 use tokio::{sync::oneshot, task::JoinHandle};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+mod tool_calls;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Selector {
     pub id: String,
     pub current: String,
     pub values: Vec<String>,
 }
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelCapabilities {
     pub model: String,
     /// The name the agent shows for it (`Fable 5.2`): Claude advertises its newest models
@@ -36,7 +38,7 @@ pub struct ModelCapabilities {
     pub reasoning: Option<Selector>,
     pub modes: Option<Selector>,
 }
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Capabilities {
     pub session_id: String,
     pub models: Vec<ModelCapabilities>,
@@ -117,9 +119,24 @@ pub fn selector(state: &Value, category: &str) -> Option<Selector> {
         })
 }
 
+/// The foreground ACP exchange is sequential. Steering requests can run in
+/// parallel, and their responses must never determine the fate of a prompt.
+/// Ignore outgoing parameters, including prompts, tools and attachments.
+#[derive(Deserialize)]
+struct RequestHeader<'a> {
+    id: Value,
+    method: &'a str,
+}
+
 #[derive(Default)]
 struct Observation {
+    request_id: Value,
     session: Value,
+    // Keep the original method tags for sign-in. The SDK falls back to
+    // untagged Agent for unknown method types and can skip malformed fields.
+    auth_methods: Value,
+    // The pinned schema predates agentCapabilities.auth.status.
+    login_status: bool,
     last_error: Value,
     /// The end of what the agent said for the prompt in hand: a provider sometimes says when a
     /// limit lifts in its reply rather than in the error.
@@ -138,7 +155,7 @@ struct Observation {
     /// Tool calls the agent began and has not ended. One of them may be a build, or an agent
     /// of the agent's own that reports nothing until it is done, so a turn is not quiet while
     /// any is open: the harness has its own limit on a tool, and the whole budget is the last.
-    open: std::collections::BTreeSet<String>,
+    calls: tool_calls::Calls,
 }
 
 struct Lifecycle(Option<JoinHandle<()>>);
@@ -160,6 +177,17 @@ struct LegacySetModel {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonRpcResponse)]
 #[serde(transparent)]
 struct RawResponse(Value);
+
+/// ACP v1 optional sign-in check. Only the state matters. Account details
+/// are private and must not be used as profile IDs or logged.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonRpcRequest)]
+#[request(method = "auth/status", response = LoginStatus)]
+struct CheckLogin {}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonRpcResponse)]
+struct LoginStatus {
+    state: String,
+}
 
 /// An agent's question for the person (`elicitation/create`): Claude Code's AskUserQuestion,
 /// Codex's own, and any MCP server's. Read as plain JSON, because the question must be asked
@@ -664,6 +692,9 @@ pub type EventSink = tokio::sync::mpsc::UnboundedSender<ExecutionEvent>;
 #[derive(Default)]
 pub struct Steering {
     offered: Mutex<(u64, std::collections::VecDeque<(u64, String)>)>,
+    // Acknowledged user updates have left the queue. Retain them only for
+    // this turn so that a replacement also receives the latest instructions.
+    accepted: Mutex<String>,
     arrived: tokio::sync::Notify,
 }
 impl Steering {
@@ -681,6 +712,20 @@ impl Steering {
     /// Takes back every offer not yet handed over.
     pub fn withdraw(&self) {
         self.offered.lock().expect("steering mutex").1.clear();
+    }
+    fn accept(&self, text: &str) {
+        let mut updates = self.accepted.lock().expect("steering mutex");
+        if !updates.is_empty() {
+            updates.push('\n');
+        }
+        updates.push_str(text);
+        if updates.len() > 16_384 {
+            let start = updates.ceil_char_boundary(updates.len() - 16_384);
+            *updates = updates[start..].to_owned();
+        }
+    }
+    pub(crate) fn accepted(&self) -> String {
+        self.accepted.lock().expect("steering mutex").clone()
     }
     async fn next(&self) -> (u64, String) {
         loop {
@@ -706,6 +751,7 @@ const STEER_AGAIN: Duration = Duration::from_secs(2);
 pub(crate) struct ResumeSession<'a> {
     pub id: &'a str,
     pub servers: &'a [crate::config::McpServerConfig],
+    pub meta: Option<&'a Meta>,
 }
 
 /// What an agent's models offered when they were last enumerated, and the list it advertised
@@ -717,6 +763,17 @@ pub(crate) struct ResumeSession<'a> {
 pub(crate) struct Seen<'a> {
     pub models: &'a [ModelCapabilities],
     pub offered: &'a [String],
+    pub identity: &'a str,
+    /// A scheduled run needs the selectors of roster members only. Explicit discovery
+    /// still visits every model and an explicit --model always wins.
+    pub roster_only: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Purpose {
+    Execution,
+    Isolated,
+    Login,
 }
 
 pub struct Client {
@@ -730,6 +787,9 @@ pub struct Client {
     mcp_skipped: Vec<(String, String)>,
     pub config: AgentConfig,
     discovery_model: Option<String>,
+    roster_only: bool,
+    /// Roster exclusions are still shown, unlike models the adapter failed to select.
+    pub(crate) unprobed: std::collections::BTreeMap<String, crate::discovery::Shown>,
     /// See `Seen`.
     seen: Vec<ModelCapabilities>,
     seen_offered: Vec<String>,
@@ -745,7 +805,7 @@ pub struct Client {
     /// What the agent answered `initialize` with, as it sent it: the part of an agent that a
     /// conformance check reads and nothing else needs whole.
     pub advertised: Value,
-    pub(crate) resumed_at_start: bool,
+    loaded: bool,
     timeout: Duration,
     /// Set for a turn that keeps going (the persistent level): the prompt is stopped once the
     /// agent has been quiet this long, and its own timeout is then the whole budget.
@@ -859,8 +919,19 @@ impl Client {
         seen: Seen<'_>,
     ) -> Result<Self, AgentError> {
         Self::start_inner(
-            config, root, permission, timeout, events, model, false, peer, read_only, mcp, None,
-            resume, seen,
+            config,
+            root,
+            permission,
+            timeout,
+            events,
+            model,
+            Purpose::Execution,
+            peer,
+            read_only,
+            mcp,
+            None,
+            resume,
+            seen,
         )
         .await
     }
@@ -881,7 +952,7 @@ impl Client {
             timeout,
             events,
             model,
-            true,
+            Purpose::Isolated,
             None,
             false,
             vec![],
@@ -908,7 +979,7 @@ impl Client {
             timeout,
             events,
             model,
-            true,
+            Purpose::Isolated,
             None,
             true,
             vec![],
@@ -935,19 +1006,74 @@ impl Client {
             timeout,
             events,
             None,
-            true,
+            Purpose::Isolated,
             None,
             false,
             vec![],
             None,
-            resume.map(|id| ResumeSession { id, servers: &[] }),
+            resume.map(|id| ResumeSession {
+                id,
+                servers: &[],
+                meta: None,
+            }),
             Seen::default(),
         )
         .await
     }
+    /// /login negotiates authentication with the configured program only.
+    /// There is no session, model probe, mailbox, MCP server, prompt or tool prompt.
+    pub(crate) async fn for_login(
+        config: AgentConfig,
+        root: &Path,
+        timeout: Duration,
+    ) -> Result<Self, AgentError> {
+        Self::start_inner(
+            config,
+            root,
+            PermissionMode::Deny,
+            timeout,
+            None,
+            None,
+            Purpose::Login,
+            None,
+            true,
+            vec![],
+            None,
+            None,
+            Seen::default(),
+        )
+        .await
+    }
+    pub(crate) async fn authenticate(&mut self, id: AuthMethodId) -> Result<(), AgentError> {
+        self.timeout = Duration::from_secs(600);
+        self.request(AuthenticateRequest::new(id)).await.map(|_| ())
+    }
+
+    /// Advisory and foreground-only. Never add a status round trip to routing.
+    /// An unavailable, future or indeterminate response does not imply logout.
+    pub(crate) async fn login_status(&self) -> Option<bool> {
+        if !self
+            .observations
+            .lock()
+            .expect("observation mutex")
+            .login_status
+        {
+            return None;
+        }
+        let response = tokio::time::timeout(Duration::from_secs(5), self.request(CheckLogin {}))
+            .await
+            .ok()?
+            .ok()?;
+        match response.state.as_str() {
+            "authenticated" | "not_required" => Some(true),
+            "unauthenticated" => Some(false),
+            _ => None,
+        }
+    }
+
     /// Whether the session in hand is one that was loaded, not opened.
     pub fn resumed(&self) -> bool {
-        self.resumed_at_start
+        self.loaded
     }
     /// A way to stop the turn in hand from outside the future that is waiting on it.
     pub fn canceller(&self) -> impl Fn() + Send + 'static {
@@ -967,7 +1093,7 @@ impl Client {
         timeout: Duration,
         events: Option<EventSink>,
         model: Option<&str>,
-        isolated: bool,
+        purpose: Purpose,
         peer: Option<&str>,
         read_only: bool,
         mcp: Vec<crate::config::McpServerConfig>,
@@ -975,6 +1101,8 @@ impl Client {
         resume: Option<ResumeSession<'_>>,
         seen: Seen<'_>,
     ) -> Result<Self, AgentError> {
+        let isolated = purpose != Purpose::Execution;
+        let login = purpose == Purpose::Login;
         let observations = Arc::new(Mutex::new(Observation::default()));
         let debug_state = observations.clone();
         let provider = config.provider;
@@ -998,13 +1126,50 @@ impl Client {
                 ),
         )
         .with_debug(move |line, direction| {
-            if direction != LineDirection::Stdout {
+            if direction == LineDirection::Stdin {
+                if let Ok(header) = serde_json::from_str::<RequestHeader<'_>>(line)
+                    && header.method != STEER_METHOD
+                    && !header.id.is_null()
+                {
+                    debug_state.lock().expect("observation mutex").request_id = header.id;
+                }
                 return;
             }
-            let Ok(value) = serde_json::from_str::<Value>(line) else {
+            if login && direction == LineDirection::Stderr {
+                // An agent may print a device code or link here. Only the
+                // owner's terminal sees it, never an activity or chat event.
+                eprintln!(
+                    "{}",
+                    line.chars()
+                        .filter(|c| !c.is_control())
+                        .take(4096)
+                        .collect::<String>()
+                );
+            }
+            // Streaming notifications already have a typed listener below.
+            if direction != LineDirection::Stdout
+                || !(line.contains("\"result\"") || line.contains("\"error\""))
+            {
+                return;
+            }
+            let Ok(mut value) = serde_json::from_str::<Value>(line) else {
                 return;
             };
             let mut state = debug_state.lock().expect("observation mutex");
+            if state.request_id.is_null()
+                || value["id"] != state.request_id
+                || value.get("method").is_some()
+            {
+                return;
+            }
+            if login && value.pointer("/result/protocolVersion").is_some() {
+                state.login_status = value
+                    .pointer("/result/agentCapabilities/auth/status")
+                    .is_some_and(Value::is_object);
+            }
+            if let Some(methods) = value.pointer_mut("/result/authMethods") {
+                state.auth_methods = methods.take();
+            }
             if let Some(error) = value.get("error") {
                 state.last_error = error.clone();
             }
@@ -1048,19 +1213,17 @@ impl Client {
                         }
                         state.heard = Some(std::time::Instant::now());
                         let update = &value["update"];
-                        if let ("tool_call" | "tool_call_update", Some(id)) = (
-                            update["sessionUpdate"].as_str().unwrap_or_default(),
-                            update["toolCallId"].as_str(),
-                        ) {
-                            match update["status"].as_str() {
-                                Some("completed" | "failed") => {
-                                    state.open.remove(id);
-                                }
-                                _ if update["sessionUpdate"] == "tool_call" => {
-                                    state.open.insert(id.to_owned());
-                                }
-                                _ => {}
-                            }
+                        if state.stream
+                            && let ("tool_call" | "tool_call_update", Some(id)) = (
+                                update["sessionUpdate"].as_str().unwrap_or_default(),
+                                update["toolCallId"].as_str(),
+                            )
+                        {
+                            state.calls.observe(
+                                id,
+                                update["sessionUpdate"] == "tool_call",
+                                update["status"].as_str(),
+                            );
                         }
                         if update["sessionUpdate"] == "config_option_update" {
                             state.session["configOptions"] = update["configOptions"].clone();
@@ -1313,8 +1476,10 @@ impl Client {
             mcp: vec![],
             mcp_skipped: vec![],
             discovery_model: model.map(str::to_owned),
-            seen: seen.models.to_vec(),
-            seen_offered: seen.offered.to_vec(),
+            roster_only: seen.roster_only && model.is_none() && !config.models.is_empty(),
+            unprobed: Default::default(),
+            seen: Vec::new(),
+            seen_offered: Vec::new(),
             offered: Vec::new(),
             from_memory: false,
             config,
@@ -1323,7 +1488,7 @@ impl Client {
             lifecycle,
             shutdown: Some(shutdown_tx),
             advertised: Value::Null,
-            resumed_at_start: false,
+            loaded: false,
             quiet: None,
             steering: None,
             capabilities: Capabilities {
@@ -1348,7 +1513,12 @@ impl Client {
                     .client_info(Implementation::new("orochi", env!("CARGO_PKG_VERSION")))
                     // Said only where a question has somewhere to go: an agent told its
                     // client takes questions asks them as a form and not in its reply.
-                    .client_capabilities(if asks {
+                    .client_capabilities(if login {
+                        ClientCapabilities::new().auth(
+                            AuthCapabilities::new()
+                                .terminal(crate::login::safe_program(&client.config)),
+                        )
+                    } else if asks {
                         ClientCapabilities::new().elicitation(
                             ElicitationCapabilities::new().form(ElicitationFormCapabilities::new()),
                         )
@@ -1363,8 +1533,34 @@ impl Client {
                 "agent did not negotiate ACP v1",
             ));
         }
-        let advertised = serde_json::to_value(initialized).unwrap_or_default();
-        client.advertised = advertised.clone();
+        let mut advertised = serde_json::to_value(initialized).unwrap_or_default();
+        if login
+            || advertised["authMethods"]
+                .as_array()
+                .is_some_and(|methods| !methods.is_empty())
+        {
+            let methods = client
+                .observations
+                .lock()
+                .expect("observation mutex")
+                .auth_methods
+                .take();
+            if methods.is_array() {
+                advertised["authMethods"] = methods;
+            }
+        }
+        client.advertised = advertised;
+        if login {
+            return Ok(client);
+        }
+        let advertised = &client.advertised;
+        if let Some(request) = crate::login::stored(&client.config, &advertised["authMethods"]) {
+            client.request(request).await?;
+        }
+        if !seen.models.is_empty() && seen.identity == client.discovery_identity() {
+            client.seen = seen.models.to_vec();
+            client.seen_offered = seen.offered.to_vec();
+        }
         let agent_capabilities = &advertised["agentCapabilities"];
         client.capabilities.load_session =
             agent_capabilities["loadSession"].as_bool().unwrap_or(false);
@@ -1387,22 +1583,9 @@ impl Client {
             sse: advertised_mcp["sse"].as_bool().unwrap_or(false),
         };
         // Routing advisers get no tools beyond the agent's own, so they are given no servers.
-        let (mcp, mut inside): (Vec<_>, Vec<_>) = if client.config.sandboxed {
-            mcp.into_iter()
-                .partition(|server| server.transport != crate::config::McpTransport::Stdio)
-        } else {
-            (mcp, vec![])
-        };
-        let (attached, mut skipped) =
-            crate::mcp::attach(if isolated { &[] } else { &mcp }, client.capabilities.mcp);
-        skipped.extend(inside.drain(..).map(|server| {
-            (
-                server.name,
-                "a stdio server runs on this machine, not inside the sandbox".to_owned(),
-            )
-        }));
-        client.mcp = attached;
-        client.mcp_skipped = skipped;
+        if !isolated {
+            client.attach_execution_servers(mcp);
+        }
         if client.config.sandboxed
             && let Some(peer) = &mut client.peer
         {
@@ -1418,17 +1601,18 @@ impl Client {
         if let Some(resume) = resume.filter(|_| client.capabilities.load_session) {
             let attached = client.mcp.len();
             let skipped = client.mcp_skipped.len();
+            let original_meta = client.session_meta.take();
+            client.session_meta = resume.meta.cloned();
             client.attach_execution_servers(resume.servers.to_vec());
             match client.load_session(resume.id, root).await {
-                Ok(()) if !client.capabilities.models.is_empty() => {
-                    client.resumed_at_start = true;
-                    return Ok(client);
-                }
+                Ok(()) if !client.capabilities.models.is_empty() => return Ok(client),
                 Ok(()) => tracing::debug!("loaded session did not advertise the recorded model"),
+                Err(error) if error.kind != ErrorKind::Configuration => return Err(error),
                 Err(error) => tracing::debug!(%error, "direct session load failed"),
             }
             // Some adapters need session/new before session/load or only publish model
             // options on new. Keep the existing discovery and execution setup for them.
+            client.session_meta = original_meta;
             client.mcp.truncate(attached);
             client.mcp_skipped.truncate(skipped);
             client
@@ -1452,33 +1636,54 @@ impl Client {
         .await
         {
             Ok(Ok(response)) => Ok(response),
-            Ok(Err(error)) => Err(self.classify(&error.to_string())),
+            Ok(Err(error)) => Err(self.classify(&error.to_string(), false)),
             Err(_) => Err(AgentError::new(ErrorKind::Timeout, "ACP request timed out")),
         }
     }
-    fn classify(&self, error: &str) -> AgentError {
+    fn classify(&self, error: &str, prompt: bool) -> AgentError {
         let observed = self.observations.lock().expect("observation mutex");
-        let mut classified = ProviderAdapter(self.config.provider).classify_error(
-            &observed.last_error,
-            error,
-            crate::types::now(),
-        );
-        // An agent that says it hit its usage limit has hit it, whatever the error's own wording
-        // (Codex's reply says so while the error reads only "Internal error"). A limit whose reset
-        // the error does not give may still have it in what the agent said.
-        if classified.kind == crate::agents::ErrorKind::Other
-            && observed
-                .reply
-                .to_lowercase()
-                .contains("hit your usage limit")
-        {
-            classified.kind = crate::agents::ErrorKind::RateLimit;
+        let now = crate::types::now();
+        let adapter = ProviderAdapter(self.config.provider);
+        let mut classified = adapter.classify_error(&observed.last_error, error, now);
+        if prompt {
+            adapter.apply_failure_reply(&mut classified, &observed.reply, now);
         }
-        if classified.kind == crate::agents::ErrorKind::RateLimit && classified.reset_at.is_none() {
-            classified.reset_at =
-                crate::agents::reset_in_text(&observed.reply, crate::types::now());
-        }
-        classified
+        classified.for_agent(&self.config)
+    }
+    pub(crate) fn partial_reply(&self) -> String {
+        let observed = self.observations.lock().expect("observation mutex");
+        ProviderAdapter(self.config.provider).partial_reply(&observed.reply)
+    }
+    pub(crate) fn tool_activity(&self) -> crate::context::ToolActivity {
+        self.observations
+            .lock()
+            .expect("observation mutex")
+            .calls
+            .summary()
+    }
+    pub(crate) fn discovery_identity(&self) -> String {
+        crate::context::hash(&[
+            self.config.provider.as_str().as_bytes(),
+            self.config.command.as_bytes(),
+            &serde_json::to_vec(&self.config.args).unwrap_or_default(),
+            &[self.config.sandboxed as u8],
+            self.advertised["agentInfo"].to_string().as_bytes(),
+            self.advertised["agentCapabilities"]["mcpCapabilities"]
+                .to_string()
+                .as_bytes(),
+            self.advertised["agentCapabilities"]["_meta"]["orochi.dev/capabilities"]
+                .to_string()
+                .as_bytes(),
+            self.advertised["_meta"]["orochi.dev/capabilities"]
+                .to_string()
+                .as_bytes(),
+        ])
+    }
+    fn select(&self, category: &str) -> Option<Selector> {
+        selector(
+            &self.observations.lock().expect("observation mutex").session,
+            category,
+        )
     }
     fn state(&self) -> Value {
         self.observations
@@ -1505,20 +1710,22 @@ impl Client {
         }
     }
     pub fn current_model(&self) -> Option<String> {
-        let state = self.state();
-        selector(&state, "model")
+        let observation = self.observations.lock().expect("observation mutex");
+        let state = &observation.session;
+        selector(state, "model")
             .map(|s| s.current)
             .or_else(|| state["models"]["currentModelId"].as_str().map(String::from))
     }
     pub fn current_reasoning(&self) -> Option<String> {
-        selector(&self.state(), "thought_level").map(|s| s.current)
+        self.select("thought_level").map(|s| s.current)
     }
     pub fn current_mode(&self) -> Option<String> {
         self.mode_selector().map(|s| s.current)
     }
     fn mode_selector(&self) -> Option<Selector> {
-        let state = self.state();
-        selector(&state, "mode").or_else(|| {
+        let observation = self.observations.lock().expect("observation mutex");
+        let state = &observation.session;
+        selector(state, "mode").or_else(|| {
             let modes = &state["modes"];
             Some(Selector {
                 id: "mode".into(),
@@ -1598,25 +1805,23 @@ impl Client {
         servers.extend(self.mcp.iter().cloned());
         servers
     }
+    /// Only the selected client gets execution metadata and MCP credentials.
+    pub(crate) fn prepare_execution(
+        &mut self,
+        servers: Vec<crate::config::McpServerConfig>,
+        meta: Option<&Meta>,
+    ) -> bool {
+        self.session_meta = meta.cloned();
+        self.attach_execution_servers(servers) || meta.is_some()
+    }
+
     /// Attach execution-only servers after candidate discovery, before opening its real session.
     pub fn attach_execution_servers(
         &mut self,
         servers: Vec<crate::config::McpServerConfig>,
     ) -> bool {
-        let (servers, inside): (Vec<_>, Vec<_>) = if self.config.sandboxed {
-            servers
-                .into_iter()
-                .partition(|server| server.transport != crate::config::McpTransport::Stdio)
-        } else {
-            (servers, vec![])
-        };
-        let (attached, mut skipped) = crate::mcp::attach(&servers, self.capabilities.mcp);
-        skipped.extend(inside.into_iter().map(|server| {
-            (
-                server.name,
-                "a stdio server runs on this machine, not inside the sandbox".to_owned(),
-            )
-        }));
+        let (attached, skipped) =
+            crate::mcp::attach_for(&servers, self.capabilities.mcp, self.config.sandboxed);
         let changed = !attached.is_empty();
         self.mcp.extend(attached);
         self.mcp_skipped.extend(skipped);
@@ -1653,6 +1858,7 @@ impl Client {
             .meta(self.session_meta.clone());
         let session = self.request(request).await?;
         self.capabilities.session_id = session.session_id.to_string();
+        self.loaded = false;
         // Raw response retained by the SDK observer also preserves legacy model fields.
         self.discover().await
     }
@@ -1668,7 +1874,9 @@ impl Client {
         // A reloaded session needs the mailbox server again; it is not carried over.
         let response = self
             .request(
-                LoadSessionRequest::new(session.to_owned(), root).mcp_servers(self.coordination()),
+                LoadSessionRequest::new(session.to_owned(), root)
+                    .mcp_servers(self.coordination())
+                    .meta(self.session_meta.clone()),
             )
             .await?;
         let mut state = serde_json::to_value(response).unwrap_or_default();
@@ -1682,6 +1890,7 @@ impl Client {
             observed.session = state;
         }
         self.capabilities.session_id = session.into();
+        self.loaded = true;
         self.discover().await
     }
     async fn set_config(&self, id: &str, value: &str) -> Result<(), AgentError> {
@@ -1700,17 +1909,19 @@ impl Client {
         if model == "agent-default" {
             return Ok(());
         }
-        if let Some(select) = selector(&self.state(), "model") {
+        if let Some(select) = self.select("model") {
             if !select.values.iter().any(|v| v == model) {
                 return Err(AgentError::new(
                     ErrorKind::Configuration,
                     format!("model no longer advertised: {model}"),
                 ));
             }
-            // What a session says its model is was not checked by switching this time, and a
-            // loaded session need not say what it was left on: the choice is always sent, and
-            // the answer is what the session then offers.
-            if select.current != model || self.from_memory {
+            // Reassert cached selections on load (the previous turn may have
+            // changed the model) and when an adapter can switch models. A fresh
+            // single-model session already gave us its only live selection.
+            if select.current != model
+                || (self.from_memory && (self.loaded || select.values.len() > 1))
+            {
                 self.set_config(&select.id, model).await?;
             }
         } else if self.capabilities.legacy_models {
@@ -1739,7 +1950,7 @@ impl Client {
         self.set_model(model).await
     }
     pub async fn use_reasoning(&self, level: &str) -> Result<(), AgentError> {
-        let Some(select) = selector(&self.state(), "thought_level") else {
+        let Some(select) = self.select("thought_level") else {
             return Err(AgentError::new(
                 ErrorKind::Configuration,
                 "selected model does not expose reasoning",
@@ -1806,20 +2017,47 @@ impl Client {
         }
         // Every model remembered is still offered: what each offers is taken as remembered.
         // `configure` still checks the choice against what the session says when it is set.
-        self.offered = models.clone();
         let same = |a: &[String], b: &[String]| {
             a.len() == b.len() && a.iter().all(|model| b.contains(model))
         };
-        if self.discovery_model.is_none()
-            && !self.seen.is_empty()
-            && same(&self.seen_offered, &models)
+        // Reopening a session with execution tools must not switch through the entire
+        // roster again. The live model, mode and effort are checked by configure().
+        let cached = if !self.capabilities.models.is_empty() && same(&self.offered, &models) {
+            &self.capabilities.models
+        } else if self.discovery_model.is_none() && same(&self.seen_offered, &models) {
+            &self.seen
+        } else {
+            &[][..]
+        };
+        self.offered.clone_from(&models);
+        let compatible = |old: &Option<Selector>, live: Option<Selector>| match (old, live) {
+            // Effort order defines the ladder. A changed default on a new
+            // session also matters. Loaded sessions may have their own choice.
+            (Some(old), Some(live)) => {
+                old.id == live.id
+                    && old.values == live.values
+                    && (self.loaded || old.current == live.current)
+            }
+            (None, None) => true,
+            _ => false,
+        };
+        if !cached.is_empty()
+            && cached.iter().all(|m| {
+                let shown = names.get(&m.model);
+                m.name.as_deref() == shown.and_then(|(name, _)| name.as_str())
+                    && m.description.as_deref() == shown.and_then(|(_, d)| d.as_str())
+                    && (original.as_deref().unwrap_or("agent-default") != m.model
+                        || (compatible(&m.reasoning, selector(&state, "thought_level"))
+                            && compatible(&m.modes, self.mode_selector())))
+            })
         {
             self.capabilities.model_selector = model_selector;
-            self.capabilities.models = self.seen.clone();
+            self.capabilities.models = cached.to_vec();
             self.from_memory = true;
             return Ok(());
         }
         self.from_memory = false;
+        self.unprobed.clear();
         let mut discovered = Vec::new();
         let mut limited: Option<AgentError> = None;
         for model in models
@@ -1831,7 +2069,18 @@ impl Client {
             })
             .collect::<Vec<_>>()
         {
-            // ACP configuration is model-dependent: inspect every model's returned selectors.
+            if self.roster_only && !self.config.admits(&model) {
+                let shown = names.get(&model);
+                self.unprobed.insert(
+                    model,
+                    crate::discovery::Shown {
+                        name: shown.and_then(|(name, _)| name.as_str().map(String::from)),
+                        description: shown.and_then(|(_, desc)| desc.as_str().map(String::from)),
+                    },
+                );
+                continue;
+            }
+            // ACP configuration is model-dependent: inspect every admitted model's selectors.
             if let Err(error) = self.set_model(&model).await {
                 if error.kind == ErrorKind::Configuration {
                     continue;
@@ -1861,7 +2110,7 @@ impl Client {
                     .get(&model)
                     .and_then(|(_, d)| d.as_str().map(String::from)),
                 model,
-                reasoning: selector(&self.state(), "thought_level"),
+                reasoning: self.select("thought_level"),
                 modes: self.mode_selector(),
             });
         }
@@ -1883,7 +2132,7 @@ impl Client {
     pub async fn configure(&self, candidate: &ExecutionCandidate) -> Result<(), AgentError> {
         self.set_model(&candidate.model).await?;
         if let Some(mode) = &candidate.mode {
-            if let Some(select) = selector(&self.state(), "mode") {
+            if let Some(select) = self.select("mode") {
                 if !select.values.contains(mode) {
                     return Err(AgentError::new(
                         ErrorKind::Configuration,
@@ -1919,7 +2168,7 @@ impl Client {
             }
         }
         if let Some(reasoning) = &candidate.reasoning_level {
-            let Some(select) = selector(&self.state(), "thought_level") else {
+            let Some(select) = self.select("thought_level") else {
                 return Err(AgentError::new(
                     ErrorKind::Configuration,
                     "selected model does not expose reasoning",
@@ -1954,7 +2203,7 @@ impl Client {
 
     /// The reasoning levels the model in use offers, in the order the agent advertised them.
     pub fn efforts(&self) -> Vec<String> {
-        selector(&self.state(), "thought_level")
+        self.select("thought_level")
             .map(|s| s.values)
             .unwrap_or_default()
     }
@@ -1981,7 +2230,7 @@ impl Client {
             o.reply.clear();
             o.heard = Some(std::time::Instant::now());
             o.waiting = 0;
-            o.open.clear();
+            o.calls = tool_calls::Calls::default();
         }
         let mut blocks = vec![ContentBlock::Text(TextContent::new(prompt))];
         for attachment in attachments {
@@ -2002,7 +2251,7 @@ impl Client {
                 let wait = {
                     let o = observations.lock().expect("observation mutex");
                     let since = o.heard.map_or(Duration::ZERO, |h| h.elapsed());
-                    if o.waiting == 0 && o.open.is_empty() && since >= quiet {
+                    if o.waiting == 0 && !o.calls.busy() && since >= quiet {
                         return;
                     }
                     quiet.saturating_sub(since).max(Duration::from_secs(1))
@@ -2014,9 +2263,15 @@ impl Client {
             _ = &mut deliver => unreachable!("delivery never ends on its own"),
             _ = gone_quiet => { self.cancel(); Err(AgentError::new(ErrorKind::Timeout, "agent went quiet and was stopped")) }
             result = tokio::time::timeout(timeout, self.connection.send_request(request).block_task()) => match result {
-                Ok(Ok(response)) if response.stop_reason == StopReason::Cancelled => Err(AgentError::new(ErrorKind::Cancelled, "agent cancelled the turn")),
-                Ok(Ok(response)) => Ok(response.stop_reason == StopReason::EndTurn),
-                Ok(Err(error)) => Err(self.classify(&error.to_string())),
+                Ok(Ok(response)) => match response.stop_reason {
+                    StopReason::EndTurn => Ok(true),
+                    StopReason::MaxTokens => Ok(false),
+                    StopReason::MaxTurnRequests => Err(AgentError::new(ErrorKind::TurnLimit, "agent reached its request limit for this turn")),
+                    StopReason::Refusal => Err(AgentError::new(ErrorKind::Refusal, "agent declined the request")),
+                    StopReason::Cancelled => Err(AgentError::new(ErrorKind::Cancelled, "agent cancelled the turn")),
+                    _ => Err(AgentError::new(ErrorKind::Cancelled, "agent stopped the turn")),
+                },
+                Ok(Err(error)) => Err(self.classify(&error.to_string(), true)),
                 Err(_) => { self.cancel(); Err(AgentError::new(ErrorKind::Timeout, "agent prompt timed out")) }
             },
             _ = tokio::signal::ctrl_c() => { self.cancel(); Err(AgentError::new(ErrorKind::Cancelled, "interrupted")) }
@@ -2045,7 +2300,9 @@ impl Client {
         } else {
             println!();
         }
-        if denied && result.is_ok() {
+        // A bridge can report a transport error in response to the cancel
+        // following a denial. It must never turn that denial into a handoff.
+        if denied {
             return Err(AgentError::new(
                 ErrorKind::Cancelled,
                 "permission denied; execution stopped",
@@ -2197,6 +2454,11 @@ impl Client {
                 }
                 if let (Some(peer), Some(last)) = (&peer, last) {
                     crate::mailbox::taken(peer, last);
+                }
+                if offer.is_some()
+                    && let Some(person) = &offered
+                {
+                    person.accept(&text);
                 }
                 // What an agent said is its own thread's; the person's words are shown as theirs.
                 let shown = match &from {

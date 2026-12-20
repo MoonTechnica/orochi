@@ -306,6 +306,8 @@ pub struct SessionResult {
     pub checks: Vec<CheckResult>,
     pub duration_ms: u64,
     pub response: String,
+    #[serde(default, skip_serializing_if = "crate::context::ToolActivity::empty")]
+    pub tool_activity: crate::context::ToolActivity,
     pub status: AttemptStatus,
     pub error_kind: Option<ErrorKind>,
     pub error: Option<String>,
@@ -508,6 +510,11 @@ struct Cx<'a> {
     policies: &'a Registry,
     store: &'a Store,
     output: &'a Path,
+    /// Shared by every stage, including retries. The baseline is immutable.
+    task: TaskDescriptor,
+    /// All seats see the same set of repository approvals, even if one edits a copy.
+    inventory: crate::mcp::Inventory,
+    skills: crate::profiles::Catalog,
     /// Where progress goes when someone other than a terminal's stderr is showing it.
     events: Option<crate::acp::EventSink>,
     /// Interrupts after this stop the run, even one that came between two waits.
@@ -631,6 +638,9 @@ pub async fn run(
         policies,
         store,
         output: &output,
+        task: crate::router::profiler::profile(&report.task, &output.join("baseline")),
+        inventory: crate::mcp::Inventory::for_repository(&config.mcp, &report.root, store)?,
+        skills: Default::default(),
         events,
         since: crate::interrupt::mark(),
         record,
@@ -711,6 +721,9 @@ pub async fn resume(
         policies,
         store,
         output: &output,
+        task: crate::router::profiler::profile(&report.task, &output.join("baseline")),
+        inventory: crate::mcp::Inventory::for_repository(&config.mcp, &report.root, store)?,
+        skills: Default::default(),
         events: None,
         since: crate::interrupt::mark(),
         // A resumed collaboration carries on in `report.json`, which is what a resume reads;

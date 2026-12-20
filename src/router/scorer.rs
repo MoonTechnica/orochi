@@ -1,6 +1,6 @@
 use crate::{
     acp::Capabilities,
-    config::{AgentConfig, Config},
+    config::{AgentConfig, Config, PermissionMode},
     context,
     policy::Registry,
     scheduler::quota,
@@ -8,7 +8,10 @@ use crate::{
     types::*,
 };
 use anyhow::Result;
-use std::{collections::BTreeMap, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
 
 /// Cost multiplier for a candidate the user said they want. An Orochi heuristic, not measured.
 const PREFERENCE: f64 = 0.8;
@@ -89,13 +92,53 @@ const HELD: f64 = 1.15;
 /// Evaluated runs it takes for what ran here to rule out a model the policy allows.
 const EVIDENCE_TO_REFUSE: usize = 3;
 
+/// Scoring and waiting must agree on which advertised models can be chosen.
+/// An explicit selection can still name an older or unlisted version.
+pub(crate) fn roster_models<'a>(
+    agent: &'a AgentConfig,
+    capabilities: &'a Capabilities,
+    pinned: Option<&'a str>,
+) -> impl Iterator<Item = &'a crate::acp::ModelCapabilities> {
+    let superseded = crate::versions::superseded(
+        capabilities
+            .models
+            .iter()
+            .filter(|m| agent.admits(&m.model))
+            .map(|m| (m.model.as_str(), m.name.as_deref())),
+    );
+    capabilities
+        .models
+        .iter()
+        .filter(move |model| match pinned {
+            Some(id) => id == model.model,
+            None => !superseded.contains(&model.model) && agent.admits(&model.model),
+        })
+}
+
 pub fn candidates(
     agents: &[(&AgentConfig, &Capabilities)],
     cx: &ScoringContext<'_>,
 ) -> Result<Vec<ExecutionCandidate>> {
+    for_execution(
+        agents,
+        cx,
+        &cx.config.mcp.servers,
+        false,
+        cx.config.scheduler.permission,
+        &mut BTreeSet::new(),
+    )
+}
+
+pub(crate) fn for_execution(
+    agents: &[(&AgentConfig, &Capabilities)],
+    cx: &ScoringContext<'_>,
+    servers: &[crate::config::McpServerConfig],
+    read_only: bool,
+    permission: PermissionMode,
+    profile_blocks: &mut BTreeSet<String>,
+) -> Result<Vec<ExecutionCandidate>> {
     let mut candidates = Vec::new();
-    // One query per seat, not per reasoning level and mode of it.
-    let mut floors: BTreeMap<(String, String), f64> = BTreeMap::new();
+    let learn = cx.config.learning.strategy != crate::config::LearningStrategy::Static;
     let task = cx.task;
     let difficulty = cx.difficulty.unwrap_or(task.complexity);
     // The reasoning rung: a phase's or a pace's difficulty where one is given, else the work's
@@ -103,7 +146,7 @@ pub fn candidates(
     // from the same ladder, so choosing it here prices it too.
     // Read as routine, ordinary-sized work is asked of the lowest rung; larger work keeps the
     // rung its size asks for, whatever was read.
-    let thought = cx.difficulty.unwrap_or(match task.effort {
+    let task_thought = cx.difficulty.unwrap_or(match task.effort {
         Some(Complexity::Simple) if task.complexity == Complexity::Normal => Complexity::Simple,
         Some(effort) => effort.max(task.complexity),
         None => task.complexity,
@@ -136,6 +179,7 @@ pub fn candidates(
         simulator: needed.simulator && !gate.simulator,
     }
     .names();
+    let mut prefix = None;
     for (agent, capabilities) in agents {
         if overrides.agent.as_ref().is_some_and(|a| a != &agent.id) {
             continue;
@@ -149,31 +193,66 @@ pub fn candidates(
             continue;
         }
         let policy = cx.policies.get(agent.provider);
-        let key = context::cache_key(cx.root, &cx.store.salt()?, &serde_json::to_string(agent)?);
-        // Within a family only the newest number the agent advertises right now is run: read
-        // from what it lists each time, so a new release needs no update here. Taken over the
-        // roster's models, so an older one the user named outright is still theirs to run.
-        let superseded = crate::versions::superseded(
-            capabilities
-                .models
-                .iter()
-                .filter(|m| agent.admits(&m.model))
-                .map(|m| (m.model.as_str(), m.name.as_deref())),
-        );
-        for model in &capabilities.models {
-            if overrides.model.is_none() && superseded.contains(&model.model) {
+        let unattended =
+            (!read_only && permission == PermissionMode::Allow && overrides.mode.is_none())
+                .then(|| {
+                    cx.config
+                        .agents
+                        .iter()
+                        .find(|a| a.id == agent.id)
+                        .and_then(crate::harness::of)
+                        .and_then(|harness| harness.unattended_mode.clone())
+                })
+                .flatten();
+        let floors = cx.store.session_floors(&agent.id, 64)?;
+        // Check only names actually required by a matching model, once per agent.
+        let mut availability = BTreeMap::new();
+        for model in roster_models(agent, capabilities, overrides.model.as_deref()) {
+            if !quota::available(cx.runtime, &agent.id, &model.model, cx.time) {
                 continue;
             }
-            if overrides.model.as_ref().is_some_and(|m| m != &model.model)
-                || !quota::available(cx.runtime, &agent.id, &model.model, cx.time)
-            {
+            let plan = crate::profiles::Plan::matching(
+                cx.config,
+                task,
+                &agent.id,
+                &model.model,
+                read_only,
+            );
+            let mut blocked = false;
+            for (profile, name) in plan.required_servers() {
+                let reason = if !plan.allows_server(name) {
+                    Some("excluded by another matching profile")
+                } else {
+                    *availability.entry(name).or_insert_with(|| {
+                        match servers.iter().find(|s| s.name == name) {
+                            None => Some("unavailable or not approved"),
+                            Some(server) => {
+                                crate::mcp::destination(server, capabilities.mcp, agent.sandboxed)
+                                    .err()
+                            }
+                        }
+                    })
+                };
+                if let Some(reason) = reason {
+                    blocked = true;
+                    profile_blocks.insert(format!(
+                        "{} / profile {profile} requires MCP server {name} ({reason})",
+                        agent.id
+                    ));
+                }
+            }
+            if blocked {
                 continue;
             }
-            // The roster: what the user said this agent may run. A model named for this run
-            // is the user's word too, and the later one.
-            if overrides.model.is_none() && !agent.admits(&model.model) {
-                continue;
-            }
+            let effort_rule = plan.effort_rule();
+            let thought = effort_rule.and_then(|p| p.effort).unwrap_or(task_thought);
+            let exact = effort_rule.and_then(|p| p.reasoning.as_ref().map(|level| (p, level)));
+            let persistent = model
+                .reasoning
+                .as_ref()
+                .filter(|_| cx.persist)
+                .and_then(|s| crate::effort::persistent(&s.values))
+                .filter(|level| policy.permits(&model.model, Some(level)));
             let reasoning = if let Some(explicit) = &overrides.reasoning {
                 if model
                     .reasoning
@@ -183,18 +262,25 @@ pub fn candidates(
                     continue;
                 }
                 Some(explicit.clone())
+            } else if let Some(level) = persistent {
+                Some(level.to_owned())
+            } else if let Some((profile, level)) = exact {
+                if model
+                    .reasoning
+                    .as_ref()
+                    .is_none_or(|s| !s.values.contains(level))
+                    || !policy.permits(&model.model, Some(level))
+                {
+                    profile_blocks.insert(format!(
+                        "{} / {} / profile {} requires reasoning {} (unsupported or disallowed by policy)",
+                        agent.id, model.model, profile.name, level
+                    ));
+                    continue;
+                }
+                Some(level.clone())
             } else {
                 model.reasoning.as_ref().and_then(|s| {
-                    // The persistent level goes to the model's level that keeps working, where it
-                    // offers one; the depth ladder never reaches it.
-                    cx.persist
-                        .then(|| crate::effort::persistent(&s.values))
-                        .flatten()
-                        .filter(|p| policy.permits(&model.model, Some(p)))
-                        .map(String::from)
-                        .or_else(|| {
-                            policy.reasoning(thought, &s.values, Some(&s.current), &model.model)
-                        })
+                    policy.reasoning(thought, &s.values, Some(&s.current), &model.model)
                 })
             };
             if !policy.permits(&model.model, reasoning.as_deref()) {
@@ -203,7 +289,7 @@ pub fn candidates(
             if model.reasoning.is_some() && reasoning.is_none() {
                 continue;
             }
-            let mode = if let Some(explicit) = &overrides.mode {
+            let mut mode = if let Some(explicit) = &overrides.mode {
                 if model
                     .modes
                     .as_ref()
@@ -215,19 +301,54 @@ pub fn candidates(
             } else {
                 model.modes.as_ref().map(|s| s.current.clone())
             };
+            // Session mode participates in affinity, the candidate ID and learning
+            // queries. Resolve it for every seat before any of those are calculated.
+            let mut mode_reason = None;
+            if let Some(modes) = &model.modes {
+                if read_only
+                    && let Some(value) = modes.values.iter().find(|value| {
+                        let value = value.to_ascii_lowercase().replace(['-', '_', ' '], "");
+                        value.contains("readonly") || value.contains("plan")
+                    })
+                {
+                    mode = Some(value.clone());
+                    mode_reason =
+                        Some("a seat that only reads takes the agent's own read-only mode");
+                } else if let Some(value) = unattended.as_ref().filter(|v| modes.values.contains(v))
+                {
+                    mode = Some(value.clone());
+                    mode_reason = Some("YOLO uses the agent's advertised full-access mode");
+                }
+            }
             let rule = policy.model_rule(&model.model);
             let prior = rule.success_prior[difficulty.index()];
-            let affinity = policy.cache_rules.stable_prefix
-                && cx.sessions.iter().any(|s| {
-                    s.agent == agent.id
-                        && s.model == model.model
-                        && s.reasoning == reasoning
-                        && s.mode == mode
-                        && s.cache_key == key
-                        && s.updated_at <= cx.time
-                        && s.updated_at > cx.time - cx.config.scheduler.cache_ttl_secs
-                        && matches!(s.outcome, Outcome::Success | Outcome::PartialSuccess)
-                });
+            let mut recent = cx.sessions.iter().filter(|s| {
+                s.agent == agent.id
+                    && s.model == model.model
+                    && s.reasoning == reasoning
+                    && s.mode == mode
+                    && s.updated_at <= cx.time
+                    && s.updated_at > cx.time - cx.config.scheduler.cache_ttl_secs
+                    && matches!(s.outcome, Outcome::Success | Outcome::PartialSuccess)
+            });
+            let affinity = if policy.cache_rules.stable_prefix
+                && let Some(first) = recent.next()
+            {
+                let prefix = match &prefix {
+                    Some(prefix) => prefix,
+                    None => prefix.insert(crate::profiles::Prefix::new(
+                        cx.root,
+                        &cx.store.salt()?,
+                        cx.config,
+                        servers,
+                        read_only,
+                    )?),
+                };
+                let key = prefix.key(agent, &plan)?;
+                first.cache_key == key || recent.any(|s| s.cache_key == key)
+            } else {
+                false
+            };
             let mut c = ExecutionCandidate {
                 id: String::new(),
                 prediction: None,
@@ -265,6 +386,9 @@ pub fn candidates(
                     ),
                 ],
             };
+            if let Some(reason) = mode_reason {
+                c.reasons.push(reason.to_owned());
+            }
             if c.reasoning_level
                 .as_deref()
                 .is_some_and(crate::effort::persists)
@@ -274,7 +398,27 @@ pub fn candidates(
                         .into(),
                 );
             }
-            if thought > difficulty {
+            if plan.preferred() {
+                c.spoken_for = true;
+                c.reasons.push("preferred by an execution profile".into());
+            }
+            if let Some((profile, level)) = exact
+                && overrides.reasoning.is_none()
+                && persistent.is_none()
+            {
+                c.reasons.push(format!(
+                    "profile {} specifies reasoning {level}",
+                    profile.name
+                ));
+            } else if effort_rule.is_some()
+                && overrides.reasoning.is_none()
+                && c.reasoning_level
+                    .as_deref()
+                    .is_some_and(|r| !crate::effort::persists(r))
+            {
+                c.reasons
+                    .push(format!("profile requests {} reasoning", thought.key()));
+            } else if thought > difficulty && overrides.reasoning.is_none() {
                 c.reasons.push(format!(
                     "read as needing deep thought: reasoning taken at the {} level",
                     thought.key()
@@ -299,27 +443,22 @@ pub fn candidates(
             // What a session there costs before any work, measured, plus what the work looks
             // like. The size term is common to every candidate and so cannot tilt the choice;
             // the floor is the seat's own and can.
-            let session = match floors.get(&(agent.id.clone(), model.model.clone())) {
-                Some(floor) => *floor,
-                None => {
-                    let floor = cx
-                        .store
-                        .session_floor(&agent.id, &model.model, 64)?
-                        .unwrap_or(0.0);
-                    floors.insert((agent.id.clone(), model.model.clone()), floor);
-                    floor
-                }
-            };
+            let session = floors.get(&model.model).unwrap_or(0.0);
             let initial_tokens =
                 session + task.size_prior() * rule.relative_tokens * reasoning_factor;
-            let runs = cx.store.learning_runs(&c, task)?;
-            let pooled = if cx.config.learning.pooling > 0.0 {
+            let runs = if learn {
+                cx.store.learning_runs(&c, task)?
+            } else {
+                vec![]
+            };
+            let pooled = if learn && cx.config.learning.pooling > 0.0 {
                 cx.store.pooled_runs(&c, task)?
             } else {
                 vec![]
             };
             // "unknown" is every ID no pattern matched; pooling those would mix unrelated models.
-            let tiered = if cx.config.learning.tier_pooling > 0.0 && rule.tier != "unknown" {
+            let tiered = if learn && cx.config.learning.tier_pooling > 0.0 && rule.tier != "unknown"
+            {
                 cx.store
                     .tier_runs(&c, task, |model| policy.model_rule(model).tier == rule.tier)?
             } else {

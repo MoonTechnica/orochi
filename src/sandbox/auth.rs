@@ -6,7 +6,7 @@
 //!   one over it, which a single-file mount refuses (measured 2026-10-01). Before a run the newer
 //!   side wins; after it, what the agent refreshed inside goes back, unless this machine changed
 //!   the file meanwhile, in which case this machine's copy is kept.
-//! - **Variables** (`CLAUDE_CODE_OAUTH_TOKEN`, API keys, a local model server's URL) come from
+//! - **Variables** (API keys and a local model server's URL) come from
 //!   Orochi's own store (`orochi sandbox secret`, `orochi sandbox login`), else the agent's
 //!   configured `env`, else this machine's environment. They reach the agent through a `0600`
 //!   file in the sandbox's memory, never through a command line `ps` can read.
@@ -22,6 +22,8 @@ use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
 };
+
+const CLAUDE_OAUTH: &str = "CLAUDE_CODE_OAUTH_TOKEN";
 
 /// What an agent needs inside, by what it is.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -54,6 +56,14 @@ pub fn recipe(agent: &AgentConfig) -> Recipe {
             recipe.env.push(variable.clone());
         }
     }
+    recipe.env.retain(|name| name != CLAUDE_OAUTH);
+    recipe.files.retain(|name| {
+        let lower = name.to_ascii_lowercase();
+        let path = Path::new(&lower);
+        !(path.ends_with(".claude/.credentials.json")
+            || path.ends_with(".credentials.json")
+                && crate::harness::of(agent).is_some_and(|h| h.id == "claude"))
+    });
     recipe
 }
 
@@ -104,12 +114,23 @@ impl Secrets {
         Ok(())
     }
     pub fn get(&self, name: &str) -> Option<String> {
+        if name == CLAUDE_OAUTH {
+            return None;
+        }
         self.vault
             .get(&format!("{PREFIX}{name}"))
             .map(|c| c.access_token)
     }
-    pub fn set(&self, name: &str, value: &str) -> Result<()> {
+    pub fn validate_name(name: &str) -> Result<()> {
         ensure!(variable_ok(name), "{name} is not a variable name");
+        ensure!(
+            name != CLAUDE_OAUTH,
+            "Claude Code manages its own login. Use an Anthropic API key or a supported cloud provider in the sandbox."
+        );
+        Ok(())
+    }
+    pub fn set(&self, name: &str, value: &str) -> Result<()> {
+        Self::validate_name(name)?;
         ensure!(!value.is_empty(), "an empty value is not a secret");
         self.vault.put(
             &format!("{PREFIX}{name}"),
@@ -160,12 +181,12 @@ pub fn variables(
     // Whatever the agent is configured with goes in as it would here, but no longer on a
     // command line: it may hold a key.
     for (key, value) in &agent.env {
-        if !super::LOCAL_ONLY.contains(&key.as_str()) {
+        if !super::LOCAL_ONLY.contains(&key.as_str()) && key != CLAUDE_OAUTH {
             out.insert(key.clone(), (value.clone(), Source::Config));
         }
     }
     for name in &recipe.env {
-        if out.contains_key(name) {
+        if out.contains_key(name) || name == CLAUDE_OAUTH {
             continue;
         }
         if let Some(value) = secrets.get(name) {
@@ -505,8 +526,12 @@ pub fn report(agent: &AgentConfig, data: &Path, mcp: &McpConfig) -> Result<Repor
 /// `orochi sandbox login <agent>`: the agent's own documented way to make a credential a
 /// headless session can use, run here.
 pub fn login(agent: &AgentConfig, data: &Path, mcp: &McpConfig) -> Result<String> {
-    if let Some(token) = crate::harness::of(agent).and_then(|harness| harness.signin.token.clone())
+    if let Some(token) = crate::harness::of(agent)
+        .filter(|harness| harness.id != "claude")
+        .and_then(|harness| harness.signin.token.clone())
+        && token.env != CLAUDE_OAUTH
         && let Some((command, args)) = token.command.split_first()
+        && !Path::new(command).ends_with("claude")
     {
         let shown = token.command.join(" ");
         let found = crate::discovery::locate(command).with_context(|| {

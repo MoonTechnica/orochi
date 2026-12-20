@@ -276,14 +276,7 @@ async fn feed(
                     .queued_origin(&turn)
                     .ok()
                     .flatten();
-                let origin = match origin.as_deref() {
-                    Some("routine") => Some("routine"),
-                    Some("project_launch") => Some("project_launch"),
-                    Some("brain_dispatch") => Some("brain_dispatch"),
-                    Some("brain_team") => Some("brain_team"),
-                    Some("greeting") => Some("greeting"),
-                    _ => None,
-                };
+                let origin = self::origin(origin.as_deref());
                 if keys
                     .send(Key::Queued {
                         turn,
@@ -303,7 +296,7 @@ async fn feed(
                 let held = activity
                     .lock()
                     .expect("activity store")
-                    .held(&thread)
+                    .hold_since(&thread)
                     .ok()
                     .flatten()
                     .is_some();
@@ -440,4 +433,17 @@ impl Drop for Release {
             .expect("activity store")
             .unregister_host(&self.host);
     }
+}
+
+/// Queued and restored requests use the same set of host-issued origins.
+pub(super) fn origin(source: Option<&str>) -> Option<&'static str> {
+    [
+        "routine",
+        "project_launch",
+        "brain_dispatch",
+        "brain_team",
+        "greeting",
+    ]
+    .into_iter()
+    .find(|s| Some(*s) == source)
 }

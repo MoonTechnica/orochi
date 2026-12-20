@@ -184,7 +184,9 @@ const TITLE_CHARS: usize = 60;
 /// How the text Orochi puts ahead of a task begins (`mailbox::prompt_note_for`,
 /// `chat::LANGUAGE`, a memory note, a helper's brief). An agent title starting with one of these
 /// is the preamble echoed back.
-const ORCHESTRATION: [&str; 10] = [
+const ORCHESTRATION: [&str; 12] = [
+    "Orochi instructions for this turn",
+    "Skills: read the named file before use.",
     // The skills note opens a fresh session's prompt (`skills::note`).
     "Skills: instructions for particular kinds of work",
     "Coordination: you are peer",
@@ -472,6 +474,8 @@ pub struct ThreadRow {
     pub unread_notifications: i64,
     /// When a request held for an agent's limit resumes (unix seconds), if one is held.
     pub held_until: Option<i64>,
+    /// Identifies the wait the user actually saw, even if two limits reset at the same time.
+    pub held_since: Option<i64>,
     /// The thread is being run by a terminal rather than a headless host.
     pub terminal: bool,
     /// The lead's running tool call, while a turn runs.
@@ -993,22 +997,7 @@ impl Activity {
         // Threads an agent named after Orochi's own preamble before that was refused: named
         // again from the message that opened them.
         repair_titles(&connection)?;
-        // Checked every open, because a view is a definition and not data: changing one then
-        // needs no version of its own, and an older binary's copy cannot outlive the columns it
-        // was written against. Rewritten only when they differ: every rewrite changes the schema
-        // under every other open connection, and a statement prepared across that change has
-        // been seen to fail with "no such table" for a table that was there. Decided again
-        // inside the write lock, so several opens of a new store rewrite them once between them.
-        if !views_current(&connection)? {
-            let transaction = rusqlite::Transaction::new_unchecked(
-                &connection,
-                rusqlite::TransactionBehavior::Immediate,
-            )?;
-            if !views_current(&transaction)? {
-                transaction.execute_batch(VIEWS)?;
-            }
-            transaction.commit()?;
-        }
+        VIEWS.ensure(&connection)?;
         let activity = Self {
             connection,
             retention_days,
@@ -1285,7 +1274,8 @@ impl Activity {
                     EXISTS (SELECT 1 FROM work_notices w WHERE w.kind='completed' AND w.target=(
                         SELECT id FROM turns WHERE thread_id=v_sidebar.id AND brain_check=0
                         ORDER BY ordinal DESC LIMIT 1)),
-                    COALESCE((SELECT count FROM v_notified_threads WHERE thread_id=v_sidebar.id), 0)
+                    COALESCE((SELECT count FROM v_notified_threads WHERE thread_id=v_sidebar.id), 0),
+                    (SELECT created_at FROM holds WHERE holds.thread_id = v_sidebar.id)
              FROM v_sidebar WHERE (?1 OR archived_at IS NULL)
                AND (?2 OR project_id IN (SELECT id FROM projects WHERE hidden_at IS NULL))
              ORDER BY project_pinned DESC, project_sort, pinned DESC, updated_at DESC",
@@ -1371,6 +1361,7 @@ impl Activity {
                     agent: route.as_ref().map(|(agent, _)| agent.clone()),
                     provider: route.map(|(_, provider)| provider),
                     held_until,
+                    held_since: r.get(33)?,
                     agents: vec![],
                 },
             ))
@@ -2061,24 +2052,138 @@ impl Activity {
 
     /// Holds a request for `thread` until `wake` (unix seconds), replacing any hold it had.
     pub fn set_hold(&self, thread: &str, wake: i64, request: &str) -> Result<()> {
-        self.connection.execute(
-            "INSERT OR REPLACE INTO holds (thread_id, wake, request, created_at)
-             VALUES (?1, ?2, ?3, ?4)",
+        self.save_hold(thread, wake, request).map(|_| ())
+    }
+
+    pub(crate) fn save_hold(&self, thread: &str, wake: i64, request: &str) -> Result<i64> {
+        Ok(self.connection.query_row(
+            "INSERT INTO holds (thread_id, wake, request, created_at) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(thread_id) DO UPDATE SET wake=excluded.wake, request=excluded.request,
+                created_at=max(holds.created_at+1, excluded.created_at) RETURNING created_at",
             params![thread, wake, request, millis()],
-        )?;
-        Ok(())
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Polling for cancellation should never load a request or its attachments.
+    pub(crate) fn hold_since(&self, thread: &str) -> Result<Option<i64>> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT created_at FROM holds WHERE thread_id=?1",
+                [thread],
+                |row| row.get(0),
+            )
+            .optional()?)
     }
 
     /// The request `thread` holds, with the unix second it resumes at, if it holds one.
     pub fn held(&self, thread: &str) -> Result<Option<(i64, String)>> {
+        Ok(self.saved_hold(thread)?.map(|(wake, raw, _)| (wake, raw)))
+    }
+
+    pub(crate) fn saved_hold(&self, thread: &str) -> Result<Option<(i64, String, i64)>> {
         Ok(self
             .connection
             .query_row(
-                "SELECT wake, request FROM holds WHERE thread_id=?1",
+                "SELECT wake, request, created_at FROM holds WHERE thread_id=?1",
                 [thread],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()?)
+    }
+
+    /// Older holds had no ID. Only the last turn with matching input can own
+    /// such a request. Never resurrect a completed or externally owned turn.
+    pub(crate) fn held_owner(
+        &self,
+        thread: &str,
+        turn: Option<&str>,
+        text: &str,
+    ) -> Result<(String, Option<String>, bool)> {
+        let legacy_input = turn.is_none().then(|| bounded_tail(text, MAX_TEXT).0);
+        self.connection.query_row(
+            "SELECT t.id, t.origin, EXISTS (
+                SELECT 1 FROM seats s WHERE s.turn_id=t.id AND s.lead=1 AND s.read_only=1
+             ) FROM turns t
+             WHERE t.thread_id=?1 AND t.source!='acp' AND t.state IN ('failed','interrupted')
+               AND t.id=COALESCE(?2, (SELECT id FROM turns WHERE thread_id=?1 ORDER BY ordinal DESC LIMIT 1))
+               AND (?2 IS NOT NULL OR EXISTS (
+                   SELECT 1 FROM items i WHERE i.turn_id=t.id AND i.kind='user_message' AND i.text=?3
+               ))",
+            params![thread, turn, legacy_input],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        ).context("the original request is no longer waiting in this conversation")
+    }
+
+    /// Keep the same routine, permissions and client-visible turn. A withdrawn
+    /// or already finished turn may never be revived by an old saved request.
+    pub(crate) fn resume_held_turn(
+        &self,
+        thread: &str,
+        turn: Option<&str>,
+        host: Option<&str>,
+        since: Option<i64>,
+    ) -> Result<bool> {
+        let tx = self.connection.unchecked_transaction()?;
+        if let Some(since) = since
+            && tx.execute(
+                "DELETE FROM holds WHERE thread_id=?1 AND created_at=?2",
+                params![thread, since],
+            )? == 0
+        {
+            return Ok(false);
+        }
+        let resumed = match turn {
+            Some(turn) => {
+                tx.execute(
+                    "UPDATE turns SET state='running', host_id=?3, ended_at=NULL
+             WHERE id=?2 AND thread_id=?1 AND source!='acp' AND state IN ('failed','interrupted')",
+                    params![thread, turn, host],
+                )? == 1
+            }
+            None => true,
+        };
+        tx.commit()?;
+        Ok(resumed)
+    }
+
+    /// Race a wake in one write transaction. A stale button must never become a
+    /// free-standing interrupt that could hit an entirely different request.
+    pub fn cancel_hold(&self, thread: &str, since: Option<i64>) -> Result<bool> {
+        let tx = self.connection.unchecked_transaction()?;
+        let cancelled = self.cancel_hold_in_transaction(thread, since)?;
+        tx.commit()?;
+        Ok(cancelled)
+    }
+
+    fn cancel_hold_in_transaction(&self, thread: &str, since: Option<i64>) -> Result<bool> {
+        let tx = &self.connection;
+        let turn: Option<Option<String>> = tx.query_row(
+            "DELETE FROM holds WHERE thread_id=?1 AND (?2 IS NULL OR created_at=?2)
+             RETURNING CASE WHEN json_valid(request) THEN CAST(json_extract(request, '$.checkpoint.turn') AS TEXT) END",
+            params![thread, since], |row| row.get(0)
+        ).optional()?;
+        let Some(turn) = turn else { return Ok(false) };
+        if let Some(turn) = turn {
+            tx.execute(
+                "UPDATE turns SET state='interrupted', ended_at=?3
+                 WHERE id=?1 AND thread_id=?2 AND state IN ('running','failed')",
+                params![turn, thread, millis()],
+            )?;
+            // A deliberate cancellation should not generate an incident
+            // notification. Account for any work already performed.
+            tx.execute(
+                "UPDATE firings SET settled=1, tokens=?2 WHERE turn_id=?1 AND settled=0
+                 AND EXISTS(SELECT 1 FROM turns WHERE id=?1 AND thread_id=?3 AND state='interrupted')",
+                params![turn, self.turn_tokens(&turn)?, thread],
+            )?;
+        }
+        tx.execute(
+            "UPDATE threads SET updated_at=?2 WHERE id=?1",
+            params![thread, millis()],
+        )?;
+        Ok(true)
     }
 
     /// Gives up the request `thread` holds, if it holds one.
@@ -2201,8 +2306,11 @@ impl Activity {
 
     pub fn turn_state(&self, turn: &str, state: TurnState) -> Result<()> {
         let done = !matches!(state, TurnState::Queued | TurnState::Running);
+        // An interrupt can win just after the host saved a hold and before
+        // it writes the attempt's failure. Preserve the person's cancellation.
         self.connection.execute(
-            "UPDATE turns SET state=?2, ended_at=CASE WHEN ?3 THEN ?4 ELSE ended_at END WHERE id=?1",
+            "UPDATE turns SET state=?2, ended_at=CASE WHEN ?3 THEN ?4 ELSE ended_at END
+             WHERE id=?1 AND NOT (state='interrupted' AND ?2='failed')",
             params![turn, state.key(), done, millis()],
         )?;
         if state == TurnState::Completed {
@@ -2954,6 +3062,22 @@ impl Activity {
         Ok(())
     }
 
+    /// A failed load or an adapter that changes the chosen model in plan mode
+    /// can require a new session before the first prompt is sent.
+    pub(crate) fn attempt_ready(
+        &self,
+        attempt: &str,
+        session: &str,
+        mode: Option<&str>,
+        resumed: bool,
+    ) -> Result<()> {
+        self.connection.execute(
+            "UPDATE attempts SET acp_session_id=?2, mode=?3, resumed=?4 WHERE id=?1",
+            params![attempt, session, mode, resumed],
+        )?;
+        Ok(())
+    }
+
     /// The labels and numbers a thread's UI needs, copied onto the attempt so that reading a
     /// conversation never needs the telemetry file. `run_id` is the one-way link to it.
     #[allow(clippy::too_many_arguments)]
@@ -3253,6 +3377,9 @@ impl Activity {
     }
 
     pub fn control(&self, thread: &str, kind: &str, payload: Option<&str>) -> Result<()> {
+        if kind == "interrupt" && payload.is_none() && self.cancel_hold(thread, None)? {
+            return Ok(());
+        }
         self.connection.execute(
             "INSERT INTO controls (thread_id, kind, payload, created_at) VALUES (?1,?2,?3,?4)",
             params![thread, kind, payload, millis()],
@@ -3409,6 +3536,14 @@ impl Activity {
     pub fn turn_is_routine(&self, turn: &str) -> Result<bool> {
         Ok(self.connection.query_row(
             "SELECT COALESCE(origin = 'routine', 0) FROM turns WHERE id=?1",
+            [turn],
+            |r| r.get(0),
+        )?)
+    }
+
+    pub(crate) fn acp_turn(&self, turn: &str) -> Result<bool> {
+        Ok(self.connection.query_row(
+            "SELECT source='acp' FROM turns WHERE id=?1",
             [turn],
             |r| r.get(0),
         )?)
@@ -3829,30 +3964,6 @@ fn repair_titles(connection: &Connection) -> Result<()> {
     Ok(())
 }
 
-/// Whether the store's views are this binary's, compared as SQLite keeps them: a view's
-/// definition is stored as written, so a store built in memory says what they should read.
-fn views_current(connection: &Connection) -> Result<bool> {
-    static DEFINED: std::sync::OnceLock<Vec<(String, String)>> = std::sync::OnceLock::new();
-    let read = |connection: &Connection| -> Result<Vec<(String, String)>> {
-        let mut statement = connection
-            .prepare("SELECT name, sql FROM sqlite_master WHERE type='view' ORDER BY name")?;
-        let views = statement.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
-        Ok(views.collect::<rusqlite::Result<_>>()?)
-    };
-    let defined = match DEFINED.get() {
-        Some(defined) => defined,
-        None => {
-            let memory = Connection::open_in_memory()?;
-            memory.execute_batch(SCHEMA)?;
-            added(&memory)?;
-            memory.execute_batch(VIEWS)?;
-            let views = read(&memory)?;
-            DEFINED.get_or_init(|| views)
-        }
-    };
-    Ok(!defined.is_empty() && read(connection)? == *defined)
-}
-
 /// Brings an existing store up to `ADDED` / `ADDED_TABLES`. Read first without a write lock,
 /// so an up-to-date store costs nothing; then again *inside* the write transaction, because two
 /// processes opening at once would otherwise both find a column missing and both add it, and
@@ -4238,7 +4349,8 @@ CREATE TRIGGER IF NOT EXISTS ch_peers_u AFTER UPDATE ON peers BEGIN
 /// Liveness is deliberately *not* decided here: SQLite cannot ask whether a pid is alive, so
 /// the views expose `host_pid` / `host_start` and the reader applies `process::alive`, the
 /// same judgement `mailbox::prune` makes.
-const VIEWS: &str = r#"
+static VIEWS: crate::storage::Views = crate::storage::Views::new(
+    r#"
 DROP VIEW IF EXISTS v_projects;
 CREATE VIEW v_projects AS
 SELECT p.id, p.root, p.name, p.pinned, p.collapsed, p.hidden_at,
@@ -4413,6 +4525,15 @@ SELECT pt.turn_id, tn.thread_id, pt.id, pt.brief, pt.paths, pt.after, pt.wave, p
 FROM parts pt JOIN turns tn ON tn.id=pt.turn_id;
 
 DROP VIEW IF EXISTS v_routines;
+DROP VIEW IF EXISTS v_firings;
+CREATE VIEW v_firings AS
+SELECT f.id AS firing_id, f.routine_id, r.name, r.thread_id, f.due_at, f.started_at,
+       f.turn_id, f.skipped,
+       CASE WHEN EXISTS (SELECT 1 FROM holds h WHERE h.thread_id=r.thread_id
+           AND CASE WHEN json_valid(h.request) THEN json_extract(h.request,'$.checkpoint.turn') END=tn.id)
+         THEN 'held' ELSE tn.state END AS turn_state
+FROM firings f JOIN routines r ON r.id=f.routine_id LEFT JOIN turns tn ON tn.id=f.turn_id;
+
 CREATE VIEW v_routines AS
 SELECT r.id AS routine_id, r.thread_id, t.title AS thread_title, r.name, r.instruction,
        r.schedule, r.watch, r.every_secs, r.access, r.notify, r.catch_up, r.made_by,
@@ -4420,20 +4541,14 @@ SELECT r.id AS routine_id, r.thread_id, t.title AS thread_title, r.name, r.instr
        (SELECT f.skipped FROM firings f WHERE f.routine_id=r.id ORDER BY f.id DESC LIMIT 1)
          AS last_skipped,
        (SELECT CASE WHEN r.id GLOB 'brain-check-*' AND f.settled=1
-                         AND f.skipped IS NULL AND tn.state='completed'
-                    THEN CASE WHEN EXISTS (SELECT 1 FROM items i WHERE i.turn_id=tn.id
+                         AND f.skipped IS NULL AND v.turn_state='completed'
+                    THEN CASE WHEN EXISTS (SELECT 1 FROM items i WHERE i.turn_id=f.turn_id
                                             AND i.kind='brain_check_report')
                               THEN 'reported' ELSE 'quiet' END
-                    ELSE tn.state END
-          FROM firings f LEFT JOIN turns tn ON tn.id=f.turn_id
+                    ELSE v.turn_state END
+          FROM firings f JOIN v_firings v ON v.firing_id=f.id
           WHERE f.routine_id=r.id ORDER BY f.id DESC LIMIT 1) AS last_state
 FROM routines r JOIN threads t ON t.id=r.thread_id;
-
-DROP VIEW IF EXISTS v_firings;
-CREATE VIEW v_firings AS
-SELECT f.id AS firing_id, f.routine_id, r.name, r.thread_id, f.due_at, f.started_at,
-       f.turn_id, f.skipped, tn.state AS turn_state
-FROM firings f JOIN routines r ON r.id=f.routine_id LEFT JOIN turns tn ON tn.id=f.turn_id;
 
 DROP VIEW IF EXISTS v_notified_threads;
 CREATE VIEW v_notified_threads AS
@@ -4546,4 +4661,5 @@ SELECT a.id AS attempt_id, tn.thread_id, s.turn_id, s.id AS seat_id, s.role,
        a.considered, a.run_id, a.outcome, a.error_kind, a.error, a.checks, a.usage,
        a.started_at, a.ended_at
 FROM attempts a JOIN seats s ON s.id=a.seat_id JOIN turns tn ON tn.id=s.turn_id;
-"#;
+"#,
+);

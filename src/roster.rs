@@ -23,6 +23,11 @@ pub struct KnownModel {
     pub chosen: bool,
     pub tier: String,
     pub about: String,
+    /// Values reported for this particular model. Omitted when it was not probed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub modes: Option<Vec<String>>,
     /// What the user wrote they want it for, if anything.
     pub note: Option<String>,
 }
@@ -58,7 +63,9 @@ pub fn listing(config: &Config, policies: &Registry, data: &Path) -> Listing {
             let seen = known.get(&agent.id);
             let availability = discovery::inspect(agent, &config.discovery, data);
             Entry {
-                installed: matches!(availability.status, "ready" | "adapter_required"),
+                // A detected CLI starts disabled. Its routing status cannot
+                // hide the very checkbox that lets someone turn it on.
+                installed: availability.installed || availability.status == "adapter_required",
                 status: availability.status.to_owned(),
                 id: agent.id.clone(),
                 provider: agent.provider.to_string(),
@@ -67,15 +74,30 @@ pub fn listing(config: &Config, policies: &Registry, data: &Path) -> Listing {
                 models: agent.models.clone(),
                 known: seen
                     .map(|k| {
+                        let details: BTreeMap<_, _> =
+                            k.seen.iter().map(|m| (&m.model, m)).collect();
                         k.models
                             .iter()
                             .map(|id| {
                                 let rule = policy.model_rule(id);
+                                let selectors = details.get(id);
                                 KnownModel {
                                     id: id.clone(),
                                     chosen: agent.admits(id),
                                     tier: rule.tier.clone(),
                                     about: rule.describe(),
+                                    reasoning: selectors.map(|m| {
+                                        m.reasoning
+                                            .as_ref()
+                                            .map(|s| s.values.clone())
+                                            .unwrap_or_default()
+                                    }),
+                                    modes: selectors.map(|m| {
+                                        m.modes
+                                            .as_ref()
+                                            .map(|s| s.values.clone())
+                                            .unwrap_or_default()
+                                    }),
                                     note: agent.note_for(id).map(str::to_owned),
                                 }
                             })
@@ -126,6 +148,63 @@ pub fn set_note(config: &mut Config, agent: &str, model: &str, text: &str) -> Re
         entry.notes.insert(model.to_owned(), text);
     }
     config.validate()
+}
+
+/// A console may hold a snapshot for hours, and a suggestion can take minutes.
+/// Merge only the roster fields that changed while holding the configuration lock.
+pub(crate) fn save_changes(path: &Path, before: &Config, after: &Config) -> Result<()> {
+    Config::edit(path, before, |latest| {
+        for next in &after.agents {
+            let Some(old) = before.agents.iter().find(|a| a.id == next.id) else {
+                continue;
+            };
+            let selection = old.models != next.models || old.enabled != next.enabled;
+            if !selection && old.notes == next.notes {
+                continue;
+            }
+            let entry = latest
+                .agents
+                .iter_mut()
+                .find(|a| a.id == next.id)
+                .with_context(|| format!("agent {} was removed during the edit", next.id))?;
+            if selection {
+                ensure!(
+                    (entry.models == old.models && entry.enabled == old.enabled)
+                        || (entry.models == next.models && entry.enabled == next.enabled),
+                    "roster for {} changed during the edit",
+                    next.id
+                );
+                entry.enabled = next.enabled;
+                entry.models.clone_from(&next.models);
+            }
+            // A different model's note can be edited by the desktop while a
+            // console is open. Conflict only on the specific keys being saved.
+            for model in old
+                .notes
+                .keys()
+                .chain(next.notes.keys())
+                .collect::<std::collections::BTreeSet<_>>()
+            {
+                let before = old.notes.get(model);
+                let after = next.notes.get(model);
+                if before == after {
+                    continue;
+                }
+                let current = entry.notes.get(model);
+                ensure!(
+                    current == before || current == after,
+                    "model note for {} / {model} changed during the edit",
+                    next.id
+                );
+                if let Some(note) = after {
+                    entry.notes.insert(model.clone(), note.clone());
+                } else {
+                    entry.notes.remove(model);
+                }
+            }
+        }
+        Ok(())
+    })
 }
 
 /// What a proposal is asked for. The list it is given is content-free but for what is

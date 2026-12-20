@@ -3379,9 +3379,7 @@ fn an_agent_waiting_on_a_tool_it_started_is_not_taken_for_one_gone_quiet() {
     );
 }
 
-/// A conversation keeps its agent, so an agent that keeps breaking off used to end the turn
-/// with nothing done. Once the retries are spent the request goes on with another agent, as
-/// it does when an account runs out.
+/// A broken stream hands its work to another agent immediately when one is available.
 #[test]
 fn a_conversation_whose_agent_keeps_breaking_off_goes_on_with_another() {
     use std::io::Write;
@@ -3413,7 +3411,7 @@ fn a_conversation_whose_agent_keeps_breaking_off_goes_on_with_another() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{stderr}");
     assert!(
-        stderr.contains("first kept breaking off · carrying the request on with another agent"),
+        stderr.contains("first stopped before finishing · carrying the request on with another"),
         "{stderr}"
     );
     let asked_of = |agent: &str| {
@@ -3426,6 +3424,10 @@ fn a_conversation_whose_agent_keeps_breaking_off_goes_on_with_another() {
             })
             .count()
     };
-    assert_eq!(asked_of("first"), 3, "the scheduler's own tries come first");
+    assert_eq!(
+        asked_of("first"),
+        1,
+        "no resend while a replacement is available"
+    );
     assert_eq!(asked_of("second"), 1, "{stderr}");
 }

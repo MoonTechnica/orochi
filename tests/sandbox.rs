@@ -1141,7 +1141,7 @@ fn each_agent_is_given_what_its_own_documentation_says_a_headless_one_needs() {
     let by = |id: &str| recipe(config.agents.iter().find(|a| a.id == id).unwrap());
     assert_eq!(by("codex").files, [".codex/auth.json"]);
     assert!(
-        by("claude")
+        !by("claude")
             .env
             .contains(&"CLAUDE_CODE_OAUTH_TOKEN".to_owned())
     );
@@ -1178,6 +1178,45 @@ fn each_agent_is_given_what_its_own_documentation_says_a_headless_one_needs() {
     let r = recipe(&other);
     assert_eq!(r.files, [".local/share/acme/auth.json"]);
     assert_eq!(r.env, ["OPENROUTER_API_KEY"]);
+}
+
+#[test]
+fn claude_code_subscription_credentials_stay_local_even_with_old_sandbox_settings() {
+    use orochi::sandbox::auth::{Secrets, login, recipe, variables};
+    let w = Workspace::new();
+    let mut agent = orochi::harness::known().get("claude").unwrap().agent();
+    let name = "CLAUDE_CODE_OAUTH_TOKEN";
+    let value = "private-mock-value";
+    agent.env.insert(name.into(), value.into());
+    agent.sandbox_env = vec![name.into()];
+    agent.sandbox_files = vec![
+        ".claude/.credentials.json".into(),
+        ".claude//.credentials.json".into(),
+        ".CLAUDE/.credentials.json".into(),
+        ".other-profile/.credentials.json".into(),
+    ];
+    let plan = recipe(&agent);
+    assert!(plan.files.is_empty());
+    assert!(!plan.env.iter().any(|key| key == name));
+    let secrets = Secrets::open(w.dir.path(), &w.config.mcp);
+    assert!(!variables(&agent, &plan, &secrets).contains_key(name));
+    assert!(
+        !secrets
+            .set(name, value)
+            .unwrap_err()
+            .to_string()
+            .contains(value)
+    );
+    assert!(secrets.get(name).is_none());
+    let out = w.run(&["sandbox", "secret", "set", name]);
+    assert!(!out.status.success());
+    let message = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        message.contains("API key") && !message.contains("not shown"),
+        "{message}"
+    );
+    let guidance = login(&agent, w.dir.path(), &w.config.mcp).unwrap();
+    assert!(guidance.contains("API key") && !guidance.contains("setup-token"));
 }
 
 #[test]

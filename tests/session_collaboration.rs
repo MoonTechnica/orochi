@@ -224,6 +224,12 @@ impl Scenario {
         );
         let mut config = Config::default();
         config.discovery.auto_add = false;
+        config.discovery.detect = false;
+        config.research.enabled = false;
+        config.extensions.machine = false;
+        config.classifier.enabled = false;
+        config.decision.backend = Some(orochi::config::DecisionBackend::Off);
+        config.quota.refresh_before_run = false;
         config.scheduler.permission = orochi::config::PermissionMode::Allow;
         config.scheduler.discovery_timeout_secs = 5;
         config.scheduler.prompt_timeout_secs = 5;
@@ -449,6 +455,54 @@ fn exhausted_pool_resumes_the_same_stage_without_repeating_completed_work() {
 }
 
 #[test]
+fn a_cancelled_preferred_session_during_discovery_stops_the_collaboration() {
+    let mut s = Scenario::new("", "rate");
+    s.env(
+        0,
+        &[(
+            "MOCK_INIT_ERROR",
+            r#"{"code":-32800,"message":"Request cancelled"}"#,
+        )],
+    );
+    let result = s.invoke(false);
+    assert_eq!(
+        result.status.code(),
+        Some(130),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(s.prompts("backup").is_empty());
+    assert_eq!(s.report()["status"], "cancelled");
+}
+
+#[test]
+fn an_interrupted_role_records_incomplete_tool_calls_for_its_successor() {
+    let mut s = Scenario::new("implementer", "disconnect");
+    s.env(0, &[("MOCK_TOOL_UPDATES",r#"[{"sessionUpdate":"tool_call","toolCallId":"hidden-id","title":"hidden-title","kind":"execute","status":"in_progress","rawInput":"hidden-input"}]"#)]);
+    let result = s.invoke(false);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let report = s.report();
+    let failed = report["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["status"] == "failed")
+        .unwrap();
+    assert_eq!(failed["tool_activity"]["unknown"], 1);
+    let prompts = s.prompts("backup");
+    let prompt = prompts[0]["params"]["prompt"][0]["text"].as_str().unwrap();
+    assert!(
+        prompt.contains("verify the external state") && prompt.contains("\"unknown\":1"),
+        "{prompt}"
+    );
+    assert!(!prompt.contains("hidden-"));
+}
+
+#[test]
 fn cancellation_and_explicit_pinning_never_launch_a_replacement() {
     for cancellation in [true, false] {
         let mut s = Scenario::new("coordinator", if cancellation { "cancel" } else { "rate" });
@@ -489,6 +543,51 @@ fn missing_preferred_agent_can_use_an_authenticated_replacement() {
             .all(|r| r["candidate"]["agent"] == "backup")
     );
     assert!(!report["discovery_failures"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn collaboration_waits_for_the_user_when_the_chosen_agent_requires_login() {
+    for discovery in [true, false] {
+        let mut s = Scenario::new("coordinator", "auth");
+        if discovery {
+            s.env(0, &[("MOCK_BEHAVIOR", "auth")]);
+        }
+        let result = s.invoke(false);
+        assert!(!result.status.success());
+        assert!(s.prompts("backup").is_empty());
+        let store = orochi::storage::Store::open(&s.temp.path().join("data")).unwrap();
+        assert!(store.login_requests().unwrap().contains_key("primary"));
+        assert_eq!(s.prompts("primary").len(), usize::from(!discovery));
+        s.env(
+            0,
+            &[
+                ("MOCK_BEHAVIOR", "session_collaboration"),
+                ("MOCK_FAIL_ROLE", ""),
+            ],
+        );
+        let resumed = s.invoke(true);
+        assert!(
+            resumed.status.success(),
+            "{}",
+            String::from_utf8_lossy(&resumed.stderr)
+        );
+        assert!(store.login_requests().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn a_failed_collaboration_turn_prefers_a_fresh_agent_to_another_model() {
+    let mut s = Scenario::new("coordinator", "model_rate");
+    s.env(0, &[("MOCK_FAIL_MODEL", "haiku")]);
+    let result = s.invoke(false);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let report = s.report();
+    assert_eq!(report["sessions"][0]["candidate"]["agent"], "primary");
+    assert_eq!(report["sessions"][1]["candidate"]["agent"], "backup");
 }
 
 #[test]
@@ -2073,4 +2172,63 @@ fn a_second_reviewer_is_dropped_only_where_the_leaner_team_has_done_as_well_here
     let (kept, note) = plan::adjust(derived.clone(), &rates(4, 5));
     assert_eq!(reviewers(&kept), reviewers(&derived) - 1);
     assert!(note.unwrap().contains("one reviewer fewer"));
+}
+
+#[test]
+fn collaboration_scopes_profiles_hooks_and_servers_to_the_chosen_seat() {
+    let mut s = Scenario::new("unused", "rate_limit");
+    let reviewer = s
+        .plan
+        .participants
+        .iter_mut()
+        .find(|p| p.role == Role::Reviewer)
+        .unwrap();
+    reviewer.agent.clear();
+    reviewer.model = None;
+    s.config.mcp.servers.push(orochi::config::McpServerConfig {
+        name: "reference".into(),
+        command: "python3".into(),
+        args: vec!["review-server".into()],
+        ..Default::default()
+    });
+    s.config.profiles = vec![
+        toml::from_str(r#"
+            name = "no-tools"
+            agents = ["primary"]
+            mcp = []
+        "#).unwrap(),
+        toml::from_str(r#"
+            name = "review"
+            tasks = ["review"]
+            read_only = true
+            agents = ["backup"]
+            prefer = true
+            effort = "complex"
+            require_mcp = ["reference"]
+            system_prompt = "REVIEW_STYLE"
+            [[hooks]]
+            event = "before_prompt"
+            command = "python3"
+            args = ["-c", "import json, sys; meta = json.load(sys.stdin); assert meta['read_only'] and meta['agent'] == 'backup' and meta['mode'] == 'plan'; print('REVIEW_CONTEXT')"]
+        "#).unwrap(),
+    ];
+    let result = s.invoke(false);
+    succeeded(&result);
+    let primary = fs::read_to_string(s.temp.path().join("primary.jsonl")).unwrap();
+    assert!(
+        !primary.contains("review-server")
+            && !primary.contains("REVIEW_STYLE")
+            && !primary.contains("REVIEW_CONTEXT")
+    );
+    let backup = fs::read_to_string(s.temp.path().join("backup.jsonl")).unwrap();
+    assert_eq!(backup.matches("review-server").count(), 1);
+    let prompts = s.prompts("backup");
+    assert_eq!(prompts.len(), 1);
+    let prompt = prompts[0]["params"]["prompt"][0]["text"].as_str().unwrap();
+    assert!(
+        prompt.contains("Role: Reviewer.")
+            && prompt.contains("REVIEW_STYLE")
+            && prompt.contains("REVIEW_CONTEXT"),
+        "{prompt}"
+    );
 }

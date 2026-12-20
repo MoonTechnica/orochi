@@ -6,6 +6,22 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// Plugin and project manifests are scanned while choosing a route. A special
+/// file or a growing export in place of a manifest must not stall every turn.
+pub(crate) fn read_manifest(path: &Path) -> Result<String> {
+    use std::io::Read;
+    const LIMIT: u64 = 8 * 1024 * 1024;
+    let metadata = path.metadata()?;
+    ensure!(metadata.is_file(), "expected a regular manifest file");
+    ensure!(metadata.len() <= LIMIT, "manifest exceeds 8 MiB");
+    let mut text = String::new();
+    std::fs::File::open(path)?
+        .take(LIMIT + 1)
+        .read_to_string(&mut text)?;
+    ensure!(text.len() as u64 <= LIMIT, "manifest exceeds 8 MiB");
+    Ok(text)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
@@ -38,6 +54,9 @@ pub struct Config {
     pub residents: ResidentsConfig,
     pub notify: NotifyConfig,
     pub extensions: ExtensionsConfig,
+    /// Execution policy, in declaration order. Only the user's configuration supplies these.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub profiles: Vec<crate::profiles::Profile>,
 }
 impl Default for Config {
     fn default() -> Self {
@@ -74,13 +93,14 @@ impl Default for Config {
             residents: ResidentsConfig::default(),
             notify: NotifyConfig::default(),
             extensions: ExtensionsConfig::default(),
+            profiles: vec![],
         }
     }
 }
 
 /// Skills and plugins: Orochi's, and what the agent CLIs on this machine already have, given to
 /// every agent Orochi starts whichever CLI it is (`plugins.rs`, `skills.rs`).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ExtensionsConfig {
     /// Also use the skills and plugins installed for the CLIs here (`~/.claude`, `~/.codex`,
@@ -114,7 +134,7 @@ impl ExtensionsConfig {
 }
 
 /// MCP servers every agent session is given, beside Orochi's own mailbox server.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct McpConfig {
     pub servers: Vec<McpServerConfig>,
@@ -628,7 +648,7 @@ pub enum QuotaProbeKind {
     Command,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AgentConfig {
     pub id: String,
@@ -814,6 +834,9 @@ impl AgentConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct DiscoveryConfig {
+    /// One invocation of --dry-run --offline. Never a persisted setting.
+    #[serde(skip)]
+    pub offline: bool,
     /// Add known coding CLIs unless their agent ID is explicitly configured.
     pub auto_add: bool,
     /// Look once a day for ACP agents already installed here (by the ACP registry's names)
@@ -826,6 +849,7 @@ pub struct DiscoveryConfig {
 impl Default for DiscoveryConfig {
     fn default() -> Self {
         Self {
+            offline: false,
             auto_add: true,
             detect: true,
             auto_install: true,
@@ -1509,7 +1533,7 @@ impl Config {
         self.save_unlocked(path)
     }
 
-    fn lock(path: &Path) -> Result<std::fs::File> {
+    pub(crate) fn lock(path: &Path) -> Result<std::fs::File> {
         let parent = path.parent().unwrap_or(Path::new("."));
         std::fs::create_dir_all(parent)?;
         let name = path
@@ -1578,6 +1602,7 @@ impl Config {
         Ok(())
     }
     pub fn validate(&self) -> Result<()> {
+        crate::profiles::validate(&self.profiles)?;
         if let Some(template) = &self.workspaces.root {
             crate::workspaces::check_template(template)?;
         }

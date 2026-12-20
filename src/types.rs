@@ -469,8 +469,14 @@ pub struct RuntimeState {
     pub model: String,
     pub status: RuntimeStatus,
     pub quota_estimate: Option<f64>,
+    #[serde(default, deserialize_with = "crate::agents::quota_time::stored")]
     pub reset_at: Option<i64>,
+    #[serde(default, deserialize_with = "crate::agents::quota_time::stored")]
     pub cooldown_until: Option<i64>,
+    /// An outage and a usage limit can have the same retry time. Only the
+    /// latter should queue a request to wake when quota returns.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cooldown_reason: Option<crate::agents::ErrorKind>,
     pub last_success_at: Option<i64>,
     pub last_failure_at: Option<i64>,
     pub consecutive_failures: u32,
@@ -485,6 +491,7 @@ impl RuntimeState {
             quota_estimate: None,
             reset_at: None,
             cooldown_until: None,
+            cooldown_reason: None,
             last_success_at: None,
             last_failure_at: None,
             consecutive_failures: 0,

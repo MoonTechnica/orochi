@@ -14,7 +14,11 @@
 use crate::config::ExtensionsConfig;
 use anyhow::{Context, Result, bail, ensure};
 use serde::Serialize;
-use std::path::{Path, PathBuf};
+use std::{
+    collections::BTreeSet,
+    io::Read,
+    path::{Path, PathBuf},
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -104,7 +108,12 @@ pub fn front_matter(text: &str) -> Vec<(String, String)> {
                 .and_then(|v| v.strip_suffix('"'))
                 .or_else(|| value.strip_prefix('\'').and_then(|v| v.strip_suffix('\'')))
                 .unwrap_or(value);
-            unquoted.to_owned()
+            // Skills created here have a JSON-quoted description, including escapes.
+            if value.starts_with('"') {
+                serde_json::from_str(value).unwrap_or_else(|_| unquoted.to_owned())
+            } else {
+                unquoted.to_owned()
+            }
         };
         pairs.push((key.trim().to_owned(), value));
     }
@@ -126,7 +135,18 @@ pub fn read(path: &Path, origin: &str, kind: Kind, prefix: Option<&str>) -> Opti
     } else {
         path.to_path_buf()
     };
-    let text = std::fs::read_to_string(&file).ok()?;
+    // Discovery needs the header and at most a first line. Large skill manuals are
+    // read by the chosen agent only, and a non-file must never stall the catalog.
+    if !file.is_file() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::open(&file)
+        .ok()?
+        .take(64 * 1024)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    let text = String::from_utf8_lossy(&bytes);
     let pairs = front_matter(&text);
     let stem = match kind {
         Kind::Skill => path.file_name(),
@@ -145,7 +165,7 @@ pub fn read(path: &Path, origin: &str, kind: Kind, prefix: Option<&str>) -> Opti
     // A file with no description is still offered, by the first line of its body.
     let body = match text.strip_prefix("---") {
         Some(rest) => rest.split_once("\n---").map_or(rest, |(_, body)| body),
-        None => text.as_str(),
+        None => text.as_ref(),
     };
     let description = field(&pairs, "description").unwrap_or_else(|| {
         body.lines()
@@ -201,12 +221,35 @@ pub fn all(data: &Path, config: &ExtensionsConfig) -> Vec<Skill> {
 
 /// `all`, with the home folder the machine's CLIs keep theirs in named.
 pub fn all_from(data: &Path, config: &ExtensionsConfig, home: Option<&Path>) -> Vec<Skill> {
+    collect(
+        data,
+        config,
+        home,
+        crate::plugins::skills_from(data, config, home),
+    )
+}
+
+/// The management views already have the plugin manifests and headers. Reuse them.
+pub fn with_plugins(
+    data: &Path,
+    config: &ExtensionsConfig,
+    plugins: &[crate::plugins::Plugin],
+) -> Vec<Skill> {
+    let enabled = plugins
+        .iter()
+        .filter(|p| p.enabled)
+        .flat_map(|p| p.skills.iter().cloned());
+    collect(data, config, home().as_deref(), enabled)
+}
+
+fn collect(
+    data: &Path,
+    config: &ExtensionsConfig,
+    home: Option<&Path>,
+    plugin_skills: impl IntoIterator<Item = Skill>,
+) -> Vec<Skill> {
     let mut found = in_dir(&dir(data), "orochi");
-    for plugin in crate::plugins::all_from(data, config, home) {
-        if plugin.enabled {
-            found.extend(plugin.skills);
-        }
-    }
+    found.extend(plugin_skills);
     if config.machine {
         for (origin, dir) in machine_dirs(home) {
             found.extend(in_dir(&dir, &origin));
@@ -241,19 +284,105 @@ pub fn note(data: &Path, config: &ExtensionsConfig) -> Option<String> {
 
 pub fn note_from(data: &Path, config: &ExtensionsConfig, home: Option<&Path>) -> Option<String> {
     let skills = active_from(data, config, home);
-    if skills.is_empty() {
+    for_task(skills.iter(), config.note_chars, "", true).map(|note| note.text)
+}
+
+pub(crate) struct Note {
+    pub text: String,
+    pub names: Vec<String>,
+}
+
+const HEADER: &str = "Skills: instructions for particular kinds of work, which Orochi gives every agent. When \
+    the request matches one, read its file (the path given) before starting and follow it; \
+    paths in it are relative to its folder. A command is a prompt the person may ask for \
+    by name, as /name: read its file and do what it says.\n";
+
+fn words(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| !c.is_alphanumeric()).filter(|w| {
+        w.len() >= 3
+            && !matches!(
+                *w,
+                "the" | "and" | "for" | "with" | "from" | "this" | "use" | "when" | "you"
+            )
+    })
+}
+
+// A marker begins a command, not another component in a path or URL.
+fn marker(task: &str, at: usize) -> bool {
+    task[..at].chars().next_back().is_none_or(|c| {
+        !c.is_ascii() || c.is_ascii_whitespace() || matches!(c, '(' | '[' | '{' | '`' | '"' | '\'')
+    }) && task[at + 1..].starts_with(|c: char| c.is_alphanumeric() || c == '_' || c == '-')
+}
+
+pub(crate) fn has_invocation(task: &str) -> bool {
+    task.match_indices(['$', '/'])
+        .any(|(at, _)| marker(task, at))
+}
+
+/// In Japanese text a particle can follow an ASCII name.
+fn mention(name: &str, task: &str) -> u8 {
+    let part = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ':');
+    let mut named = 0;
+    for (at, _) in task.match_indices(name) {
+        let before = task[..at].chars().next_back();
+        let rest = &task[at + name.len()..];
+        if before.is_some_and(part)
+            || rest.starts_with(part)
+            || rest.starts_with('/')
+            || rest
+                .strip_prefix('.')
+                .is_some_and(|tail| tail.starts_with(part))
+        {
+            continue;
+        }
+        if matches!(before, Some('$' | '/')) && marker(task, at - 1) {
+            return 2;
+        }
+        named = 1;
+    }
+    named
+}
+
+/// A marked name ($name or /plugin:command) wins a tight budget, followed by a
+/// whole name and then shared words.
+fn relevance(skill: &Skill, task: &str, terms: &BTreeSet<&str>) -> (u8, usize) {
+    let name = skill.name.to_lowercase();
+    let named = mention(&name, task);
+    if named == 2 {
+        return (2, 0);
+    }
+    let description = skill.description.to_lowercase();
+    let matches = |w: &&str| terms.contains(*w);
+    let score = 3 * words(&name).filter(matches).count()
+        + words(&description)
+            .filter(matches)
+            .collect::<BTreeSet<_>>()
+            .len();
+    (named, score)
+}
+
+/// Preserve the stable catalog order when it fits. A resumed session needs only
+/// explicit invocations, including skills added or left out since its first turn.
+pub(crate) fn for_task<'a>(
+    skills: impl Iterator<Item = &'a Skill>,
+    budget: usize,
+    task: &str,
+    fresh: bool,
+) -> Option<Note> {
+    if budget == 0 {
         return None;
     }
-    let mut out = String::from(
-        "Skills: instructions for particular kinds of work, which Orochi gives every agent. When \
-         the request matches one, read its file (the path given) before starting and follow it; \
-         paths in it are relative to its folder. A command is a prompt the person may ask for \
-         by name, as /name: read its file and do what it says.\n",
-    );
-    let mut left = 0;
-    for skill in &skills {
+    let mut lines = Vec::new();
+    let mut size = HEADER.len();
+    let resumed = (!fresh).then(|| task.to_lowercase());
+    for skill in skills {
+        if let Some(task) = &resumed
+            && mention(&skill.name.to_lowercase(), task) != 2
+        {
+            continue;
+        }
         let mut description: String = skill.description.chars().take(DESCRIPTION_CHARS).collect();
-        if skill.description.chars().count() > DESCRIPTION_CHARS {
+        if description.len() < skill.description.len() {
             description.push('…');
         }
         let kind = match skill.kind {
@@ -263,19 +392,47 @@ pub fn note_from(data: &Path, config: &ExtensionsConfig, home: Option<&Path>) ->
         let line = format!(
             "- {}{kind}: {} [{}]\n",
             skill.name,
-            description.replace('\n', " "),
+            description.replace(['\n', '\r'], " "),
             skill.path.display()
         );
-        if out.len() + line.len() > config.note_chars {
-            left += 1;
+        let chars = line.chars().count();
+        size += chars;
+        lines.push((skill, line, chars));
+    }
+    if fresh && size > budget {
+        let task = task.to_lowercase();
+        let terms = words(&task).collect::<BTreeSet<_>>();
+        lines.sort_by_cached_key(|(skill, ..)| std::cmp::Reverse(relevance(skill, &task, &terms)));
+    }
+    let mut out = HEADER.to_owned();
+    let mut names = Vec::new();
+    let mut used = out.len();
+    let count = lines.len();
+    for (skill, mut line, mut chars) in lines {
+        if used + chars > budget && names.is_empty() {
+            // Keep the complete path even when the description or instructions have to shrink.
+            line = format!("- {} [{}]\n", skill.name, skill.path.display());
+            chars = line.chars().count();
+            out = "Skills: read the named file before use.\n".into();
+            used = out.len();
+        }
+        if used + chars > budget {
             continue;
         }
+        used += chars;
         out.push_str(&line);
+        names.push(skill.name.clone());
     }
-    if left > 0 {
-        out.push_str(&format!("({left} more not listed for length.)\n"));
+    if names.is_empty() {
+        return None;
     }
-    Some(out.trim_end().to_owned())
+    let left = count - names.len();
+    let footer = format!("({left} more not listed for length.)");
+    if left > 0 && used + footer.len() <= budget {
+        out.push_str(&footer);
+    }
+    out.truncate(out.trim_end().len());
+    Some(Note { text: out, names })
 }
 
 fn valid_name(name: &str) -> bool {
@@ -287,35 +444,77 @@ fn valid_name(name: &str) -> bool {
         && !name.starts_with('.')
 }
 
-fn copy_dir(from: &Path, to: &Path) -> Result<()> {
-    std::fs::create_dir_all(to)?;
-    for entry in std::fs::read_dir(from)? {
-        let entry = entry?;
-        let kind = entry.file_type()?;
-        let name = entry.file_name();
-        if name == ".git" {
-            continue;
-        }
-        let target = to.join(&name);
-        if kind.is_dir() {
-            copy_dir(&entry.path(), &target)?;
-        } else if kind.is_file() {
-            std::fs::copy(entry.path(), &target)?;
-        } else if kind.is_symlink() {
-            // A link is followed once: what it names is copied, so the copy stands alone.
-            let real = std::fs::canonicalize(entry.path())?;
-            if real.is_dir() {
-                copy_dir(&real, &target)?;
+/// Materialize internal links into an independent copy. A loop or a link out of the
+/// extension must not copy arbitrary machine files or recursively copy the staging area.
+pub(crate) fn copy_tree(from: &Path, to: &Path) -> Result<()> {
+    fn copy(root: &Path, from: &Path, to: &Path, parents: &mut BTreeSet<PathBuf>) -> Result<()> {
+        ensure!(
+            parents.insert(from.to_owned()),
+            "cyclic link in extension: {}",
+            from.display()
+        );
+        std::fs::create_dir_all(to)?;
+        for entry in std::fs::read_dir(from)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            if name == ".git" {
+                continue;
+            }
+            let target = to.join(name);
+            let mut source = entry.path();
+            let mut kind = entry.file_type()?;
+            if kind.is_symlink() {
+                source = source.canonicalize()?;
+                ensure!(
+                    source.starts_with(root),
+                    "link leaves the extension: {}",
+                    entry.path().display()
+                );
+                kind = source.metadata()?.file_type();
+            }
+            if kind.is_dir() {
+                copy(root, &source, &target, parents)?;
+            } else if kind.is_file() {
+                std::fs::copy(&source, &target)?;
             } else {
-                std::fs::copy(&real, &target)?;
+                bail!("cannot copy special file {}", entry.path().display());
             }
         }
+        parents.remove(from);
+        Ok(())
     }
-    Ok(())
+    let source = from.canonicalize()?;
+    std::fs::create_dir_all(to)?;
+    ensure!(
+        !to.canonicalize()?.starts_with(&source),
+        "the extension contains its destination"
+    );
+    copy(&source, &source, to, &mut BTreeSet::new())
 }
 
-pub(crate) fn copy_tree(from: &Path, to: &Path) -> Result<()> {
-    copy_dir(from, to)
+/// The catalog sees either the whole new skill or nothing if copying or writing fails.
+fn install(data: &Path, name: &str, write: impl FnOnce(&Path) -> Result<()>) -> Result<Skill> {
+    let target = dir(data).join(name);
+    ensure!(
+        !target.try_exists()?,
+        "a skill named {name} is already Orochi's"
+    );
+    std::fs::create_dir_all(dir(data))?;
+    let staging = tempfile::tempdir_in(data)?;
+    let copied = staging.path().join(name);
+    std::fs::create_dir(&copied)?;
+    write(&copied)?;
+    let mut skill =
+        read(&copied, "orochi", Kind::Skill, None).context("cannot read the staged skill")?;
+    ensure!(skill.name == name, "skill name changed during installation");
+    let _lock = crate::config::Config::lock(&target)?;
+    ensure!(
+        !target.try_exists()?,
+        "a skill named {name} is already Orochi's"
+    );
+    std::fs::rename(&copied, &target)?;
+    skill.path = target.join("SKILL.md");
+    Ok(skill)
 }
 
 /// Adds a skill folder (one with a `SKILL.md`) as Orochi's own: copied, so it stays as it was
@@ -327,12 +526,7 @@ pub fn add(data: &Path, from: &Path) -> Result<Skill> {
         valid_name(&found.name),
         "a skill's name is letters, digits, - _ and ."
     );
-    let target = dir(data).join(&found.name);
-    if target.exists() {
-        bail!("a skill named {} is already Orochi's", found.name);
-    }
-    copy_dir(from, &target)?;
-    read(&target, "orochi", Kind::Skill, None).context("the copied skill could not be read")
+    install(data, &found.name, |target| copy_tree(from, target))
 }
 
 /// Writes a new skill of Orochi's own from what the person typed.
@@ -342,27 +536,25 @@ pub fn create(data: &Path, name: &str, description: &str, body: &str) -> Result<
         "a skill's name is letters, digits, - _ and ."
     );
     ensure!(!description.trim().is_empty(), "say when the skill is for");
-    let target = dir(data).join(name);
-    if target.exists() {
-        bail!("a skill named {name} is already Orochi's");
-    }
-    std::fs::create_dir_all(&target)?;
-    let description = description.trim().replace('\n', " ");
-    std::fs::write(
-        target.join("SKILL.md"),
-        format!(
-            "---\nname: {name}\ndescription: {}\n---\n\n{}\n",
-            serde_json::to_string(&description)?,
-            body.trim()
-        ),
-    )?;
-    read(&target, "orochi", Kind::Skill, None).context("the new skill could not be read")
+    install(data, name, |target| {
+        let description = description.trim().replace('\n', " ");
+        std::fs::write(
+            target.join("SKILL.md"),
+            format!(
+                "---\nname: {name}\ndescription: {}\n---\n\n{}\n",
+                serde_json::to_string(&description)?,
+                body.trim()
+            ),
+        )?;
+        Ok(())
+    })
 }
 
 /// Removes one of Orochi's own skills. Another CLI's or a plugin's is turned off instead.
 pub fn remove(data: &Path, name: &str) -> Result<()> {
     ensure!(valid_name(name), "no such skill");
     let target = dir(data).join(name);
+    let _lock = crate::config::Config::lock(&target)?;
     ensure!(
         target.join("SKILL.md").is_file(),
         "no skill of Orochi's is named {name}"

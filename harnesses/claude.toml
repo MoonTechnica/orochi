@@ -23,6 +23,10 @@ env = "CLAUDE_CODE_EXECUTABLE"
 npm = "@agentclientprotocol/claude-agent-acp"
 version = "0.77.0"
 
+# Append to the Claude Code preset for execution sessions (new and load).
+[prompt_meta.systemPrompt]
+append = "{instruction}"
+
 # `_meta.systemPrompt` and the Claude Agent SDK options in `_meta.claudeCode.options`.
 [lean.meta]
 systemPrompt = "{instruction}"
@@ -34,7 +38,11 @@ disallowedTools = ["*"]
 maxTurns = 1
 
 [errors]
-limit = ["overloaded_error", "usage limit"]
+limit = [
+    "usage limit",
+    "hit your session limit", "hit your 5-hour limit", "hit your weekly limit",
+    "hit your daily limit", "hit your monthly limit",
+]
 
 # Every assistant message of the turn is accumulated into the figure it reports.
 [usage]
@@ -50,20 +58,15 @@ tools = ["Task", "Agent"]
 [quota]
 probe = "claude_usage"
 
-# A login here lives in the macOS keychain; `claude setup-token` makes the long-lived token a
-# headless session uses.
+# Only the unmodified CLI handles account sign-in. No subscription tokens are
+# collected or copied by Orochi into a sandbox.
 [signin]
-env = ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL"]
-hint = "`orochi sandbox login claude` runs `claude setup-token` and keeps the token"
-login = "claude"
+env = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL"]
+hint = "Use your Anthropic API key or a supported cloud provider in the sandbox. A Claude Code login stays on this machine."
+login = "claude auth login"
 here = [".claude/.credentials.json"]
 keychain = "Claude Code-credentials"
 sandbox_dir = ".claude"
-
-[signin.token]
-command = ["claude", "setup-token"]
-env = "CLAUDE_CODE_OAUTH_TOKEN"
-done = "Claude Code in sandboxes now signs in with this token (valid for a year)."
 
 [install]
 npm = "@anthropic-ai/claude-code"

@@ -454,6 +454,7 @@ pub struct Setup {
 /// Reads the Setup screen. It runs `node --version` and looks for sign-ins, so it runs off
 /// the window's connection.
 pub fn setup(config: &Path, data: &Path) -> Result<Setup> {
+    orochi::harness::load(data);
     let loaded = orochi::config::Config::load(config).unwrap_or_default();
     let status = orochi::setup::status(&loaded, config, data);
     let all = orochi::sandbox::jobs::list(data, 20)?;
@@ -642,6 +643,69 @@ pub fn setup_login_command(config: &Path, data: &Path, agent: &str) -> Result<St
     );
     let loaded = orochi::config::Config::load(config).unwrap_or_default();
     orochi::setup::login_command(&loaded, data, agent)
+}
+
+/// Validate the entire selection before opening a window. Keep paths and
+/// account names as separate arguments on systems with an argv interface.
+pub fn login_invocation(
+    binary: &Path,
+    config: &Path,
+    data: &Path,
+    agent: Option<&str>,
+) -> Result<std::process::Command> {
+    use orochi::login::Selection;
+    let mut command = std::process::Command::new(binary);
+    command
+        .arg("--config")
+        .arg(config)
+        .arg("--data-dir")
+        .arg(data)
+        .arg("login");
+    match agent.map(Selection::parse) {
+        None => {}
+        Some(Selection::Pending) => anyhow::bail!("invalid agent name"),
+        Some(Selection::Installed) => {
+            command.arg("--all");
+        }
+        Some(Selection::Named(ids)) => {
+            orochi::harness::load(data);
+            let cfg = orochi::config::Config::load(config)?;
+            for id in &ids {
+                orochi::login::target(&cfg, id)?;
+            }
+            command.arg("--").args(ids);
+        }
+    }
+    Ok(command)
+}
+
+/// Apple Terminal takes shell text. Quote every word that is not a plain
+/// option or account name, including paths with spaces and apostrophes.
+pub fn login_terminal_command(
+    binary: &Path,
+    config: &Path,
+    data: &Path,
+    agent: Option<&str>,
+) -> Result<String> {
+    let command = login_invocation(binary, config, data, agent)?;
+    std::iter::once(command.get_program())
+        .chain(command.get_args())
+        .map(|word| {
+            let s = word.to_str().context("sign-in needs UTF-8 paths")?;
+            ensure!(!s.chars().any(char::is_control), "invalid sign-in path");
+            Ok(
+                if !s.is_empty()
+                    && s.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+                {
+                    s.to_owned()
+                } else {
+                    format!("'{}'", s.replace('\'', "'\\''"))
+                },
+            )
+        })
+        .collect::<Result<Vec<_>>>()
+        .map(|args| args.join(" "))
 }
 
 /// Opens a vendor's install instructions in the browser. Only an `https` page of the ones the
@@ -1004,6 +1068,22 @@ pub struct Remembered {
     pub path: String,
 }
 
+/// The same local scan as agents detect --offline. No model or adapter
+/// needs to run to decide which installed programs to offer.
+pub fn detect_installed(data: &Path) -> Result<orochi::harness::detect::Changes> {
+    let changes = orochi::harness::detect::local(data)?;
+    orochi::harness::load(data);
+    Ok(changes)
+}
+
+/// A window can name a pending account and distinguish a later request
+/// for the same account. Only the CLI needs the command and environment.
+#[derive(Serialize)]
+pub struct PendingLogin {
+    pub agents: Vec<String>,
+    pub observed_at: i64,
+}
+
 impl Client {
     pub fn open(data: &Path) -> Result<Self> {
         orochi::setup::register_data(data);
@@ -1052,6 +1132,10 @@ impl Client {
                 *value = "[redacted]".into();
             }
         }
+        // The two dedicated editors own these sections. General settings do not
+        // need the command arguments, credentials or prompt text.
+        config.profiles.clear();
+        config.mcp.servers.clear();
         Ok(serde_json::to_value(config)?)
     }
 
@@ -1097,27 +1181,35 @@ impl Client {
     pub fn save_settings(&self, settings: &serde_json::Value) -> Result<()> {
         let mut config: orochi::config::Config = serde_json::from_value(settings.clone())?;
         // Unreadable, the file is left as it is: its secrets could not be put back.
-        let current = orochi::config::Config::load(&self.config)?;
-        for agent in &mut config.agents {
-            let Some(existing) = current.agents.iter().find(|a| a.id == agent.id) else {
-                continue;
-            };
-            for (key, value) in &mut agent.env {
-                if value == "[redacted]"
-                    && let Some(kept) = existing.env.get(key)
-                {
-                    *value = kept.clone();
+        orochi::config::Config::edit(
+            &self.config,
+            &orochi::config::Config::default(),
+            |current| {
+                for agent in &mut config.agents {
+                    let Some(existing) = current.agents.iter().find(|a| a.id == agent.id) else {
+                        continue;
+                    };
+                    for (key, value) in &mut agent.env {
+                        if value == "[redacted]"
+                            && let Some(kept) = existing.env.get(key)
+                        {
+                            *value = kept.clone();
+                        }
+                    }
                 }
-            }
-        }
-        config.save(&self.config)
+                config.profiles = std::mem::take(&mut current.profiles);
+                config.mcp.servers = std::mem::take(&mut current.mcp.servers);
+                *current = config;
+                Ok(())
+            },
+        )
     }
 
     /// Every harness this machine knows, with the agents each describes and their last check.
     /// Reads files only: nothing is started.
     pub fn harnesses(&self) -> Result<Vec<HarnessRow>> {
+        let set = orochi::harness::load(&self.data);
         let config = orochi::config::Config::load(&self.config)?;
-        let set = orochi::harness::Set::read(&self.data);
         Ok(set
             .all()
             .iter()
@@ -1150,6 +1242,9 @@ impl Client {
     /// The roster as the core sees it: every agent, what of it is on, and the models it last
     /// advertised here. The screen is this list as checkboxes.
     pub fn roster(&self) -> Result<orochi::roster::Listing> {
+        // The background detector runs in another process after this
+        // window opens. Include its new descriptors on the next visit.
+        orochi::harness::load(&self.data);
         let config = orochi::config::Config::load(&self.config)?;
         let policies = orochi::policy::Registry::load(&self.data)?;
         Ok(orochi::roster::listing(&config, &policies, &self.data))
@@ -1159,9 +1254,9 @@ impl Client {
     /// model, `off` for an agent taken out of the field. Written through the same validation
     /// and the same whole-file save as the settings.
     pub fn set_roster(&self, agent: &str, models: &[String], off: bool) -> Result<()> {
-        let mut config = orochi::config::Config::load(&self.config)?;
-        orochi::roster::set(&mut config, agent, models, off)?;
-        config.save(&self.config)
+        orochi::config::Config::edit(&self.config, &orochi::config::Config::default(), |config| {
+            orochi::roster::set(config, agent, models, off)
+        })
     }
 
     /// One place, from the Storage page; `None` puts it back to the default.
@@ -1179,9 +1274,9 @@ impl Client {
 
     /// What the user wants one model for, from the screen; empty text removes it.
     pub fn set_roster_note(&self, agent: &str, model: &str, text: &str) -> Result<()> {
-        let mut config = orochi::config::Config::load(&self.config)?;
-        orochi::roster::set_note(&mut config, agent, model, text)?;
-        config.save(&self.config)
+        orochi::config::Config::edit(&self.config, &orochi::config::Config::default(), |config| {
+            orochi::roster::set_note(config, agent, model, text)
+        })
     }
 
     pub fn memory(&self) -> Result<Remembered> {
@@ -1455,6 +1550,30 @@ impl Client {
     /// The configuration file and data directory, for work done off this connection.
     pub fn paths(&self) -> (std::path::PathBuf, std::path::PathBuf) {
         (self.config.clone(), self.data.clone())
+    }
+
+    pub fn pending_logins(&self) -> Result<Vec<PendingLogin>> {
+        let pending = self.store.login_requests()?;
+        if pending.is_empty() {
+            return Ok(vec![]);
+        }
+        orochi::harness::load(&self.data);
+        let config = orochi::config::Config::load(&self.config)?;
+        Ok(
+            orochi::login::plan(&config, &self.store, &orochi::login::Selection::Pending)?
+                .into_iter()
+                .map(|request| PendingLogin {
+                    observed_at: request
+                        .agents
+                        .iter()
+                        .filter_map(|id| pending.get(id))
+                        .copied()
+                        .max()
+                        .unwrap_or_default(),
+                    agents: request.agents,
+                })
+                .collect(),
+        )
     }
 
     pub fn placement(&self, root: &Path) -> Result<Placement> {
@@ -2390,6 +2509,10 @@ impl Client {
 
     pub fn interrupt(&self, thread: &str) -> Result<()> {
         self.activity.control(thread, "interrupt", None)
+    }
+
+    pub fn cancel_wait(&self, thread: &str, since: i64) -> Result<bool> {
+        self.activity.cancel_hold(thread, Some(since))
     }
 
     pub fn stop(&self, thread: &str) -> Result<()> {

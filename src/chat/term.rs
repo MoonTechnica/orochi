@@ -53,22 +53,29 @@ pub enum Key {
 /// Reads stdin on a thread and decodes keys, so the async loop never blocks on input.
 pub struct Keyboard {
     keys: mpsc::UnboundedReceiver<Key>,
+    // A native login temporarily owns stdin, including any verification code.
+    input: std::sync::Arc<tokio::sync::Mutex<()>>,
 }
 impl Keyboard {
     pub fn start(raw: bool) -> Self {
         let (sender, keys) = mpsc::unbounded_channel();
+        let input = std::sync::Arc::new(tokio::sync::Mutex::new(()));
+        let reader = input.clone();
         // Detached: a blocked read must not delay process exit.
         std::thread::Builder::new()
             .name("orochi-input".into())
             .spawn(move || {
                 if raw {
-                    read_keys(&sender);
+                    read_keys(&sender, &reader);
                 } else {
                     read_lines(&sender);
                 }
             })
             .ok();
-        Self { keys }
+        Self { keys, input }
+    }
+    pub(super) async fn lend_input(&self) -> tokio::sync::OwnedMutexGuard<()> {
+        self.input.clone().lock_owned().await
     }
     pub async fn next(&mut self) -> Option<Key> {
         self.keys.recv().await
@@ -81,11 +88,20 @@ impl Keyboard {
         for key in [Key::Paste(text), Key::Enter, Key::Eof] {
             let _ = sender.send(key);
         }
-        Self { keys }
+        Self {
+            keys,
+            input: Default::default(),
+        }
     }
     pub fn channel() -> (mpsc::UnboundedSender<Key>, Self) {
         let (sender, keys) = mpsc::unbounded_channel();
-        (sender, Self { keys })
+        (
+            sender,
+            Self {
+                keys,
+                input: Default::default(),
+            },
+        )
     }
 }
 
@@ -131,9 +147,23 @@ fn readable(_: i32) -> bool {
     false
 }
 
-fn read_keys(keys: &mpsc::UnboundedSender<Key>) {
+fn read_keys(keys: &mpsc::UnboundedSender<Key>, input: &tokio::sync::Mutex<()>) {
     let mut pending = Vec::new();
     loop {
+        // Poll outside the gate. After the child returns, its bytes are
+        // already consumed, so check again before entering a blocking read.
+        #[cfg(unix)]
+        if !readable(-1) {
+            if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
+            break;
+        }
+        let _reading = input.blocking_lock();
+        #[cfg(unix)]
+        if !readable(0) {
+            continue;
+        }
         let Some(first) = byte() else {
             let _ = keys.send(Key::Eof);
             return;
@@ -329,7 +359,13 @@ impl Term {
         if !tty {
             return term;
         }
-        term.measure();
+        term.activate();
+        term
+    }
+    pub(super) fn activate(&mut self) {
+        self.row = 1;
+        self.column = 1;
+        self.measure();
         #[cfg(unix)]
         {
             let mut saved: libc::termios = unsafe { std::mem::zeroed() };
@@ -341,7 +377,7 @@ impl Term {
                 raw.c_cc[libc::VMIN] = 1;
                 raw.c_cc[libc::VTIME] = 0;
                 if unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &raw) } == 0 {
-                    term.saved = Some(saved);
+                    self.saved = Some(saved);
                 }
             }
         }
@@ -349,9 +385,8 @@ impl Term {
         // pinned rows. Mouse reporting takes the wheel from the terminal's own scrollback, which
         // is the price of a clickable status row; Shift with a drag still selects text.
         print!("\x1b[?2004h\x1b[?1000h\x1b[?1006h\x1b[2J\x1b[H");
-        term.set_region();
+        self.set_region();
         flush();
-        term
     }
     fn measure(&mut self) {
         #[cfg(unix)]

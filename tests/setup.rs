@@ -481,7 +481,7 @@ fn setup_puts_node_and_a_cli_under_the_data_directory_from_checked_downloads_and
     };
     assert_eq!(claude(&after)["status"], "ready");
     assert_eq!(claude(&after)["signed_in"], false);
-    assert_eq!(claude(&after)["login"], "claude");
+    assert_eq!(claude(&after)["login"], "claude auth login");
     assert_eq!(after["ready"], false);
     std::fs::create_dir_all(machine.home().join(".claude")).unwrap();
     std::fs::write(machine.home().join(".claude/.credentials.json"), "{}").unwrap();
@@ -614,13 +614,13 @@ fn the_sign_in_command_is_the_agents_own_login_with_the_toolchain_in_front() {
     assert!(
         setup::login_command(&config, data.path(), "claude")
             .unwrap()
-            .ends_with(" claude")
+            .ends_with(" claude auth login")
     );
-    // An agent Orochi cannot sign in says where its own instructions are.
+    // Antigravity's login command does not need the interactive TUI.
     assert!(
         setup::login_command(&config, data.path(), "antigravity")
             .unwrap()
-            .ends_with(" agy")
+            .ends_with(" agy login")
     );
     // Gemini CLI is no preset; written in, it signs in its own way, and that way is named.
     let mut with_gemini = config.clone();
@@ -630,8 +630,11 @@ fn the_sign_in_command_is_the_agents_own_login_with_the_toolchain_in_front() {
         "gemini",
         &["--acp"],
     ));
-    let error = setup::login_command(&with_gemini, data.path(), "gemini").unwrap_err();
-    assert!(error.to_string().contains("geminicli.com"), "{error}");
+    assert!(
+        setup::login_command(&with_gemini, data.path(), "gemini")
+            .unwrap()
+            .ends_with(" gemini")
+    );
     assert!(
         setup::login_command(&config, data.path(), "nobody")
             .unwrap_err()
@@ -695,7 +698,7 @@ fn the_report_names_what_can_be_installed_and_where_the_rest_comes_from() {
     let agy = &status.agents[0];
     assert!(agy.installable);
     assert!(agy.package.as_deref().unwrap().contains("ACP server"));
-    assert_eq!(agy.login.as_deref(), Some("agy"));
+    assert_eq!(agy.login.as_deref(), Some("agy login"));
     assert!(setup::describe(&status).contains("orochi setup --install antigravity"));
     // The sandbox host is reported beside them: nothing is created by looking.
     assert_eq!(status.sandbox.client, "lima");

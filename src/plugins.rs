@@ -9,7 +9,7 @@
 //! Orochi's own live under `<data>/plugins/<name>`, installed from a folder or a Git address
 //! (a marketplace's plugins chosen by name). With `extensions.machine`, the plugins Claude Code
 //! has installed and enabled for the user are used as they are, where they are.
-use crate::config::{Config, ExtensionsConfig, McpServerConfig};
+use crate::config::{Config, ExtensionsConfig, McpServerConfig, read_manifest};
 use crate::skills::{self, Kind, Skill};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -28,12 +28,26 @@ pub struct Plugin {
     /// `orochi` or `claude`.
     pub origin: String,
     pub skills: Vec<Skill>,
+    #[serde(serialize_with = "server_names")]
     pub servers: Vec<McpServerConfig>,
     /// MCP servers in its file Orochi would not run, with why.
     pub refused: Vec<(String, String)>,
     /// What only one CLI can use, as `3 hooks`, `1 agent`.
     pub left_out: Vec<String>,
     pub enabled: bool,
+}
+
+/// Both the installed list and the result of an install cross the desktop boundary.
+/// Only the host needs the launch arguments, environment, URLs and headers.
+fn server_names<S: serde::Serializer>(
+    servers: &[McpServerConfig],
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    #[derive(Serialize)]
+    struct Server<'a> {
+        name: &'a str,
+    }
+    serializer.collect_seq(servers.iter().map(|server| Server { name: &server.name }))
 }
 
 fn home() -> Option<PathBuf> {
@@ -51,7 +65,7 @@ fn manifest(root: &Path) -> Value {
         root.join(".claude-plugin/plugin.json"),
         root.join("plugin.json"),
     ] {
-        if let Ok(text) = std::fs::read_to_string(&path)
+        if let Ok(text) = read_manifest(&path)
             && let Ok(value) = serde_json::from_str::<Value>(&text)
             && value.is_object()
         {
@@ -100,13 +114,16 @@ fn plural(n: usize, one: &str) -> String {
 }
 
 /// One plugin folder, read.
-pub fn read(root: &Path, id: &str, origin: &str) -> Plugin {
-    let manifest = manifest(root);
-    let text = |key: &str| manifest[key].as_str().unwrap_or_default().to_owned();
-    let name = Some(text("name"))
-        .filter(|n| !n.is_empty())
+fn plugin_name(root: &Path, id: &str, manifest: &Value) -> String {
+    manifest["name"]
+        .as_str()
+        .filter(|name| !name.is_empty())
+        .map(String::from)
         .or_else(|| root.file_name().map(|n| n.to_string_lossy().into_owned()))
-        .unwrap_or_else(|| id.to_owned());
+        .unwrap_or_else(|| id.to_owned())
+}
+
+fn read_skills(root: &Path, id: &str, manifest: &Value, name: &str) -> Vec<Skill> {
     let skill_origin = format!("plugin:{id}");
 
     let mut skill_dirs = vec![root.join("skills")];
@@ -137,22 +154,26 @@ pub fn read(root: &Path, id: &str, origin: &str) -> Plugin {
                 &file,
                 &skill_origin,
                 Kind::Command,
-                Some(&name),
+                Some(name),
             ));
         }
     }
     let mut seen = std::collections::BTreeSet::new();
     skills.retain(|s| seen.insert(s.path.clone()));
 
+    skills
+}
+
+fn read_servers(root: &Path, manifest: &Value) -> crate::mcp::Found {
     // The servers: what the manifest says inline or names, else the plugin's own file.
-    let (servers, refused) = match &manifest["mcpServers"] {
+    match &manifest["mcpServers"] {
         Value::Object(_) => crate::mcp::plugin_servers(
             &serde_json::json!({"mcpServers": manifest["mcpServers"]}).to_string(),
             root,
         ),
         Value::String(_) | Value::Array(_) => paths(root, &manifest["mcpServers"])
             .iter()
-            .filter_map(|p| std::fs::read_to_string(p).ok())
+            .filter_map(|p| read_manifest(p).ok())
             .map(|text| crate::mcp::plugin_servers(&text, root))
             .fold((vec![], vec![]), |(mut a, mut b), (c, d)| {
                 a.extend(c);
@@ -161,11 +182,18 @@ pub fn read(root: &Path, id: &str, origin: &str) -> Plugin {
             }),
         _ => [root.join(".mcp.json"), root.join("mcp.json")]
             .iter()
-            .find_map(|p| std::fs::read_to_string(p).ok())
+            .find_map(|p| read_manifest(p).ok())
             .map(|text| crate::mcp::plugin_servers(&text, root))
             .unwrap_or_default(),
-    };
+    }
+}
 
+pub fn read(root: &Path, id: &str, origin: &str) -> Plugin {
+    let manifest = manifest(root);
+    let text = |key: &str| manifest[key].as_str().unwrap_or_default().to_owned();
+    let name = plugin_name(root, id, &manifest);
+    let skills = read_skills(root, id, &manifest, &name);
+    let (servers, refused) = read_servers(root, &manifest);
     let mut left_out = Vec::new();
     let agents = count(&root.join("agents"), "md");
     if agents > 0 {
@@ -209,9 +237,21 @@ struct InstalledEntry {
     install_path: PathBuf,
 }
 
+struct Root {
+    path: PathBuf,
+    id: String,
+    origin: &'static str,
+}
+
+impl Root {
+    fn enabled(&self, config: &ExtensionsConfig) -> bool {
+        config.enabled(&format!("plugin:{}", self.id))
+    }
+}
+
 /// The plugins Claude Code installed for the user and has not turned off. A plugin installed
 /// for one project belongs to that project in Claude Code and is not used everywhere here.
-fn claude(home: Option<&Path>) -> Vec<Plugin> {
+fn claude(home: Option<&Path>) -> Vec<Root> {
     let Some(home) = home else {
         return vec![];
     };
@@ -234,10 +274,11 @@ fn claude(home: Option<&Path>) -> Vec<Plugin> {
             let entry = entries
                 .into_iter()
                 .find(|e| e.scope.is_empty() || e.scope == "user")?;
-            entry
-                .install_path
-                .is_dir()
-                .then(|| read(&entry.install_path, &id, "claude"))
+            entry.install_path.is_dir().then_some(Root {
+                path: entry.install_path,
+                id,
+                origin: "claude",
+            })
         })
         .collect()
 }
@@ -249,6 +290,19 @@ pub fn all(data: &Path, config: &ExtensionsConfig) -> Vec<Plugin> {
 
 /// `all`, with the home folder Claude Code keeps its plugins in named.
 pub fn all_from(data: &Path, config: &ExtensionsConfig, home: Option<&Path>) -> Vec<Plugin> {
+    roots(data, config, home)
+        .into_iter()
+        .map(|root| {
+            let mut plugin = read(&root.path, &root.id, root.origin);
+            plugin.enabled = root.enabled(config);
+            plugin
+        })
+        .collect()
+}
+
+/// Discover paths first. A normal run loads only enabled servers at startup,
+/// and reads skill headers only when a selected session can actually use them.
+fn roots(data: &Path, config: &ExtensionsConfig, home: Option<&Path>) -> Vec<Root> {
     let mut found = Vec::new();
     if let Ok(entries) = std::fs::read_dir(dir(data)) {
         let mut roots: Vec<PathBuf> = entries
@@ -258,16 +312,33 @@ pub fn all_from(data: &Path, config: &ExtensionsConfig, home: Option<&Path>) -> 
         roots.sort();
         for root in roots {
             let name = root.file_name().unwrap_or_default().to_string_lossy();
-            found.push(read(&root, &format!("orochi/{name}"), "orochi"));
+            found.push(Root {
+                id: format!("orochi/{name}"),
+                path: root,
+                origin: "orochi",
+            });
         }
     }
     if config.machine {
         found.extend(claude(home));
     }
-    for plugin in &mut found {
-        plugin.enabled = config.enabled(&format!("plugin:{}", plugin.id));
-    }
     found
+}
+
+pub(crate) fn skills_from(
+    data: &Path,
+    config: &ExtensionsConfig,
+    home: Option<&Path>,
+) -> Vec<Skill> {
+    roots(data, config, home)
+        .into_iter()
+        .filter(|root| root.enabled(config))
+        .flat_map(|root| {
+            let manifest = manifest(&root.path);
+            let name = plugin_name(&root.path, &root.id, &manifest);
+            read_skills(&root.path, &root.id, &manifest, &name)
+        })
+        .collect()
 }
 
 fn is_hidden(path: &Path) -> bool {
@@ -282,12 +353,12 @@ pub fn apply(config: &mut Config, data: &Path) {
 }
 
 pub fn apply_from(config: &mut Config, data: &Path, home: Option<&Path>) {
-    config.mcp.plugins = all_from(data, &config.extensions, home)
+    config.mcp.plugins = roots(data, &config.extensions, home)
         .into_iter()
-        .filter(|p| p.enabled)
-        .flat_map(|p| {
-            let id = p.id.clone();
-            p.servers.into_iter().map(move |s| (id.clone(), s))
+        .filter(|root| root.enabled(&config.extensions))
+        .flat_map(|root| {
+            let (servers, _) = read_servers(&root.path, &manifest(&root.path));
+            servers.into_iter().map(move |(s, _)| (root.id.clone(), s))
         })
         .collect();
 }
@@ -381,7 +452,7 @@ pub fn install(data: &Path, source: &str, plugin: Option<&str>) -> Result<Outcom
     };
     let marketplace = fetched.join(".claude-plugin/marketplace.json");
     let root = if marketplace.is_file() {
-        let listing: Value = serde_json::from_slice(&std::fs::read(&marketplace)?)
+        let listing: Value = serde_json::from_str(&read_manifest(&marketplace)?)
             .context("the marketplace's list could not be read")?;
         let offered: Vec<&Value> = listing["plugins"]
             .as_array()
@@ -443,7 +514,14 @@ pub fn install(data: &Path, source: &str, plugin: Option<&str>) -> Result<Outcom
                 let into = staging.path().join("plugin");
                 clone(&url, &into)?;
                 match spec.get("path").and_then(Value::as_str) {
-                    Some(sub) => into.join(sub.trim_start_matches("./")),
+                    Some(sub) => {
+                        let path = into.join(sub.trim_start_matches("./")).canonicalize()?;
+                        ensure!(
+                            path.starts_with(into.canonicalize()?),
+                            "the plugin's folder is outside its checkout"
+                        );
+                        path
+                    }
                     None => into,
                 }
             }
@@ -463,21 +541,29 @@ pub fn install(data: &Path, source: &str, plugin: Option<&str>) -> Result<Outcom
         "{name} has no skills, commands or MCP servers that another agent could use"
     );
     let target = dir(data).join(&name);
-    let replaced = staging.path().join("old");
-    if target.exists() {
-        std::fs::rename(&target, &replaced)?;
-    }
-    if let Err(error) = skills::copy_tree(&root, &target) {
-        let _ = std::fs::remove_dir_all(&target);
-        if replaced.exists() {
-            let _ = std::fs::rename(&replaced, &target);
-        }
-        return Err(error);
-    }
+    let copied = staging.path().join("ready");
+    skills::copy_tree(&root, &copied)?;
     std::fs::write(
-        target.join(".orochi-source.json"),
+        copied.join(".orochi-source.json"),
         serde_json::to_vec_pretty(&serde_json::json!({"source": source, "plugin": plugin}))?,
     )?;
+    // Keep the previous version visible during the entire copy. Only the final two
+    // renames contend with other installers, including an install from the current copy.
+    let _lock = crate::config::Config::lock(&target)?;
+    let replaced = staging.path().join("old");
+    if target.try_exists()? {
+        std::fs::rename(&target, &replaced)?;
+    }
+    if let Err(error) = std::fs::rename(&copied, &target) {
+        if replaced.exists() && std::fs::rename(&replaced, &target).is_err() {
+            let backup = staging.keep().join("old");
+            bail!(
+                "plugin update failed ({error}); previous copy preserved at {}",
+                backup.display()
+            );
+        }
+        return Err(error.into());
+    }
     Ok(Outcome::Installed {
         plugin: Box::new(read(&target, &format!("orochi/{name}"), "orochi")),
     })
@@ -487,6 +573,7 @@ pub fn install(data: &Path, source: &str, plugin: Option<&str>) -> Result<Outcom
 pub fn remove(data: &Path, name: &str) -> Result<()> {
     ensure!(valid_name(name), "no such plugin");
     let target = dir(data).join(name);
+    let _lock = Config::lock(&target)?;
     ensure!(target.is_dir(), "no plugin of Orochi's is named {name}");
     std::fs::remove_dir_all(target)?;
     Ok(())

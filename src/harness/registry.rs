@@ -15,13 +15,15 @@ use std::{collections::BTreeMap, path::Path, time::Duration};
 
 pub const INDEX: &str = "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json";
 /// The registry's ids for harnesses Orochi already describes, and the id each has here.
-const BUILT_IN: [(&str, &str); 6] = [
+const BUILT_IN: [(&str, &str); 8] = [
     ("claude-acp", "claude"),
     ("codex-acp", "codex"),
     ("antigravity-acp", "antigravity"),
     ("opencode", "opencode"),
     ("opencode-v2", "opencode"),
     ("gemini", "gemini"),
+    ("grok-build", "grok-build"),
+    ("cursor", "cursor"),
 ];
 
 #[derive(Debug, Clone, Deserialize)]
@@ -85,12 +87,17 @@ pub enum Way {
     /// Listed, but nothing Orochi installs: the reason is the entry's.
     ByHand(&'static str),
 }
+/// An id as published by the ACP registry, including an older published alias.
+pub fn bundled_id(id: &str) -> Option<&'static str> {
+    BUILT_IN
+        .iter()
+        .find(|(listed, _)| *listed == id)
+        .map(|(_, here)| *here)
+}
+
 impl Entry {
     pub fn built_in(&self) -> Option<&'static str> {
-        BUILT_IN
-            .iter()
-            .find(|(listed, _)| *listed == self.id)
-            .map(|(_, here)| *here)
+        bundled_id(&self.id)
     }
     fn archive(&self) -> Option<&Binary> {
         self.distribution.binary.get(&super::platform()?)
@@ -284,6 +291,7 @@ pub fn describe(entry: &Entry, provider: Option<Provider>) -> Result<Harness> {
         native: None,
         adapter: Some(adapter),
         lean: Default::default(),
+        prompt_meta: None,
         errors: Default::default(),
         usage: Default::default(),
         subagents: Default::default(),
@@ -307,7 +315,7 @@ pub fn describe(entry: &Entry, provider: Option<Provider>) -> Result<Harness> {
     Ok(harness)
 }
 
-/// A bundled harness that is not a preset (Gemini CLI), turned on with the registry's pin as
+/// An optional bundled harness, turned on with the registry's pin as
 /// the way to put its command in. What Orochi already knows of it stays.
 pub fn adopt(entry: &Entry, bundled: &Harness) -> Harness {
     let mut harness = bundled.clone();

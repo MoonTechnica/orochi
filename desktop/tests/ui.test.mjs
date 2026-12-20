@@ -43,7 +43,7 @@ async function open(answers = {}, { prompt, pick, language, stored = {}, setup }
     "sidebar", "projects", "projects-head", "projects-label", "add-project", "sidebar-foot", "new-thread", "office-btn", "office", "office-head", "office-title", "office-stats", "office-body", "activity", "activity-count",
     "status-bar", "account-refresh", "accounts", "counts",
     "thread", "thread-head", "thread-where", "thread-title", "thread-status",
-    "timeline", "composer", "message", "composer-row", "composer-hint", "interrupt", "send",
+    "timeline", "composer", "login-requests", "message", "composer-row", "composer-hint", "interrupt", "send",
     "folder-picker", "folder", "folder-name", "folder-menu",
     "level-picker", "level", "level-name", "level-menu",
     "doc-tabs", "doc-menu", "doc-body", "stage", "pane-handle", "group-0", "group-1", "doc-tabs-2", "doc-body-2", "threads-ctl", "threads-menu", "mention-list", "split", "chat", "member-col", "member-head", "member-title", "member-close", "member-body", "member-form", "member-mentions", "member-reply", "member-row", "member-also", "member-also-box", "member-also-label", "member-send",
@@ -109,6 +109,7 @@ async function open(answers = {}, { prompt, pick, language, stored = {}, setup }
             // A machine with something to route to: the setup dialog stays closed unless a
             // test asks for it.
             setup_status: { ...SETUP, ready: true },
+            pending_logins: [],
             thread: recorded.thread,
             changed: [],
             patch: "--- a/x\n+++ b/x\n@@ -1,1 +1,1 @@\n-old\n+new\n",
@@ -493,7 +494,7 @@ const SANDBOXES = {
   ],
   auth: [
     { agent: "codex", files: [".codex/auth.json"], variables: [], missing: false, hint: null },
-    { agent: "claude", files: [], variables: [], missing: true, hint: "`orochi sandbox login claude` runs `claude setup-token`" },
+    { agent: "claude", files: [], variables: [], missing: true, hint: "Use your Anthropic API key or a supported cloud provider in the sandbox." },
     { agent: "gemini", files: [], variables: [["GEMINI_API_KEY", "secret"]], missing: false, hint: null },
   ],
   host_ports: [11434, 1234],
@@ -613,16 +614,15 @@ test("the sandboxes screen says how each agent is signed in inside, by name and 
   assert.match(said("codex"), /~\/\.codex\/auth\.json/, "its sign-in file goes in");
   assert.match(said("gemini"), /GEMINI_API_KEY \(stored key\)/);
   assert.match(said("claude"), /nothing carried/);
-  assert.match(said("claude"), /claude setup-token/, "with what to do about it");
+  assert.match(said("claude"), /Anthropic API key/, "with what to do about it");
   assert.match(el("settings-body").render(), /11434, 1234/, "and which local servers it reaches");
 });
 
-test("a Claude token is made in a terminal, and an API key goes to the keychain from a password field", async () => {
+test("the sandbox never requests a Claude subscription token and accepts a separate API key", async () => {
   const { el, calls } = await sandboxScreen({ sandbox_login: null, sandbox_secret: null });
   const claude = el("settings-body").querySelectorAll("div").find((d) => d.dataset.agent === "claude");
-  claude.querySelectorAll("button").find((b) => b.textContent === "Get a token").dispatch("click");
-  await settle();
-  assert.deepEqual(calls.find(([n]) => n === "sandbox_login")[1], { agent: "claude" });
+  assert.equal(claude.querySelectorAll("button").length, 0);
+  assert.equal(calls.some(([n]) => n === "sandbox_login"), false);
 
   const inputs = el("settings-body").querySelectorAll("input");
   const name = inputs.find((i) => i.id === "sbx-secret-name");
@@ -1726,7 +1726,7 @@ test("the sidebar is headed by the product's name and everything that is not a c
   const pages = el("settings-nav").querySelectorAll("button").map((b) => b.dataset.page);
   assert.deepEqual(
     pages,
-    ["general", "roster", "roles", "preferences", "accounts", "insights", "decision", "mcp", "skills", "plugins", "sandboxes", "storage", "mobile", "phone", "conversations", "notifications", "routines", "setup"],
+    ["general", "roster", "profiles", "roles", "preferences", "accounts", "insights", "decision", "mcp", "skills", "plugins", "sandboxes", "storage", "mobile", "phone", "conversations", "notifications", "routines", "setup"],
     "every former panel is a page of it",
   );
   el("settings-nav").querySelectorAll("button").find((b) => b.dataset.page === "insights").dispatch("click");
@@ -3155,13 +3155,42 @@ test("later closes the setup dialog and the window carries on", async () => {
   assert.notEqual(el("thread-title").textContent, "");
 });
 
+test("installed CLIs can be found and signed in from the roster without starting models", async () => {
+  let found = false;
+  const { el, calls } = await open({
+    settings: { activity: { enabled: true } },
+    roster: () => ({ agents: found ? [
+      { id: "grok-build", provider: "xai", installed: true, enabled: false, models: [], known: [] },
+      { id: "cursor", provider: "cursor", installed: true, enabled: false, models: [], known: [] },
+    ] : [] }),
+    detect_installed: () => {
+      found = true;
+      return { found: ["grok-build", "cursor"], gone: [] };
+    },
+    harnesses: () => found ? [{ id: "cursor", provider: "cursor", detected: true, agents: ["cursor"] }] : [],
+    setup_login: null,
+  });
+  await openSettingsPage(el, "roster");
+  const buttons = () => el("settings-body").querySelectorAll("button");
+  buttons().find((b) => b.dataset.action === "detect-installed").dispatch("click");
+  await settle();
+  assert.deepEqual(buttons().filter((b) => b.dataset.login).map((b) => b.dataset.login), ["grok-build", "cursor"]);
+  assert.equal(buttons().find((b) => b.dataset.login === "cursor").getAttribute("aria-label"), "Sign in to cursor…");
+  assert.equal(buttons().find((b) => b.dataset.check === "cursor").disabled, true);
+  buttons().find((b) => b.dataset.login === "cursor").dispatch("click");
+  await settle();
+  assert.deepEqual(calls.filter(([name]) => name === "setup_login"), [["setup_login", { agent: "cursor" }]]);
+  assert.equal(calls.some(([name]) => ["set_roster", "refresh_models", "suggest_roster", "agent_registry"].includes(name)), false);
+});
+
 test("settings hold the roster: a checkbox per model, kept the moment it changes", async () => {
   const roster = {
     agents: [
       {
         id: "claude", provider: "anthropic", enabled: true, routing_only: false, models: ["opus"],
         known: [
-          { id: "opus", chosen: true, tier: "frontier", about: "Complex agentic coding", note: "design and review" },
+          { id: "opus", chosen: true, tier: "frontier", about: "Complex agentic coding", note: "design and review",
+            reasoning: ["standard", "deep"], modes: ["ask", "plan"] },
           { id: "sonnet", chosen: false, tier: "standard", about: "Everyday coding" },
         ],
         discovered_at: 5,
@@ -3183,6 +3212,8 @@ test("settings hold the roster: a checkbox per model, kept the moment it changes
   const drawn = host.render();
   assert.match(drawn, /opus/);
   assert.match(drawn, /Everyday coding/, "what a model is for is beside its name");
+  assert.match(drawn, /Reasoning effort\s+standard, deep/);
+  assert.match(drawn, /Session mode\s+ask, plan/);
   assert.doesNotMatch(drawn, /judge/, "an adviser runs no work and has no roster");
   assert.match(drawn, /No models listed yet/, "an agent never started here says so");
   assert.match(drawn, /Not on this machine/, "one that is not installed is not a card to tick");
@@ -3282,6 +3313,36 @@ test("the agents page lists each harness with what it answered, checks one witho
   buttons().find((b) => b.dataset.add === "snake").dispatch("click");
   await new Promise((resolve) => setTimeout(resolve, 20));
   assert.deepEqual(calls.filter(([name]) => name === "change_agent").at(-1)[1], { id: "snake", add: true });
+});
+
+test("a failed harness check replaces the old answer and offers sign-in without starting it", async () => {
+  let checked = false;
+  const { el, calls } = await open({
+    roster: { agents: [] },
+    harnesses: [{
+      id: "cursor", name: "Cursor CLI", agents: ["cursor", "other"],
+      checked: [{ agent: "cursor", name: "Previous answer" }, { agent: "other", name: "Other answer" }],
+    }],
+    check_agent: () => {
+      checked = true;
+      return { agent: "cursor", failed: "authentication" };
+    },
+    pending_logins: () => checked ? [{ agents: ["cursor"], observed_at: 10 }] : [],
+    setup_login: null,
+  });
+  await openSettingsPage(el, "roster");
+  const host = el("settings-body");
+  const buttons = () => host.querySelectorAll("button");
+  buttons().find((b) => b.dataset.check === "cursor").dispatch("click");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.doesNotMatch(host.render(), /Previous answer/);
+  assert.match(host.render(), /Other answer/);
+  assert.match(host.render(), /could not be asked \(authentication\)/);
+  assert.match(el("login-requests").render(), /cursor/);
+  assert.equal(calls.some(([name]) => name === "setup_login"), false);
+  buttons().find((b) => b.textContent === "Sign in…").dispatch("click");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual(calls.filter(([name]) => name === "setup_login"), [["setup_login", { agent: "cursor" }]]);
 });
 
 test("a window whose decision model is not chosen asks where it runs, then which model, and a local one downloads", async () => {
@@ -6194,7 +6255,7 @@ test("the phone page switches the listener, pairs a phone with a code that count
   const saved = [];
   const { el } = await open({
     settings: () => config,
-    save_settings: ({ settings }) => { saved.push(JSON.parse(JSON.stringify(settings))); return true; },
+    save_section: ({ section, value }) => { saved.push([section, structuredClone(value)]); return null; },
     browser_admin: ({ tool, args }) => {
       admin.push([tool, args]);
       if (tool === "remote_status") {
@@ -6230,7 +6291,8 @@ test("the phone page switches the listener, pairs a phone with a code that count
   toggle.checked = false;
   toggle.dispatch("change");
   await settle();
-  assert.equal(saved.at(-1).browser.remote.enabled, false, "turning it off is saved with the settings");
+  assert.equal(saved.at(-1)[0], "browser.remote");
+  assert.equal(saved.at(-1)[1].enabled, false, "the switch does not write a stale roster back");
   assert.ok(admin.some(([tool]) => tool === "remote_stop"), "and the listener is closed now, not at the next start");
 });
 
@@ -7179,6 +7241,53 @@ test("what is being written stays with its conversation, and survives the window
   assert.equal(again.el("message").value, "second", "a window opened later finds them too");
 });
 
+test("the desktop can cancel a held request before its quota resets", async () => {
+  const thread = structuredClone(recorded.thread);
+  const sidebar = structuredClone(recorded.sidebar);
+  thread.thread.id = sidebar[0].threads[0].id;
+  thread.thread.status = "held";
+  thread.thread.held_until = 1800000000;
+  thread.thread.held_since = 1799999900000;
+  sidebar[0].threads[0] = thread.thread;
+  const answers = { thread, sidebar, changed: [] };
+  const { el, calls, tick } = await open(answers, { language: "ja" });
+  el("projects").querySelectorAll(".thread")[0].dispatch("click");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(el("interrupt").hidden, false);
+  assert.match(el("interrupt").textContent, /待機を取り消す/);
+  assert.match(el("thread-status").textContent, /上限の解除/);
+  assert.match(el("thread-status").title, /2027/);
+  el("message").dispatch("keydown", { key: "Escape" });
+  const id = calls.filter(([name]) => name === "seen").at(-1)[1].thread;
+  assert.ok(calls.some(([name, args]) => name === "cancel_wait" && args.thread === id && args.since === thread.thread.held_since));
+  assert.ok(!calls.some(([name]) => name === "interrupt"));
+  thread.thread.status = "interrupted";
+  answers.changed = [id];
+  await tick();
+  assert.equal(el("interrupt").hidden, true);
+  assert.equal(el("thread-status").textContent, "中断");
+  assert.equal(el("thread-status").title, "");
+});
+
+test("activity never clears a waiting thread as done and the menu targets its current hold", async () => {
+  const sidebar = structuredClone(recorded.sidebar);
+  const row = sidebar[0].threads[0];
+  Object.assign(row, { status: "held", held_since: 1799999900000, held_until: 1800000000 });
+  const { el, calls } = await open({ sidebar });
+  el("activity").dispatch("click");
+  const body = el("activity-page-body");
+  const bucket = (name) => body.querySelectorAll(".bucket").find((b) => b.dataset.bucket === name);
+  assert.ok(!bucket("Done").render().includes(row.title));
+  body.querySelectorAll("button").find((b) => b.textContent === "Clear done").dispatch("click");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const held = bucket("Waiting for a limit to lift").querySelectorAll(".row")[0];
+  assert.match(held.title, /2027/);
+  rightClick(held);
+  assert.ok(menuLabels(el).includes("Cancel wait"));
+  menuItem(el, "stop").dispatch("click");
+  assert.ok(calls.some(([name, args]) => name === "cancel_wait" && args.thread === row.id && args.since === row.held_since));
+});
+
 test("the message box: / runs a window command, Up brings back what was sent, Esc on an empty box stops the turn", async () => {
   const { el, calls } = await open({ tree_find: [{ path: "src/main.rs" }] });
   el("projects").querySelectorAll(".thread")[0].dispatch("click");
@@ -7264,4 +7373,199 @@ test("the working tree is source control: stage, unstage, discard after asking, 
   await new Promise((resolve) => setTimeout(resolve, 20));
   assert.deepEqual(calls.find(([name]) => name === "scm_commit")[1], { thread: thread.thread.id, message: "Fix sign-in", all: false });
   assert.match(el("notice").textContent, /Committed abc1234/);
+});
+
+test("execution profiles edit ordered filters, hooks and instructions and preview the saved route locally", async () => {
+  let profiles = [];
+  const { el, calls } = await open({
+    roster: { agents: [
+      { id: "test", enabled: true, known: [
+        { id: "sol", chosen: true, reasoning: ["low", "high"], modes: ["ask", "plan"] },
+        { id: "excluded", chosen: false },
+      ] },
+      { id: "disabled", enabled: false, known: [] },
+      { id: "adviser", enabled: true, routing_only: true, known: [] },
+    ] },
+    execution_profiles: () => profiles,
+    save_execution_profiles: ({ expected, profiles: next }) => {
+      assert.deepEqual(expected, profiles);
+      profiles = next;
+    },
+    preview_profile: () => ({
+      candidates: [{ agent: "test", model: "sol", reasoning_level: "high", mode: "plan" }],
+      descriptor: { task_type: "review", language: "rust", complexity: "complex" },
+      cached_at: 1,
+      execution: { profiles: ["docs"], skills: ["guide"], mcp: [], skipped_mcp: [],
+        hooks: ["before_prompt"], native_system_prompt: false, system_prompt_chars: 8 },
+    }),
+  });
+  await openSettingsPage(el, "profiles");
+  await settle();
+  const body = el("settings-body");
+  const find = (name) => body.querySelectorAll("." + name)[0];
+  find("profile-new").dispatch("click");
+  find("profile-name").value = "docs";
+  find("profile-agents").value = "one, two";
+  find("profile-models").value = "sol-*";
+  find("profile-effort").value = "complex";
+  find("profile-skills-mode").value = "select";
+  find("profile-skills-mode").dispatch("change");
+  find("profile-skills").value = "guide, notes";
+  find("profile-mcp-mode").value = "none";
+  find("profile-seat").value = "true";
+  find("profile-instructions").value = "Be brief";
+  find("profile-add-hook").dispatch("click");
+  find("profile-command").value = "check";
+  find("profile-args").value = "[12]";
+  find("profile-save").dispatch("click");
+  await settle();
+  assert.match(body.render(), /array of strings/);
+  assert.equal(profiles.length, 0);
+  find("profile-args").value = '["--fast", "a b"]';
+  find("profile-save").dispatch("click");
+  await settle();
+  assert.equal(profiles.length, 1);
+  const [p] = profiles;
+  assert.deepEqual(p.agents, ["one", "two"]);
+  assert.equal(p.read_only, true);
+  assert.equal(p.effort, "complex");
+  assert.deepEqual(p.mcp, []);
+  assert.deepEqual(p.skills, ["guide", "notes"]);
+  assert.equal(p.system_prompt, "Be brief");
+  assert.deepEqual(p.hooks, [{ event: "before_prompt", command: "check", args: ["--fast", "a b"], include_task: false, timeout_secs: 10 }]);
+  assert.doesNotMatch(body.render(), /Be brief|--fast/);
+  assert.equal(find("preview-model").disabled, true);
+  assert.equal(find("preview-agent").children.length, 2);
+  find("preview-agent").value = "test";
+  find("preview-agent").dispatch("change");
+  assert.equal(find("preview-model").disabled, false);
+  assert.equal(find("preview-model").children.length, 2);
+  find("preview-model").value = "sol";
+  find("preview-model").dispatch("change");
+  assert.equal(find("preview-reasoning").children.length, 3);
+  find("preview-reasoning").value = "high";
+  find("preview-mode").value = "ask";
+  find("preview-read-only").checked = true;
+  find("preview-read-only").dispatch("change");
+  assert.equal(find("preview-mode").disabled, true);
+  find("profile-task").value = "Review this file";
+  find("profile-run").dispatch("click");
+  await settle();
+  assert.match(body.render(), /test \/ sol \/ high/);
+  assert.match(body.render(), /review, rust, complex/);
+  const request = calls.find(([name]) => name === "preview_profile")[1].request;
+  assert.deepEqual(request, {
+    root: request.root, task: "Review this file", agent: "test", model: "sol", read_only: true,
+    reasoning: "high", mode: null,
+  });
+  find("preview-read-only").checked = false;
+  find("preview-read-only").dispatch("change");
+  assert.doesNotMatch(body.render(), /test \/ sol \/ high/);
+  assert.equal(find("preview-mode").disabled, false);
+  find("preview-agent").value = "";
+  find("preview-agent").dispatch("change");
+  assert.equal(find("preview-reasoning").value, "");
+  assert.equal(find("preview-mode").value, "");
+  find("extension-toggle").checked = false;
+  find("extension-toggle").dispatch("change");
+  await settle();
+  assert.equal(profiles[0].disabled, true);
+  find("profile-new").dispatch("click");
+  find("profile-name").value = "fallback";
+  find("profile-require_mcp").value = "docs";
+  find("profile-effort").value = "exact";
+  find("profile-effort").dispatch("change");
+  find("profile-save").dispatch("click");
+  await settle();
+  assert.equal(profiles.length, 1);
+  assert.match(body.render(), /Enter a reasoning value/);
+  find("profile-reasoning").value = "high";
+  find("profile-save").dispatch("click");
+  await settle();
+  assert.equal(profiles[1].reasoning, "high");
+  assert.equal(profiles[1].effort, null);
+  assert.equal(profiles[1].mcp, null);
+  assert.deepEqual(profiles[1].require_mcp, ["docs"]);
+  find("profile-down").dispatch("click");
+  await settle();
+  assert.equal(profiles[0].name, "fallback");
+  find("profile-edit").dispatch("click");
+  assert.equal(find("profile-require_mcp").value, "docs");
+  assert.equal(find("profile-effort").value, "exact");
+  assert.equal(find("profile-reasoning").value, "high");
+  find("profile-remove").dispatch("click");
+  assert.equal(profiles.length, 2);
+  find("profile-remove").dispatch("click");
+  await settle();
+  assert.equal(profiles.length, 1);
+  assert.equal(profiles[0].name, "docs");
+});
+
+test("the preview and the desktop ship the same composer controls", () => {
+  const composer = (html) => html.match(/<form id="composer"[\s\S]*?<\/form>/)?.[0];
+  const preview = readFileSync(join(here, "../src/preview.html"), "utf8");
+  assert.match(composer(markup), /id="login-requests"/);
+  assert.equal(composer(preview), composer(markup), "run node desktop/tests/make-preview.mjs");
+});
+
+test("the chat shows pending accounts once and launches a single native login batch", async () => {
+  let pending = [{ agents: ["codex", "codex-review"], command: "codex login" },
+    { agents: ["claude"], command: "claude auth login" }];
+  const { el, calls, window } = await open({ pending_logins: () => pending, setup_login: null });
+  const box = el("login-requests");
+  assert.equal(box.hidden, false);
+  assert.match(box.render(), /codex, codex-review, claude/);
+  assert.equal(calls.some(([name]) => name === "setup_login"), false);
+  box.querySelectorAll("button")[0].dispatch("click");
+  await settle();
+  assert.deepEqual(calls.filter(([name]) => name === "setup_login"), [["setup_login", { agent: null }]]);
+  pending = [];
+  window.fire("focus");
+  await settle();
+  assert.ok(box.hidden);
+});
+
+test("Later dismisses one sign-in request and a new failure on the same account appears", async () => {
+  let observed = 12;
+  const { el, calls, window } = await open({
+    pending_logins: () => [{ agents: ["cursor"], observed_at: observed }],
+  });
+  const box = el("login-requests");
+  box.querySelectorAll("button")[1].dispatch("click");
+  window.fire("focus");
+  await settle();
+  assert.ok(box.hidden);
+  observed += 1;
+  window.fire("focus");
+  await settle();
+  assert.equal(box.hidden, false);
+  assert.equal(calls.some(([name]) => name === "setup_login"), false);
+});
+
+test("login commands stay local to the composer even with malformed arguments", async () => {
+  const { el, calls } = await open({ pending_logins: [{ agents: ["cursor"], command: "cursor-agent login" }], setup_login: null });
+  const before = calls.length;
+  for (const value of ["/login", "/login cursor", "/login grok-build", "/login grok cursor", "/login --all", "/login unknown; echo bad"]) {
+    el("message").value = value;
+    el("composer").dispatch("submit");
+    await settle();
+    assert.equal(el("message").value, "");
+  }
+  assert.deepEqual(calls.slice(before).filter(([n]) => n === "setup_login").map(([, a]) => a.agent), [null, "cursor", "grok-build", "grok cursor", "--all"]);
+  assert.equal(calls.slice(before).some(([n]) => ["send", "say", "ensure_host"].includes(n)), false);
+  assert.match(el("notice").textContent, /Use \/login/);
+});
+
+test("Setup offers one batch for the installed accounts still needing sign-in", async () => {
+  const setup = { ...SETUP, agents: [
+    { id: "cursor", status: "ready", signed_in: null, login: "cursor-agent login" },
+    { id: "grok-build", status: "ready", signed_in: false, login: "grok login" },
+    { id: "codex", status: "ready", signed_in: true, login: "codex login" },
+    { id: "missing", status: "not_installed", signed_in: false, login: "missing login" },
+  ] };
+  const { el, calls } = await open({ setup_status: setup, setup_login: null });
+  const together = el("setup-body").querySelectorAll("button").find((b) => b.textContent === "Sign in together…");
+  together.dispatch("click");
+  await settle();
+  assert.deepEqual(calls.filter(([n]) => n === "setup_login"), [["setup_login", { agent: "cursor grok-build" }]]);
 });

@@ -215,10 +215,39 @@ impl Activity {
     }
 
     pub fn set_routine_paused(&self, id: &str, paused: bool) -> Result<bool> {
-        Ok(self.connection.execute(
+        let tx = self.connection.unchecked_transaction()?;
+        let changed = tx.execute(
             "UPDATE routines SET paused=?2 WHERE id=?1",
             params![id, i64::from(paused)],
-        )? == 1)
+        )? == 1;
+        if changed && paused {
+            self.cancel_scheduled_hold(Some(id), None)?;
+        }
+        tx.commit()?;
+        Ok(changed)
+    }
+
+    /// Called under the write lock of the pause or deletion. Only a firing
+    /// owned by this routine or resident can be withdrawn. A user request in
+    /// the same conversation is independent of its schedules.
+    pub(super) fn cancel_scheduled_hold(
+        &self,
+        routine: Option<&str>,
+        thread: Option<&str>,
+    ) -> Result<()> {
+        let waiting: Option<String> = self
+            .connection
+            .query_row(
+                "SELECT thread_id FROM v_firings
+             WHERE (routine_id=?1 OR thread_id=?2) AND turn_state='held' LIMIT 1",
+                params![routine, thread],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(thread) = waiting {
+            self.cancel_hold_in_transaction(&thread, None)?;
+        }
+        Ok(())
     }
 
     /// Sets when it is next due, as resuming does after a pause.
@@ -249,10 +278,14 @@ impl Activity {
     }
 
     pub fn delete_routine(&self, id: &str) -> Result<bool> {
-        Ok(self
-            .connection
-            .execute("DELETE FROM routines WHERE id=?1", [id])?
-            == 1)
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.connection,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        self.cancel_scheduled_hold(Some(id), None)?;
+        let deleted = tx.execute("DELETE FROM routines WHERE id=?1", [id])? == 1;
+        tx.commit()?;
+        Ok(deleted)
     }
 
     /// Proposals nobody answered in time, removed; what was removed.
@@ -344,9 +377,8 @@ impl Activity {
         Ok(self
             .connection
             .prepare(
-                "SELECT f.id, f.routine_id, f.due_at, f.started_at, f.turn_id, f.skipped, t.state
-                 FROM firings f LEFT JOIN turns t ON t.id=f.turn_id
-                 WHERE f.routine_id=?1 ORDER BY f.id DESC LIMIT ?2",
+                "SELECT firing_id, routine_id, due_at, started_at, turn_id, skipped, turn_state
+                 FROM v_firings WHERE routine_id=?1 ORDER BY firing_id DESC LIMIT ?2",
             )?
             .query_map(params![routine, limit], |r| {
                 Ok(Firing {
@@ -362,11 +394,14 @@ impl Activity {
             .collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Whether the routine's last turn is still queued or running.
+    /// Each conversation has room for one pending hold. A second routine
+    /// in that conversation must not supersede an earlier request.
     pub fn routine_busy(&self, routine: &str) -> Result<bool> {
         Ok(self.connection.query_row(
             "SELECT EXISTS(SELECT 1 FROM firings f JOIN turns t ON t.id=f.turn_id
-                WHERE f.routine_id=?1 AND t.state IN ('queued','running'))",
+                WHERE f.routine_id=?1 AND t.state IN ('queued','running'))
+                OR EXISTS(SELECT 1 FROM routines r JOIN holds h ON h.thread_id=r.thread_id
+                    WHERE r.id=?1)",
             [routine],
             |r| r.get(0),
         )?)

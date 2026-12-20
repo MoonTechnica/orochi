@@ -129,6 +129,15 @@ pub struct Report {
     pub findings: Vec<Finding>,
 }
 
+impl Report {
+    /// A bridge may require sign-in either on startup or on the first real turn.
+    pub fn needs_login(&self) -> bool {
+        let auth = Some(ErrorKind::Authentication.key());
+        self.failed.as_deref() == auth
+            || self.turn.as_ref().and_then(|turn| turn.error.as_deref()) == auth
+    }
+}
+
 pub fn path(data: &Path, agent: &str) -> PathBuf {
     super::directory(data)
         .join("checked")
@@ -705,6 +714,12 @@ pub fn render(report: &Report) -> String {
     };
     out.push_str(&title);
     out.push('\n');
+    if report.needs_login() {
+        out.push_str(&format!(
+            "  Sign in with `orochi login {}` or `/login {}` in Orochi.\n",
+            report.agent, report.agent
+        ));
+    }
     if let Some(failed) = &report.failed {
         out.push_str(&format!("  could not be asked: {failed}\n"));
         return out;

@@ -2,9 +2,14 @@
 //! The shell. It owns a window and a connection, and does nothing else: every command below
 //! is one call into `view`, which is where the app's behavior lives and where it is tested.
 use orochi::activity::{ProjectRow, Thread};
-use orochi_desktop::view::{AgentRow, Client, Folder, Prompt, Remembered, RouteStats, Said};
+use orochi_desktop::view::{
+    AgentRow, Client, Folder, PendingLogin, Prompt, Remembered, RouteStats, Said,
+};
 use std::sync::{Arc, Mutex};
 use tauri::{Emitter, Manager, State};
+
+#[cfg(any(test, not(target_os = "macos")))]
+mod login_terminal;
 
 /// The one connection this window reads through. `Client` is not `Sync` (a SQLite connection
 /// is not), so the window holds it behind a mutex and never across an await.
@@ -203,6 +208,31 @@ fn mcp_decide(
 }
 
 #[tauri::command]
+fn execution_profiles(open: State<'_, Open>) -> Result<Vec<orochi::profiles::Profile>, String> {
+    let (config, _) = open.0.lock().unwrap().paths();
+    ext::profiles(&config).map_err(fail)
+}
+
+#[tauri::command]
+async fn save_execution_profiles(
+    open: State<'_, Open>,
+    expected: Vec<orochi::profiles::Profile>,
+    profiles: Vec<orochi::profiles::Profile>,
+) -> Result<(), String> {
+    let (config, _) = open.0.lock().unwrap().paths();
+    blocking(move || ext::save_profiles(&config, &expected, profiles)).await
+}
+
+#[tauri::command]
+async fn preview_profile(
+    open: State<'_, Open>,
+    request: ext::PreviewRequest,
+) -> Result<serde_json::Value, String> {
+    let (config, data) = open.0.lock().unwrap().paths();
+    blocking(move || ext::preview_profile(&orochi(), &config, &data, &request)).await
+}
+
+#[tauri::command]
 async fn extensions(open: State<'_, Open>) -> Result<ext::Extensions, String> {
     let (config, data) = open.0.lock().unwrap().paths();
     blocking(move || Ok(ext::extensions(&config, &data))).await
@@ -281,13 +311,33 @@ fn decision_key(open: State<'_, Open>, provider: String, key: String) -> Result<
     orochi_desktop::view::decision_key(&config, &data, &provider, &key).map_err(fail)
 }
 
-/// Opens Terminal on an agent's own sign-in command, with Orochi's toolchain in front.
 #[tauri::command]
-fn setup_login(open: State<'_, Open>, agent: String) -> Result<(), String> {
+fn pending_logins(open: State<'_, Open>) -> Result<Vec<PendingLogin>, String> {
+    open.0.lock().unwrap().pending_logins().map_err(fail)
+}
+
+/// Open one Terminal for pending sign-ins or an explicitly selected agent.
+#[tauri::command]
+fn setup_login(open: State<'_, Open>, agent: Option<String>) -> Result<(), String> {
     let (config, data) = open.0.lock().unwrap().paths();
-    let command =
-        orochi_desktop::view::setup_login_command(&config, &data, &agent).map_err(fail)?;
-    in_terminal(&command)
+    #[cfg(target_os = "macos")]
+    {
+        let command = orochi_desktop::view::login_terminal_command(
+            &orochi(),
+            &config,
+            &data,
+            agent.as_deref(),
+        )
+        .map_err(fail)?;
+        in_terminal(&command)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let command =
+            orochi_desktop::view::login_invocation(&orochi(), &config, &data, agent.as_deref())
+                .map_err(fail)?;
+        login_terminal::open(command).map_err(|error| error.to_string())
+    }
 }
 
 /// Stops a setup job: the whole process group, so nothing it started is left downloading.
@@ -1402,6 +1452,17 @@ fn roster(open: State<'_, Open>) -> Result<orochi::roster::Listing, String> {
     open.0.lock().unwrap().roster().map_err(fail)
 }
 
+#[tauri::command]
+async fn detect_installed(
+    open: State<'_, Open>,
+) -> Result<orochi::harness::detect::Changes, String> {
+    let (_, data) = open.0.lock().unwrap().paths();
+    tauri::async_runtime::spawn_blocking(move || orochi_desktop::view::detect_installed(&data))
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(fail)
+}
+
 /// The simulators on this Mac, for the Simulator tab.
 #[tauri::command]
 async fn simulator_devices(
@@ -1676,6 +1737,15 @@ fn set_level(open: State<'_, Open>, thread: String, level: String) -> Result<(),
 #[tauri::command]
 fn interrupt(open: State<'_, Open>, thread: String) -> Result<(), String> {
     open.0.lock().unwrap().interrupt(&thread).map_err(fail)
+}
+
+#[tauri::command]
+fn cancel_wait(open: State<'_, Open>, thread: String, since: i64) -> Result<bool, String> {
+    open.0
+        .lock()
+        .unwrap()
+        .cancel_wait(&thread, since)
+        .map_err(fail)
 }
 
 #[tauri::command]
@@ -2428,6 +2498,7 @@ fn main() {
             places,
             set_place,
             setup_login,
+            pending_logins,
             open_docs,
             cancel_job,
             sandbox_secret,
@@ -2511,6 +2582,7 @@ fn main() {
             save_org_team,
             save_settings,
             roster,
+            detect_installed,
             set_roster,
             set_roster_note,
             suggest_roster,
@@ -2537,6 +2609,9 @@ fn main() {
             mcp_logout,
             mcp_decide,
             extensions,
+            execution_profiles,
+            save_execution_profiles,
+            preview_profile,
             extension_toggle,
             extensions_machine,
             skill_add,
@@ -2545,6 +2620,7 @@ fn main() {
             plugin_install,
             plugin_remove,
             interrupt,
+            cancel_wait,
             set_level,
             seen,
             changed,

@@ -1,0 +1,21 @@
+# Use the unambiguous name. The executable named agent may belong to another CLI.
+id = "cursor"
+name = "Cursor Agent"
+provider = "cursor"
+command = "cursor-agent"
+args = ["acp"]
+sources = [
+    "https://cursor.com/docs/cli/acp",
+    "https://cursor.com/docs/cli/reference/authentication",
+    "https://youtrack.jetbrains.com/issue/IJAI-3864",
+    "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json",
+]
+
+[signin]
+login = "cursor-agent login"
+env = ["CURSOR_API_KEY"]
+acp = [{ method = "cursor_login" }]
+hint = "Run cursor-agent login on this machine. Use a separate API key for a headless environment."
+
+[install]
+docs = "https://cursor.com/docs/cli/installation"

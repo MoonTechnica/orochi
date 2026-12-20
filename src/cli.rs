@@ -1,3 +1,4 @@
+mod catalog;
 use crate::{
     config::{Config, Paths, PermissionMode},
     policy::Registry,
@@ -6,6 +7,7 @@ use crate::{
     types::{Overrides, now},
 };
 use anyhow::{Context, Result, bail, ensure};
+pub use catalog::CatalogCommand;
 use clap::{Parser, Subcommand};
 
 /// The thread an argument names, accepting the short id `orochi threads` prints.
@@ -59,6 +61,12 @@ pub struct Cli {
     /// Discover and score candidates without sending a task prompt.
     #[arg(long)]
     pub dry_run: bool,
+    /// Preview with saved capabilities and local profiling only. Starts no agent or model.
+    #[arg(long, requires_all = ["dry_run", "task"], conflicts_with = "worktree")]
+    pub offline: bool,
+    /// Preview how a read-only seat would be routed.
+    #[arg(long, requires_all = ["dry_run", "task"])]
+    pub preview_read_only: bool,
     /// Resume a locally recorded ACP session belonging to this repository (without a task: in a conversation).
     #[arg(long)]
     pub resume: Option<String>,
@@ -123,7 +131,11 @@ pub enum Command {
     /// Converse interactively; the default when `orochi` starts on a terminal without a task.
     Chat,
     /// Expose Orochi as an ACP v1 agent over stdin/stdout.
-    Serve,
+    Serve {
+        /// Handle pending sign-ins in the editor's foreground terminal, then exit.
+        #[arg(long)]
+        login: bool,
+    },
     /// Implement, review and integrate through independent ACP sessions.
     Collaborate {
         task: String,
@@ -159,6 +171,17 @@ pub enum Command {
         command: Option<AgentsCommand>,
         #[arg(long)]
         discover: bool,
+    },
+    /// Sign in through the original CLI or the agent's own ACP authentication flow.
+    Login {
+        /// Sign in to these agents in order. By default only pending requests are handled.
+        agents: Vec<String>,
+        /// Include installed native CLIs on the roster, even if they have no outstanding request.
+        #[arg(long, conflicts_with = "agents")]
+        all: bool,
+        /// Show the requested sign-ins without running any CLI.
+        #[arg(long)]
+        list: bool,
     },
     /// Show the MCP servers agents are given here, and sign in to the remote ones.
     Mcp {
@@ -280,6 +303,16 @@ pub enum Command {
         restore: Option<String>,
         #[arg(long)]
         json: bool,
+    },
+    /// List, enable or disable execution profiles in the user configuration.
+    Profiles {
+        #[command(subcommand)]
+        command: Option<CatalogCommand>,
+    },
+    /// List local skills and plugins, or turn one on or off by its full ID.
+    Extensions {
+        #[command(subcommand)]
+        command: Option<CatalogCommand>,
     },
     /// Which of each agent's models the scheduler may use: shown, set by hand, or proposed.
     #[command(subcommand)]
@@ -412,8 +445,7 @@ pub enum SandboxCommand {
     Ports { path: Option<PathBuf> },
     /// What each agent is signed in with inside a sandbox, carried from this machine.
     Auth,
-    /// Make the credential an agent signs in with inside, its own documented way
-    /// (`claude setup-token` for Claude Code).
+    /// Use the authentication method the agent supports inside a sandbox.
     Login { agent: String },
     /// Values agents in sandboxes read (API keys, tokens), kept in this machine's keychain.
     #[command(subcommand)]
@@ -487,10 +519,10 @@ pub enum DecisionCommand {
 pub enum RosterCommand {
     /// Every agent, what of it is on the roster, and the models it last advertised here.
     Show,
-    /// Set one agent's roster: fragments of model IDs, or none for every model it has.
+    /// Set one agent's roster with model IDs or * globs. Omit IDs to allow all models.
     Set {
         agent: String,
-        /// Case-insensitive fragments of model IDs, as `orochi roster show` lists them.
+        /// Case-insensitive whole model IDs or * globs. See `orochi roster show`.
         models: Vec<String>,
         /// Take the agent out of the field altogether.
         #[arg(long)]
@@ -579,6 +611,9 @@ pub enum AgentsCommand {
     Remove { id: String },
     /// Look for ACP agents already installed on this machine and list them, turned off
     Detect {
+        /// Look for known ACP commands locally without contacting the registry.
+        #[arg(long, conflicts_with = "background")]
+        offline: bool,
         /// Only when the daily look is due, saying nothing
         #[arg(long, hide = true)]
         background: bool,
@@ -708,6 +743,21 @@ pub async fn execute(mut cli: Cli) -> Result<u8> {
     let paths = Paths::resolve(cli.config, cli.data_dir)?;
     crate::setup::register_data(&paths.data);
     crate::notify::work::configure(&paths.config, &paths.data);
+    match &cli.command {
+        Some(Command::Roster(
+            command
+            @ (RosterCommand::Show | RosterCommand::Set { .. } | RosterCommand::Note { .. }),
+        )) => {
+            return catalog::roster(&paths, command, cli.json);
+        }
+        Some(Command::Profiles { command }) => {
+            return catalog::run(&paths, true, command.as_ref(), cli.json);
+        }
+        Some(Command::Extensions { command }) => {
+            return catalog::run(&paths, false, command.as_ref(), cli.json);
+        }
+        _ => {}
+    }
     if let Some(Command::Config(command)) = &cli.command {
         match command {
             ConfigCommand::Path => println!("{}", paths.config.display()),
@@ -742,6 +792,15 @@ pub async fn execute(mut cli: Cli) -> Result<u8> {
                 for server in &mut config.mcp.servers {
                     for value in server.env.values_mut().chain(server.headers.values_mut()) {
                         *value = "[redacted]".into();
+                    }
+                }
+                for profile in &mut config.profiles {
+                    if !profile.system_prompt.is_empty() {
+                        profile.system_prompt = "[redacted]".into();
+                    }
+                    for hook in &mut profile.hooks {
+                        hook.command = "[redacted]".into();
+                        hook.args.fill("[redacted]".into());
                     }
                 }
                 if cli.json {
@@ -861,6 +920,53 @@ pub async fn execute(mut cli: Cli) -> Result<u8> {
         config.scheduler.permission = permission;
     }
     config.sandbox.force = cli.sandbox;
+    config.discovery.offline = cli.offline;
+    let sign_in = match &cli.command {
+        Some(Command::Login { agents, list, all }) => {
+            use crate::login::Selection;
+            ensure!(
+                cli.agent.is_none() || (!*all && agents.is_empty()),
+                "choose agents after login or use --agent, not both"
+            );
+            let selected = if *all {
+                Selection::Installed
+            } else if !agents.is_empty() {
+                Selection::Named(agents.clone())
+            } else if let Some(id) = &cli.agent {
+                Selection::Named(vec![id.clone()])
+            } else {
+                Selection::Pending
+            };
+            Some((selected, *list))
+        }
+        Some(Command::Serve { login: true }) => Some((crate::login::Selection::Pending, false)),
+        _ => None,
+    };
+    if let Some((selection, list)) = sign_in {
+        let store = Store::open(&paths.data)?;
+        if list || cli.dry_run || cli.json {
+            let requests = crate::login::plan(&config, &store, &selection)?;
+            if cli.json {
+                println!("{}", serde_json::to_string_pretty(&requests)?);
+            } else if requests.is_empty() {
+                println!("No pending sign-ins.");
+            } else {
+                for request in requests {
+                    println!(
+                        "{} · {}",
+                        request.agents.join(", "),
+                        request
+                            .command
+                            .as_deref()
+                            .unwrap_or("ask the agent via ACP")
+                    );
+                }
+            }
+        } else {
+            crate::login::run(&config, &store, &selection).await?;
+        }
+        return Ok(0);
+    }
     if let Some(Command::Init { host_only }) = cli.command {
         crate::sandbox::setup::run(&config.sandbox, &paths.data, host_only)?;
         return Ok(0);
@@ -997,26 +1103,40 @@ pub async fn execute(mut cli: Cli) -> Result<u8> {
         (_, Some(worktree)) => Some(crate::worktrees::hold(&worktree)?),
     };
     let store = Store::open(&paths.data)?;
+    // A command scan is local inventory. Even on a machine with overdue
+    // routines it must not wake another agent or change a running session.
+    let scanning = matches!(
+        cli.command,
+        Some(Command::Agents {
+            command: Some(AgentsCommand::Detect { .. }),
+            ..
+        })
+    );
     // Routines waiting with nobody keeping time for them (after a restart, say) are picked up
     // by whichever command runs first. Asking is a lookup and a lock; never fatal.
-    if !matches!(
-        cli.command,
-        Some(
-            Command::Keeper { .. }
-                | Command::Routines { .. }
-                | Command::Resident { .. }
-                | Command::Notices { .. }
-                | Command::Notify { .. }
+    if !cli.dry_run
+        && !scanning
+        && !matches!(
+            cli.command,
+            Some(
+                Command::Keeper { .. }
+                    | Command::Routines { .. }
+                    | Command::Resident { .. }
+                    | Command::Notices { .. }
+                    | Command::Notify { .. }
+            )
         )
-    ) {
+    {
         let _ = crate::keeper::ensure(&config, &paths.config, &paths.data);
     }
     #[cfg(unix)]
-    {
+    if !cli.offline && !scanning {
         let leases = paths.data.join("processes");
         crate::process::enable(std::env::current_exe()?, leases.clone())?;
-        crate::research::launch(&paths.config, &paths.data);
-        crate::harness::detect::launch(&paths.config, &paths.data);
+        if !cli.dry_run {
+            crate::research::launch(&paths.config, &paths.data);
+            crate::harness::detect::launch(&paths.config, &paths.data);
+        }
         let reaped = crate::process::reap(&leases);
         if reaped > 0 {
             eprintln!(
@@ -1027,7 +1147,7 @@ pub async fn execute(mut cli: Cli) -> Result<u8> {
     // `--continue` picks up the conversation as well as the session: its turns belong in the
     // thread that already holds them.
     let mut continued_thread = None;
-    if cli.continue_last && config.activity.enabled {
+    if cli.continue_last && config.activity.enabled && !cli.dry_run {
         continued_thread =
             crate::activity::Activity::open(&paths.data, config.activity.retention_days)
                 .and_then(|activity| activity.latest_thread(&store.repository_id(&root)?))
@@ -1446,7 +1566,7 @@ pub async fn execute(mut cli: Cli) -> Result<u8> {
             command: Some(command),
             ..
         }) => {
-            return agents_command(command, &config, &paths, cli.json).await;
+            return agents_command(command, &config, &paths, &store, cli.json).await;
         }
         Some(Command::Agents {
             discover,
@@ -2163,7 +2283,7 @@ pub async fn execute(mut cli: Cli) -> Result<u8> {
             println!("{}", serde_json::to_string_pretty(&report)?);
             return Ok(collaboration_code(&report));
         }
-        Some(Command::Serve) => {
+        Some(Command::Serve { .. }) => {
             crate::gateway::serve(config, paths.config.clone(), paths.data).await?;
         }
         Some(Command::QuotaIngest { agent }) => {
@@ -2250,41 +2370,8 @@ pub async fn execute(mut cli: Cli) -> Result<u8> {
                         println!("{}", serde_json::to_string_pretty(&notes)?);
                     }
                 }
-                RosterCommand::Show => {
-                    let listing = crate::roster::listing(&config, &policies, &paths.data);
-                    if cli.json {
-                        println!("{}", serde_json::to_string_pretty(&listing)?);
-                    } else {
-                        print_roster(&listing);
-                    }
-                }
-                RosterCommand::Set { agent, models, off } => {
-                    let mut config = config;
-                    crate::roster::set(&mut config, &agent, &models, off)?;
-                    config.save(&paths.config)?;
-                    let entry = config.agents.iter().find(|a| a.id == agent).unwrap();
-                    println!(
-                        "{agent}: {}{}",
-                        if entry.enabled { "" } else { "off; " },
-                        if entry.models.is_empty() {
-                            "every model it advertises".to_owned()
-                        } else {
-                            entry.models.join(", ")
-                        }
-                    );
-                    println!("wrote {}", paths.config.display());
-                }
-                RosterCommand::Note { agent, model, text } => {
-                    let mut config = config;
-                    let text = text.join(" ");
-                    crate::roster::set_note(&mut config, &agent, &model, &text)?;
-                    config.save(&paths.config)?;
-                    let entry = config.agents.iter().find(|a| a.id == agent).unwrap();
-                    match entry.notes.get(model.trim()) {
-                        Some(note) => println!("{agent} {model}: {note}"),
-                        None => println!("{agent} {model}: no note"),
-                    }
-                    println!("wrote {}", paths.config.display());
+                RosterCommand::Show | RosterCommand::Set { .. } | RosterCommand::Note { .. } => {
+                    unreachable!()
                 }
                 RosterCommand::Suggest { dry_run } => {
                     let suggestion = tokio::select! {
@@ -2307,7 +2394,7 @@ pub async fn execute(mut cli: Cli) -> Result<u8> {
                     if dry_run {
                         return Ok(0);
                     }
-                    let mut config = config;
+                    let before = config.clone();
                     let memory = crate::memory::Memory::open(&paths.data, &config.memory);
                     let repository = match &memory {
                         Some(memory) => memory.place(&store, &root)?,
@@ -2320,7 +2407,7 @@ pub async fn execute(mut cli: Cli) -> Result<u8> {
                         now(),
                     )?;
                     if !applied.rosters.is_empty() {
-                        config.save(&paths.config)?;
+                        crate::roster::save_changes(&paths.config, &before, &config)?;
                         if !cli.json {
                             println!("wrote {}", paths.config.display());
                         }
@@ -2540,9 +2627,12 @@ pub async fn execute(mut cli: Cli) -> Result<u8> {
         }
         Some(
             Command::Config(_)
+            | Command::Profiles { .. }
+            | Command::Extensions { .. }
             | Command::Policy(_)
             | Command::Sandbox(_)
             | Command::Init { .. }
+            | Command::Login { .. }
             | Command::Setup { .. }
             | Command::Decision(_)
             | Command::Places { .. }
@@ -2594,7 +2684,9 @@ pub async fn execute(mut cli: Cli) -> Result<u8> {
                 .await;
             }
             let repo = store.repository_id(&root)?;
-            let _lock = workspace_lock(&paths.data, &repo, shared)?;
+            let _lock = (!cli.offline)
+                .then(|| workspace_lock(&paths.data, &repo, shared))
+                .transpose()?;
             let policies = Registry::load(&paths.data)?;
             let overrides = Overrides {
                 agent: cli.agent,
@@ -2656,7 +2748,7 @@ pub async fn execute(mut cli: Cli) -> Result<u8> {
                     attachments: vec![],
                     peer: None,
                     verify: true,
-                    read_only: false,
+                    read_only: cli.preview_read_only,
                     place: None,
                     seat: recorded.as_ref().map(|(_, seat, _)| seat.clone()),
                     answerer: crate::activity::recorder::Answerer::Local(permission),
@@ -2796,10 +2888,21 @@ async fn agents_command(
     command: AgentsCommand,
     config: &Config,
     paths: &Paths,
+    store: &Store,
     as_json: bool,
 ) -> Result<u8> {
     use crate::harness::{self, registry};
     let data = &paths.data;
+    let record_check = |reports: &[harness::check::Report]| -> Result<u8> {
+        for report in reports.iter().filter(|row| row.needs_login()) {
+            store.request_login(&report.agent)?;
+        }
+        Ok(u8::from(
+            reports
+                .iter()
+                .any(|r| r.failed.is_some() || r.needs_login()),
+        ))
+    };
     match command {
         AgentsCommand::Check { agents, prompt } => {
             for id in &agents {
@@ -2821,7 +2924,7 @@ async fn agents_command(
                     println!("{}", harness::check::render(report));
                 }
             }
-            Ok(u8::from(reports.iter().any(|r| r.failed.is_some())))
+            record_check(&reports)
         }
         AgentsCommand::Show { id: None } => {
             let known = harness::known();
@@ -3007,16 +3110,23 @@ async fn agents_command(
             for report in &reports {
                 println!("\n{}", harness::check::render(report));
             }
-            Ok(u8::from(reports.iter().any(|r| r.failed.is_some())))
+            record_check(&reports)
         }
-        AgentsCommand::Detect { background } => {
+        AgentsCommand::Detect {
+            background,
+            offline,
+        } => {
             if background {
                 if config.discovery.detect && harness::detect::due(data) {
                     let _ = harness::detect::run(data).await;
                 }
                 return Ok(0);
             }
-            let changes = harness::detect::run(data).await?;
+            let changes = if offline {
+                harness::detect::local(data)?
+            } else {
+                harness::detect::run(data).await?
+            };
             harness::load(data);
             if as_json {
                 println!("{}", serde_json::to_string_pretty(&changes)?);
@@ -3029,7 +3139,13 @@ async fn agents_command(
                 println!("Gone {id}: its command is no longer on this machine");
             }
             if changes.found.is_empty() && changes.gone.is_empty() {
-                println!("Nothing new: no other ACP agent the registry lists is installed here.");
+                if offline {
+                    println!("No new ACP commands found on this machine.");
+                } else {
+                    println!(
+                        "Nothing new: no other ACP agent the registry lists is installed here."
+                    );
+                }
             }
             Ok(0)
         }
@@ -3388,6 +3504,7 @@ async fn sandbox(
             let secrets = sbx::auth::Secrets::open(data, &config.mcp);
             match command {
                 SecretCommand::Set { name } => {
+                    sbx::auth::Secrets::validate_name(&name)?;
                     let value = sbx::auth::read_hidden(&format!("{name} (not shown): "))?;
                     secrets.set(&name, &value)?;
                     println!("{name} stored; agents in sandboxes that read it get it.");
@@ -3437,45 +3554,6 @@ async fn sandbox(
         }
     }
     Ok(0)
-}
-
-fn print_roster(listing: &crate::roster::Listing) {
-    for agent in &listing.agents {
-        let state = match (agent.enabled, agent.routing_only) {
-            (false, _) => "off",
-            (true, true) => "adviser",
-            (true, false) => "on",
-        };
-        println!(
-            "{:<16} {:<8} {}",
-            agent.id,
-            state,
-            if agent.models.is_empty() {
-                "every model it advertises".to_owned()
-            } else {
-                agent.models.join(", ")
-            }
-        );
-        if !agent.installed {
-            println!(
-                "  ({}: `orochi setup --install {}`)",
-                agent.status, agent.id
-            );
-        } else if agent.known.is_empty() {
-            println!("  (not discovered here yet: `orochi agents --discover`)");
-        }
-        for model in &agent.known {
-            println!(
-                "  {} {:<40} {}",
-                if model.chosen { "*" } else { " " },
-                model.id,
-                model.about
-            );
-            if let Some(note) = &model.note {
-                println!("    you said: {note}");
-            }
-        }
-    }
 }
 
 async fn decision(

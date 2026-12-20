@@ -54,7 +54,41 @@ pub(super) struct Hosted {
 pub(super) enum End {
     Done,
     Cancelled,
+    Refusal,
+    TurnLimit,
+    RateLimit(Option<i64>),
+    Authentication,
     Failed(String),
+}
+
+/// Only this turn's typed terminal note is authoritative. An unrelated
+/// account can be asking for sign-in in another seat at the same time.
+fn termination(store: &Shared, thread: &str, turn: &str, state: &str) -> End {
+    let note = store
+        .lock()
+        .expect("activity store")
+        .connection()
+        .query_row(
+            "SELECT key, data FROM items WHERE thread_id=?1 AND turn_id=?2
+         AND attempt_id IS NULL AND status='failed'
+         AND key IN ('login_required','refusal','turn_limit','rate_limit')
+         ORDER BY id DESC LIMIT 1",
+            [thread, turn],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)),
+        )
+        .ok();
+    match note.as_ref().map(|(key, _)| key.as_str()) {
+        Some("login_required") => End::Authentication,
+        Some("refusal") => End::Refusal,
+        Some("turn_limit") => End::TurnLimit,
+        Some("rate_limit") => {
+            End::RateLimit(note.and_then(|(_, data)| {
+                serde_json::from_str::<Value>(&data?).ok()?["resetAt"].as_i64()
+            }))
+        }
+        _ if state == "interrupted" => End::Cancelled,
+        _ => End::Failed("task incomplete; evaluator failed or eligible agents exhausted".into()),
+    }
 }
 
 /// Where a session's own MCP servers wait for the thread's host, which is another process and
@@ -675,10 +709,8 @@ pub(super) async fn run(
                 return match state.as_str() {
                     _ if interrupted => End::Cancelled,
                     "completed" => End::Done,
-                    "interrupted" | "withdrawn" => End::Cancelled,
-                    _ => End::Failed(
-                        "task incomplete; evaluator failed or eligible agents exhausted".into(),
-                    ),
+                    "withdrawn" => End::Cancelled,
+                    _ => termination(&store, &thread, &turn, &state),
                 };
             }
         } else {

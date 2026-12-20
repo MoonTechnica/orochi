@@ -92,6 +92,8 @@ fn choose(
 ) -> Result<(String, Option<String>)> {
     let mut scoring = selection.config.clone();
     scoring.learning.strategy = LearningStrategy::Static;
+    scoring.profiles.clear();
+    scoring.scheduler.permission = crate::config::PermissionMode::Deny;
     let task = TaskDescriptor::synthetic("routing", selection.complexity);
     let overrides = Overrides {
         reasoning: choice.reasoning.clone(),

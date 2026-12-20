@@ -21,6 +21,7 @@ limit = ["resource_exhausted", "quota exceeded"]
 
 # Headless uses cached credentials, ~/.gemini/.env, or GEMINI_API_KEY / GOOGLE_* variables.
 [signin]
+login = "gemini"
 files = [".gemini/.env", ".gemini/oauth_creds.json", ".gemini/google_accounts.json", ".config/gcloud/application_default_credentials.json"]
 env = ["GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_LOCATION", "GOOGLE_GENAI_USE_VERTEXAI"]
 hint = "sign in on this machine (`gemini`), or `orochi sandbox secret set GEMINI_API_KEY`"

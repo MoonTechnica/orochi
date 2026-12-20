@@ -119,6 +119,7 @@ pub(crate) fn queue(
         "SELECT r.next_at, r.paused, COALESCE(r.brain_checked_at, r.created_at),
                 EXISTS (SELECT 1 FROM firings f WHERE f.routine_id=r.id
                     AND f.settled=0 AND f.skipped IS NULL AND f.turn_id IS NOT NULL)
+                  OR EXISTS (SELECT 1 FROM holds h WHERE h.thread_id=r.thread_id)
          FROM routines r WHERE r.id=?1",
         [&routine.id],
         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),

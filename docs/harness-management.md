@@ -2,12 +2,14 @@
 
 Orochi does not run an agent loop of its own. The loop — calling the model, running its tools,
 keeping its context — belongs to the coding CLIs it drives: Claude Code, Codex, Antigravity,
-OpenCode and anything else that speaks the [Agent Client Protocol](https://agentclientprotocol.com).
+OpenCode, Grok Build, Cursor and anything else that speaks the [Agent Client Protocol](https://agentclientprotocol.com).
 Orochi is the layer above them: which harness takes a request, on which model and at what effort,
 who works beside it, what is remembered, what is merged, and what the work cost.
 
 This page covers the part of that layer that is about the harnesses themselves: describing one,
 asking one what it supports, adding one, and presenting all of them to an editor as a single agent.
+For per-task model selection, reasoning, instructions, tools and hooks, see
+[Execution profiles](execution-profiles.md).
 
 Two things are deliberately **not** done:
 
@@ -17,7 +19,9 @@ Two things are deliberately **not** done:
 
 ## A harness is a file
 
-Everything Orochi knows about one harness that the protocol does not say is in one TOML file:
+A TOML file describes each harness. [Agent sign-in](agent-sign-in.md) also covers native login commands for registry agents and ACP authentication.
+
+Look for the descriptor under
 `harnesses/<id>.toml` in the source tree for the bundled ones, `<data>/harnesses/<id>.toml` for
 the ones added on a machine. An installed file replaces the bundled one of the same id, so a
 correction does not need a release. `orochi agents show <id>` prints the one in use.
@@ -32,11 +36,12 @@ correction does not need a release. `orochi agents show <id>` prints the one in 
 | `[native]` | the vendor's CLI and the variable its bridge finds it by | discovery |
 | `[adapter]` | the ACP bridge Orochi installs: an npm package at one version, a PyPI package at one version, or one archive per platform with its SHA-256 | discovery |
 | `[lean]` | how the harness is asked a bare question without its coding prompt | classifier, advisers, roster |
+| `[prompt_meta]` | how to append `{instruction}` to the adapter's system prompt | execution sessions on new and load |
 | `[errors]` | its wording for a spent account; whether a failure is about one model | error classification, cooldowns |
 | `[usage]` | whether a token figure covers the turn or one model request | `orochi runs`, the conformance check |
 | `[subagents]` | where in `_meta` an agent it runs inside a tool call names its parent | the live task tree |
 | `[quota]` | which read-only probe reads what the account has left | quota refresh |
-| `[signin]` | the files and variables its sign-in lives in, how to sign in; `carried` (files taken into a sandbox that are not a sign-in), `providers` (a config file whose providers count as one), `sandbox_dir` (its folder in the sandbox image's credential store), `[signin.token]` (a command that prints a long-lived token for sandboxes) | setup, sandbox sign-in, sandbox mounts |
+| `[signin]` | `login` names the native CLI and fixed arguments. `acp` lists advertised methods that can reuse an existing sign-in without interaction. The remaining fields describe account variables and files, including `carried` (support files), `providers` (a provider config file) and `sandbox_dir` (the folder in the sandbox credential store). | local sign-in, ACP initialization, setup, sandbox mounts |
 | `unattended_mode` | the session mode that runs without asking, taken where the person allowed everything | the scheduler |
 | `reads` | repository files it reads as its own configuration | the context cache key |
 | `skills` | its skill folder under the home directory | the skills note |
@@ -55,6 +60,16 @@ path in it, a package name that is not one, a version that is not a version, an 
 plain http or without a checksum, a sign-in file outside the home directory.
 
 ## Asking a harness what it supports
+
+A scheduled run probes the models on its roster and keeps the names of the others for the
+roster editor. Explicit discovery visits the full list. For up to a day Orochi can reuse
+the selectors when the launch, ACP identity, advertised models and current selectors agree.
+A failed model probe shortens that window to five minutes. Expanding the roster to include
+an unprobed model triggers discovery again. Opening a session for the selected tools can reuse
+the probes made earlier in that run. Orochi checks the settings on the live execution session.
+
+`orochi --dry-run --offline "Review the API"` can inspect an older snapshot. It prints the
+age of the data and starts no agents. See [the limits of a preview](execution-profiles.md#preview-a-route).
 
 ```sh
 orochi agents check                 # every configured agent; sends no prompt
@@ -117,8 +132,9 @@ generic policy priors rather than borrowing another vendor's.
 ## Agents already on the machine
 
 ```sh
-orochi agents detect     # look now; also done once a day on its own
-orochi roster set <id>   # turn one on
+orochi agents detect           # check installed commands against the ACP registry
+orochi agents detect --offline # scan known commands without contacting the registry
+orochi roster set <id>         # turn one on
 ```
 
 An ACP agent that is already installed is listed without being asked for. Once a day (after a
@@ -126,7 +142,21 @@ run's discovery, and when the window opens) Orochi reads the ACP registry and lo
 path for each entry's command — the executable its archive holds, else the command named after
 its npm or Python package. One that is there gets a descriptor that starts it where it is, with
 the registry's own arguments; nothing is installed. A harness Orochi describes but does not list
-by default (Gemini CLI) is listed the same way.
+by default (Gemini CLI, Grok Build or Cursor) is listed the same way.
+
+**Find installed CLIs** on the desktop and `agents detect --offline` use the same local scan.
+They check the bundled harnesses and [37 additional command definitions](../harnesses/acp-commands.json)
+from the [ACP registry](https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json)
+on 2026-12-20. Each entry names an executable and the arguments that start it in ACP mode.
+Its version identifies the registry entry. Detection runs no program to inspect its version.
+The list uses the actual CLI names (including `qwen` and `dirac`), lists the two Kimi
+packages once under `kimi` and leaves the fast-agent model to the user's configuration.
+It contains no download instructions. A local scan keeps the next registry update due.
+
+If a CLI offers ACP directly as well as through a separate bridge, a descriptor can
+specify `[native]` with `command` and `acp_args`. For example, the Antigravity preset
+uses `agy acp` when `agy_acp_server.par` is absent. An explicit path or custom
+arguments take precedence.
 
 **Everything found this way starts off.** A program found by its name has not been chosen by
 anyone, so it is in the agent list with `enabled = false` and is never started for work until it
@@ -178,25 +208,40 @@ Details that matter:
 
 ## When an agent stops on an error
 
-An API error, a dropped stream or a crashed CLI ends a turn with an error rather than an answer.
-What Orochi does, in order:
+An interrupted chat keeps one task, activity seat and workspace lock while the scheduler
+looks for a replacement. Each attempt has a separate route, usage record and outcome.
+The scheduler uses this turn's own failure, even when other seats finish concurrently.
 
-1. **Another candidate at once**, where the route is free to change (a first turn, a one-shot
-   run): the next model or agent that passed every gate takes the task.
-2. **The same agent again, after a wait**, where there is no other candidate (a conversation
-   keeps its agent and model): `scheduler.retry_wait_secs` × the attempts made (5 s, then 10 s),
-   up to `scheduler.max_attempts` (3). Where the agent loads sessions the retry runs in the
-   session that broke off and is told to carry on from where it stopped; otherwise it gets the
-   task again with a note that an attempt failed.
-3. **Another agent**, in a console conversation whose agent still failed: the model that broke is
-   left out of routing for ten minutes and the request goes on with whoever is picked next, from
-   the conversation's transcript — the same path an account that ran out takes.
+1. **Authentication** pauses the selected agent's work and requests [sign-in](agent-sign-in.md).
+   No cooldown is added. A failed background probe can request sign-in without blocking
+   a healthy unrelated candidate. No login runs unattended.
+2. **Cancellation, refusal, a permission denial or a turn limit** stops the work. A finished
+   conversation reply with failing checks waits for review.
+3. **Unavailable agent, broken stream, timeout, exhausted tokens, a usage limit or a
+   configuration failure** triggers selection of a fresh eligible agent. The new route is
+   scored with its own model, effort, mode, tools, skills and profile. Explicit one-shot
+   pins, collaboration restrictions and capability gates still apply.
+4. **No alternative** can leave a recoverable single route. A different model may still be
+   usable after a model-scoped limit. A transient interruption can resume within
+   `scheduler.max_attempts` and `scheduler.retry_wait_secs`. A chat can hand work to
+   each available agent once even if same-route retries are disabled. A collaboration
+   plan uses its explicit attempt budget and `fallback` setting.
 
-A usage limit, a rejected sign-in and an unreachable provider cool the account down and skip
-step 2. A turn the agent *finished* is never retried in a conversation, whatever its checks said.
+The handoff includes relevant conversation history, the current request, acknowledged
+mid-turn instructions, the latest public reply fragment, pre-existing changes, current
+files, diff statistics and checks. Provider diagnostics, thoughts, authorization state
+and session IDs stay out of the handoff. The new agent verifies the workspace, including
+edits made before the previous agent stopped. Unacknowledged user updates stay queued.
 
-Tested against the fixture (`tests/mailbox.rs`). Not measured against a real provider error:
-none could be produced on demand.
+For an account limit, Orochi uses a future reset timestamp, then a positive retry interval,
+then a reset in the provider's error or in the failed turn's streamed notice. Claude can give
+a day, a clock and an IANA time zone. Codex can give a local date and clock. If the time
+cannot be read reliably, the usual backoff applies. An overlapping run cannot shorten an
+active cooldown. A normal answer can discuss usage limits without triggering this behavior.
+
+The [connection checks](routing-validation-20261220.md#live-acp-checks) captured a real
+Claude weekly limit. Automated tests replay the message format and check the handoff,
+after hook, persisted cooldown and return to eligibility without spending provider quota.
 
 ## One agent to an editor: `orochi serve`
 
@@ -205,6 +250,10 @@ a harness by the same scheduler as every other run.
 
 - **Advertised:** `loadSession` (where the conversation store is on), `promptCapabilities.image`
   and `embeddedContext`.
+- **Sign-in** uses [the same local coordinator](agent-sign-in.md) in both gateway modes.
+  When a turn requires authentication, the editor receives ACP error `-32000`.
+  Clients advertising `auth.terminal` can open `orochi serve --login` in a terminal.
+  The gateway never takes a password or an OAuth callback from the editor.
 - **What the client sees of the harness:** its tool calls (title, kind, status, locations, diffs,
   output), its plan and its thinking, as the session updates they arrived as; which agent and
   model took the prompt arrives as a thought.

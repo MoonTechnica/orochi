@@ -10,6 +10,11 @@ import uuid
 
 behavior = os.environ.get("MOCK_BEHAVIOR", "success")
 log_path = os.environ.get("MOCK_LOG")
+if os.environ.get("MOCK_AUTH_METHODS") and sys.argv[1:]:
+    # Interactive ACP login restarts this same executable with extra arguments.
+    with open(log_path + ".terminal", "a") as out:
+        out.write(json.dumps([sys.argv[1:], os.getenv("MOCK_LOGIN"), os.isatty(0)]) + "\n")
+    sys.exit(int(os.getenv("MOCK_TERMINAL_STATUS", "0")))
 # An agent that keeps state in the folder it was started in, as some real ones do.
 if os.environ.get("MOCK_TOUCH"):
     open(os.environ["MOCK_TOUCH"], "w").close()
@@ -21,7 +26,17 @@ model = models[0]
 # selector from the app-server's supported efforts and `claude-agent-acp` from the SDK's, so a
 # fixture has to be able to speak words no policy names.
 efforts = os.environ.get("MOCK_EFFORT", "").split(",") if os.environ.get("MOCK_EFFORT") else None
-reasoning = efforts[0] if efforts else "medium"
+
+
+def available_efforts():
+    return efforts or (["high", "xhigh"] if "astra" in model else ["low", "medium"])
+
+
+def default_effort():
+    return efforts[0] if efforts else ("high" if "astra" in model else "medium")
+
+
+reasoning = default_effort()
 mode = "ask"
 session = "mock-" + uuid.uuid4().hex
 asks = False
@@ -104,6 +119,13 @@ def record_failure():
         out.write(f"--- pid {os.getpid()} at {time.time():.1f}\n" + traceback.format_exc())
 
 
+def publish_answer(path, value, **options):
+    """The console tests use the answer's existence as their ready signal."""
+    staging = path.with_name(f".{path.name}.{uuid.uuid4().hex}")
+    staging.write_text(json.dumps(value, **options), encoding="utf-8")
+    staging.replace(path)
+
+
 def schedule_asks(request):
     """A resident asks to be woken later; what Orochi answered goes to a file the test reads."""
     proc, tool = mailbox_tools()
@@ -126,7 +148,7 @@ def schedule_asks(request):
     ):
         if theirs and words in text.lower():
             answers[key] = tool(name, id=theirs[0])
-    (root / "schedule_answers.json").write_text(json.dumps(answers))
+    publish_answer(root / "schedule_answers.json", answers)
     proc.terminate()
 
 
@@ -487,7 +509,7 @@ def result(request, value):
 
 
 def options():
-    levels = efforts or (["high", "xhigh"] if "astra" in model else ["low", "medium"])
+    levels = available_efforts()
     return [
         {"id": "engine", "category": "model", "type": "select", "name": "Model", "currentValue": model,
          "options": [{"group": "test-models", "name": "Test models", "options": [{"value": m, "name": m} for m in models]}]},
@@ -497,6 +519,12 @@ def options():
          "options": [{"value": "ask", "name": "Ask"}, {"value": "plan", "name": "Plan"}] +
                     ([{"value": "agent-full-access", "name": "Full access"}] if os.environ.get("MOCK_FULL_ACCESS") else [])},
     ]
+
+
+def tool_updates():
+    for change in json.loads(os.environ.get("MOCK_TOOL_UPDATES", "[]")):
+        owner = "different-session" if change.pop("foreign", False) else session
+        send({"method": "session/update", "params": {"sessionId": owner, "update": change}})
 
 
 def finish(request):
@@ -517,11 +545,14 @@ def finish(request):
             if role in ("implementer", "integrator"):
                 (root / "partial.txt").write_text("preserved partial implementation")
             failure = os.environ.get("MOCK_FAILURE_KIND", "rate")
+            tool_updates()
             if failure == "disconnect": sys.exit(2)
             if failure == "hang":
                 (root / "ready.pid").write_text(str(os.getpid()))
                 time.sleep(60)
             elif failure == "cancel": result(request, {"stopReason": "cancelled"})
+            elif failure == "auth":
+                send({"id": request["id"], "error": {"code": 401, "message": "login required"}})
             else:
                 send({"id": request["id"], "error": {"code": 402 if failure == "credit" else 429,
                     "message": "credit balance is too low" if failure == "credit" else "rate limit exceeded",
@@ -772,7 +803,9 @@ for line in sys.stdin:
     params = request.get("params", {})
     if method == "initialize":
         asks = (params.get("clientCapabilities", {}).get("elicitation") or {}).get("form") is not None
-        if behavior == "auth":
+        if os.environ.get("MOCK_INIT_ERROR"):
+            send({"id": request["id"], "error": json.loads(os.environ["MOCK_INIT_ERROR"])})
+        elif behavior == "auth":
             send({"id": request["id"], "error": {"code": -32000, "message": "authentication required"}})
         elif behavior == "broken":
             sys.exit(2)
@@ -784,13 +817,34 @@ for line in sys.stdin:
                 # ACP has no field for browsing, web access or image generation; an agent that
                 # can says so in `_meta`, the way Orochi's other extensions do.
                 capabilities["_meta"] = {"orochi.dev/capabilities": json.loads(os.environ["MOCK_ABILITIES"])}
+            if "MOCK_AUTH_STATUS" in os.environ:
+                capabilities["auth"] = {"status": json.loads(os.getenv("MOCK_AUTH_STATUS_CAP", "{}"))}
             answer = {"protocolVersion": 1, "agentCapabilities": capabilities,
-                "agentInfo": {"name": "fixture", "version": "1"}, "authMethods": []}
+                "agentInfo": {"name": "fixture", "version": "1"},
+                "authMethods": json.loads(os.environ.get("MOCK_AUTH_METHODS", "[]"))}
             if os.environ.get("MOCK_STEERING"):
                 # The adapters' extension: a message taken into the turn that is running.
                 answer["_meta"] = {"steering": {"supported": True}}
             result(request, answer)
+    elif method == "auth/status":
+        state = os.environ["MOCK_AUTH_STATUS"]
+        if Path(log_path + ".terminal").is_file():
+            state = os.getenv("MOCK_AFTER_AUTH", state)
+        result(request, {"state": state, "accounts": [{"active": True, "email": "private@example.invalid"}]})
+    elif method == "authenticate":
+        if os.getenv("MOCK_AUTH_REFUSED"):
+            send({"id": request["id"], "error": {"code": -32000, "message": "private-auth-detail"}})
+        else:
+            if "MOCK_AFTER_AUTH" in os.environ:
+                os.environ["MOCK_AUTH_STATUS"] = os.environ["MOCK_AFTER_AUTH"]
+            result(request, {})
     elif method in ("session/new", "session/load"):
+        if method == "session/load" and os.environ.get("MOCK_LOAD_ERROR"):
+            send({"id": request["id"], "error": json.loads(os.environ["MOCK_LOAD_ERROR"])})
+            continue
+        if method == "session/load" and os.environ.get("MOCK_LOAD_FAIL"):
+            send({"id": request["id"], "error": {"code": -32602, "message": "cannot load the session"}})
+            continue
         if method == "session/load" and os.environ.get("MOCK_LOAD_NEEDS_NEW") and not opened_new_session:
             send({"id": request["id"], "error": {"code": -32602, "message": "session/new is required first"}})
             continue
@@ -812,10 +866,9 @@ for line in sys.stdin:
                 send({"id":request["id"],"error":{"code":-32603,"message":"Internal error","data":{"details":"rate_limit_error", "scope":os.environ.get("MOCK_DISCOVERY_SCOPE", "agent")}}})
                 continue
             model = params["value"]
-            reasoning = "high" if "astra" in model else "medium"
+            reasoning = default_effort()
         elif params["configId"] == "effort-control":
-            allowed = ["high", "xhigh"] if "astra" in model else ["low", "medium"]
-            if params["value"] not in allowed:
+            if params["value"] not in available_efforts():
                 send({"id": request["id"], "error": {"code": -32602, "message": "invalid effort for model"}})
                 continue
             reasoning = params["value"]
@@ -824,6 +877,7 @@ for line in sys.stdin:
             # Claude's plan mode moves the session to another model (measured 2026-11-23).
             if mode == "plan" and os.environ.get("MOCK_PLAN_MOVES_TO"):
                 model = os.environ["MOCK_PLAN_MOVES_TO"]
+                reasoning = default_effort()
         result(request, {"configOptions": options()})
     elif method == "session/set_model":
         model = params["modelId"]
@@ -1038,10 +1092,30 @@ for line in sys.stdin:
                 continue
             if vote == "LAST":
                 vote = adviser_ids[-1]
+            if gate := os.environ.get("MOCK_ADVICE_GATE"):
+                # Let another process consume this route after ranking, before dispatch.
+                flag = Path(gate)
+                choices = json.loads(text.splitlines()[-1])["candidates"]
+                flag.write_text(json.dumps(next(c for c in choices if c["id"] == vote)))
+                end = time.monotonic() + 8
+                while not flag.with_suffix(".ready").exists() and time.monotonic() < end:
+                    time.sleep(0.01)
             send({"method": "session/update", "params": {"sessionId": session, "update": {
                 "sessionUpdate": "agent_message_chunk", "content": {"type": "text",
                 "text": "CLI notice\n" + json.dumps({"candidate_id": vote})}}}})
             result(request, {"stopReason": "end_turn", "usage": {"totalTokens": 900, "inputTokens": 850, "outputTokens": 50}})
+        elif os.environ.get("MOCK_STOP"):
+            result(request, {"stopReason": os.environ["MOCK_STOP"]})
+        elif os.environ.get("MOCK_ERROR") and os.environ.get("MOCK_ERROR_ON", "") in request["params"]["prompt"][0]["text"]:
+            tool_updates()
+            if os.environ.get("MOCK_PARTIAL"):
+                (root / "partial.txt").write_text("started\n")
+                for kind, text in (("agent_thought_chunk", "private reasoning"), ("agent_message_chunk", os.environ["MOCK_PARTIAL"])):
+                    send({"method": "session/update", "params": {"sessionId": session, "update": {
+                        "sessionUpdate": kind, "content": {"type": "text", "text": text}}}})
+            if os.environ.get("MOCK_DISCONNECT"):
+                sys.exit(2)
+            send({"id": request["id"], "error": json.loads(os.environ["MOCK_ERROR"])})
         elif behavior == "retry_once" and not (root / "partial.txt").exists():
             (root / "partial.txt").write_text("unfinished work\n")
             result(request, {"stopReason": "max_tokens"})
@@ -1062,15 +1136,20 @@ for line in sys.stdin:
             # Refused with a rate limit (agent scope) on the prompts that contain MOCK_RATE_ON.
             send({"id": request["id"], "error": {"code": 429, "message": "rate limit exceeded", "data": {
                 "resetAt": int(time.time()) + int(os.environ.get("MOCK_RESET_IN", "3600")), "scope": "agent"}}})
-        elif behavior == "limit_text":
+        elif behavior in ("limit_text", "limit_details"):
             # Says when the limit lifts in its reply, and refuses with no reset in the error, as
             # Codex's usage limit does.
+            notice = os.environ.get("MOCK_REPLY", "You've hit your usage limit. Visit https://example.com/usage or try again at " + os.environ.get("MOCK_LIMIT_AT", "Nov 16th, 2026 4:54 AM") + ".")
             send({"method": "session/update", "params": {"sessionId": session, "update": {
-                "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "You've hit your usage limit. Visit https://example.com/usage or try again at " + os.environ.get("MOCK_LIMIT_AT", "Nov 16th, 2026 4:54 AM") + "."}}}})
-            send({"id": request["id"], "error": {"code": -32603, "message": "Internal error"}})
-        elif behavior == "rate_once" and not (root / "limited.txt").exists():
+                "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": notice}}}})
+            error = {"code": -32603, "message": "Internal error"}
+            if behavior == "limit_details":
+                error["data"] = {"details": notice}
+            send({"id": request["id"], "error": error})
+        elif (behavior == "rate_once" or os.environ.get("MOCK_RATE_ONCE")) and not (root / "limited.txt").exists():
             # Refused once with a rate limit that lifts after MOCK_RESET_IN seconds, then it works.
             (root / "limited.txt").write_text("limited\n")
+            tool_updates()
             send({"id": request["id"], "error": {"code": 429, "message": "rate limit exceeded", "data": {
                 "resetAt": int(time.time()) + int(os.environ.get("MOCK_RESET_IN", "3600")), "scope": "agent"}}})
         elif behavior == "rate_implement_once" and "Plan the work first" not in request["params"]["prompt"][0]["text"] and not os.path.exists(os.environ["MOCK_LIMIT_MARK"]):
@@ -1145,7 +1224,7 @@ for line in sys.stdin:
                 "requestedSchema": {"type": "object", "properties": {
                     "question_0": field("Database", ["Postgres", "SQLite"]), "question_0_custom": other}}}})
             answer = json.loads(sys.stdin.readline())
-            (root / "answered.txt").write_text(json.dumps(answer.get("result", answer), sort_keys=True))
+            publish_answer(root / "answered.txt", answer.get("result", answer), sort_keys=True)
             finish(request)
         elif behavior == "permission":
             pending = request
@@ -1179,6 +1258,8 @@ for line in sys.stdin:
                 result(request, {"stopReason": "end_turn", "usage": {"totalTokens": 20, "inputTokens": 15, "outputTokens": 5}})
             else:
                 finish(request)
+        elif os.environ.get("MOCK_STEERING") and (root / "steered-limit.txt").exists():
+            finish(request)
         elif os.environ.get("MOCK_STEERING") and "You are a task classifier" not in request["params"]["prompt"][0]["text"]:
             # A turn that stays open MOCK_STEERING seconds for `_session/steering`: each
             # message is taken into it and said back, and the first ends the turn.
@@ -1192,7 +1273,19 @@ for line in sys.stdin:
                     with open(log_path, "a") as log:
                         log.write(json.dumps(heard) + "\n")
                 if heard.get("method") == "_session/steering":
+                    if os.environ.get("MOCK_LOSE_PROMPT_DURING_STEER"):
+                        send({"id": heard["id"], "error": {"code": 401, "message": "Steering service login required"}})
+                        sys.exit(2)
                     result(heard, {"outcome": "injected"})
+                    if os.environ.get("MOCK_FAIL_AFTER_STEER"):
+                        time.sleep(0.08)
+                        if os.environ["MOCK_FAIL_AFTER_STEER"] == "quota":
+                            (root / "steered-limit.txt").write_text("limited\n")
+                            send({"id": request["id"], "error": {"code": 429, "message": "usage limit",
+                                "data": {"error": {"retryAfterMs": 3500}}}})
+                            break
+                        send({"id": request["id"], "error": {"code": 503, "message": "service unavailable"}})
+                        break
                     send({"method": "session/update", "params": {"sessionId": session, "update": {
                         "sessionUpdate": "agent_message_chunk", "content": {"type": "text",
                             "text": "steered: " + heard["params"]["prompt"][0]["text"] + "\n"}}}})
@@ -1203,7 +1296,7 @@ for line in sys.stdin:
             else:
                 finish(request)
                 continue
-            if heard.get("method") == "_session/steering":
+            if heard.get("method") == "_session/steering" and not os.environ.get("MOCK_FAIL_AFTER_STEER"):
                 finish(request)
         elif os.environ.get("MOCK_CANCELLABLE") and "Count from 1 to" in request["params"]["prompt"][0]["text"]:
             # A turn that can be stopped in the middle: it begins to answer, then ends as

@@ -8,6 +8,7 @@
 //! supports. Keys, the queue and questions behave as Claude Code documents them.
 mod background;
 mod banner;
+mod hold;
 pub mod host;
 pub mod manager;
 pub mod persist;
@@ -17,6 +18,7 @@ use persist::{Persisting, Round};
 
 use crate::{
     acp::{ExecutionEvent, FileDiff, Progress, ToolUpdate, allow_once_option},
+    agents::ErrorKind,
     collaboration::{Part, Plan},
     config::{Config, PermissionMode},
     context::bounded,
@@ -36,6 +38,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     io::IsTerminal,
     path::{Path, PathBuf},
+    sync::Arc,
     time::{Duration, Instant},
 };
 use term::{Key, Keyboard, Prompt, Term, width_of};
@@ -63,13 +66,20 @@ struct Command {
     /// Runs even while an agent is working.
     anytime: bool,
 }
-const COMMANDS: [Command; 20] = [
+const COMMANDS: [Command; 21] = [
     Command {
         name: "help",
         aliases: &[],
         usage: "",
         about: "Show commands and shortcuts",
         anytime: true,
+    },
+    Command {
+        name: "login",
+        aliases: &[],
+        usage: "[agents… | --all]",
+        about: "Sign in to pending accounts, named agents or all installed CLIs",
+        anytime: false,
     },
     Command {
         name: "usage",
@@ -248,6 +258,7 @@ pub struct Options {
 #[derive(Clone)]
 struct Message {
     text: String,
+    checkpoint: Option<Box<hold::Checkpoint>>,
     attachments: Vec<Attachment>,
     /// The queued turn this message already is, when a client wrote it. `None` means the row
     /// is still to be written, which is what typing at a terminal does.
@@ -266,9 +277,6 @@ enum Steps {
     Team,
     Solo,
 }
-
-/// How long a model that kept breaking off is left out of routing once its work was handed on.
-const BROKEN_REST_SECS: i64 = 600;
 
 /// Every prompt Orochi writes is English, whatever the user writes in; without this the seats
 /// answer in different languages.
@@ -360,7 +368,9 @@ struct Awaiting {
 
 /// Everything one chat session needs; the pinned input lives in `view.term`.
 struct Session<'a> {
-    config: &'a Config,
+    // A helper keeps the settings it started with. A later turn may replace this
+    // snapshot without retaining past settings for the lifetime of the host.
+    config: Arc<Config>,
     data: &'a Path,
     store: &'a Store,
     root: &'a Path,
@@ -374,7 +384,7 @@ struct Session<'a> {
     queue: VecDeque<Message>,
     /// A request held because every agent is out of quota: when the first limit lifts (unix
     /// seconds) it goes back on the queue, unless the user sends something else first.
-    waiting: Option<(i64, Message)>,
+    waiting: Option<hold::Pending>,
     /// What the user asked this session, in memory only, for the one distillation at its end.
     /// Kept apart from `conversation`, which `/new` clears.
     said: VecDeque<String>,
@@ -395,15 +405,13 @@ struct Session<'a> {
     /// does next.
     awaiting: Option<Awaiting>,
     conversation: Conversation,
-    /// The agent whose account ran out during the turn being retried, so the decision model
-    /// picks who carries the same work on. Taken by the next `execute`.
-    handover_from: Option<String>,
     feed: Option<Feed>,
     approval: Approval,
     twice: Twice,
     quit: bool,
     /// `/mcp`, kept for the loop to run once the key that typed it has been handled: it is the
     /// one command that needs the network and a browser, so it is not over when `dispatch` is.
+    login: Option<String>,
     mcp: Option<String>,
     /// Remote MCP servers this session has already looked at for a sign-in: asked about once,
     /// whether the person signed in, stopped it, or it needs none.
@@ -621,7 +629,7 @@ pub async fn run_with(
         route: None,
     };
     let mut session = Session {
-        config,
+        config: Arc::new(config.clone()),
         data,
         store,
         root,
@@ -629,7 +637,6 @@ pub async fn run_with(
             .thread
             .clone()
             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
-        handover_from: None,
         conversation: Conversation {
             resume: options.resume.clone(),
             ..Default::default()
@@ -657,6 +664,7 @@ pub async fn run_with(
         approval,
         twice: Twice::default(),
         quit: false,
+        login: None,
         mcp: None,
         signins: BTreeSet::new(),
         carried: false,
@@ -748,6 +756,8 @@ impl<'a> Session<'a> {
     async fn serve(&mut self) -> Result<u8> {
         let mut resized = Resized::listen()?;
         let mut mail = mail_ticker();
+        let mut hold_check = tokio::time::interval(std::time::Duration::from_secs(1));
+        hold_check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         // Claude Code asks at startup, before anything is typed; so does this.
         self.review_repository_servers().await;
         loop {
@@ -759,10 +769,11 @@ impl<'a> Session<'a> {
                 if self
                     .waiting
                     .as_ref()
-                    .is_some_and(|(wake, _)| *wake <= now())
+                    .is_some_and(|pending| pending.wake <= now())
                 {
-                    let (_, mut held) = self.release_hold().expect("checked");
-                    held.origin = Some("resume");
+                    let Some(held) = self.resume_held() else {
+                        continue;
+                    };
                     self.view
                         .note("resuming the request held for the agents' limits");
                     break Some(held);
@@ -772,6 +783,7 @@ impl<'a> Session<'a> {
                     match self.dispatch(queued, false) {
                         Some(message) => break Some(message),
                         None => {
+                            self.run_login().await;
                             self.run_mcp().await;
                             self.run_roster().await;
                             self.run_usage().await;
@@ -812,12 +824,13 @@ impl<'a> Session<'a> {
                 // repository lock the apply needs, and the wake should carry its outcome.
                 let idle_team = self.background.is_empty() && !self.manager.is_busy();
                 let results_due = !self.results.is_empty() && (idle_team || held);
-                if results_due || self.manager.due(idle_team) {
+                if self.waiting.is_none() && (results_due || self.manager.due(idle_team)) {
                     break Some(self.completion_message());
                 }
                 // The persistent level: once the team has gone quiet with work still open, the
                 // lead is woken to carry on, until the plan is done or it stops moving.
-                if self.persisting.is_some()
+                if self.waiting.is_none()
+                    && self.persisting.is_some()
                     && self.queue.is_empty()
                     && self.asks.is_empty()
                     && !self.team_working()
@@ -846,10 +859,11 @@ impl<'a> Session<'a> {
                         continue
                     }
                     _ = resized.recv() => { self.view.term.resized(); continue }
-                    // A request held for the limits wakes the loop when the first limit lifts.
-                    _ = tokio::time::sleep(std::time::Duration::from_secs(
-                        self.waiting.as_ref().map_or(0, |(wake, _)| (*wake - now()).max(0) as u64 + 1),
-                    )), if self.waiting.is_some() => continue,
+                    // The console and desktop can both cancel this wait.
+                    _ = hold_check.tick(), if self.waiting.is_some() => {
+                        self.check_held();
+                        continue
+                    }
                 };
                 // Input has ended, but the team has not: helpers still at work, a trial or an
                 // apply under way or approved, or results waiting to go back to the lead.
@@ -924,6 +938,7 @@ impl<'a> Session<'a> {
                         if let Some(message) = self.dispatch(message, false) {
                             break Some(message);
                         }
+                        self.run_login().await;
                         self.run_mcp().await;
                         self.run_roster().await;
                         self.run_usage().await;
@@ -934,6 +949,12 @@ impl<'a> Session<'a> {
                         self.refresh_status(None);
                     }
                     Action::Escape => {
+                        if self.view.term.prompt.text().is_empty()
+                            && self.view.term.prompt.attachments.is_empty()
+                            && self.cancel_held()
+                        {
+                            continue;
+                        }
                         self.twice.escape = twice.escape;
                         if Twice::again(&mut self.twice.escape) {
                             self.view.term.prompt.shelve();
@@ -941,6 +962,9 @@ impl<'a> Session<'a> {
                         }
                     }
                     Action::Interrupt => {
+                        if self.cancel_held() {
+                            continue;
+                        }
                         if twice.interrupt {
                             break None;
                         }
@@ -1084,9 +1108,21 @@ impl<'a> Session<'a> {
             }
             "memory" => self.memory(argument),
             "roster" => self.roster_command(argument),
+            "login" if self.tty && message.queued.is_none() && message.origin.is_none() => {
+                self.login = Some(argument.to_owned());
+            }
+            "login" => {
+                self.view.note("Open a terminal and run orochi login. No sign-in was started from a queued message or pipe.");
+                if let (Some(id), Some(recorded)) = (&message.queued, &self.recorded) {
+                    let _ = recorded
+                        .store()
+                        .turn_state(id, crate::activity::TurnState::Completed);
+                }
+            }
             "usage" => self.usage = true,
             "mcp" => self.mcp = Some(argument.to_owned()),
             "new" | "clear" => {
+                self.cancel_held();
                 // Moving on to something else says nothing about the last answer.
                 self.awaiting = None;
                 // What the helpers were doing belonged to the conversation being left.
@@ -1165,6 +1201,7 @@ impl<'a> Session<'a> {
                     self.view.result(WARN, &format!("/{command} <task>"));
                 } else {
                     return Some(Message {
+                        checkpoint: None,
                         queued: None,
                         text: argument.to_owned(),
                         attachments: message.attachments,
@@ -1190,6 +1227,40 @@ impl<'a> Session<'a> {
         }
         self.refresh_status(None);
         None
+    }
+
+    async fn run_login(&mut self) {
+        let Some(argument) = self.login.take() else {
+            return;
+        };
+        let selection = crate::login::Selection::parse(&argument);
+        let requests = match crate::login::plan(&self.config, self.store, &selection) {
+            Ok(requests) => requests,
+            Err(error) => {
+                self.view.result(ERR, &error.to_string());
+                return;
+            }
+        };
+        if requests.is_empty() {
+            self.view
+                .note("No pending sign-ins · /login <agent> chooses one");
+            return;
+        }
+        let _exclusive = self.keyboard.lend_input().await;
+        self.view.term.restore();
+        let result = crate::login::run(&self.config, self.store, &selection).await;
+        #[cfg(unix)]
+        unsafe {
+            libc::tcflush(libc::STDIN_FILENO, libc::TCIFLUSH)
+        };
+        self.view.term.activate();
+        match result {
+            Ok(()) => self
+                .view
+                .note("Sign-in command finished · continue when ready"),
+            Err(error) => self.view.result(ERR, &format!("✗ {error:#}")),
+        }
+        self.refresh_status(None);
     }
 
     fn confirm(&mut self, argument: &str) {
@@ -1227,6 +1298,7 @@ impl<'a> Session<'a> {
             .or_else(|| sessions.iter().find(|s| s.session_id == argument));
         match chosen {
             Some(session) => {
+                self.cancel_held();
                 self.conversation = Conversation {
                     resume: Some(session.session_id.clone()),
                     ..Default::default()
@@ -1300,7 +1372,7 @@ impl<'a> Session<'a> {
     /// The status row: approval mode, queue depth and what the agent is doing.
     fn env(&self) -> background::Env<'a> {
         background::Env {
-            config: self.config,
+            config: self.config.clone(),
             config_path: self.options.config_path.clone(),
             store: self.store,
             root: self.root,
@@ -1336,7 +1408,7 @@ impl<'a> Session<'a> {
                 _ => return,
             },
         };
-        let tools = tools(self.config, self.data);
+        let tools = tools(&self.config, self.data);
         let closed = crate::workspaces::Workspaces::open(self.root, &directory)
             .and_then(|mut work| work.close_all(&tools));
         // A merge trial's worktree carried nothing of its own: it goes without a patch.
@@ -1569,7 +1641,7 @@ impl<'a> Session<'a> {
     /// What this conversation's routine turns may change: its resident's setting, else the
     /// default.
     fn routine_reach(&self) -> String {
-        routine_reach(self.recorded.as_ref(), self.config)
+        routine_reach(self.recorded.as_ref(), &self.config)
     }
 
     fn continue_mentioned(&mut self) {
@@ -1852,7 +1924,8 @@ impl<'a> Session<'a> {
             return Ok(None);
         }
         let said = recorded.store().recent_said(thread, 16).unwrap_or_default();
-        let decision = &self.config.decision;
+        let config = self.config.clone();
+        let decision = &config.decision;
         let data = self.store.data_dir();
         let work = crate::decision::addressee(decision, data, text, &said, &members);
         match self.until_interrupted(work).await.ok_or(())? {
@@ -2050,23 +2123,25 @@ impl<'a> Session<'a> {
             return;
         };
         // A request held when the last host or console stopped resumes here.
-        let held = recorded.store().held(thread).ok().flatten();
-        if let Some((wake, raw)) = held
+        let held = recorded.store().saved_hold(thread).ok().flatten();
+        if let Some((wake, raw, since)) = held
             && self.waiting.is_none()
         {
-            let (text, attachments) = parse_held(&raw);
-            HOLDS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            self.waiting = Some((
-                wake,
-                Message {
-                    text,
-                    attachments,
-                    queued: None,
-                    steps: Steps::Auto,
-                    from_helpers: false,
-                    origin: None,
-                },
-            ));
+            match hold::restore(&raw, &recorded.store(), thread) {
+                Ok(message) => {
+                    HOLDS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    self.waiting = Some(hold::Pending {
+                        wake,
+                        message,
+                        since: Some(since),
+                    });
+                }
+                Err(error) => {
+                    let _ = recorded.store().cancel_hold(thread, Some(since));
+                    self.view
+                        .result(ERR, &format!("Cannot resume the held request: {error}"));
+                }
+            }
         }
         let store = recorded.store();
         if self.conversation.current.is_none()
@@ -2151,6 +2226,7 @@ impl<'a> Session<'a> {
             };
         }
         Message {
+            checkpoint: None,
             text,
             attachments: vec![],
             queued: None,
@@ -2174,7 +2250,7 @@ impl<'a> Session<'a> {
             .as_ref()
             .is_none_or(|(at, _)| at.elapsed() > Duration::from_secs(30));
         if stale {
-            self.accounts = Some((Instant::now(), standing(self.config, self.store)));
+            self.accounts = Some((Instant::now(), standing(&self.config, self.store)));
         }
         self.accounts.as_ref().and_then(|(_, line)| line.clone())
     }
@@ -2502,6 +2578,7 @@ fn press(term: &mut Term, key: Key, root: &Path) -> Action {
             }
             let (text, attachments) = prompt.take();
             return Action::Send(Message {
+                checkpoint: None,
                 queued: Some(turn),
                 text,
                 attachments,
@@ -2535,6 +2612,7 @@ fn press(term: &mut Term, key: Key, root: &Path) -> Action {
                 resolve_references(&mut term.prompt, root);
                 let (text, attachments) = term.prompt.take();
                 return Action::Send(Message {
+                    checkpoint: None,
                     queued: None,
                     text,
                     attachments,
@@ -2930,6 +3008,10 @@ pub fn handover_candidates(
 
 /// What a held request is stored as: its text and its attachments, as JSON.
 pub fn held_request(text: &str, attachments: &[Attachment]) -> String {
+    held_data(text, attachments).to_string()
+}
+
+fn held_data(text: &str, attachments: &[Attachment]) -> Value {
     let attachments: Vec<Value> = attachments
         .iter()
         .map(|a| {
@@ -2942,7 +3024,7 @@ pub fn held_request(text: &str, attachments: &[Attachment]) -> String {
             })
         })
         .collect();
-    json!({"text": text, "attachments": attachments}).to_string()
+    json!({"text": text, "attachments": attachments})
 }
 
 /// The text and attachments a held request was stored as. A request stored as plain text (before
@@ -2983,48 +3065,7 @@ pub fn holding() -> bool {
     HOLDS.load(std::sync::atomic::Ordering::SeqCst) > 0
 }
 
-impl Drop for Session<'_> {
-    fn drop(&mut self) {
-        self.release_hold();
-    }
-}
-
 impl Session<'_> {
-    fn hold(&mut self, wake: i64, message: Message) {
-        if self.waiting.is_none() {
-            HOLDS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        }
-        // Kept in the store too, so that a host started later resumes it.
-        if let Some(recorded) = &self.recorded
-            && let Some(thread) = &recorded.thread
-        {
-            let request = held_request(&message.text, &message.attachments);
-            let _ = recorded
-                .activity
-                .lock()
-                .expect("activity store")
-                .set_hold(thread, wake, &request);
-        }
-        self.waiting = Some((wake, message));
-    }
-
-    fn release_hold(&mut self) -> Option<(i64, Message)> {
-        let held = self.waiting.take();
-        if held.is_some() {
-            HOLDS.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
-            if let Some(recorded) = &self.recorded
-                && let Some(thread) = &recorded.thread
-            {
-                let _ = recorded
-                    .activity
-                    .lock()
-                    .expect("activity store")
-                    .clear_hold(thread);
-            }
-        }
-        held
-    }
-
     fn is_resident(&self) -> bool {
         self.headless
             && self.recorded.as_ref().is_some_and(|recorded| {
@@ -3054,21 +3095,27 @@ impl Session<'_> {
                 crate::gateway::hosted::with_servers(&mut updated, self.data, thread);
             }
             if updated.org != self.config.org
-                || updated.mcp.servers != self.config.mcp.servers
-                || updated.mcp.plugins != self.config.mcp.plugins
-                || updated.extensions.disabled != self.config.extensions.disabled
-                || updated.extensions.machine != self.config.extensions.machine
+                || updated.agents != self.config.agents
+                || updated.mcp != self.config.mcp
+                || updated.extensions != self.config.extensions
+                || updated.profiles != self.config.profiles
             {
-                let mut fresh = self.config.clone();
+                if updated.agents != self.config.agents {
+                    self.accounts = None;
+                }
+                if updated.mcp != self.config.mcp {
+                    self.signins.clear();
+                }
+                let fresh = Arc::make_mut(&mut self.config);
                 fresh.org = updated.org;
-                fresh.mcp.servers = updated.mcp.servers;
-                fresh.mcp.plugins = updated.mcp.plugins;
+                fresh.agents = updated.agents;
+                fresh.mcp = updated.mcp;
                 fresh.extensions = updated.extensions;
-                self.config = Box::leak(Box::new(fresh));
+                fresh.profiles = updated.profiles;
             }
         }
         if message.origin != Some("resume") {
-            self.release_hold();
+            self.cancel_held();
         }
         // The decision model may have stopped since the session began, and the VM with it.
         if !message.from_helpers {
@@ -3077,7 +3124,6 @@ impl Session<'_> {
         // A server added to `.mcp.json` since the last turn is asked about before this one uses
         // it, so nothing reaches a console turn undecided.
         self.review_repository_servers().await;
-        self.sign_in_where_needed().await;
         // A message that names nobody is for whoever the conversation says it is for, as in a
         // group chat; the decision model reads it, and anything it is unsure of is the lead's.
         if !message.from_helpers && message.origin.is_none() {
@@ -3144,6 +3190,7 @@ impl Session<'_> {
             };
             task
         };
+        self.sign_in_where_needed(&task).await;
         // A level Orochi raised for the last request ends with it: a question asked afterwards
         // is not the hours-long work that was.
         if !message.from_helpers && message.origin.is_none() && self.carried {
@@ -3162,7 +3209,7 @@ impl Session<'_> {
         {
             let policies = Registry::load(self.data)?;
             match crate::decision::confirm_level(
-                self.config,
+                &self.config,
                 &policies,
                 self.store,
                 self.root,
@@ -3190,7 +3237,13 @@ impl Session<'_> {
         let project_kickoff = matches!(message.origin, Some("project_launch" | "brain_team"));
         let resident_request =
             matches!(message.origin, None | Some("greeting")) && self.is_resident();
-        let steps = if message.from_helpers
+        let steps = if let Some(checkpoint) = &message.checkpoint {
+            checkpoint
+                .team
+                .as_ref()
+                .map(|team| team.steps.clone())
+                .unwrap_or_default()
+        } else if message.from_helpers
             || message.origin == Some("routine")
             || project_kickoff
             || resident_request
@@ -3213,58 +3266,77 @@ impl Session<'_> {
         if let Some(text) = addressed {
             message.text = text;
         }
+        let mut turn = scheduler::Turn::default();
         let result = if steps.is_empty() {
-            let pinned = self.conversation.current.is_some();
-            let mut result = self
-                .execute(message.clone(), None, Some(task.clone()))
+            let result = self
+                .execute(message.clone(), None, Some(task.clone()), &mut turn)
                 .await;
-            // An agent ran out of quota during this turn. Its account is now cooling down, so the
-            // same message goes again and is routed to another agent, which carries on from the
-            // transcript rather than from the agent's own session. Each agent is replaced in turn,
-            // so the loop ends once there is no one left with room, or after one try per agent.
-            let mut handovers = self.config.agents.len();
-            while handovers > 0
-                && matches!(&result, Ok((code, _)) if *code != 0 && *code != 130)
-                && let Some((agent, why)) = self.gave_out()
-            {
-                handovers -= 1;
-                self.view.note(&format!(
-                    "{agent} {why} · carrying the request on with another agent"
-                ));
-                self.handover_from = Some(agent);
-                result = self
-                    .execute(message.clone(), None, Some(task.clone()))
-                    .await;
-            }
-            let failed = match &result {
-                Ok((code, _)) => *code != 0 && *code != 130,
-                Err(_) => true,
-            };
-            self.hold_if_out_of_quota(failed, &message);
             match &result {
                 Err(error) => self.view.result(ERR, &format!("✗ {error:#}")),
-                Ok((code, _)) if *code != 0 && *code != 130 && pinned => self
-                    .view
-                    .note("/reroute picks another agent and keeps this conversation"),
+                Ok((1, _))
+                    if self.conversation.current.is_some() && turn.interruption.is_none() =>
+                {
+                    self.view
+                        .note("/reroute picks another agent and keeps this conversation")
+                }
                 Ok(_) => {}
             }
-            if let (Ok((_, reply)), Some(persisting)) = (&result, self.persisting.as_mut()) {
+            if let (Ok((0, reply)), Some(persisting)) = (&result, self.persisting.as_mut()) {
                 persisting.heard(reply);
             }
             result.map(|(code, _)| code)
         } else {
-            let result = self
-                .run_team(message.clone(), steps, &task)
+            self.run_team(&mut message, steps, &task, &mut turn)
                 .await
-                .inspect_err(|error| self.view.result(ERR, &format!("✗ {error:#}")));
-            let failed = match &result {
-                Ok(code) => *code != 0 && *code != 130,
-                Err(_) => true,
-            };
-            self.hold_if_out_of_quota(failed, &message);
-            result
+                .inspect_err(|error| self.view.result(ERR, &format!("✗ {error:#}")))
         };
-        if let Err(error) = &result
+        // A gateway request has an external owner. Once we return a final
+        // response, only that owner can ask for another attempt.
+        let external = message
+            .queued
+            .as_deref()
+            .zip(self.recorded.as_ref())
+            .is_some_and(|(id, r)| r.store().acp_turn(id).unwrap_or(true));
+        if !external
+            && matches!(result, Ok(1))
+            && turn.interruption == Some(ErrorKind::RateLimit)
+            && let Some(wake) = turn.quota_reset
+        {
+            message
+                .checkpoint
+                .get_or_insert_with(Default::default)
+                .progress
+                .include(&turn.unfinished);
+            self.hold_for_quota(message, wake);
+        } else if turn.interruption.is_some() || result.is_err() {
+            // The scheduler has exhausted the usable replacements or stopped
+            // at a user boundary. A persistent round must not restart the work.
+            self.persisting = None;
+        }
+        let failure = match turn.interruption {
+            Some(ErrorKind::Authentication) => Some((
+                "login_required",
+                "Sign in with /login or orochi login, then continue.".to_owned(),
+            )),
+            Some(ErrorKind::Refusal) if external => {
+                Some(("refusal", "Agent declined the request.".to_owned()))
+            }
+            Some(ErrorKind::TurnLimit) if external => Some((
+                "turn_limit",
+                "Agent reached the request limit for this turn.".to_owned(),
+            )),
+            Some(ErrorKind::RateLimit) if external => {
+                Some(("rate_limit", "Usage limit reached.".to_owned()))
+            }
+            _ => result
+                .as_ref()
+                .err()
+                .map(|error| ("turn_error", format!("{error:#}"))),
+        };
+        let reset = turn
+            .quota_reset
+            .map(|at| json!({"resetAt": at}).to_string());
+        if let Some((kind, text)) = failure
             && let Some(recorded) = &self.recorded
             && let (Some(thread), Some(turn)) = (&recorded.thread, &recorded.turn)
         {
@@ -3274,9 +3346,9 @@ impl Session<'_> {
                 None,
                 crate::activity::ItemKind::Note,
                 Some("failed"),
-                Some("turn_error"),
-                &format!("{error:#}"),
-                None,
+                Some(kind),
+                &text,
+                reset.as_deref(),
             );
         }
         self.close_turn(match &result {
@@ -3284,8 +3356,7 @@ impl Session<'_> {
             Ok(130) => crate::activity::TurnState::Interrupted,
             _ => crate::activity::TurnState::Failed,
         });
-        // Stopping the turn stops carrying the request on; a failure counts as a round that
-        // moved nothing.
+        // A failed evaluation counts as a round that moved nothing.
         match &result {
             Ok(130) if self.persisting.take().is_some() => self
                 .view
@@ -3381,6 +3452,7 @@ impl Session<'_> {
             format!("persistent level · round {round}: work is still open, the lead carries on");
         self.view.note(&line);
         Some(Message {
+            checkpoint: None,
             text,
             attachments: vec![],
             queued: None,
@@ -3610,7 +3682,7 @@ impl Session<'_> {
             let words: Vec<String> = words.map(str::to_owned).collect();
             let off = words.len() == 1 && words[0] == "off";
             let models = if off { vec![] } else { words };
-            let mut fresh = self.config.clone();
+            let mut fresh = (*self.config).clone();
             if let Err(error) = crate::roster::set(&mut fresh, agent, &models, off) {
                 self.view.result(ERR, &format!("✗ {error:#}"));
                 return;
@@ -3626,7 +3698,7 @@ impl Session<'_> {
                 return;
             };
             let text = words.collect::<Vec<_>>().join(" ");
-            let mut fresh = self.config.clone();
+            let mut fresh = (*self.config).clone();
             if let Err(error) = crate::roster::set_note(&mut fresh, agent, model, &text) {
                 self.view.result(ERR, &format!("✗ {error:#}"));
                 return;
@@ -3644,7 +3716,7 @@ impl Session<'_> {
         let Ok(policies) = Registry::load(self.data) else {
             return;
         };
-        let listing = crate::roster::listing(self.config, &policies, self.data);
+        let listing = crate::roster::listing(&self.config, &policies, self.data);
         let mut rows = vec![];
         for entry in listing.agents.iter().filter(|a| !a.routing_only) {
             rows.push(format!(
@@ -3682,19 +3754,17 @@ impl Session<'_> {
         self.view.rows(rows);
     }
 
-    /// Takes an edited configuration for the rest of the session and writes it down. The
-    /// session holds its configuration by reference for as long as it runs, so the edited one
-    /// is given the same life: a few per session, each the size of the file.
+    /// Take the edited roster for the next choice. Helpers already running retain theirs.
     fn adopt(&mut self, fresh: Config) {
         if let Some(path) = &self.options.config_path
-            && let Err(error) = fresh.save(path)
+            && let Err(error) = crate::roster::save_changes(path, &self.config, &fresh)
         {
             self.view.result(ERR, &format!("✗ not written: {error:#}"));
             return;
         }
-        let config: &'static Config = Box::leak(Box::new(fresh));
-        self.config = config;
-        let rows: Vec<String> = config
+        self.config = Arc::new(fresh);
+        let rows: Vec<String> = self
+            .config
             .agents
             .iter()
             .filter(|a| !a.routing_only)
@@ -3732,7 +3802,7 @@ impl Session<'_> {
             return;
         }
         self.view.note("reading what each account has left…");
-        match crate::quota_sources::refresh(self.config, self.store).await {
+        match crate::quota_sources::refresh(&self.config, self.store).await {
             Ok(results) => {
                 let read = results.iter().filter(|r| r.snapshot.is_some()).count();
                 self.view.result(OK, &format!("read {read} account(s)"));
@@ -3753,7 +3823,7 @@ impl Session<'_> {
         };
         self.view.note("asking an agent for a roster…");
         let suggestion =
-            match crate::roster::suggest(self.config, &policies, self.store, self.root).await {
+            match crate::roster::suggest(&self.config, &policies, self.store, self.root).await {
                 Ok(suggestion) => suggestion,
                 Err(error) => {
                     self.view.result(ERR, &format!("✗ {error:#}"));
@@ -3763,7 +3833,7 @@ impl Session<'_> {
         if let Some(why) = &suggestion.why {
             self.view.note(why);
         }
-        let mut fresh = self.config.clone();
+        let mut fresh = (*self.config).clone();
         let memory = crate::memory::Memory::open(self.data, &self.config.memory);
         let repository = memory
             .as_ref()
@@ -3860,7 +3930,7 @@ impl Session<'_> {
     /// sign-in runs here and this turn has the token; with nobody at a keyboard the browser
     /// is opened on this machine and the turn goes on without waiting, the turn after the
     /// person finishes having it. Asked once a session for each server.
-    async fn sign_in_where_needed(&mut self) {
+    async fn sign_in_where_needed(&mut self, task: &TaskDescriptor) {
         use crate::mcp::oauth::{self, State};
         if !self.config.mcp.sign_in {
             return;
@@ -3891,12 +3961,22 @@ impl Session<'_> {
                 server.transport,
                 crate::config::McpTransport::Http | crate::config::McpTransport::Sse
             );
+            if !remote
+                || !crate::profiles::may_use_server(
+                    &self.config,
+                    task,
+                    &self.options.overrides,
+                    &server.name,
+                )
+            {
+                continue;
+            }
             // A token in hand that has not run out is not checked against the server on every
             // turn; one the server stopped honoring shows as the agent's failure and at `/mcp`.
             let held = vault
                 .get(&server.name)
                 .is_some_and(|c| c.url == server.url && !c.expired(now));
-            if !remote || held || !self.signins.insert(server.name.clone()) {
+            if held || !self.signins.insert(server.name.clone()) {
                 continue;
             }
             let state = tokio::time::timeout(Duration::from_secs(8), oauth::state(&server, &vault));
@@ -4026,7 +4106,7 @@ impl Session<'_> {
         let worked: Vec<_> = self.worked.drain(..).collect();
         let mut notes = vec![];
         crate::router::classifier::learn_skills(
-            self.config,
+            &self.config,
             &policies,
             self.store,
             self.root,
@@ -4053,12 +4133,12 @@ impl Session<'_> {
             return;
         };
         let said: Vec<String> = self.said.iter().cloned().collect();
-        let (config, store, root) = (self.config, self.store, self.root);
+        let (config, store, root) = (self.config.clone(), self.store, self.root);
         let mut notes = vec![];
         self.view.note("looking back over this session · Esc skips");
         {
             let work = crate::router::classifier::distill(
-                config,
+                &config,
                 &policies,
                 store,
                 root,
@@ -4107,11 +4187,11 @@ impl Session<'_> {
         let Ok(policies) = Registry::load(self.data) else {
             return Some(task);
         };
-        let (config, store, root) = (self.config, self.store, self.root);
+        let (config, store, root) = (self.config.clone(), self.store, self.root);
         let mut notes = vec![];
         let completed = {
             let work = crate::router::classifier::refine(
-                config,
+                &config,
                 &policies,
                 store,
                 root,
@@ -4173,7 +4253,7 @@ impl Session<'_> {
             return None;
         }
         let plan = crate::collaboration::plan::with_parts(task, parts)?;
-        plan.validate(self.config).ok()?;
+        plan.validate(&self.config).ok()?;
         let waves = plan.waves()?;
         let limit = self.view.width().saturating_sub(4).max(20);
         let heading = vec![
@@ -4448,9 +4528,10 @@ impl Session<'_> {
             report.turn_completed_at = None;
         }
         self.view.report();
+        let config = self.config.clone();
         let result = {
             let run = crate::collaboration::run(
-                self.config,
+                &config,
                 &policies,
                 self.store,
                 self.root,
@@ -4579,21 +4660,24 @@ impl Session<'_> {
     /// divides the work may turn the rest of it into a team, if the user says so.
     async fn run_team(
         &mut self,
-        message: Message,
+        message: &mut Message,
         steps: Vec<usize>,
         descriptor: &TaskDescriptor,
+        turn: &mut scheduler::Turn,
     ) -> Result<u8> {
         let task = message.text.clone();
-        let mut handover = String::new();
-        let mut plan = String::new();
-        let mut deliverable = String::new();
+        let saved = message
+            .checkpoint
+            .as_mut()
+            .and_then(|c| c.team.take())
+            .unwrap_or_default();
+        let mut handover = saved.handover;
+        let mut plan = saved.plan;
+        let mut deliverable = saved.deliverable;
         let mut last_stage = None;
         let mut steps = steps;
-        let mut index = 0;
+        let mut index = saved.index;
         let mut last_code = 0;
-        // A step whose agents run out of quota is carried on by the next one with room, up to
-        // one try per configured agent.
-        let mut handovers = 0;
         while index < steps.len() {
             let phase = Phase::new(steps[index], descriptor);
             self.view.phase(phase.name, index + 1, steps.len());
@@ -4617,6 +4701,7 @@ impl Session<'_> {
                 ));
             }
             let step = Message {
+                checkpoint: message.checkpoint.clone(),
                 queued: None,
                 text,
                 attachments: if index == 0 {
@@ -4638,40 +4723,35 @@ impl Session<'_> {
                 return Ok(130);
             };
             profile.task_type = kind;
-            let (code, reply) = match self.execute(step, Some(&phase), Some(profile)).await {
-                Ok(result) => result,
-                Err(error) => {
-                    self.view.result(ERR, &format!("✗ {error:#}"));
-                    return Err(error);
-                }
-            };
+            let (code, reply) = self
+                .execute(step, Some(&phase), Some(profile), turn)
+                .await?;
             last_code = code;
             let designed = steps[index] == DESIGN;
             if code == 130 || self.quit {
                 return Ok(130);
             }
-            if code != 0
-                && handovers < self.config.agents.len()
-                && let Some((agent, why)) = self.gave_out()
-            {
-                self.view.note(&format!(
-                    "{agent} {why} · carrying this step on with another agent"
-                ));
-                handovers += 1;
-                self.handover_from = Some(agent);
-                continue;
-            }
-            handovers = 0;
-            // Every agent with room was tried and none finished the step: the team stops here,
-            // rather than handing an unfinished step on as if it were done.
-            if code != 0 && self.spent_in_last_run().is_some() {
+            // An unfinished step cannot be reviewed as a deliverable. A
+            // completed implementation with failing checks still can.
+            if code != 0 && turn.interruption.is_some() {
+                if turn.interruption == Some(ErrorKind::RateLimit) {
+                    message.checkpoint.get_or_insert_with(Default::default).team =
+                        Some(workflow::Checkpoint {
+                            steps,
+                            index,
+                            handover,
+                            plan,
+                            deliverable,
+                        });
+                }
                 self.view
-                    .note("no agent with room is left for this step · the team stops here");
+                    .note("the step is unfinished · the team stops here");
                 return Ok(code);
             }
             if designed && code != 0 {
                 return Ok(code);
             }
+            message.checkpoint = None;
             last_stage = Some(phase.stage);
             let (reply, parts) = if designed {
                 divided(&reply)
@@ -4687,11 +4767,12 @@ impl Session<'_> {
             if designed
                 && code == 0
                 && let Some(parts) = parts
-                && let Some(proceed) = self.divide(&message, descriptor, parts).await
+                && let Some(proceed) = self.divide(message, descriptor, parts).await
             {
                 match proceed {
                     Proceed::Team(plan) => {
                         let team = Message {
+                            checkpoint: None,
                             queued: None,
                             text: format!(
                                 "{}\n\nThe design step concluded:\n{handover}",
@@ -4787,12 +4868,20 @@ impl Session<'_> {
         task: &TaskDescriptor,
         policies: &Registry,
     ) -> bool {
-        if self.strong_enough(session, task, policies) {
+        let Some(agent) = self
+            .config
+            .agents
+            .iter()
+            .find(|a| a.id == session.agent && a.enabled && !a.routing_only)
+        else {
+            return false;
+        };
+        if (agent.admits(&session.model)
+            || self.options.overrides.model.as_deref() == Some(&session.model))
+            && self.strong_enough(session, task, policies)
+        {
             return true;
         }
-        let Some(agent) = self.config.agents.iter().find(|a| a.id == session.agent) else {
-            return true;
-        };
         let policy = policies.get(agent.provider);
         crate::discovery::known(self.data)
             .get(&agent.id)
@@ -4822,7 +4911,7 @@ impl Session<'_> {
     /// one that ran out whose account has room now. The scheduler still applies every gate.
     async fn pick_handover(&mut self, from: Option<&str>, text: &str) -> Option<String> {
         let runtime = self.store.runtime().ok()?;
-        let agents = handover_candidates(self.config, &runtime, from, now());
+        let agents = handover_candidates(&self.config, &runtime, from, now());
         // With one agent to choose from there is nothing for the decision model to choose.
         if agents.len() < 2 {
             return None;
@@ -4867,81 +4956,14 @@ impl Session<'_> {
 
     /// A request that failed with every agent out of quota is held until the first limit lifts,
     /// whether it was a single turn or a team.
-    fn hold_if_out_of_quota(&mut self, failed: bool, message: &Message) {
-        if failed
-            && self.spent_in_last_run().is_some()
-            && let Some(wake) = self.wake_when_room()
-        {
-            let at = clock(wake);
-            let line = format!(
-                "every agent is out of quota · this request resumes at {at}, when the first limit lifts"
-            );
-            self.view.note(&line);
-            self.note_in_thread(&line);
-            self.hold(wake, message.clone());
-        }
-    }
-
-    /// The agent that could not go on with the latest run, and why, when handing the work to
-    /// another is what is left: its account has no room, or the run kept breaking off on an
-    /// error after the scheduler's own retries (an API error, a dropped stream, a crash). The
-    /// model that broke is rested for a while, so the next route is not the same one.
-    fn gave_out(&self) -> Option<(String, &'static str)> {
-        if let Some(agent) = self.spent_in_last_run() {
-            return self
-                .account_spent(&agent)
-                .then_some((agent, "hit its usage limit"));
-        }
-        let run = self.store.recent_runs(1).ok()?.into_iter().next()?;
-        if !matches!(run.error_kind.as_deref(), Some("other" | "timeout")) {
-            return None;
-        }
-        let (agent, model) = (run.candidate.agent, run.candidate.model);
-        let until = now() + BROKEN_REST_SECS;
-        let _ = self.store.update_runtime(&agent, &model, |state| {
-            if state.cooldown_until.is_none_or(|at| at < until) {
-                state.cooldown_until = Some(until);
-                state.status = crate::types::RuntimeStatus::Cooldown;
-            }
-        });
-        Some((agent, "kept breaking off"))
-    }
-
-    /// The agent whose latest run ended on its account (a usage limit, a rejected sign-in or an
-    /// outage), if it did. The run's own record names it, so this is the agent that failed.
-    fn spent_in_last_run(&self) -> Option<String> {
-        let runs = self.store.recent_runs(1).ok()?;
-        let run = runs.first()?;
-        matches!(
-            run.error_kind.as_deref(),
-            Some("rate_limit" | "authentication" | "unavailable")
-        )
-        .then(|| run.candidate.agent.clone())
-    }
-
-    /// When an agent that is out of quota has room again, if no agent has room now. `None`
-    /// when someone can take the work already, or when no reset time is known.
-    fn wake_when_room(&self) -> Option<i64> {
-        let runtime = self.store.runtime().ok()?;
-        let time = now();
-        let mut wake: Option<i64> = None;
-        for agent in self
-            .config
-            .agents
-            .iter()
-            .filter(|a| a.enabled && !a.routing_only)
-        {
-            if crate::scheduler::quota::available(&runtime, &agent.id, "*", time) {
-                return None;
-            }
-            if let Some(until) = runtime
-                .get(&(agent.id.clone(), "*".to_owned()))
-                .and_then(|state| state.cooldown_until)
-            {
-                wake = Some(wake.map_or(until, |w| w.min(until)));
-            }
-        }
-        wake
+    fn hold_for_quota(&mut self, message: Message, wake: i64) {
+        let at = crate::scheduler::quota::reset_label(wake).unwrap_or_else(|| clock(wake));
+        let line = format!(
+            "every agent is out of quota · this request resumes at {at}, when the first limit lifts"
+        );
+        self.view.note(&line);
+        self.note_in_thread(&line);
+        self.hold(wake, message);
     }
 
     async fn execute(
@@ -4949,9 +4971,12 @@ impl Session<'_> {
         message: Message,
         phase: Option<&Phase>,
         classified: Option<TaskDescriptor>,
+        turn: &mut scheduler::Turn,
     ) -> Result<(u8, String)> {
-        let retry_from = self.handover_from.take();
-        let handed_on = retry_from.is_some();
+        *turn = scheduler::Turn {
+            step: phase.is_some(),
+            ..Default::default()
+        };
         let mut execution_config = self.config.clone();
         let directory = self.env().workspace;
         if crate::sandbox::placement(self.data, self.root, self.config.sandbox.force)?.is_some() {
@@ -4974,7 +4999,7 @@ impl Session<'_> {
                 return Ok((130, String::new()));
             };
             result??;
-            execution_config.sandbox.session_root = Some(directory);
+            Arc::make_mut(&mut execution_config).sandbox.session_root = Some(directory);
         }
         let _lock = workspace_lock(
             self.data,
@@ -5045,7 +5070,10 @@ impl Session<'_> {
         // user's decision, 2026-11-21: that is what Orochi is for) — the same seats a message
         // would get, each read-only, held back by the same cost gate and by the routine budget
         // before it started, and all of it inside the one turn the keeper reports on.
-        if message.origin == Some("routine") && self.routine_reach() == "read" {
+        if message.origin == Some("routine")
+            && (self.routine_reach() == "read"
+                || message.checkpoint.as_ref().is_some_and(|c| c.read_only))
+        {
             for seat in &mut seats {
                 seat.writes = false;
             }
@@ -5073,7 +5101,7 @@ impl Session<'_> {
         // A level the person chose is their word for what it is worth.
         if seats.len() > 1
             && self.level == Level::Standard
-            && !crate::router::roles::worth_seating(self.config, self.store, &profile)
+            && !crate::router::roles::worth_seating(&self.config, self.store, &profile)
         {
             seats.truncate(1);
             self.view
@@ -5105,11 +5133,6 @@ impl Session<'_> {
                 .current
                 .as_ref()
                 .is_some_and(|c| self.account_spent(&c.session.agent));
-        // The same when its last run kept breaking off: the retry is another route's.
-        if handed_on && own_session && !spent {
-            resume = None;
-            overrides = Overrides::default();
-        }
         if spent {
             let agent = self
                 .conversation
@@ -5117,27 +5140,20 @@ impl Session<'_> {
                 .as_ref()
                 .map(|c| c.session.agent.clone())
                 .unwrap_or_default();
+            let why = if self.store.runtime().is_ok_and(|runtime| {
+                scheduler::quota::cooldown_reason(&runtime, &agent, "*", now())
+                    == ErrorKind::RateLimit
+            }) {
+                "is out of quota for now"
+            } else {
+                "is unavailable for now"
+            };
             self.view.note(&format!(
-                "{agent} is out of quota for now · handing the conversation to another agent"
+                "{agent} {why} · handing the conversation to another agent"
             ));
             resume = None;
             overrides = Overrides::default();
-        }
-        // Whoever ran out of quota (this turn's retry, or the conversation's own agent) is
-        // replaced by the agent the decision model picks, from those that can take the work.
-        // The first choice of a route (a phase, or a conversation with no agent yet) is the
-        // decision model's too, among every agent with room; the scorer still applies the gates.
-        if let Some(from) = retry_from.or_else(|| {
-            spent
-                .then(|| {
-                    self.conversation
-                        .current
-                        .as_ref()
-                        .map(|c| c.session.agent.clone())
-                })
-                .flatten()
-        }) {
-            profile.handover = self.pick_handover(Some(&from), &message.text).await;
+            profile.handover = self.pick_handover(Some(&agent), &message.text).await;
         } else if (phase.is_some() || self.conversation.current.is_none())
             // At the persistent level the lead's first route is the scorer's, which puts a model's
             // own level that keeps working first: measured 2026-12-17, the decision model's pick
@@ -5163,18 +5179,25 @@ impl Session<'_> {
             .conversation
             .current
             .as_ref()
-            .filter(|_| own_session && !outgrown && !spent && !handed_on)
+            .filter(|_| own_session && !outgrown && !spent)
         {
             // The session is the conversation's; the model and its level are the task's. Each
             // message is scored again among this agent's models and the choice is set in the
             // session it already has. What the person pinned, or asked for in words, stays.
             let session = &current.session;
-            let pinned = self.options.overrides.model.is_some() || current.kept;
-            kept = current.kept;
+            kept = current.kept
+                && self
+                    .config
+                    .agents
+                    .iter()
+                    .any(|agent| agent.id == session.agent && agent.admits(&session.model));
+            let pinned = self.options.overrides.model.is_some() || kept;
             overrides = Overrides {
                 agent: Some(session.agent.clone()),
                 model: pinned.then(|| session.model.clone()),
-                reasoning: if pinned {
+                // A model pin alone leaves a new profile free to choose the effort.
+                // The scheduler can recover the previous level from a loaded session.
+                reasoning: if kept || (pinned && !current.loadable) {
                     session.reasoning.clone()
                 } else {
                     self.options.overrides.reasoning.clone()
@@ -5196,7 +5219,7 @@ impl Session<'_> {
         let mut hurried: Option<Option<String>> = None;
         if profile.pace.is_some() {
             profile.pace = crate::decision::confirm_pace(
-                self.config,
+                &self.config,
                 &policies,
                 self.store,
                 self.root,
@@ -5271,8 +5294,15 @@ impl Session<'_> {
             .as_deref()
             .zip(overrides.model.as_deref())
             .map(|(agent, model)| format!("{agent}/{model}"));
-        if self.approval.mode.is_some() && (route.is_none() || route == self.approval.route) {
+        if !spent
+            && !guest
+            && self.approval.mode.is_some()
+            && (route.is_none() || route == self.approval.route)
+        {
             overrides.mode = self.approval.mode.clone();
+        }
+        if resume.is_some() && !self.conversation.turns.is_empty() {
+            turn.history = Some(self.conversation.transcript());
         }
         let mut task = if resume.is_some() || self.conversation.turns.is_empty() {
             message.text.clone()
@@ -5283,6 +5313,9 @@ impl Session<'_> {
                 message.text
             )
         };
+        if let Some(checkpoint) = &message.checkpoint {
+            task = checkpoint.progress.after_hold(&task);
+        }
         if matches!(message.origin, Some("project_launch" | "brain_team")) {
             task = format!(
                 "You are the development lead for this new Orochi project session. Orochi Brain handed over the brief below. Start development in this checkout. Give the agents already seated concrete assignments. Use list_roles and start_agent to add implementation or independent verification when needed. Use set_plan when available. Follow the project's permissions and worktree settings, integrate the team's work, verify the result, and report what actually ran and any blockers.\n\n{task}"
@@ -5438,7 +5471,6 @@ impl Session<'_> {
             .filter(|message| steerable(message))
             .map(|message| (steering.offer(&message.text), message.text.clone()))
             .collect();
-        let mut continuation = None;
         let mut finished: BTreeSet<&'static str> = BTreeSet::new();
         let mut reply = String::new();
         // The design's division of the work is for Orochi, which shows the order instead.
@@ -5527,7 +5559,7 @@ impl Session<'_> {
         // discovery ran.
         let order = crate::mailbox::Order::new(1 + beside.len());
         let result = {
-            let run = scheduler::run_turn(
+            let run = scheduler::run_tracked(
                 &execution_config,
                 &policies,
                 self.store,
@@ -5560,9 +5592,10 @@ impl Session<'_> {
                     refit,
                 },
                 Some(events),
-                &mut continuation,
+                turn,
             );
-            let (config, store, rules, order) = (&execution_config, self.store, &policies, &order);
+            let (config, store, rules, order) =
+                (execution_config.as_ref(), self.store, &policies, &order);
             // Every other seat runs beside the lead, in this same working tree, reading only.
             let others: futures::stream::FuturesUnordered<_> = aside_runs
                 .into_iter()
@@ -5897,14 +5930,21 @@ impl Session<'_> {
         // Stopping a turn says only that something was wrong, not what: the user may have
         // forgotten to say something as easily as the agent may have gone astray. What they
         // do next tells which, so it waits for that too.
+        let continuation = turn.continuation.take();
+        let stopped = signalled || turn.interruption == Some(ErrorKind::Cancelled);
         if let Some(run) = continuation
             .as_ref()
-            .filter(|_| !guest && phase.is_none() && self.queue.is_empty())
+            .filter(|_| {
+                (turn.interruption.is_none() || stopped)
+                    && !guest
+                    && phase.is_none()
+                    && self.queue.is_empty()
+            })
             .map(|c| c.run_id.clone())
         {
             self.awaiting = Some(Awaiting {
                 run,
-                interrupted: signalled,
+                interrupted: stopped,
             });
         }
         // Follow-up messages continue the phase that did the work; a guest turn changes nothing.
@@ -5924,7 +5964,9 @@ impl Session<'_> {
             self.approval.route = Some(route);
             self.conversation.current = Some(continuation);
         }
-        if !reply.is_empty() && phase.is_none() {
+        let answered =
+            matches!(result, Ok(0 | 1)) && turn.interruption.is_none() && !reply.is_empty();
+        if answered && phase.is_none() {
             self.conversation.remember(&message.text, &reply);
             if verified && !guest {
                 self.worked.push_back((
@@ -5956,7 +5998,7 @@ impl Session<'_> {
                 _ => self.conversation.panel,
             };
         }
-        if guest && !reply.is_empty() {
+        if guest && answered {
             // The agent holding the conversation did not see this turn; tell it next time.
             self.conversation.pending = Some(format!(
                 "Another agent handled the previous request for the user:\n{}",
@@ -6710,7 +6752,7 @@ fn grant<'a>(
         };
         let named = !hired.name.is_empty();
         // A role says whether its holder writes; without one the lead says.
-        let write = (!unattended || routine_reach(recorded, env.config) != "read")
+        let write = (!unattended || !read_only && routine_reach(recorded, &env.config) != "read")
             && if named { hired.writes } else { request.write };
         // What the person asked for outright is never held back for being small.
         let by_user = request.payload["user"].as_bool().unwrap_or(false);
@@ -6720,7 +6762,7 @@ fn grant<'a>(
         let in_channel = request.payload["reply_in_channel"].as_bool() == Some(true);
         if !by_user
             && env.config.org.cost_gate
-            && !crate::router::roles::worth_seating(env.config, env.store, descriptor)
+            && !crate::router::roles::worth_seating(&env.config, env.store, descriptor)
         {
             refuse("work like this has cost less than a helper session costs here; do it yourself");
             continue;
@@ -7336,7 +7378,7 @@ fn decide_request<'a>(
                         return;
                     }
                 },
-                None => env.config.clone(),
+                None => (*env.config).clone(),
             };
             answer(json!({"roles": crate::org::roles(&config.org)}));
         }
@@ -7347,7 +7389,7 @@ fn decide_request<'a>(
                 .as_deref()
                 .filter(|p| p.is_file())
                 .and_then(|p| Config::load(p).ok())
-                .unwrap_or_else(|| env.config.clone());
+                .unwrap_or_else(|| (*env.config).clone());
             crate::plugins::apply(&mut current, env.data);
             answer(crate::extend::list(&current, env.data));
         }
@@ -7366,7 +7408,7 @@ fn decide_request<'a>(
                 let result = if kind == "add_skill" {
                     crate::extend::add_skill(env.data, payload, thread.as_deref())
                 } else {
-                    crate::extend::remove(&path, env.config, env.data, payload)
+                    crate::extend::remove(&path, &env.config, env.data, payload)
                 };
                 match result {
                     Ok(value) => answer(value),
@@ -7396,7 +7438,7 @@ fn decide_request<'a>(
                 said: said.to_owned(),
                 what,
                 thread,
-                config: env.config.clone(),
+                config: (*env.config).clone(),
                 config_path: path,
                 data: env.data.to_owned(),
                 root: env.root.to_owned(),
@@ -7425,7 +7467,7 @@ fn decide_request<'a>(
                         .unwrap_or(Value::Null),
                 )?;
                 let operation = request.payload["operation"].as_str().unwrap_or("");
-                crate::org::save_role(path, operation, &role, expected.as_ref(), env.config)?;
+                crate::org::save_role(path, operation, &role, expected.as_ref(), &env.config)?;
                 Ok(role)
             })();
             match parsed {
@@ -7493,7 +7535,7 @@ fn decide_request<'a>(
                     }
                     let made = if watch.is_empty() {
                         crate::routines::api::add(
-                            env.config,
+                            &env.config,
                             activity,
                             thread,
                             &text("when"),
@@ -7507,7 +7549,7 @@ fn decide_request<'a>(
                         )
                     } else {
                         crate::routines::api::add_watch(
-                            env.config,
+                            &env.config,
                             activity,
                             thread,
                             &watch,
@@ -7528,7 +7570,7 @@ fn decide_request<'a>(
                     match made {
                         Ok(made) if registration != Registration::Proposal => {
                             let scheduler_error =
-                                crate::keeper::ensure_remembered(env.config, env.data)
+                                crate::keeper::ensure_remembered(&env.config, env.data)
                                     .err()
                                     .map(|error| format!("{error:#}"));
                             answer(json!({
@@ -8051,7 +8093,7 @@ fn finish(
                     anyhow::bail!("`{}` is not one of your reports' worktrees", request.name);
                 }
             }
-            work.close(&request.name, how, &tools(env.config, env.data), "")
+            work.close(&request.name, how, &tools(&env.config, env.data), "")
         });
     match closed {
         Ok(closed) => {
@@ -8692,7 +8734,14 @@ fn handle(
             }
             screen.end_text();
         }
-        ExecutionEvent::Progress(progress) => screen.progress(progress),
+        ExecutionEvent::Progress(progress) => {
+            // Each agent's public answer is shown as it arrives. Only the
+            // one that finished is a completed answer for future messages.
+            if matches!(progress, Progress::Route { .. }) {
+                reply.clear();
+            }
+            screen.progress(progress);
+        }
     }
 }
 
@@ -9932,7 +9981,7 @@ impl<'v> Screen<'v> {
             }
             Progress::Note(text) => {
                 if self.view.warned.insert(text.clone()) {
-                    self.result(MUTED, &format!("⎿ {text}"));
+                    self.result(MUTED, &text);
                 }
             }
             Progress::Checking => self.phase = "Running checks".into(),
