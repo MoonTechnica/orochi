@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Alert,
   FlatList,
   Image,
   Platform,
@@ -14,11 +15,13 @@ import {
   STATE_LABELS,
   buildTimeline,
   draftKey,
+  explainError,
   galleryOf,
   LEVELS,
   levelOf,
   mentionCandidates,
   projectCheckStatus,
+  quotaWait,
   summarizeThreads,
   toMs,
   whenOf,
@@ -302,6 +305,23 @@ function ConversationBody({
     [thread, id],
   );
   const working = thread?.thread.status === 'working';
+  const wait = cached ? null : quotaWait(thread?.thread, id);
+  const [cancelling, setCancelling] = useState(false);
+  const cancelWait = async () => {
+    if (!api || !wait?.since || cancelling || connection !== 'open') return;
+    setCancelling(true);
+    try {
+      const cancelled = await api.cancelWait(id, wait.since);
+      if (!cancelled) Alert.alert(t('This wait has already ended.'));
+    } catch (error) {
+      const message = explainError(error);
+      Alert.alert(t(message.title), message.hint ? t(message.hint) : undefined);
+    } finally {
+      setCancelling(false);
+      // A lost response may still mean the desktop accepted the cancellation.
+      await Promise.allSettled([data.reload(), refresh()]);
+    }
+  };
   const runningTurn = !thread
     ? null
     : thread.running_turn !== undefined
@@ -653,6 +673,42 @@ function ConversationBody({
           <LiveScreens thread={id} />
         </View>
       )}
+      {wait ? (
+        <View
+          style={[
+            wide,
+            { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 14, gap: 12 },
+          ]}
+          testID="quota-wait"
+        >
+          <Icon name="time-outline" size={18} color={colors.sub} />
+          <Text style={{ flex: 1, color: colors.text, fontSize: 13 }}>
+            {t('Waiting for a limit to lift')}
+            {wait.reset
+              ? ' · ' +
+                new Date(wait.reset).toLocaleString(lang, {
+                  month: 'numeric',
+                  day: 'numeric',
+                  hour: 'numeric',
+                  minute: '2-digit',
+                })
+              : ''}
+          </Text>
+          {wait.since && api && connection === 'open' ? (
+            <Pressable
+              onPress={cancelWait}
+              disabled={cancelling}
+              accessibilityRole="button"
+              accessibilityLabel={t('Cancel wait')}
+              accessibilityState={{ busy: cancelling, disabled: cancelling }}
+              testID="cancel-wait"
+              style={{ minHeight: 44, justifyContent: 'center', opacity: cancelling ? 0.5 : 1 }}
+            >
+              <Text style={{ fontWeight: '600', color: colors.primary }}>{t('Cancel wait')}</Text>
+            </Pressable>
+          ) : null}
+        </View>
+      ) : null}
       {readOnly ? null : (
         <View style={[wide, { flexDirection: 'row', paddingHorizontal: 12, paddingTop: 4 }]}>
           <Pressable

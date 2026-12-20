@@ -135,6 +135,10 @@ const ja: Record<string, string> = {
   Done: '完了',
   Queued: '待機中',
   'Waiting for a limit to lift': '制限解除待ち',
+  'Cancel wait': '待機を取り消す',
+  'This wait has already ended.': 'この待機はすでに終了しました。',
+  'Use /login in Orochi on your desktop. This message and its files were not sent.':
+    'デスクトップのOrochiで /login を実行してください。メッセージと添付ファイルは送信していません。',
   Interrupted: '中断',
   Failed: '失敗',
   Unread: '未読',

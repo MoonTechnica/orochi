@@ -14,6 +14,7 @@ import {
   addOutgoing,
   applyMention,
   explainError,
+  isDesktopLogin,
   mentionQuery,
   MAX_OUTGOING_FILES,
   type Candidate,
@@ -130,7 +131,8 @@ export function Composer({
       from().then(add, (e) => Alert.alert(t('Could not attach'), String(e?.message ?? e)));
     }, 400);
   };
-  const ready = Boolean(value.trim() || files.length);
+  const login = isDesktopLogin(value);
+  const ready = !login && Boolean(value.trim() || files.length);
   const input = useRef<React.ElementRef<typeof TextInput>>(null);
   useEffect(() => {
     if (!focus) return;
@@ -150,7 +152,7 @@ export function Composer({
 
   const send = async () => {
     const text = value.trim();
-    if ((!text && !files.length) || busy) return;
+    if (!ready || busy) return;
     dictation.stop();
     setBusy(true);
     setFailed(null);
@@ -311,7 +313,15 @@ export function Composer({
           ))}
         </View>
       ) : null}
-      {failed ? (
+      {login ? (
+        <Text
+          accessibilityRole="alert"
+          testID="composer-desktop-login"
+          style={{ marginHorizontal: 14, marginTop: 6, color: colors.text, fontSize: 14 }}
+        >
+          {t('Use /login in Orochi on your desktop. This message and its files were not sent.')}
+        </Text>
+      ) : failed ? (
         <View
           testID="composer-failed"
           accessibilityRole="alert"

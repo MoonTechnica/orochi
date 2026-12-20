@@ -14,6 +14,9 @@ export interface Outgoing {
 export const MAX_OUTGOING_FILES = 10;
 export const MAX_OUTGOING_BYTES = 8 * 1024 * 1024;
 
+/** Native sign-in needs the user's desktop terminal. Keep commands out of the message queue. */
+export const isDesktopLogin = (text: string) => /^\/login(?:\s|$)/i.test(text.trimStart());
+
 const IMAGE = /\.(png|jpe?g|gif|webp|bmp|heic|heif)$/i;
 
 /** A name for a picked file: its own, else the last part of where it is. */

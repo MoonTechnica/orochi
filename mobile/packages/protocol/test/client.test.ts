@@ -27,6 +27,17 @@ const reply = (body: unknown, status = 200) =>
   new Response(typeof body === 'string' ? body : JSON.stringify(body), { status });
 
 describe('RemoteClient', () => {
+  it('sends the exact wait identifier once, even when that wait has already ended', async () => {
+    const fetchMock = vi.fn(async () => reply(false));
+    const client = new RemoteClient({ base: 'http://h:1', token: 'tok', fetch: fetchMock as any });
+    const since = 1_798_207_000_123;
+    expect(await api(client).cancelWait('c1', since)).toBe(false);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0] as any;
+    expect(url).toBe('http://h:1/rpc/cancel_wait');
+    expect(JSON.parse(init.body)).toEqual({ thread: 'c1', since });
+  });
+
   it('sends the bearer token and JSON body to /rpc', async () => {
     const fetchMock = vi.fn(async () => reply([{ id: 'p' }]));
     const c = new RemoteClient({ base: 'http://h:1/', token: 'tok', fetch: fetchMock as any });

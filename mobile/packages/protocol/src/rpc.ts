@@ -125,6 +125,8 @@ export const api = (c: RemoteClient) => ({
     return saved;
   },
   interrupt: (thread: string) => c.rpc<null>('interrupt', { thread }),
+  /** A stale cancellation returns false. Never turn that into a thread-wide interrupt. */
+  cancelWait: (thread: string, since: number) => c.rpc<boolean>('cancel_wait', { thread, since }),
   /** How far the thread takes each request; its host moves there before the next one. */
   setLevel: (thread: string, level: string) => c.rpc<null>('set_level', { thread, level }),
   stopSeat: (thread: string, seat: string | null) => c.rpc<null>('stop_seat', { thread, seat }),

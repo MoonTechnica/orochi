@@ -53,6 +53,8 @@ export interface ThreadRow {
   /** When the person last had this conversation open (ms); absent where it never recorded one. */
   seen_at?: number | null;
   held_until?: number | null;
+  /** Identity of this quota wait, in desktop milliseconds. Pass back unchanged. */
+  held_since?: number | null;
   terminal: boolean;
   doing: string | null;
   background: number;

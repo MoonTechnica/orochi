@@ -10,6 +10,7 @@ import {
   linkNotice,
   packConversation,
   packLastKnown,
+  quotaWait,
   unpackConversation,
   unpackConversationIndex,
   unpackLastKnown,
@@ -117,6 +118,25 @@ describe('a conversation kept for reading offline', () => {
       { name: 'bob', state: 'asking', live: true, doing: 'reading', needs: 'asking' } as any,
       { name: 'eve', state: 'failed', live: false, doing: null, needs: null } as any,
     ],
+  });
+
+  it('scopes cancellation to the displayed wait and never restores it from the cache', () => {
+    const data = live();
+    const row = Object.assign(data.thread.thread, {
+      status: 'held',
+      held_since: 1_798_207_000_123,
+      held_until: 1_798_208_000,
+    });
+    const expected = { since: row.held_since, reset: row.held_until * 1000 };
+    expect(quotaWait(row, 'c1')).toEqual(expected);
+    expect(quotaWait(row, 'c2')).toBeNull();
+    expect(quotaWait({ ...row, status: 'working' }, 'c1')).toBeNull();
+    for (const since of [undefined, null, -1, 0, 0.5, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
+      expect(quotaWait({ ...row, held_since: since }, 'c1')).toEqual({ ...expected, since: null });
+    }
+    const saved = unpackConversation(packConversation(data, 77))!.thread.thread;
+    expect(saved).toMatchObject({ status: 'idle', held_since: null, held_until: null });
+    expect(quotaWait(saved, 'c1')).toBeNull();
   });
 
   it('comes back with what was said and nothing that was only true then', () => {

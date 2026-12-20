@@ -69,6 +69,21 @@ const mediaRow = {
   pinned: true,
 };
 projects[0].threads.push(mediaRow);
+if (process.argv.includes('--held')) {
+  projects[0].threads.unshift({
+    ...channelRow,
+    id: 'wait-example',
+    title: 'Waiting for quota',
+    status: 'held',
+    asking: 0,
+    mentions: 0,
+    seats: 0,
+    doing: null,
+    unread: 0,
+    held_until: Math.floor(now / 1000) + 3600,
+    held_since: now,
+  });
+}
 projects.push({
   id: 'web-project',
   name: 'web',
@@ -795,6 +810,10 @@ const rpc = {
   send: ({ thread, text, files }) => {
     const th = threads.get(thread);
     if (!th) throw new Error('no such thread');
+    if (th.thread.status === 'held') {
+      th.thread.held_until = null;
+      th.thread.held_since = null;
+    }
     const turn = `t-${Date.now()}`;
     const seq = th.items.length + 1;
     th.items.push({
@@ -909,6 +928,14 @@ const rpc = {
     sync(thread);
     changed(thread);
     return null;
+  },
+  cancel_wait: ({ thread, since }) => {
+    const row = rowOf(thread);
+    if (row?.status !== 'held' || row.held_since !== since || since == null) return false;
+    Object.assign(row, { status: 'interrupted', held_since: null, held_until: null });
+    sync(thread);
+    changed(thread);
+    return true;
   },
   stop_seat: ({ seat }) => {
     stopped.add(seat);

@@ -111,6 +111,7 @@ export function settled(data: Omit<LastConversation, 'at'>): Omit<LastConversati
         doing: null,
         running_since: null,
         held_until: null,
+        held_since: null,
       },
       seats: data.thread.seats.map((seat) => ({
         ...seat,

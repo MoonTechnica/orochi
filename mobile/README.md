@@ -37,6 +37,12 @@ On the pairing screen paste the printed `orochi://pair?...` link. The mock sends
 so the web build can be tried in a browser; the real server does not need them on a phone.
 For a phone, start the mock with `--host <your LAN or tailnet address>`.
 
+Use `node tools/mock-server.mjs --held` to try a conversation waiting for quota.
+The conversation shows the expected reset in local time. **Cancel wait** applies only
+to the request on screen. A cached conversation and a desktop that sends no wait
+identifier offer no cancellation button. Typing `/login` in the phone composer keeps
+the draft and files on the phone and directs you to sign in on your desktop.
+
 ## The window and the app together on this Mac
 
 ```sh

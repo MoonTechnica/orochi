@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   addOutgoing,
   base64Bytes,
+  isDesktopLogin,
   isImageName,
   MAX_OUTGOING_BYTES,
   MAX_OUTGOING_FILES,
@@ -17,6 +18,15 @@ const file = (n: number, extra: Partial<Outgoing> = {}): Outgoing => ({
 });
 
 describe('files a message carries from the phone', () => {
+  it('keeps agent login commands on the phone without intercepting ordinary requests', () => {
+    for (const text of ['/login', ' /login grok cursor', '/login --all', '/LOGIN\tcodex']) {
+      expect(isDesktopLogin(text)).toBe(true);
+    }
+    for (const text of ['Explain /login', '/login.ts', '/logins', '/login/page', '']) {
+      expect(isDesktopLogin(text)).toBe(false);
+    }
+  });
+
   it('names a file by its own name, else by where it is', () => {
     expect(outgoingName('file:///a/IMG_0001.HEIC', null, true)).toBe('IMG_0001.HEIC');
     expect(outgoingName('file:///a/b/%E8%A8%88%E7%94%BB.pdf')).toBe('計画.pdf');

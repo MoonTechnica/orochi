@@ -1,5 +1,20 @@
 import type { Member, ThreadRow, ThreadStatus } from '@orochi/protocol';
 import { t, type Lang } from './i18n';
+import { toMs } from './time';
+
+/** An older desktop may supply a reset time without a way to cancel just this wait. */
+export function quotaWait(
+  row: Pick<ThreadRow, 'id' | 'status' | 'held_until' | 'held_since'> | undefined,
+  thread: string,
+) {
+  if (!row || row.id !== thread || row.status !== 'held') return null;
+  const since = row.held_since;
+  const reset = toMs(row.held_until);
+  return {
+    reset: reset && reset > 0 && Number.isFinite(new Date(reset).getTime()) ? reset : null,
+    since: since && since > 0 && Number.isSafeInteger(since) ? since : null,
+  };
+}
 
 export const STATE_LABELS: Record<ThreadStatus, string> = {
   needs_you: 'Needs you',
