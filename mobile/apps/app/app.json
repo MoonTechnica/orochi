@@ -3,12 +3,12 @@
     "name": "Orochi",
     "slug": "orochi-mobile",
     "scheme": "orochi",
-    "version": "0.1.40",
+    "version": "0.1.41",
     "orientation": "default",
     "userInterfaceStyle": "automatic",
     "newArchEnabled": true,
     "ios": {
-      "buildNumber": "40",
+      "buildNumber": "41",
       "supportsTablet": true,
       "bundleIdentifier": "dev.orochi.mobile",
       "infoPlist": {
@@ -25,7 +25,7 @@
       }
     },
     "android": {
-      "versionCode": 40,
+      "versionCode": 41,
       "package": "dev.orochi.mobile",
       "usesCleartextTraffic": true,
       "adaptiveIcon": {
