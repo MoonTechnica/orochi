@@ -307,11 +307,18 @@ impl Store {
     /// A login request contains only an agent ID and a timestamp. It can be
     /// picked up from a terminal even if it originated in a desktop host.
     pub fn request_login(&self, agent: &str) -> Result<()> {
-        self.connection.execute(
-            "INSERT OR REPLACE INTO login_requests(agent, observed_at) VALUES (?1, ?2)",
+        self.observe_login(agent).map(drop)
+    }
+    pub(crate) fn observe_login(&self, agent: &str) -> Result<i64> {
+        // Return the exact observation that won this write. A different conversation
+        // may be using the same profile, so never read it back in a second query.
+        Ok(self.connection.query_row(
+            "INSERT INTO login_requests(agent, observed_at) VALUES (?1, ?2)
+             ON CONFLICT(agent) DO UPDATE SET observed_at=max(login_requests.observed_at+1, excluded.observed_at)
+             RETURNING observed_at",
             params![agent, crate::login::timestamp()],
-        )?;
-        Ok(())
+            |r| r.get(0),
+        )?)
     }
     pub fn login_requests(&self) -> Result<BTreeMap<String, i64>> {
         let mut request = self

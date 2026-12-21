@@ -193,12 +193,72 @@ const WORDS = {
     "Harnesses": "ハーネス",
     "Add from the ACP registry…": "ACPレジストリから追加…",
     "Reading the ACP registry…": "ACPレジストリを取得しています…",
+    "Search by agent, registry ID or command": "エージェント名・レジストリID・コマンドで検索",
+    "Add local ACP agent…": "ローカルのACPを追加…",
+    "Local ACP launch": "ローカルのACPを登録",
+    "Configure…": "設定して追加…",
+    "Setup required": "設定が必要",
+    "Registered locally": "ローカルで登録済み",
+    "Only run a CLI you trust. Orochi opens a session in an empty folder without sending a prompt. The agent stays off until you enable it.": "信頼できるCLIだけを指定してください。空のフォルダでセッションを開き、プロンプトは送りません。登録後も有効にするまで割り当てません。",
+    "Local agent ID": "エージェントID",
+    "Display name (optional)": "表示名（任意）",
+    "Provider ID (optional)": "プロバイダーID（任意）",
+    "ACP version": "ACPバージョン",
+    "v1 (default)": "v1（標準）",
+    "v2 (preview)": "v2（プレビュー）",
+    "Keep spaces inside a single argument. Do not add shell quotes, API keys or tokens.": "引数内の空白はそのまま入力します。シェルの引用符やAPIキー、トークンは入力しないでください。",
+    "Check and register": "接続を確認して登録",
+    "Use a new ID starting with a lowercase letter. Use lowercase letters, digits, hyphens and underscores.": "英小文字で始まり、英小文字・数字・ハイフン・アンダースコアのみを含む新しいIDを入力してください。",
+    "Enter an executable and replace all placeholders in angle brackets.": "実行ファイルを指定し、< > で囲まれた項目をすべて置き換えてください。",
+    "Checking ACP in an empty folder…": "空のフォルダでACP接続を確認中…",
+    "Registered {name}. Enable it in the roster when ready.": "{name} を登録しました。利用するときは上の一覧で有効にしてください。",
+    "Registered {name}. Use Sign in… on its card to connect your account.": "{name} を登録しました。該当するカードの「サインイン…」から認証してください。",
+    "Could not register the local agent.": "ローカルのエージェントを登録できませんでした。",
+    "ACP v2 preview": "ACP v2 プレビュー",
+    "Open the desktop app to check a local ACP agent.": "ローカルのACP接続を確認するにはデスクトップアプリを開いてください。",
+    "Choose deepseek, glm or groq. Configure LLM_API_KEY outside Orochi. The mock backend needs no account.": "deepseek、glm、groq から選び、LLM_API_KEY は Orochi の外で設定します。mock ならアカウントは不要です。",
+    "Use an absolute path to a trusted agent or team YAML, or its Docker image reference.": "信頼できるエージェントまたはチームのYAMLファイルの絶対パスか、Dockerイメージ名を指定します。",
+    "Use the trusted local bridge script and your fount host. Set FOUNT_URL, FOUNT_CHAR and FOUNT_API_KEY outside Orochi. Never paste a URL containing a key.": "手元のブリッジスクリプトの絶対パスと接続先を指定します。FOUNT_URL、FOUNT_CHAR、FOUNT_API_KEY は Orochi の外で設定し、キーを含むURLを貼り付けないでください。",
+    "Specify a trusted command for reading the credential and a model ID. Do not enter the credential itself.": "認証情報を読み込む信頼できるコマンドと、モデルIDを指定します。認証情報そのものは入力しないでください。",
+    "Enter the name of an existing localharness identity.": "作成済みの localharness のユーザー名を指定します。",
+    "Specify a trusted local entry name from your Agent Bridge configuration.": "Agent Bridge の設定から、信頼できるローカルのエントリー名を指定します。",
+    "Use the absolute path of ZenCODE’s zen executable. Other programs also use this name.": "ほかのアプリとコマンド名が重なるため、ZenCODE の zen 実行ファイルを絶対パスで指定します。",
+    "Specify the absolute path of the trusted executable. Other programs may use the same name.": "ほかのアプリとコマンド名が重なる可能性があるため、信頼できる実行ファイルを絶対パスで指定します。",
+    "Offline catalog": "オフライン一覧",
+    "Muse Spark Code (unofficial)": "Muse Spark Code（非公式）",
+    "Muse Code (community MSP adapter)": "Muse Code（非公式 MSP アダプター）",
+    "Capy (community adapter)": "Capy（非公式アダプター）",
+    "Chutes (community adapter)": "Chutes（非公式アダプター）",
+    "Codebuff (community adapter)": "Codebuff（非公式アダプター）",
+    "ZCode (community adapter)": "ZCode（非公式アダプター）",
+    "Warp (community adapter)": "Warp（非公式アダプター）",
+    "Warp Oz (community adapter)": "Warp Oz（非公式アダプター）",
+    "Agent Bridge (community adapter)": "Agent Bridge（非公式アダプター）",
+    "No matching ACP agents.": "該当するACPエージェントはありません。",
+    "Could not add the agent.": "エージェントを追加できませんでした。",
+    "Installed {name}. Choose Sign in… to connect your account.": "{name} を導入しました。「サインイン…」からアカウントを接続してください。",
+    "Installed {name}, but the ACP check failed. Check its setup and try the connection again.": "{name} を導入しましたが、ACPに接続できません。設定を確認してから、もう一度接続を確認してください。",
+    "Saved {name}. Automatic additions are off. Configure the agent in config.toml.": "{name} の設定を保存しました。自動追加がオフのため、config.toml でエージェントを設定してください。",
+    "Filter ACP agents": "ACPエージェントを絞り込む",
+    "All ACP agents": "すべてのACPエージェント",
+    "In the registry": "レジストリ掲載",
+    "Outside the registry": "レジストリ掲載外",
+    "Matches · {count}": "{count}件",
+    "Registry · {count}　Additional local commands · {local}": "レジストリ掲載 {count}件、掲載外の起動設定 {local}件",
+    "Use Find installed CLIs to scan this computer.": "「インストール済みのCLIを検出」でこの端末を確認できます。",
+    "Registry unavailable. Showing the offline catalog. Use Find installed CLIs to scan this computer.": "レジストリに接続できないため、オフライン一覧を表示しています。「インストール済みのCLIを検出」で端末を確認できます。",
     "The registry lists nothing.": "レジストリに登録がありません。",
     "Check {name}": "{name} の接続を確認",
     "Enable this agent above to check it.": "上の一覧で有効にすると接続を確認できます。",
+    "Local CLI · outside the registry": "ローカルCLI · レジストリ掲載外",
+    "Setup guide": "導入ガイド",
+    "ACP not checked yet": "ACP接続は未確認です",
+    "Start this CLI in an empty folder. Send no prompt and leave it off.": "空のフォルダでこのCLIを起動して接続だけを確認します。プロンプトは送信せず、無効のままにします。",
     "Asking the agent what it offers…": "エージェントの機能を確認しています…",
     "could not be asked": "接続を確認できませんでした",
     "authentication": "サインインが必要です",
+    "Muse Code ACP is disabled by MUSE_EXPERIMENTAL_ACP.": "MUSE_EXPERIMENTAL_ACP の設定で Muse Code のACPが無効です。",
+    "Muse Code ACP is disabled by MUSE_EXPERIMENTAL_SDK_ENABLED.": "MUSE_EXPERIMENTAL_SDK_ENABLED の設定で Muse Code のACPが無効です。",
     "found on this machine — off until you turn it on above": "この端末で検出 · 上の一覧で有効にできます",
     "detected on this machine": "この端末で検出",
     "No configured agent uses it.": "このハーネスを使うエージェントは未設定です。",
@@ -739,6 +799,17 @@ const WORDS = {
     "How to install": "インストール方法",
     "Sign in…": "サインイン…",
     "Sign in to continue": "サインインが必要です",
+    "I need you to sign in to {name}.": "{name} にログインしてください。",
+    "I paused here because {name} needed a sign-in.": "{name} のログインが必要だったため、ここで作業を中断しました。",
+    "Select Log in to start sign-in in Terminal. When done, ask me to continue.": "「ログイン」を押すとターミナルで認証が始まります。完了したら「続けて」と送ってください。",
+    "Select Log in to start Muse in Terminal. Approve the device in your browser, then ask me to continue.": "「ログイン」を押すと Muse が開きます。ブラウザで端末を承認し、「続けて」と送ってください。",
+    "Follow the instructions in Terminal, then ask me to continue.": "開いたターミナルの案内に従い、認証が済んだら「続けて」と送ってください。",
+    "Log in": "ログイン",
+    "Log in to {name}": "{name} にログイン",
+    "Opening Terminal…": "ターミナルを開いています…",
+    "Continue in Terminal": "ターミナルで続行",
+    "This sign-in request is no longer pending.": "このログイン依頼はすでに終了しています。",
+    "Open {name}’s thread": "{name} のスレッドを開く",
     "Sign in to pending agents": "認証が必要なエージェントにサインイン",
     "Each agent handles sign-in in Terminal.": "ターミナルで各エージェントの案内に従ってください。",
     "Finish signing in in Terminal, then continue here.": "ターミナルで認証を済ませてから、この会話を続けてください。",
@@ -1571,6 +1642,8 @@ const BRANDS = new Set(["anthropic", "openai", "google", "qwen", "deepseek", "me
 // opencode and its kind are one agent in front of many makers: the mark follows the model.
 const MODEL_BRANDS = [[/qwen|qwq/i, "qwen"], [/claude/i, "anthropic"], [/gpt|\bo[134]\b/i, "openai"], [/gemini|gemma/i, "google"], [/deepseek/i, "deepseek"], [/llama/i, "meta"], [/mistral|mixtral|codestral|devstral|magistral/i, "mistral"], [/grok/i, "xai"], [/nemotron/i, "nvidia"]];
 function brandOf(provider, model) {
+  if (provider === "muse-code") return "meta";
+  if (provider === "deepseek-harness") return "deepseek";
   if (BRANDS.has(provider)) return provider;
   return MODEL_BRANDS.find(([pattern]) => pattern.test(model || ""))?.[1] || "";
 }
@@ -2589,15 +2662,15 @@ const SURFACE_ICONS = {
 /// person may still answer through it: once they have said something after it, its inputs and
 /// its event buttons are a record of what was offered, and only its ways to another screen
 /// still work.
-function surface(item, live) {
+function surface(item, live, localButton = null) {
   const shown = item.data;
   const key = `${item.thread_id || state.thread}:${shown.surfaceId}`;
   const source = JSON.stringify(shown.dataModel || {});
   // A model the agent sent anew replaces what was entered into the one before it.
-  if (surfaceEntries.get(key)?.source !== source) {
+  if (!localButton && surfaceEntries.get(key)?.source !== source) {
     surfaceEntries.set(key, { source, data: structuredClone(shown.dataModel || {}) });
   }
-  const entry = surfaceEntries.get(key);
+  const entry = localButton ? { data: {} } : surfaceEntries.get(key);
   const options = { locale: document.documentElement?.lang || undefined, t };
   const host = text("section", "surface");
   host.dataset.live = String(live);
@@ -2613,6 +2686,12 @@ function surface(item, live) {
     if (redraw) paint();
   };
   const press = async (node) => {
+    // Only the window can supply this closure. Neither an event name nor a
+    // surfaceId in agent output grants access to a native action.
+    if (localButton) {
+      if (live && host.isConnected !== false && state.thread === item.thread_id) await localButton();
+      return;
+    }
     const pressed = A2UI.press(shown, entry.data, node, options);
     if (pressed.open !== undefined) {
       const place = A2UI.place(pressed.open);
@@ -2729,7 +2808,7 @@ function surface(item, live) {
         return made;
       }
       case "Text": {
-        const made = markdown(node.text);
+        const made = localButton ? text("span", null, node.text) : markdown(node.text);
         made.classList.add("sf-text");
         made.dataset.variant = node.variant;
         return made;
@@ -3194,6 +3273,12 @@ function projectLaunchCard(item) {
 
 function drawTimeline(thread, said = []) {
   const host = el("timeline");
+  const logins = collectLogins(thread.items);
+  state.conversationLogins = logins;
+  const lastTurn = thread.items.at(-1)?.turn;
+  if (thread.thread.status === "failed" && logins.turns.has(lastTurn)) {
+    el("thread-status").textContent = t(logins.pending.has(lastTurn) ? "Needs sign-in" : "Interrupted");
+  }
   const opened = state.timelineThread !== thread.thread.id;
   state.timelineThread = thread.thread.id;
   const stick = opened || state.sent || host.scrollTop + host.clientHeight >= host.scrollHeight - 40;
@@ -3365,6 +3450,24 @@ function drawTimeline(thread, said = []) {
       }
       continue;
     }
+    // A blocked member asks the person in the channel as well as its own
+    // thread. Do this before filtering out the member's private work notes.
+    if (loginNote(item)) {
+      if (!logins.posts.has(item.seq)) continue;
+      flush();
+      end();
+      if (!turn) {
+        turn = text("div", "turn loose");
+        host.append(turn);
+      }
+      fresh(item);
+      turn.append(loginPost(thread, item));
+      voice = null;
+      continue;
+    }
+    // The terminal's generic /login hint is redundant with a member's
+    // action. Older hosts without a seat notice still show their hint.
+    if (item.kind === "note" && item.key === "login_required" && logins.turns.has(item.turn)) continue;
     // A member's own working notes are its thread's; what it had to say reached the channel
     // as a post or stands in its thread.
     const directReply = item.kind === "agent_message" && item.member && repliesInChannel.has(item.seat_id);
@@ -3513,7 +3616,8 @@ function drawTimeline(thread, said = []) {
     const begun = own.find((i) => i.kind !== "user_message")?.at ?? first;
     const waited = begun - first >= 60000 ? begun - first : 0;
     const waitedFor = waited ? ` · ${t("waited")} ${span(waited)}` : "";
-    foot.append(text("span", null, `${t("Worked for")} ${span(last - first - waited)}${waitedFor} · done ${hhmm(last)}`));
+    const finish = logins.turns.has(id) ? hhmm(last) : `done ${hhmm(last)}`;
+    foot.append(text("span", null, `${t("Worked for")} ${span(last - first - waited)}${waitedFor} · ${finish}`));
     const files = thread.files.filter((f) => f.turn === id).length;
     if (files) {
       const link = text("button", "files", `${files} ${t(files === 1 ? "file changed" : "files changed")}`);
@@ -3833,11 +3937,20 @@ function post(voice, run) {
     if (voice.to) who.append(text("span", "to", voice.to));
     if (voice.model) who.append(text("span", "model", voice.model));
     if (voice.at) who.append(text("span", "at", clock(voice.at)));
+    if (voice.openMember) {
+      const link = text("button", "login-thread");
+      link.type = "button";
+      link.title = t("Open {name}’s thread").replace("{name}", memberLabel(voice.openMember));
+      link.setAttribute("aria-label", link.title);
+      link.append(drawn("message"));
+      link.addEventListener("click", () => showMember(voice.openMember));
+      who.append(link);
+    }
     node.append(who);
   }
   const body = text("div", "body");
   chipped = new Set((voice.mentions || []).flatMap((name) => [name, memberOf(name)?.display_name].filter(Boolean).map(lowered)));
-  body.append(markdown(voice.text));
+  body.append(voice.content || markdown(voice.text));
   chipped = new Set();
   node.append(body);
   if ((voice.mentions || []).includes("you")) node.dataset.mentionsYou = "true";
@@ -5957,6 +6070,7 @@ function accountProvider(agent) {
   if (/claude|anthropic/.test(name)) return "anthropic";
   if (/codex|openai|gpt/.test(name)) return "openai";
   if (/gemini|antigravity|google/.test(name)) return "google";
+  if (name === "muse-code" || name === "muse") return "meta";
   for (const project of state.projects || []) {
     for (const thread of project.threads || []) {
       const hit = (thread.agents || []).find((m) => m.agent === agent && m.provider);
@@ -6933,6 +7047,7 @@ const NEEDS = {
 /// what became of its worktree, stopped or failed.
 function memberState(m) {
   if (!m) return { tone: "muted", label: t("done") };
+  if (needsLogin(m)) return { tone: "ask", label: t("Needs sign-in") };
   const working = m.live || ["working", "choosing", "starting"].includes(m.state);
   if (m.state === "asking") return { tone: "ask", label: t("asking") };
   if (working) {
@@ -6976,7 +7091,7 @@ function threadBar(thread, name, said = state.said || []) {
   const node = text("button", "thread-bar");
   node.type = "button";
   node.dataset.member = name;
-  if (m?.needs) node.dataset.needs = m.needs;
+  if (m?.needs || needsLogin(m)) node.dataset.needs = m?.needs || "login";
   const faces = text("span", "stack");
   faces.append(person({ role: name, agent: m?.agent, provider: m?.provider, model: m?.model }));
   const seen = new Set([`${m?.agent}/${m?.provider}`]);
@@ -6988,7 +7103,7 @@ function threadBar(thread, name, said = state.said || []) {
   }
   node.append(faces);
   node.append(text("span", "name", memberLabel(name)));
-  node.append(text("span", "replies", `${replies} ${t(replies === 1 ? "reply" : "replies")}`));
+  if (replies || !needsLogin(m)) node.append(text("span", "replies", `${replies} ${t(replies === 1 ? "reply" : "replies")}`));
   if (last) node.append(text("span", "last", `${t("last reply")} ${since(last)}`));
   const status = memberState(m);
   const pill = text("span", "pill", status.label);
@@ -7042,6 +7157,7 @@ el("member-close").addEventListener("click", closeMember);
 
 async function drawMember(thread) {
   const name = state.member;
+  const selected = state.thread;
   if (!name) return;
   const key = lowered(name);
   const mine = (row) => lowered(row.member) === key;
@@ -7049,10 +7165,15 @@ async function drawMember(thread) {
   const head = el("member-title");
   head.replaceChildren();
   head.append(face(m?.agent, m?.provider, m?.model));
-  head.append(text("span", "name", memberLabel(name)));
+  const label = text("span", "name", memberLabel(name));
+  label.title = label.textContent;
+  head.append(label);
   if (m) {
-    const rename = text("button", null, t("Rename"));
+    const rename = text("button", "member-rename");
     rename.type = "button";
+    rename.title = t("Rename");
+    rename.setAttribute("aria-label", rename.title);
+    rename.append(drawn("pencil"));
     rename.addEventListener("click", async () => {
       const next = await askName({ title: t("Member name for @mentions"), value: m.display_name ?? m.name, verb: t("Rename") });
       if (next === null) return;
@@ -7071,7 +7192,7 @@ async function drawMember(thread) {
   const said = (state.said || []).filter((l) => l.kind === "message");
   const team = (await call("team", { thread: thread.thread.id })) || {};
   // Another thread may have been opened, or this one closed, while the team was read.
-  if (state.member !== name) return;
+  if (state.member !== name || state.thread !== selected) return;
   const host = el("member-body");
   const opened = state.memberThread !== `${thread.thread.id}:${name}`;
   state.memberThread = `${thread.thread.id}:${name}`;
@@ -7097,6 +7218,7 @@ async function drawMember(thread) {
     ...thread.items.filter((i) => mine(i)).map((i) => ({ ...i, k: "item" })),
   ].sort((a, b) => (a.at ?? 0) - (b.at ?? 0) || (a.seq ?? 0) - (b.seq ?? 0));
   const items = lines.filter((l) => l.k === "item");
+  const logins = collectLogins(items);
   const lastMessage = new Set();
   // The last thing each seat said is its report: the one before the next seat begins.
   items.forEach((item, index) => {
@@ -7134,7 +7256,12 @@ async function drawMember(thread) {
       continue;
     }
     flush();
-    if (line.kind === "route") {
+    if (loginNote(line)) {
+      if (logins.posts.has(line.seq)) {
+        body.append(loginPost(thread, line, true));
+        voice = null;
+      }
+    } else if (line.kind === "route") {
       // A later seat of the same member: the thread goes on where the earlier one stopped.
       if (routed && line.at - againAt > 120000) {
         const d = line.data || {};
@@ -7193,6 +7320,10 @@ el("member-form").addEventListener("submit", async (event) => {
   box.value = "";
   box.style.height = "auto";
   closeMentions();
+  if (/^\/login(?:\s|$)/.test(value)) {
+    await startLogin(value.slice(6).trim() || null);
+    return;
+  }
   await call("say", { thread: state.thread, to: null, text: value, member });
   if (also) {
     await call("send", { thread: state.thread, text: `${member}: ${value}` });
@@ -7214,7 +7345,7 @@ el("member-reply").addEventListener("input", (event) => {
 
 /// Threads (N) --------------------------------------------------------------
 /// The members that are working or have something waiting on the person.
-const openThreads = () => (state.members || []).filter((m) => m.live || m.needs);
+const openThreads = () => (state.members || []).filter((m) => m.live || m.needs || needsLogin(m));
 
 function drawThreadsControl() {
   const ctl = el("threads-ctl");
@@ -7222,14 +7353,14 @@ function drawThreadsControl() {
   const list = openThreads();
   ctl.hidden = !(state.members || []).length;
   ctl.textContent = `${t("Threads")} (${list.length})`;
-  ctl.dataset.needs = String(list.some((m) => m.needs));
+  ctl.dataset.needs = String(list.some((m) => m.needs || needsLogin(m)));
   menu.replaceChildren();
   if (!list.length) menu.append(text("p", "empty", t("No thread is running or waiting.")));
   for (const m of list) {
     const row = text("button", "threads-row");
     row.type = "button";
     row.dataset.member = m.name;
-    if (m.needs) row.dataset.needs = m.needs;
+    if (m.needs || needsLogin(m)) row.dataset.needs = m.needs || "login";
     row.append(face(m.agent, m.provider, m.model));
     row.append(text("span", "name", memberLabel(m.name)));
     row.append(text("span", "state", memberState(m).label));
@@ -7997,6 +8128,96 @@ function drawRoster(host, roster) {
   host.append(section);
 }
 
+// Only this local settings form can submit a launch. A registry response,
+// conversation card or agent-provided link never supplies executable arguments.
+function localAcpEditor(host, entry, taken, cancel) {
+  const card = text("div", "card acp-registration");
+  host.replaceChildren(card);
+  card.append(text("strong", null, entry ? t(entry.name) : t("Local ACP launch")));
+  if (entry?.setup) card.append(text("p", "acp-setup", t(entry.setup)));
+  const grid = text("div", "profile-grid");
+  card.append(grid);
+  const controls = [];
+  function field(parent, caption, key, value, tag = "input") {
+    const label = text("label", "profile-field");
+    const box = document.createElement(tag);
+    if (tag === "input") box.type = "text";
+    box.dataset.acp = key;
+    box.spellcheck = false;
+    box.autocomplete = "off";
+    box.value = value;
+    label.append(text("span", null, t(caption)), box);
+    parent.append(label);
+    controls.push(box);
+    return box;
+  }
+  const id = field(grid, "Local agent ID", "id", entry?.id && !taken.has(entry.id) ? entry.id : "");
+  id.placeholder = "my-agent";
+  const name = field(grid, "Display name (optional)", "name", entry?.name || "");
+  const version = field(grid, "ACP version", "protocol", "", "select");
+  for (const [key, caption] of [["v1", "v1 (default)"], ["v2", "v2 (preview)"]]) {
+    const option = text("option", null, t(caption));
+    option.value = key;
+    version.append(option);
+  }
+  version.value = entry?.acp_version || "v1";
+  const provider = field(grid, "Provider ID (optional)", "provider", "");
+  const program = field(card, "Executable name or absolute path", "command", entry?.command || "");
+  program.placeholder = "/usr/local/bin/my-agent";
+  const args = field(card, "Arguments, one per line", "args", (entry?.args || []).join("\n"), "textarea");
+  args.rows = Math.min(7, Math.max(3, entry?.args?.length || 0));
+  args.placeholder = "acp";
+  card.append(text("div", "where", t("Keep spaces inside a single argument. Do not add shell quotes, API keys or tokens.")));
+  card.append(text("p", "caveat", t("Only run a CLI you trust. Orochi opens a session in an empty folder without sending a prompt. The agent stays off until you enable it.")));
+  const actions = text("div", "roster-head");
+  const save = text("button", "primary", t("Check and register"));
+  save.type = "button";
+  save.dataset.action = "check-register-acp";
+  const close = text("button", null, t("Cancel"));
+  close.type = "button";
+  close.dataset.action = "cancel-register-acp";
+  close.addEventListener("click", cancel);
+  const status = text("div", "acp-status");
+  status.setAttribute("role", "status");
+  actions.append(save, close, status);
+  card.append(actions);
+  save.addEventListener("click", async () => {
+    if (save.disabled) return;
+    const agent = id.value.trim();
+    const launch = [program.value.trim(), ...args.value.split(/\r?\n/).filter((part) => part.trim())];
+    if (!/^[a-z][a-z0-9_-]{0,63}$/.test(agent) || taken.has(agent)) {
+      status.textContent = t("Use a new ID starting with a lowercase letter. Use lowercase letters, digits, hyphens and underscores.");
+      id.focus?.();
+      return;
+    }
+    if (!launch[0] || launch.some((part) => /<[^>]*>/.test(part))) {
+      status.textContent = t("Enter an executable and replace all placeholders in angle brackets.");
+      (launch[0] && !launch[0].includes("<") ? args : program).focus?.();
+      return;
+    }
+    const request = { id: agent, name: name.value.trim() || null, provider: provider.value.trim() || null, protocol: version.value, launch };
+    for (const control of [...controls, save, close]) control.disabled = true;
+    status.textContent = t("Checking ACP in an empty folder…");
+    let result;
+    try {
+      result = await invoke("register_agent", { request });
+      if (result?.agent !== agent) throw new Error(t("Open the desktop app to check a local ACP agent."));
+    } catch (error) {
+      status.textContent = t("Could not register the local agent.") + " " + String(error);
+      for (const control of [...controls, save, close]) control.disabled = false;
+      return;
+    }
+    const login = result.failed === "authentication";
+    if (login) await refreshLogins();
+    await drawScreen();
+    report(t(login ? "Registered {name}. Use Sign in… on its card to connect your account." :
+      "Registered {name}. Enable it in the roster when ready.").replace("{name}", () => agent));
+  });
+  const focus = !id.value ? id : program.value.includes("<") ? program : args;
+  focus.focus?.();
+  card.scrollIntoView?.({ block: "nearest" });
+}
+
 // The harnesses under the roster: every agent CLI Orochi knows how to drive, what each said
 // about itself when last asked, and the way to add one from the ACP registry. A check opens
 // a session and reads what the agent advertises; it sends no prompt, so it spends nothing.
@@ -8007,12 +8228,29 @@ function drawHarnesses(host, rows, agents) {
   head.append(text("h3", null, t("Harnesses")));
   const browse = text("button", null, t("Add from the ACP registry…"));
   browse.dataset.action = "registry";
-  head.append(browse);
-  section.append(head);
+  const local = text("button", null, t("Add local ACP agent…"));
+  local.dataset.action = "register-acp";
+  head.append(browse, local);
+  const listing = text("div", "harness-registry");
+  const editor = text("div", "harness-editor");
+  section.append(head, editor, listing);
+  const taken = new Set([...enabled.keys(), ...rows.map((row) => row.id)]);
+  const configure = (entry, trigger) => {
+    listing.hidden = true;
+    local.disabled = browse.disabled = true;
+    localAcpEditor(editor, entry, taken, () => {
+      editor.replaceChildren();
+      listing.hidden = false;
+      local.disabled = false;
+      browse.disabled = Boolean(listing.children.length);
+      trigger.focus?.();
+    });
+  };
+  local.addEventListener("click", () => configure(null, local));
   const findings = (report) => {
     const list = text("div", "harness-findings");
     if (report.failed) {
-      list.append(text("div", "finding gap", `${report.agent} · ${t("could not be asked")} (${report.failed === "authentication" ? t("authentication") : report.failed})`));
+      list.append(text("div", "finding gap", `${report.agent} · ${t("could not be asked")} (${t(report.failed)})`));
       if (report.failed === "authentication") {
         const login = text("button", "link", t("Sign in…"));
         login.type = "button";
@@ -8038,27 +8276,32 @@ function drawHarnesses(host, rows, agents) {
     const label = row.name || row.id;
     who.append(text("strong", null, label));
     if (row.provider && row.provider !== label) who.append(text("span", "where", row.provider));
-    if (row.detected) {
+    if (row.acp_version === "v2") who.append(text("span", "where acp-protocol", t("ACP v2 preview")));
+    if (row.registered) who.append(text("span", "where", t("Registered locally")));
+    else if (row.detected) {
       const active = row.agents.some((id) => enabled.get(id));
       who.append(text("span", "where", t(active ? "detected on this machine" : "found on this machine — off until you turn it on above")));
+      if (row.local_only) who.append(text("span", "where", t("Local CLI · outside the registry")));
     } else if (row.added) who.append(text("span", "where", t("added")));
     card.append(who);
     if (!row.agents.length) card.append(text("p", "caveat", t("No configured agent uses it.")));
     const results = text("div", "harness-results");
     const checked = new Map((row.checked || []).map((r) => [r.agent, r]));
+    if ((row.detected || row.registered) && !checked.size) results.append(text("div", "where", t("ACP not checked yet")));
     for (const report of checked.values()) results.append(findings(report));
     for (const agent of row.agents) {
       const check = text("button", "link", t("Check {name}").replace("{name}", agent));
       check.dataset.check = agent;
       if (enabled.get(agent) === false) {
-        check.disabled = true;
-        check.title = t("Enable this agent above to check it.");
+        const preview = (row.detected || row.registered) && agent === row.id;
+        check.disabled = !preview;
+        check.title = t(preview ? "Start this CLI in an empty folder. Send no prompt and leave it off." : "Enable this agent above to check it.");
       }
       check.addEventListener("click", async () => {
         check.disabled = true;
         report(t("Asking the agent what it offers…"));
         try {
-          const answered = await call("check_agent", { agent });
+          const answered = await invoke("check_agent", { agent });
           report("");
           if (answered?.failed) {
             // Only successful checks are kept on disk. Show the current failure
@@ -8084,7 +8327,7 @@ function drawHarnesses(host, rows, agents) {
       remove.addEventListener("click", async () => {
         remove.disabled = true;
         try {
-          await call("change_agent", { id: row.id, add: false });
+          await invoke("change_agent", { id: row.id, add: false });
           await drawScreen();
         } catch (error) {
           report(`Could not remove: ${error}`);
@@ -8096,49 +8339,142 @@ function drawHarnesses(host, rows, agents) {
     card.append(results);
     section.append(card);
   }
-  const listing = text("div", "harness-registry");
-  section.append(listing);
   browse.addEventListener("click", async () => {
     browse.disabled = true;
-    report(t("Reading the ACP registry…"));
-    try {
-      const entries = (await call("agent_registry", {})) || [];
-      report("");
+    const search = document.createElement("input");
+    search.type = "text";
+    search.dataset.action = "search-agents";
+    search.value = "";
+    search.placeholder = t("Search by agent, registry ID or command");
+    search.setAttribute("aria-label", search.placeholder);
+    const scope = document.createElement("select");
+    scope.dataset.action = "filter-acp";
+    scope.setAttribute("aria-label", t("Filter ACP agents"));
+    for (const [value, label] of [
+      ["all", "All ACP agents"], ["registry", "In the registry"],
+      ["local", "Outside the registry"], ["setup", "Setup required"],
+    ]) {
+      const option = text("option", null, t(label));
+      option.value = value;
+      scope.append(option);
+    }
+    scope.value = "all";
+    const count = text("span", "where");
+    count.setAttribute("aria-live", "polite");
+    const close = text("button", "link", t("Close"));
+    const bar = text("div", "registry-search");
+    bar.append(search, scope, count, close);
+    const status = text("p", "caveat", t("Reading the ACP registry…"));
+    status.setAttribute("role", "status");
+    const matches = text("div", "registry-results");
+    listing.replaceChildren(bar, status, matches);
+    close.addEventListener("click", () => {
       listing.replaceChildren();
-      for (const entry of entries) {
+      browse.disabled = false;
+      browse.focus?.();
+    });
+    search.focus?.();
+
+    // Local rows are available while the registry is loading, including on
+    // an offline computer. Only a live entry can ever grant an Add action.
+    const catalog = (await call("agent_catalog", {})) || [];
+    const byId = new Map(catalog.flatMap((entry) => entry.registry_ids.map((id) => [id, entry])));
+    let results = [];
+    const filter = () => {
+      const query = search.value.trim().toLowerCase();
+      const visible = results.filter(({ keys, source, setup }) =>
+        keys.includes(query) && (scope.value === "all" || scope.value === source || (scope.value === "setup" && setup))
+      ).map(({ row }) => row);
+      count.textContent = query || scope.value !== "all" ? t("Matches · {count}").replace("{count}", visible.length) : "";
+      matches.replaceChildren(...visible);
+      matches.scrollTop = 0;
+      if (!visible.length) matches.append(text("p", "empty", t("No matching ACP agents.")));
+    };
+    search.addEventListener("input", filter);
+    scope.addEventListener("change", filter);
+    const show = (entries) => {
+      const liveIds = new Set(entries.map((entry) => entry.id));
+      const items = entries.map((entry) => [entry, byId.get(entry.id)]);
+      for (const local of catalog) {
+        if (!local.registry_ids.some((id) => liveIds.has(id))) items.push([null, local]);
+      }
+      results = items.map(([entry, local]) => {
+        const { id, name } = entry || local;
         const row = text("div", "registry-entry");
-        row.dataset.entry = entry.id;
-        row.append(text("strong", null, entry.name || entry.id), text("span", "where", `${entry.id} ${entry.version}`));
-        if (entry.way === "built_in") row.append(text("span", "where", `${t("built in")} (${entry.detail})`));
+        row.dataset.entry = id;
+        row.append(text("strong", null, entry ? (name || id) : t(name)), text("span", "where", [id, entry?.version].filter(Boolean).join(" ")));
+        if (!entry) {
+          const source = local.registry_ids.length ? t("Offline catalog") : t("Local CLI · outside the registry");
+          row.append(text("span", "where", source));
+        } else if (entry.way === "built_in") row.append(text("span", "where", `${t("built in")} (${entry.detail})`));
         else if (entry.way === "by_hand") row.append(text("span", "where", `${t("not installed by Orochi")}: ${entry.detail}`));
         else if (entry.added) row.append(text("span", "where", t("added")));
-        else {
-          // Only what is pinned and can be verified is offered: an archive with its
-          // checksum, or a package at one exact version.
+        else if (["npm", "archive", "python"].includes(entry.way)) {
           const add = text("button", "link", t("Add"));
-          add.dataset.add = entry.id;
+          add.dataset.add = id;
+          add.setAttribute("aria-label", t("Add") + " " + (name || id));
           add.addEventListener("click", async () => {
             add.disabled = true;
-            report(`${t("Adding")} ${entry.id}…`);
+            report(`${t("Adding")} ${id}…`);
             try {
-              await call("change_agent", { id: entry.id, add: true });
-              report(`${t("Added")} ${entry.id}.`);
+              const result = await invoke("change_agent", { id, add: true });
+              const message = {
+                needs_login: t("Installed {name}. Choose Sign in… to connect your account."),
+                check_failed: t("Installed {name}, but the ACP check failed. Check its setup and try the connection again."),
+                manual: t("Saved {name}. Automatic additions are off. Configure the agent in config.toml."),
+              }[result];
+              report(message ? message.replace("{name}", () => name || id) : `${t("Added")} ${id}.`);
+              if (result === "needs_login") await refreshLogins();
               await drawScreen();
             } catch (error) {
-              report(`Could not add: ${error}`);
+              report(`${t("Could not add the agent.")} ${error}`);
               add.disabled = false;
             }
           });
           row.append(add);
         }
-        if (entry.description) row.append(text("div", "about", entry.description));
-        listing.append(row);
-      }
-      if (!entries.length) listing.append(text("p", "empty", t("The registry lists nothing.")));
-    } catch (error) {
-      report(`Could not read the registry: ${error}`);
+        if (local?.acp_version === "v2") row.append(text("span", "where acp-protocol", t("ACP v2 preview")));
+        if (local?.setup) row.append(text("span", "where", t("Setup required")));
+        if (local && (local.setup || entry?.way === "by_hand" || (!entry && !local.registry_ids.length && !taken.has(id)))) {
+          const setup = text("button", "link", t("Configure…"));
+          setup.type = "button";
+          setup.dataset.configure = local.id;
+          setup.setAttribute("aria-label", t("Configure…") + " " + t(local.name || local.id));
+          setup.addEventListener("click", () => configure(local, setup));
+          row.append(setup);
+        }
+        const launch = local ? [local.command, ...local.args].join(" ") : "";
+        if (launch) row.append(text("code", "launch", launch));
+        if (local?.docs?.startsWith("https://")) {
+          const docs = text("button", "registry-guide", t("Setup guide"));
+          docs.title = local.docs;
+          docs.setAttribute("aria-label", t("Setup guide") + " " + t(local.name || local.id));
+          docs.addEventListener("click", () => call("open_docs", { url: local.docs }));
+          row.append(docs);
+        }
+        if (entry?.description) row.append(text("div", "about", entry.description));
+        const variants = (local?.variants || []).map((item) => [item.command, ...item.args].join(" "));
+        for (const variant of variants) row.append(text("code", "launch", variant));
+        const keys = [name, id, local?.id, local?.name, local && t(local.name), local?.directory_name, local?.acp_version, launch, ...variants, ...(local?.alternate_commands || []),
+          ...(entry ? [] : local.registry_ids)].join(" ").toLowerCase();
+        return { row, keys, source: entry || local.registry_ids.length ? "registry" : "local", setup: !!local?.setup };
+      });
+      filter();
+    };
+    if (catalog.length) show([]);
+    let entries;
+    try {
+      entries = await invoke("agent_registry", {});
+    } catch {
+      status.textContent = t("Registry unavailable. Showing the offline catalog. Use Find installed CLIs to scan this computer.");
+      return;
     }
-    browse.disabled = false;
+    show(entries || []);
+    status.textContent = entries?.length
+      ? t("Registry · {count}　Additional local commands · {local}")
+        .replace("{count}", entries.length).replace("{local}", results.filter((item) => item.source === "local").length)
+        + "　" + t("Use Find installed CLIs to scan this computer.")
+      : t("The registry lists nothing.");
   });
   host.append(section);
 }
@@ -14538,19 +14874,170 @@ async function select(id) {
 // A local action only. Never interpret a login link, command or account
 // supplied in an assistant message. The list comes from the scheduler.
 let loginNames = [];
+let loginRequests = [];
 let openingLogin = false;
 let loginRead = 0;
 let loginDismissed = "";
-async function refreshLogins() {
+let messageLogin = null;
+let loginReadAt = 0;
+
+// A notice belongs to a particular seat, not everyone who has ever used
+// the same agent. Shared profiles have one button per account in each view.
+function loginNote(item) {
+  return item.kind === "note" && item.key === "login_request" && item.seat_id &&
+    Number.isSafeInteger(item.seq) && typeof item.data?.agent === "string" && item.data.agent.length > 0 &&
+    Number.isSafeInteger(item.data.observed_at) && item.data.observed_at > 0;
+}
+
+function pendingFor(item) {
+  if (!loginNote(item)) return null;
+  const { agent, observed_at } = item.data;
+  return loginRequests.find((request) => request.agents.includes(agent) &&
+    (request.observations?.[agent] ?? (request.agents.length === 1 && request.observed_at)) === observed_at);
+}
+
+// Compute the timeline, thread menu and banner from the same observation.
+// Each view has one active action per shared account, even with several seats.
+function collectLogins(items) {
+  const latest = new Map();
+  const turns = new Set();
+  const pending = new Set();
+  const members = new Set();
+  let seq;
+  for (const item of items) {
+    if (!loginNote(item)) continue;
+    seq = item.seq;
+    turns.add(item.turn);
+    const request = pendingFor(item);
+    if (request) {
+      pending.add(item.turn);
+      if (item.member) members.add(lowered(item.member));
+    }
+    latest.set(request || `${item.turn}:${item.seat_id}:${item.data.agent}`, item.seq);
+  }
+  return { seq, turns, pending, members, posts: new Set(latest.values()) };
+}
+
+const needsLogin = (member) => state.conversationLogins?.members.has(lowered(member?.name));
+const LOGIN_LABELS = new Map([["claude", "Claude"], ["codex", "Codex"], ["grok-build", "Grok"],
+  ["cursor", "Cursor"], ["gemini", "Gemini"], ["muse-code", "Muse Code"], ["muse", "Muse Code"]]);
+
+// Compose the same A2UI primitives as a member reply. The native action
+// lives only in this closure, outside the serializable A2UI catalog.
+function loginPost(thread, item, inMember = false) {
+  const id = thread.thread.id;
+  const agent = item.data.agent;
+  const seat = thread.seats.find((s) => s.seat_id === item.seat_id);
+  const member = item.member || seat?.member;
+  const profile = state.agents.find((a) => a.id === agent);
+  const name = LOGIN_LABELS.get(agent) || agent;
+  const who = member || (seat?.lead || item.lane === 0 ? "lead" : item.role || name);
+  const voice = {
+    who, agent, at: item.at, provider: profile?.provider || item.provider || memberOf(member)?.provider || brandOf(null, agent),
+    model: !inMember && seat?.agent === agent ? seat.model : null, openMember: !inMember && member,
+  };
+  // Keep the reason for the interruption in the history. A closed or replaced
+  // request cannot be used to renew the account or start a different login.
+  const request = pendingFor(item);
+  if (!request) {
+    const history = post({ ...voice, content: text("span", "muted", t("I paused here because {name} needed a sign-in.").replace("{name}", name)) }, false);
+    history.classList.add("login-post");
+    return history;
+  }
+  const busy = messageLogin?.thread === id && request.agents.includes(messageLogin.agent);
+  const button = busy ? (openingLogin ? t("Opening Terminal…") : t("Continue in Terminal")) : t("Log in");
+  const hint = busy ? t("Follow the instructions in Terminal, then ask me to continue.")
+    : agent === "muse-code" || agent === "muse"
+      ? t("Select Log in to start Muse in Terminal. Approve the device in your browser, then ask me to continue.")
+      : t("Select Log in to start sign-in in Terminal. When done, ask me to continue.");
+  const data = {
+    surfaceId: "login-" + item.seq,
+    components: [
+      { id: "root", component: "Row", align: "center", children: ["copy", "login"] },
+      { id: "copy", component: "Column", children: ["title", "hint"] },
+      { id: "title", component: "Text", variant: "h4", text: t("I need you to sign in to {name}.").replace("{name}", name) },
+      { id: "hint", component: "Text", variant: "caption", text: hint },
+      { id: "login", component: "Button", child: "action", variant: "primary",
+        "@accessibility": { label: busy ? button : t("Log in to {name}").replace("{name}", name) } },
+      { id: "action", component: "Row", align: "center", children: ["lock", "label"] },
+      { id: "lock", component: "Icon", name: "lock" },
+      { id: "label", component: "Text", text: button },
+    ],
+  };
+  const content = surface({ thread_id: id, data }, !messageLogin, () => startMessageLogin(id, item));
+  content.classList.add("login-card");
+  content.setAttribute("aria-label", "Orochi · " + t("Sign in to continue"));
+  const node = post({ ...voice, content }, false);
+  node.classList.add("login-post");
+  node.dataset.login = String(item.seq);
+  return node;
+}
+
+function redrawLogins() {
+  if (!state.thread || state.workspace || state.view?.thread.id !== state.thread) return;
+  drawTimeline(state.view, state.said);
+  drawThreadsControl();
+  if (state.member) void drawMember(state.view);
+}
+
+async function startMessageLogin(thread, item) {
+  if (openingLogin || messageLogin || state.thread !== thread || !pendingFor(item)) return;
+  openingLogin = true;
+  const target = { thread, agent: item.data.agent };
+  messageLogin = target;
+  redrawLogins();
+  try {
+    const opened = await invoke("login_from_message", { thread, seq: item.seq });
+    if (!opened) {
+      messageLogin = null;
+      report(t("This sign-in request is no longer pending."));
+      await refreshLogins();
+    } else {
+      report(t("Finish signing in in Terminal, then continue here."));
+      // Terminal may open on a different desktop without changing focus.
+      // The CLI still guards the login with its cross-window lock.
+      setTimeout(() => {
+        if (messageLogin === target) void refreshLogins(true);
+      }, 5000);
+    }
+  } catch (error) {
+    messageLogin = null;
+    report(String(error));
+  } finally {
+    openingLogin = false;
+    redrawLogins();
+  }
+}
+
+async function refreshLogins(returned = false) {
   const read = ++loginRead;
+  loginReadAt = Date.now();
   const requests = await call("pending_logins", {});
-  if (read !== loginRead || !Array.isArray(requests)) return;
+  if (read !== loginRead) return;
+  if (!Array.isArray(requests)) {
+    if (returned && messageLogin && !openingLogin) {
+      messageLogin = null;
+      redrawLogins();
+    }
+    return;
+  }
+  const changed = JSON.stringify(loginRequests) !== JSON.stringify(requests);
+  loginRequests = requests;
   loginNames = requests.flatMap((request) => request.agents);
+  if (!loginNames.length && el("notice").textContent === t("Finish signing in in Terminal, then continue here.")) report("");
+  const release = (changed || returned) && messageLogin && !openingLogin;
+  if (release) messageLogin = null;
+  if (changed || release) redrawLogins();
+  drawLoginBanner();
+}
+
+function drawLoginBanner() {
   const box = el("login-requests");
   const names = loginNames.join(", ");
-  const notice = JSON.stringify(requests.map(({ agents, observed_at }) => [agents, observed_at]));
+  const notice = JSON.stringify(loginRequests.map(({ agents, observed_at }) => [agents, observed_at]));
   if (!names) loginDismissed = "";
-  box.hidden = !names || notice === loginDismissed;
+  const inline = state.view?.thread.id === state.thread && !state.workspace && state.conversationLogins?.pending.size > 0;
+  box.hidden = !names || notice === loginDismissed || (inline && loginRequests.length === 1);
   box.replaceChildren();
   if (box.hidden) return;
   const copy = text("div", "login-copy");
@@ -14559,7 +15046,7 @@ async function refreshLogins() {
   title.title = names;
   copy.append(title);
   copy.append(text("small", null, t("Each agent handles sign-in in Terminal.")));
-  const sign = text("button", "primary", t("Sign in…"));
+  const sign = text("button", "primary", t(inline ? "Sign in together…" : "Sign in…"));
   sign.type = "button";
   sign.addEventListener("click", () => startLogin());
   const later = text("button", null, t("Later"));
@@ -14572,7 +15059,7 @@ async function refreshLogins() {
 }
 
 async function startLogin(agent = null) {
-  if (openingLogin) return;
+  if (openingLogin || messageLogin) return;
   if (agent !== null && agent !== "--all" && !/^[a-zA-Z0-9_-]+(?:[ \t]+[a-zA-Z0-9_-]+)*$/.test(agent)) {
     report(t("Use /login, /login <agents> or /login --all."));
     return;
@@ -14736,10 +15223,14 @@ async function refresh(full) {
   if (state.tree.thread !== thread.thread.id) state.tree = freshTree(thread.thread.id);
   syncTabs(thread.thread.id);
   const ended = state.tree.status === "working" && thread.thread.status !== "working";
+  const loginSeq = state.conversationLogins.seq;
+  const newLogin = loginSeq && state.loginSeq !== loginSeq;
+  state.loginSeq = loginSeq;
   const loginTurn = [thread.thread.id, thread.thread.status, thread.thread.updated_at].join("/");
-  if (ended || state.loginTurn !== loginTurn) {
+  if (ended || state.loginTurn !== loginTurn || newLogin) {
     state.loginTurn = loginTurn;
-    if (thread.thread.status !== "working") void refreshLogins();
+    drawLoginBanner();
+    if (newLogin || thread.thread.status !== "working") void refreshLogins();
   }
   state.tree.status = thread.thread.status;
   if (filesShown() && (ended || !state.tree.dirs.has(""))) await drawFiles(true);
@@ -15060,7 +15551,7 @@ el("update-go").addEventListener("click", async () => {
 setInterval(checkUpdate, 60 * 60 * 1000);
 window.addEventListener("focus", () => {
   if (Date.now() - update.looked > UPDATE_RETRY_MS) checkUpdate();
-  void refreshLogins().then(() => {
+  void refreshLogins(true).then(() => {
     if (state.setup.open) void drawSetup(true);
   });
 });
@@ -15078,6 +15569,8 @@ setInterval(async () => {
     && running(state.decisionView?.decision_jobs)) {
     await drawScreen();
   }
+  // A successful login changes telemetry without appending a conversation row.
+  if (loginNames.length && !openingLogin && Date.now() - loginReadAt > (messageLogin ? 2500 : 15000)) void refreshLogins();
   const changed = await call("changed", {});
   if (!changed) return;
   if (changed.length === 0) return;

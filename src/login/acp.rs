@@ -1,4 +1,4 @@
-//! ACP v1 authentication for configured agents with no native login recipe.
+//! ACP authentication for configured agents with no native login recipe.
 //! No application OAuth client, token handling, workspace or prompts.
 use crate::{
     acp::Client,

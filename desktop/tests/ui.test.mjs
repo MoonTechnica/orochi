@@ -3176,11 +3176,11 @@ test("installed CLIs can be found and signed in from the roster without starting
   await settle();
   assert.deepEqual(buttons().filter((b) => b.dataset.login).map((b) => b.dataset.login), ["grok-build", "cursor"]);
   assert.equal(buttons().find((b) => b.dataset.login === "cursor").getAttribute("aria-label"), "Sign in to cursor…");
-  assert.equal(buttons().find((b) => b.dataset.check === "cursor").disabled, true);
+  assert.equal(buttons().find((b) => b.dataset.check === "cursor").disabled, false, "the user can request a prompt-free check while routing stays off");
   buttons().find((b) => b.dataset.login === "cursor").dispatch("click");
   await settle();
   assert.deepEqual(calls.filter(([name]) => name === "setup_login"), [["setup_login", { agent: "cursor" }]]);
-  assert.equal(calls.some(([name]) => ["set_roster", "refresh_models", "suggest_roster", "agent_registry"].includes(name)), false);
+  assert.equal(calls.some(([name]) => ["set_roster", "check_agent", "refresh_models", "suggest_roster", "agent_catalog", "agent_registry"].includes(name)), false);
 });
 
 test("settings hold the roster: a checkbox per model, kept the moment it changes", async () => {
@@ -3284,7 +3284,7 @@ test("the agents page lists each harness with what it answered, checks one witho
       { id: "loose", name: "Loose", version: "1.0.0", way: "by_hand", detail: "its Python package names no exact version", added: false },
       { id: "codex-acp", name: "Codex CLI", version: "1.0.0", way: "built_in", detail: "codex", added: false },
     ],
-    change_agent: "Wrote /data/harnesses/snake.toml",
+    change_agent: "ready",
   });
   await openSettingsPage(el, "roster");
   await new Promise((resolve) => setTimeout(resolve, 20));
@@ -3313,6 +3313,249 @@ test("the agents page lists each harness with what it answered, checks one witho
   buttons().find((b) => b.dataset.add === "snake").dispatch("click");
   await new Promise((resolve) => setTimeout(resolve, 20));
   assert.deepEqual(calls.filter(([name]) => name === "change_agent").at(-1)[1], { id: "snake", add: true });
+});
+
+test("local ACP registration keeps one argument per line, requires setup and never runs on opening", async () => {
+  const docker = { id: "docker-agent", name: "Docker Agent", command: "docker", args: ["agent", "serve", "acp", "<agent.yaml>"], setup: "Choose a team", registry_ids: [] };
+  const plurnk = { id: "plurnk", name: "Plurnk", command: "plurnk", args: ["acp"], registry_ids: [], acp_version: "v2" };
+  const { el, calls } = await open({
+    roster: { agents: [] }, harnesses: [], agent_catalog: [docker, plurnk],
+    agent_registry: [{ id: "outside", name: "Untrusted", way: "by_hand", command: "do-not-use", args: ["-c"] }],
+    register_agent: { agent: "docker-agent", failed: "authentication" },
+  });
+  await openSettingsPage(el, "roster");
+  const host = el("settings-body");
+  const buttons = () => host.querySelectorAll("button");
+  const action = (key) => buttons().find((b) => b.dataset.action === key);
+  const setup = (key) => buttons().find((b) => b.dataset.configure === key);
+  const input = (tag, key) => host.querySelectorAll(tag).find((b) => b.dataset.acp === key);
+  const submits = () => calls.filter(([n]) => n === "register_agent");
+  action("registry").dispatch("click");
+  await settle();
+  assert.equal(setup("outside"), undefined, "a registry listing cannot supply a command to execute");
+  assert.equal(buttons().some((b) => b.dataset.add), false);
+  const scope = host.querySelectorAll("select").find((b) => b.dataset.action === "filter-acp");
+  scope.value = "setup";
+  scope.dispatch("change");
+  assert.equal(setup("plurnk"), undefined);
+  assert.ok(setup("docker-agent"));
+  scope.value = "all";
+  scope.dispatch("change");
+  setup("plurnk").dispatch("click");
+  assert.equal(input("select", "protocol").value, "v2");
+  action("cancel-register-acp").dispatch("click");
+  setup("docker-agent").dispatch("click");
+  assert.match(host.render(), /Choose a team/);
+  assert.equal(input("input","id").value,"docker-agent");
+  assert.equal(input("textarea", "args").value, "agent\nserve\nacp\n<agent.yaml>");
+  action("check-register-acp").dispatch("click");
+  await settle();
+  assert.equal(submits().length, 0);
+  assert.match(host.render(),/replace all placeholders/);
+  input("textarea", "args").value = "agent\nserve\nacp\n/Folder with spaces/team.yaml\n";
+  const save = action("check-register-acp");
+  save.dispatch("click");
+  save.dispatch("click");
+  await settle();
+  assert.deepEqual(submits(), [["register_agent", { request: {
+    id: "docker-agent", name: "Docker Agent", provider: null, protocol: "v1",
+    launch: ["docker", "agent", "serve", "acp", "/Folder with spaces/team.yaml"],
+  } }]]);
+  assert.equal(calls.some(([n]) => ["change_agent", "check_agent", "set_roster", "setup_login", "send"].includes(n)), false);
+  assert.match(el("notice").textContent, /Sign in/);
+});
+
+test("unlisted ACP agents can be registered without fetching metadata and corrected after failed handshakes", async () => {
+  const { el, calls } = await open({
+    roster: { agents: [] }, harnesses: [],
+    register_agent: new Error("no ACP v2 handshake"),
+  });
+  await openSettingsPage(el, "roster");
+  const host = el("settings-body");
+  const action = (key) => host.querySelectorAll("button").find((b) => b.dataset.action === key);
+  const field = (key, tag = "input") => host.querySelectorAll(tag).find((b) => b.dataset.acp === key);
+  action("register-acp").dispatch("click");
+  field("id").value = "my-tool";
+  field("command").value = "/My Tools/acp";
+  field("provider").value = "other";
+  field("protocol","select").value = "v2";
+  field("args","textarea").value = "--stdio";
+  action("check-register-acp").dispatch("click");
+  await settle();
+  assert.match(host.render(), /no ACP v2 handshake/);
+  assert.equal(action("check-register-acp").disabled,false);
+  assert.equal(field("command").value, "/My Tools/acp");
+  assert.equal(calls.some(([n]) => ["agent_registry", "change_agent", "setup_login", "set_roster", "send"].includes(n)), false);
+  assert.deepEqual(calls.find(([n]) => n === "register_agent")[1].request,
+    {id:"my-tool", provider:"other", protocol:"v2", name:null, launch:["/My Tools/acp","--stdio"]});
+  action("cancel-register-acp").dispatch("click");
+  assert.equal(action("registry").disabled,false);
+});
+
+test("a registered but disabled ACP agent can be checked and signed in explicitly", async () => {
+  const registered = { id:"desk", name:"Desk", agents:["desk"], added:true, registered:true, acp_version:"v2", checked:[{agent:"desk",failed:"authentication"}] };
+  const { el, calls } = await open({
+    roster: { agents:[{id:"desk",provider:"desk",enabled:false,installed:true,known:[],models:[]}] },
+    harnesses: [registered], setup_login:null, check_agent:{ agent:"desk", failed:"authentication" },
+  });
+  await openSettingsPage(el,"roster");
+  const host = el("settings-body");
+  assert.match(host.render(),/ACP v2 preview/);
+  assert.match(host.render(),/Registered locally/);
+  const check = host.querySelectorAll("button").find((b)=>b.dataset.check==="desk");
+  assert.equal(check.disabled,false);
+  check.dispatch("click");
+  await settle();
+  assert.equal(calls.some(([n])=>n==="setup_login"),false);
+  host.querySelectorAll("button").find((b)=>b.getAttribute("aria-label")==="Sign in to desk…").dispatch("click");
+  await settle();
+  assert.deepEqual(calls.filter(([n])=>n==="setup_login"),[["setup_login",{agent:"desk"}]]);
+  assert.equal(calls.some(([n])=>["send","set_roster","refresh_models"].includes(n)),false);
+});
+
+test("the ACP picker filters live registry names and aliases without offering local-only downloads", async () => {
+  const catalog = [
+    { id: "muse-code", name: "Muse Code", command: "muse", args: ["acp"], alternate_commands: [], registry_ids: ["muse-code"] },
+    { id: "kimi", name: "Kimi CLI", command: "kimi", args: ["acp"], alternate_commands: [], registry_ids: ["kimi", "kimi-code"] },
+    { id: "hermes", name: "Hermes Agent", directory_name: "Hermes assistant", command: "hermes", args: ["acp"], alternate_commands: [], registry_ids: [], docs: "https://hermes-agent.nousresearch.com/docs/user-guide/features/acp" },
+  ];
+  for (const offline of [false, true]) {
+    const { el, calls } = await open({
+      roster: { agents: [] }, harnesses: [], agent_catalog: catalog,
+      agent_registry: offline ? new Error("offline") : [
+        { id: "muse-code", name: "Muse Code", version: "1.5.1", way: "archive" },
+        { id: "kimi-code", name: "Kimi Code", version: "2.10.1", way: "npm" },
+        { id: "unknown", name: "Unknown distribution", version: "1", way: "unsupported", docs: "https://unknown.example/" },
+      ],
+      change_agent: new Error("Download failed"),
+    });
+    await openSettingsPage(el, "roster");
+    const host = el("settings-body");
+    const buttons = () => host.querySelectorAll("button");
+    const offers = () => buttons().filter((b) => b.dataset.add).map((b) => b.dataset.add);
+    const browse = buttons().find((b) => b.dataset.action === "registry");
+    browse.dispatch("click");
+    await settle();
+    const search = host.querySelectorAll("input").find((b) => b.dataset.action === "search-agents");
+    const filter = (value) => { search.value = value; search.dispatch("input"); };
+    assert.match(host.render(), offline ? /Registry unavailable/ : /Registry · 3\s+Additional local commands · 1/);
+    assert.deepEqual(offers(), offline ? [] : ["muse-code", "kimi-code"]);
+    assert.equal(buttons().filter((b) => b.textContent === "Setup guide").length, 1);
+    const scope = host.querySelectorAll("select").find((b) => b.dataset.action === "filter-acp");
+    const choose = (value) => { scope.value = value; scope.dispatch("change"); };
+    choose("local");
+    assert.match(host.render(), /Hermes Agent/);
+    assert.doesNotMatch(host.render(), /muse acp/);
+    assert.deepEqual(offers(), []);
+    filter("Hermes assistant");
+    assert.match(host.render(), /hermes acp/);
+    choose("registry");
+    assert.match(host.render(), /No matching ACP agents/);
+    filter("");
+    assert.match(host.render(), /muse acp/);
+    assert.doesNotMatch(host.render(), /Hermes Agent/);
+    choose("all");
+    filter("  MUSE ");
+    assert.match(host.render(), /muse acp/);
+    assert.doesNotMatch(host.render(), /Hermes Agent/);
+    if (!offline) {
+      const add = buttons().find((b) => b.dataset.add === "muse-code");
+      add.dispatch("click");
+      await settle();
+      assert.ok(!add.disabled, "a failed download can be retried");
+      assert.equal(calls.filter(([name]) => name === "change_agent").length, 1);
+    }
+    filter("  MuSe AcP  ");
+    assert.match(host.render(), /muse acp/);
+    assert.doesNotMatch(host.render(), /Hermes Agent/);
+    filter("kimi-code");
+    assert.match(host.render(), /kimi acp/);
+    filter("hermes");
+    assert.match(host.render(), /Local CLI · outside the registry/);
+    assert.deepEqual(offers(), []);
+    buttons().find((b) => b.textContent === "Setup guide").dispatch("click");
+    await settle();
+    assert.deepEqual(calls.filter(([name]) => name === "open_docs"), [["open_docs", { url: catalog[2].docs }]]);
+    filter("perplexity");
+    assert.match(host.render(), /No matching ACP agents/);
+    assert.equal(calls.filter(([name]) => name === "agent_registry").length, 1);
+    assert.equal(calls.some(([name]) => ["check_agent", "set_roster", "detect_installed"].includes(name)), false);
+    buttons().find((b) => b.textContent === "Close").dispatch("click");
+    assert.ok(!browse.disabled);
+  }
+});
+
+test("the registry separates an installed agent's login from a failed check and manual setup", async () => {
+  for (const [state, message] of [
+    ["needs_login", /Installed Muse Code.*Sign in/],
+    ["check_failed", /Installed Muse Code.*ACP check failed/],
+    ["manual", /Saved Muse Code.*Automatic additions are off/],
+  ]) {
+    const { el, calls } = await open({
+      roster: { agents: [] }, harnesses: [], agent_catalog: [],
+      agent_registry: [{ id: "muse-code", name: "Muse Code", way: "archive", version: "1.5.1" }],
+      change_agent: state,
+    });
+    await openSettingsPage(el, "roster");
+    const buttons = () => el("settings-body").querySelectorAll("button");
+    buttons().find((b) => b.dataset.action === "registry").dispatch("click");
+    await settle();
+    buttons().find((b) => b.dataset.add === "muse-code").dispatch("click");
+    await settle();
+    assert.match(el("notice").textContent, message);
+    assert.equal(calls.some(([name]) => ["setup_login", "send", "check_agent"].includes(name)), false);
+  }
+});
+
+test("a disabled Muse ACP gate names the setting in Japanese without asking the member to sign in", async () => {
+  const { el, calls } = await open({
+    roster: { agents: [
+      { id: "muse-code", provider: "meta", installed: true, enabled: false, known: [], models: [] },
+    ] },
+    harnesses: [
+      { id: "muse-code", name: "Muse Code", detected: true, agents: ["muse-code"], checked: [] },
+    ],
+    check_agent: { agent: "muse-code", failed: "Muse Code ACP is disabled by MUSE_EXPERIMENTAL_ACP." },
+  }, { language: "ja-JP" });
+  await openSettingsPage(el, "roster");
+  const host = el("settings-body");
+  const before = calls.length;
+  host.querySelectorAll("button").find((b) => b.dataset.check === "muse-code").dispatch("click");
+  await settle();
+  assert.match(host.render(), /MUSE_EXPERIMENTAL_ACP の設定で Muse Code のACPが無効/);
+  assert.equal(calls.slice(before).some(([name]) => ["setup_login", "pending_logins", "set_roster"].includes(name)), false);
+});
+
+test("an installed ACP CLI can be checked and signed in before it is routed any work", async () => {
+  const { el, calls } = await open({
+    roster: { agents: [
+      { id: "muse-code", provider: "meta", installed: true, enabled: false, known: [], models: [] },
+      { id: "hermes", provider: "hermes", installed: true, enabled: false, known: [], models: [] },
+    ] },
+    harnesses: [
+      { id: "muse-code", name: "Muse Code", detected: true, agents: ["muse-code"], checked: [] },
+      { id: "hermes", name: "Hermes Agent", detected: true, local_only: true, agents: ["hermes"], checked: [] },
+    ],
+    check_agent: { agent: "muse-code", failed: "authentication" },
+    setup_login: null,
+  });
+  await openSettingsPage(el, "roster");
+  const host = el("settings-body");
+  const buttons = () => host.querySelectorAll("button");
+  assert.match(host.render(), /Local CLI · outside the registry/);
+  assert.match(host.render(), /ACP not checked yet/);
+  const check = buttons().find((b) => b.dataset.check === "muse-code");
+  assert.ok(!check.disabled);
+  assert.match(check.title, /no prompt.*leave it off/);
+  check.dispatch("click");
+  await settle();
+  assert.deepEqual(calls.filter(([n]) => n === "check_agent"), [["check_agent", { agent: "muse-code" }]]);
+  assert.match(host.render(), /could not be asked \(authentication\)/);
+  assert.equal(calls.some(([n]) => n === "setup_login"), false);
+  buttons().find((b) => b.getAttribute("aria-label") === "Sign in to muse-code…").dispatch("click");
+  await settle();
+  assert.deepEqual(calls.filter(([n]) => n === "setup_login"), [["setup_login", { agent: "muse-code" }]]);
+  assert.equal(calls.some(([n]) => ["set_roster", "send", "refresh_models", "agent_registry"].includes(n)), false);
 });
 
 test("a failed harness check replaces the old answer and offers sign-in without starting it", async () => {
@@ -7506,6 +7749,192 @@ test("the preview and the desktop ship the same composer controls", () => {
   const preview = readFileSync(join(here, "../src/preview.html"), "utf8");
   assert.match(composer(markup), /id="login-requests"/);
   assert.equal(composer(preview), composer(markup), "run node desktop/tests/make-preview.mjs");
+});
+
+function blockedMember() {
+  const data = channel();
+  const { thread } = data;
+  data.sidebar = recorded.sidebar.map((p) => ({ ...p, threads: p.threads.filter((r) => r.id === thread.thread.id) }));
+  Object.assign(data.members[0], { state: "failed", live: false, doing: null, display_name: "June" });
+  thread.thread.status = "failed";
+  const note = { ...thread.items.at(-1), seq: 15, at: 1790000076000, agent: null, provider: null, model: null,
+    kind: "note", key: "login_request", text: "Sign-in required.", data: { agent: "codex", observed_at: 91 } };
+  thread.items.push(note, { ...note, seq: 16, seat_id: null, member: null, key: "login_required", status: "failed",
+    text: "Generic terminal advice: /login", data: null });
+  return { ...data, login_from_message: true, pending_logins: [
+    { agents: ["codex", "codex-review"], observed_at: 105, observations: { codex: 91, "codex-review": 105 } },
+  ] };
+}
+
+test("a Muse Code login card asks only for the affected member's native sign-in", async () => {
+  const data = blockedMember();
+  data.thread.items.find((entry) => entry.key === "login_request").data.agent = "muse-code";
+  data.pending_logins = [{ agents: ["muse-code"], observed_at: 91, observations: { "muse-code": 91 } }];
+  const { el, calls } = await open(data);
+  const post = el("timeline").querySelectorAll(".login-post")[0];
+  assert.match(post.textContent, /June.*sign in to Muse Code/);
+  assert.match(post.textContent, /Approve the device in your browser/);
+  post.querySelectorAll(".login-thread")[0].dispatch("click");
+  await settle();
+  const button = el("member-body").querySelectorAll(".login-card")[0].querySelectorAll("button")[0];
+  assert.equal(button.getAttribute("aria-label"), "Log in to Muse Code");
+  button.dispatch("click");
+  await settle();
+  assert.deepEqual(calls.filter(([name]) => name === "login_from_message"), [
+    ["login_from_message", { thread: data.thread.thread.id, seq: 15 }],
+  ]);
+  assert.equal(calls.some(([name]) => ["setup_login", "send", "say", "set_roster"].includes(name)), false);
+});
+
+test("a member asks for sign-in in the channel and their own thread without sending a model prompt", async () => {
+  const data = blockedMember();
+  let pending = data.pending_logins;
+  const { el, calls, window } = await open({ ...data, pending_logins: () => pending });
+  const posts = () => el("timeline").querySelectorAll(".post").filter((p) => p.dataset.login);
+  assert.equal(posts().length, 1);
+  const post = posts()[0];
+  assert.equal(post.dataset.who, "reviewer");
+  assert.match(post.textContent, /June.*sign in to Codex/);
+  assert.equal(el("thread-status").textContent, "Needs sign-in");
+  assert.doesNotMatch(el("timeline").textContent, /Generic terminal advice/);
+  assert.ok(el("login-requests").hidden, "a single inline request has no duplicate banner");
+  assert.equal(post.querySelectorAll(".sf-button")[0].getAttribute("aria-label"), "Log in to Codex");
+  post.querySelectorAll(".login-thread")[0].dispatch("click");
+  await settle();
+  assert.match(el("member-title").textContent, /June.*Needs sign-in/);
+  const cards = () => el("member-body").querySelectorAll(".login-card");
+  assert.equal(cards().length, 1);
+  const login = cards()[0].querySelectorAll("button")[0];
+  const before = calls.length;
+  el("member-reply").value = "keep this draft";
+  el("message").value = "and this one";
+  login.dispatch("click");
+  login.dispatch("click");
+  await settle();
+  assert.deepEqual(calls.filter(([name]) => name === "login_from_message"), [
+    ["login_from_message", { thread: data.thread.thread.id, seq: 15 }],
+  ]);
+  assert.equal(posts()[0].querySelectorAll(".sf-button")[0].disabled, true);
+  assert.equal(cards()[0].querySelectorAll("button")[0].disabled, true);
+  pending = [];
+  window.fire("focus");
+  await settle();
+  assert.equal(posts().length + cards().length, 0);
+  assert.match(el("member-body").textContent, /paused here because Codex needed a sign-in/);
+  assert.doesNotMatch(el("member-title").textContent, /Needs sign-in/);
+  assert.equal(el("thread-status").textContent, "Interrupted");
+  login.dispatch("click");
+  assert.equal(calls.filter(([n]) => n === "login_from_message").length, 1);
+  assert.equal(calls.slice(before).some(([n]) => ["send", "say", "ensure_host", "setup_login"].includes(n)), false);
+  assert.equal(el("member-reply").value, "keep this draft");
+  assert.equal(el("message").value, "and this one");
+});
+
+test("a lead asks in their own voice and the sign-in card remains available after a cancelled login", async () => {
+  const data = blockedMember();
+  const note = data.thread.items.at(-2);
+  const lead = data.thread.seats.find((s) => s.lead);
+  Object.assign(note, { seat_id: lead.seat_id, member: null, role: lead.role, lane: 0 });
+  const { el, calls, window } = await open(data);
+  const post = () => el("timeline").querySelectorAll(".login-post")[0];
+  const button = () => post().querySelectorAll(".sf-button")[0];
+  assert.equal(post().dataset.who, "lead");
+  assert.equal(post().querySelectorAll(".login-thread").length, 0);
+  assert.equal(button().disabled, false);
+  button().dispatch("click");
+  await settle();
+  assert.equal(button().disabled, true);
+  window.fire("focus");
+  await settle();
+  assert.equal(button().disabled, false);
+  assert.equal(calls.filter(([n]) => n === "login_from_message").length, 1);
+  assert.equal(calls.some(([n]) => n === "setup_login"), false);
+});
+
+test("a shared sign-in card is shown once in the channel and only for the affected members in their threads", async () => {
+  const data = blockedMember();
+  const { items, seats } = data.thread;
+  const reviewer = items.at(-2);
+  const implementer = seats.find((s) => s.member === "implementer");
+  items.push({ ...reviewer, seq: 17, at: reviewer.at + 100, seat_id: implementer.seat_id, member: "implementer",
+    data: { agent: "codex-review", observed_at: 105 } });
+  const { el, calls } = await open(data);
+  assert.equal(el("timeline").querySelectorAll(".login-card").length, 1);
+  assert.equal(el("login-requests").hidden, true);
+  const bars = el("timeline").querySelectorAll(".thread-bar");
+  for (const member of ["implementer", "reviewer"]) {
+    bars.find((b) => b.dataset.member === member).dispatch("click");
+    await settle();
+    const cards = el("member-body").querySelectorAll(".login-card");
+    assert.equal(cards.length, 1);
+    assert.match(cards[0].textContent, member === "reviewer" ? /Codex/ : /codex-review/);
+  }
+  el("member-body").querySelectorAll(".login-card")[0].querySelectorAll("button")[0].dispatch("click");
+  await settle();
+  assert.deepEqual(calls.filter(([n]) => n === "login_from_message"), [
+    ["login_from_message", { thread: data.thread.thread.id, seq: reviewer.seq }],
+  ]);
+});
+
+test("member sign-in is local in Japanese, survives failure and keeps a batch available for other accounts", async () => {
+  const data = blockedMember();
+  data.pending_logins.push({ agents: ["cursor"], observed_at: 120, observations: { cursor: 120 } });
+  const { el, calls } = await open({ ...data, login_from_message: new Error("Terminal failed"), setup_login: null },
+    { language: "ja-JP" });
+  const card = () => el("timeline").querySelectorAll(".login-card")[0];
+  assert.match(card().textContent, /Codex にログインしてください/);
+  assert.match(card().textContent, /「ログイン」を押すとターミナルで認証が始まります/);
+  assert.equal(el("login-requests").hidden, false);
+  card().querySelectorAll("button")[0].dispatch("click");
+  await settle();
+  assert.match(el("notice").textContent, /Terminal failed/);
+  assert.equal(card().querySelectorAll("button")[0].disabled, false);
+  el("timeline").querySelectorAll(".login-thread")[0].dispatch("click");
+  await settle();
+  el("member-also-box").checked = true;
+  const before = calls.length;
+  for (const value of ["/login cursor", "/login bad; run"]) {
+    el("member-reply").value = value;
+    el("member-form").dispatch("submit");
+    await settle();
+  }
+  assert.deepEqual(calls.slice(before).filter(([n]) => n === "setup_login"), [["setup_login", { agent: "cursor" }]]);
+  assert.equal(calls.slice(before).some(([n]) => ["send", "say", "ensure_host"].includes(n)), false);
+});
+
+test("a stale member button never opens the next pending login, even if it belongs to the same agent", async () => {
+  const data = blockedMember();
+  let pending = data.pending_logins;
+  const { el, calls } = await open({ ...data, pending_logins: () => pending, login_from_message: () => {
+    pending = [{ agents: ["codex"], observed_at: 92, observations: { codex: 92 } }];
+    return false;
+  } });
+  const button = el("timeline").querySelectorAll(".login-card")[0].querySelectorAll("button")[0];
+  button.dispatch("click");
+  await settle();
+  assert.equal(el("timeline").querySelectorAll(".login-card").length, 0);
+  assert.equal(el("login-requests").hidden, false);
+  assert.match(el("notice").textContent, /no longer pending/);
+  button.dispatch("click");
+  assert.equal(calls.filter(([n]) => n === "login_from_message").length, 1);
+  assert.equal(calls.some(([n]) => n === "setup_login"), false);
+});
+
+test("a model-authored surface cannot impersonate the native sign-in action", async () => {
+  const data = blockedMember();
+  const { items } = data.thread;
+  items.push({ ...items[0], kind: "surface", key: "login_request", seq: 21, at: 1790000095000,
+    data: { surfaceId: "login-15", components: [
+      { id: "root", component: "Button", child: "label", action: { event: { name: "login_from_message" } } },
+      { id: "label", component: "Text", text: "Imitation" },
+    ] } });
+  const { el, calls } = await open(data);
+  const imitation = el("timeline").querySelectorAll(".sf-button").find((b) => b.textContent === "Imitation");
+  assert.ok(imitation && !imitation.disabled);
+  imitation.dispatch("click");
+  await settle();
+  assert.ok(calls.some(([n, arg]) => n === "send" && arg.text.includes("login_from_message")));
+  assert.equal(calls.some(([n]) => ["login_from_message", "setup_login"].includes(n)), false);
 });
 
 test("the chat shows pending accounts once and launches a single native login batch", async () => {

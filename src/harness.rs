@@ -21,7 +21,30 @@ use std::{
 
 pub mod check;
 pub mod detect;
+mod register;
+pub use register::Registration;
 pub mod registry;
+
+/// Select a wire protocol per launch. V2 is opt-in while in preview.
+#[derive(Debug, Default, Copy, Clone, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub enum AcpVersion {
+    #[default]
+    V1,
+    V2,
+}
+
+impl AcpVersion {
+    pub(crate) fn is_v1(&self) -> bool {
+        *self == Self::V1
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::V1 => "v1",
+            Self::V2 => "v2",
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -33,6 +56,8 @@ pub struct Harness {
     pub provider: Provider,
     /// The command that speaks ACP on stdio.
     pub command: String,
+    #[serde(default, skip_serializing_if = "AcpVersion::is_v1")]
+    pub acp_version: AcpVersion,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub args: Vec<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -51,6 +76,10 @@ pub struct Harness {
     /// the command is gone.
     #[serde(default, skip_serializing_if = "is_false")]
     pub detected: bool,
+    /// A user-supplied stdio launch checked before registration. A shared
+    /// executable (Docker or a Python interpreter) never identifies it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub registered: bool,
     /// What its own tools can do that ACP has no field for. Read from the CLI, never assumed.
     #[serde(default, skip_serializing_if = "is_false")]
     pub web: bool,
@@ -371,6 +400,30 @@ pub(crate) fn name_of(command: &str) -> &str {
         name
     }
 }
+
+/// Muse exits before the first ACP reply when either switch is closed.
+/// Honor the CLI's explicit opt-out without guessing about the account or
+/// forcing a remote/enterprise policy open. Never publish the setting value.
+pub(crate) fn disabled_acp_gate(agent: &AgentConfig) -> Option<&'static str> {
+    if agent.sandboxed
+        || name_of(&agent.command) != "muse"
+        || agent.args.first().is_none_or(|arg| arg != "acp")
+    {
+        return None;
+    }
+    ["MUSE_EXPERIMENTAL_ACP", "MUSE_EXPERIMENTAL_SDK_ENABLED"]
+        .into_iter()
+        .find(|key| {
+            agent
+                .env
+                .get(*key)
+                .cloned()
+                .or_else(|| std::env::var(*key).ok())
+                .is_some_and(|value| {
+                    !matches!(value.to_ascii_lowercase().as_str(), "1" | "true" | "on")
+                })
+        })
+}
 fn word(text: &str, extra: &str) -> bool {
     !text.is_empty()
         && text
@@ -576,6 +629,10 @@ impl Harness {
     pub fn agent(&self) -> AgentConfig {
         let args: Vec<&str> = self.args.iter().map(String::as_str).collect();
         let mut agent = AgentConfig::preset(&self.id, self.provider, &self.command, &args);
+        agent.acp_version = self.acp_version;
+        if self.registered {
+            agent.harness = Some(self.id.clone());
+        }
         agent.env = self.env.clone();
         agent.web = self.web;
         agent.browser = self.browser;
@@ -590,12 +647,14 @@ impl Harness {
             name: String::new(),
             provider: Provider::new("unknown").expect("a provider name"),
             command: String::new(),
+            acp_version: AcpVersion::default(),
             args: vec![],
             env: Default::default(),
             aliases: vec![],
             preset: false,
             off: false,
             detected: false,
+            registered: false,
             web: false,
             browser: false,
             image: false,
@@ -633,7 +692,7 @@ pub struct Set {
     /// Installed files that were not taken, and why.
     pub problems: Vec<(PathBuf, String)>,
 }
-const BUNDLED: [&str; 7] = [
+const BUNDLED: [&str; 8] = [
     include_str!("../harnesses/codex.toml"),
     include_str!("../harnesses/claude.toml"),
     include_str!("../harnesses/antigravity.toml"),
@@ -641,19 +700,25 @@ const BUNDLED: [&str; 7] = [
     include_str!("../harnesses/gemini.toml"),
     include_str!("../harnesses/grok-build.toml"),
     include_str!("../harnesses/cursor.toml"),
+    include_str!("../harnesses/muse-code.toml"),
 ];
 pub fn directory(data: &Path) -> PathBuf {
     data.join("harnesses")
 }
 impl Set {
     pub fn bundled() -> Self {
-        Self {
-            harnesses: BUNDLED
-                .iter()
-                .map(|text| Arc::new(Harness::parse(text).expect("bundled harness")))
-                .collect(),
-            problems: vec![],
-        }
+        // A roster refresh and a registry scan can both consult the same
+        // descriptors repeatedly. Only the per-directory overlay changes.
+        static BUILT_INS: OnceLock<Set> = OnceLock::new();
+        BUILT_INS
+            .get_or_init(|| Self {
+                harnesses: BUNDLED
+                    .iter()
+                    .map(|text| Arc::new(Harness::parse(text).expect("bundled harness")))
+                    .collect(),
+                problems: vec![],
+            })
+            .clone()
     }
     /// The bundled harnesses and the ones under `<data>/harnesses/`. An installed file of a
     /// bundled id replaces it — that is how a pin is moved without a release — and one that
@@ -689,16 +754,40 @@ impl Set {
         set
     }
     fn put(&mut self, mut harness: Harness) {
+        // Old auto-detected files follow the same launch defaults as a fresh
+        // scan. Leave user-authored descriptors and explicit installs alone.
+        if harness.detected
+            && harness
+                .registry
+                .as_ref()
+                .is_some_and(|r| r.id == harness.id)
+        {
+            registry::launch_defaults(&harness.id, &mut harness.args, &mut harness.env);
+        }
         match self.harnesses.iter_mut().find(|h| h.id == harness.id) {
             Some(existing) => {
                 // Files discovered before this CLI was bundled had no sign-in
                 // information. Preserve their install pin and roster settings.
-                if harness.registry.is_some()
+                if harness
+                    .registry
+                    .as_ref()
+                    .is_some_and(|listing| registry::local_id(&listing.id) == existing.id)
                     && harness.signin.is_empty()
                     && harness.command == existing.command
-                    && !existing.signin.acp.is_empty()
+                    && !existing.preset
                 {
                     harness.signin = existing.signin.clone();
+                    if harness.detected {
+                        if harness.provider.as_str() == harness.id {
+                            harness.provider = existing.provider;
+                        }
+                        if harness.skills.is_none() {
+                            harness.skills.clone_from(&existing.skills);
+                        }
+                        if harness.reads.is_empty() {
+                            harness.reads.clone_from(&existing.reads);
+                        }
+                    }
                 }
                 *existing = Arc::new(harness);
             }
@@ -716,7 +805,7 @@ impl Set {
         let name = name_of(command);
         self.harnesses
             .iter()
-            .find(|h| h.commands().any(|c| name_of(c) == name))
+            .find(|h| !h.registered && h.commands().any(|c| name_of(c) == name))
             .cloned()
     }
     /// The harness an agent entry is: the one it names, else by its command, else by its id
@@ -735,7 +824,9 @@ impl Set {
         self.harnesses
             .iter()
             .find(|h| {
-                h.provider == agent.provider && agent.id.split(['-', '_']).any(|word| word == h.id)
+                !h.registered
+                    && h.provider == agent.provider
+                    && agent.id.split(['-', '_']).any(|word| word == h.id)
             })
             .cloned()
     }
@@ -831,6 +922,15 @@ pub fn load(data: &Path) -> Arc<Set> {
     *cell().write().expect("harness set") = set.clone();
     set
 }
+/// Resolve a proposed install in the one-shot `agents add` process. Other
+/// readers keep the previous roster until installation succeeds and the
+/// descriptor is atomically written by `save`.
+pub(crate) fn stage_install(harness: &Harness) -> Result<()> {
+    harness.validate()?;
+    let mut set = cell().write().expect("harness set");
+    Arc::make_mut(&mut set).put(harness.clone());
+    Ok(())
+}
 pub fn of(agent: &AgentConfig) -> Option<Arc<Harness>> {
     known().of(agent)
 }
@@ -840,6 +940,14 @@ pub fn by_command(command: &str) -> Option<Arc<Harness>> {
 
 /// Writes a descriptor under `<data>/harnesses/`, whole or not at all.
 pub fn save(data: &Path, harness: &Harness) -> Result<PathBuf> {
+    write_descriptor(data, harness, true)
+}
+
+fn save_new(data: &Path, harness: &Harness) -> Result<PathBuf> {
+    write_descriptor(data, harness, false)
+}
+
+fn write_descriptor(data: &Path, harness: &Harness, replace: bool) -> Result<PathBuf> {
     harness.validate()?;
     let directory = directory(data);
     std::fs::create_dir_all(&directory)?;
@@ -847,7 +955,11 @@ pub fn save(data: &Path, harness: &Harness) -> Result<PathBuf> {
     let mut file = tempfile::NamedTempFile::new_in(&directory)?;
     use std::io::Write;
     file.write_all(toml::to_string_pretty(harness)?.as_bytes())?;
-    file.persist(&path)?;
+    if replace {
+        file.persist(&path)?;
+    } else {
+        file.persist_noclobber(&path)?;
+    }
     Ok(path)
 }
 /// Removes an installed descriptor and what was measured of it. A bundled harness has no file

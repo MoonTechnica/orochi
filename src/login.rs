@@ -27,6 +27,70 @@ pub(crate) fn timestamp() -> i64 {
         .as_millis() as i64
 }
 
+/// Only the scheduler can attach a sign-in request to a seat. Keep the conversation
+/// association in activity, separate from the account list in telemetry. No CLI
+/// command, URL, or provider diagnostic becomes part of this message.
+#[derive(serde::Deserialize, Serialize)]
+pub struct Notice {
+    pub agent: String,
+    pub observed_at: i64,
+}
+
+impl Notice {
+    pub const KEY: &'static str = "login_request";
+
+    /// Check both in the window and after the terminal has taken the login lock.
+    pub fn pending_agent<'a>(
+        &self,
+        config: &'a Config,
+        pending: &BTreeMap<String, i64>,
+    ) -> Option<&'a AgentConfig> {
+        if self.observed_at <= 0 || pending.get(&self.agent) != Some(&self.observed_at) {
+            return None;
+        }
+        config
+            .agents
+            .iter()
+            .find(|a| a.enabled && a.id == self.agent)
+    }
+
+    pub(crate) fn record(
+        seat: Option<&crate::activity::SeatRef>,
+        agent: &str,
+        observed_at: Option<i64>,
+    ) {
+        let (Some(seat), Some(observed_at)) = (seat, observed_at) else {
+            return;
+        };
+        let notice = Self {
+            agent: agent.to_owned(),
+            observed_at,
+        };
+        if let Err(error) = notice.write(seat) {
+            // A recording failure must not change the interruption or prevent /login.
+            tracing::warn!(%error, "could not record sign-in notice");
+        }
+    }
+
+    fn write(&self, seat: &crate::activity::SeatRef) -> Result<()> {
+        let db = seat.store.lock().expect("activity store");
+        let tx = db.connection().unchecked_transaction()?;
+        let id = db.item(
+            &seat.thread,
+            &seat.turn,
+            None,
+            crate::activity::ItemKind::Note,
+            None,
+            Some(Self::KEY),
+            "Sign-in required.",
+            Some(&serde_json::to_string(self)?),
+        )?;
+        db.item_seat(id, &seat.seat)?;
+        tx.commit()?;
+        Ok(())
+    }
+}
+
 /// Some ACP servers require a method selection on *every connection*, even
 /// after their official login succeeded. Only a trusted descriptor may opt
 /// into this. No terminal methods, token values or interactive prompts here.
@@ -72,6 +136,10 @@ const DIRECTORIES: &[&str] = &[
     "COPILOT_HOME",
     "KIMI_SHARE_DIR",
     "GROK_HOME",
+    "HERMES_HOME",
+    "OPENCLAW_HOME",
+    "OPENCLAW_STATE_DIR",
+    "OPENCLAW_CONFIG_PATH",
     "CURSOR_CONFIG_DIR",
     "GOOSE_PATH_ROOT",
     "VIBE_HOME",
@@ -96,33 +164,46 @@ pub struct Request {
 fn recipe(name: &str) -> Option<&'static str> {
     Some(match name {
         "amp" | "amp-acp" => "amp login",
+        "ante" => "ante auth login",
         "auggie" => "auggie auth login",
         "autohand" => "autohand",
         "bob" => "bob",
         "cline" => "cline auth",
         "codebuddy" | "codebuddy-code" => "codebuddy",
+        "command-code" => "command-code login",
         "copilot" | "github-copilot-cli" => "copilot login",
         "cortex" | "cortex-code" => "cortex auth login",
         "devin" => "devin auth login",
+        "dexto" => "dexto login",
         "dim" | "dimcode" => "dim auth login",
         "dirac" | "dirac-cli" => "dirac auth",
         "droid" | "factory-droid" => "droid",
         "fast-agent" | "fast-agent-acp" => FAST_AGENT,
         "glab" | "gitlab-duo" => "glab auth login",
         "goose" => "goose configure",
+        "hermes" => "hermes auth",
         "junie" => "junie",
+        "junior" => "junior acp setup",
         "kilo" => "kilo account login",
         "kimchi" => "kimchi",
         "kimi" | "kimi-code" => "kimi login",
         "kiro-cli" | "kiro" => "kiro-cli login",
         "mcode" | "minimax-code" => "mcode login",
+        "mercury" => "mercury acp --login",
+        "mimo" => "mimo auth login",
         "muse" | "muse-code" => "muse login",
+        "openclaw" => "openclaw models auth add",
+        "openhands" => "openhands login",
+        "palgu-agent" => "palgu-agent acp login",
         "pi" | "pi-acp" => "pi",
         "pool" | "poolside" => "pool login",
         "qodercli" | "qoder" => "qodercli login",
         "qwen" | "qwen-code" => "qwen",
+        "tfa-cli" => "tfa-cli login",
+        "traecli" => "traecli login",
         "vibe" | "vibe-acp" | "mistral-vibe" => "vibe --setup",
         "vtcode" => "vtcode",
+        "wstack" | "wrongstack" => "wstack auth",
         // Older locally adopted descriptors may predate the bundled recipes.
         "grok" | "grok-build" => "grok login",
         "cursor-agent" => "cursor-agent login",
@@ -173,6 +254,13 @@ pub(crate) fn command(agent: &AgentConfig) -> Option<String> {
     {
         return descriptor_command(h, line);
     }
+    if let Some(h) = descriptor.as_ref()
+        && let Some(primary) = harness::detect::primary_for_alias(&h.id, executable(agent))
+        && let Some(line) = recipe(primary)
+        && line.split_ascii_whitespace().next() == Some(primary)
+    {
+        return Some(line.replacen(primary, executable(agent), 1));
+    }
     let line = recipe(executable(agent)).or_else(|| {
         let h = descriptor.as_ref()?;
         recipe(&h.registry.as_ref()?.id)
@@ -206,8 +294,15 @@ pub fn target(config: &Config, id: &str) -> Result<AgentConfig> {
     let id = if id == "grock" {
         "grok"
     } else {
-        harness::registry::bundled_id(id).unwrap_or(id)
+        harness::registry::local_id(id)
     };
+    if let Some(agent) = config
+        .agents
+        .iter()
+        .find(|a| harness::registry::local_id(&a.id) == id)
+    {
+        return Ok(agent.clone());
+    }
     let known = harness::known();
     if let Some(h) = known.get(id).or_else(|| known.by_command(id)) {
         return Ok(config
@@ -323,6 +418,9 @@ impl Request {
 pub enum Selection {
     #[default]
     Pending,
+    /// A member's sign-in button. Unlike a named /login this must never force
+    /// renewal of a session that someone has already repaired.
+    PendingOne(Notice),
     Installed,
     Named(Vec<String>),
 }
@@ -340,8 +438,22 @@ impl Selection {
 /// Without a target, act only on actual authentication failures. On an
 /// explicit login, also clear matching pending profiles on success.
 pub fn plan(config: &Config, store: &Store, selection: &Selection) -> Result<Vec<Request>> {
-    let pending = store.login_requests()?;
-    let data = store.data_dir();
+    plan_from(
+        config,
+        store.data_dir(),
+        selection,
+        &store.login_requests()?,
+    )
+}
+
+/// Resolve profiles against one snapshot. A desktop view must use the same
+/// observations both to group the accounts and to identify their notices.
+pub fn plan_from(
+    config: &Config,
+    data: &Path,
+    selection: &Selection,
+    pending: &BTreeMap<String, i64>,
+) -> Result<Vec<Request>> {
     let mut requests: Vec<Request> = Vec::new();
     let mut add = |agent: &AgentConfig, include: bool, installed: bool| {
         let request = Request::new(config, data, agent);
@@ -353,10 +465,21 @@ pub fn plan(config: &Config, store: &Store, selection: &Selection) -> Result<Vec
             requests.push(request);
         }
     };
-    if let Selection::Named(ids) = selection {
-        for id in ids {
-            add(&target(config, id)?, true, false);
+    match selection {
+        Selection::Named(ids) => {
+            for id in ids {
+                add(&target(config, id)?, true, false);
+            }
         }
+        Selection::PendingOne(notice) => {
+            let Some(agent) = notice.pending_agent(config, pending) else {
+                return Ok(vec![]);
+            };
+            // Use the member's own profile as the source. Only exact matches
+            // can join it when we check for shared credentials below.
+            add(agent, true, false);
+        }
+        _ => {}
     }
     for agent in &config.agents {
         let waiting = agent.enabled && pending.contains_key(&agent.id);
@@ -365,7 +488,7 @@ pub fn plan(config: &Config, store: &Store, selection: &Selection) -> Result<Vec
             // support OAuth. Only pending or explicitly chosen ACP launches run.
             add(
                 agent,
-                waiting && !matches!(selection, Selection::Named(_)),
+                waiting && matches!(selection, Selection::Pending | Selection::Installed),
                 matches!(selection, Selection::Installed),
             );
         }
@@ -477,7 +600,7 @@ pub(crate) async fn run(config: &Config, store: &Store, selection: &Selection) -
                 config,
                 &request.source,
                 store.data_dir(),
-                matches!(selection, Selection::Pending),
+                matches!(selection, Selection::Pending | Selection::PendingOne(_)),
             )
             .await
         };

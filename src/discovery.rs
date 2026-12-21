@@ -1,4 +1,5 @@
 //! Resolve installed coding CLIs to ACP transports without requiring global adapters.
+mod download;
 use crate::{
     agents::{AgentError, ErrorKind},
     config::{AgentConfig, DiscoveryConfig, LeanConfig},
@@ -165,12 +166,17 @@ fn edit_known(
 }
 
 fn source(agent: &AgentConfig) -> String {
-    crate::context::hash(&[
+    let key = crate::context::hash(&[
         agent.provider.as_str().as_bytes(),
         agent.command.as_bytes(),
         &serde_json::to_vec(&agent.args).unwrap_or_default(),
         agent.harness.as_deref().unwrap_or_default().as_bytes(),
-    ])
+    ]);
+    if agent.acp_version.is_v1() {
+        key
+    } else {
+        format!("{}:{key}", agent.acp_version.label())
+    }
 }
 
 impl Known {
@@ -722,7 +728,7 @@ async fn install(bridge: &Bridge, agent: &AgentConfig, data: &Path) -> anyhow::R
                 .adapter()
                 .archive()
                 .ok_or_else(|| anyhow::anyhow!("no build of it is published for this platform"))?;
-            fetch_archive(archive, stage.path()).await?;
+            fetch_archive(archive, stage.path(), &adapters).await?;
         }
     }
     anyhow::ensure!(
@@ -846,15 +852,13 @@ async fn install_python(
     Ok(())
 }
 
-/// The most an adapter's archive may weigh. The largest in the ACP registry is a few hundred
-/// megabytes; anything past this is not an agent.
-const MAX_ARCHIVE: u64 = 1 << 30;
-
-/// Downloads an archive, checks it against its pinned SHA-256 before anything reads it, and
-/// unpacks it into `stage`. A file that is no archive is the executable itself.
-async fn fetch_archive(archive: &crate::harness::Archive, stage: &Path) -> anyhow::Result<()> {
-    use sha2::{Digest, Sha256};
-    use std::io::Write;
+/// Unpack a verified archive in the installation staging directory. A file
+/// that is not an archive is the executable itself.
+async fn fetch_archive(
+    archive: &crate::harness::Archive,
+    stage: &Path,
+    cache: &Path,
+) -> anyhow::Result<()> {
     let name = archive
         .archive
         .rsplit('/')
@@ -864,30 +868,7 @@ async fn fetch_archive(archive: &crate::harness::Archive, stage: &Path) -> anyho
         .next()
         .unwrap_or_default()
         .to_ascii_lowercase();
-    let download = tempfile::NamedTempFile::new_in(stage)?;
-    let client = reqwest::Client::builder()
-        .user_agent(concat!("orochi/", env!("CARGO_PKG_VERSION")))
-        .connect_timeout(Duration::from_secs(30))
-        .build()?;
-    let mut response = client
-        .get(&archive.archive)
-        .send()
-        .await?
-        .error_for_status()?;
-    let mut hasher = Sha256::new();
-    let mut size = 0u64;
-    let mut file = download.as_file();
-    while let Some(chunk) = response.chunk().await? {
-        size += chunk.len() as u64;
-        anyhow::ensure!(size <= MAX_ARCHIVE, "the archive is larger than 1 GiB");
-        hasher.update(&chunk);
-        file.write_all(&chunk)?;
-    }
-    file.sync_all()?;
-    anyhow::ensure!(
-        format!("{:x}", hasher.finalize()) == archive.sha256.to_ascii_lowercase(),
-        "the archive does not match its pinned checksum; nothing was installed"
-    );
+    let download = download::verified(archive, cache).await?;
     let unpack = |program: &'static str, arguments: Vec<std::ffi::OsString>| async move {
         let output = tokio::process::Command::new(program)
             .args(arguments)

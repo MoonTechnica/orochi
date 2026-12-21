@@ -1,0 +1,25 @@
+# Native stdio since Muse Code 1.4. Respect the user's ACP gate and workspace
+# trust settings. In particular, do not override a disabled gate with "on".
+id = "muse-code"
+name = "Muse Code"
+provider = "meta"
+command = "muse"
+args = ["acp"]
+skills = ".config/muse/skills"
+reads = [".muse/hooks.json"]
+sources = [
+    "https://meta-models.github.io/muse-code-sdk/1.4/guides/editors-acp/",
+    "https://meta-models.github.io/muse-code-sdk/next/guides/extend/skills/",
+    "https://meta-models.github.io/muse-code-sdk/next/guides/extend/",
+    "https://dev.meta.ai/docs/muse-code",
+    "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json",
+]
+
+[signin]
+# Muse's ACP login starts interactive device authorization. Never trigger it
+# while measuring capabilities or trying a stored sign-in.
+login = "muse login"
+hint = "Run muse login on this machine and approve the device in your browser. Muse Code ACP uses the same account as its CLI."
+
+[install]
+docs = "https://dev.meta.ai/docs/muse-code"

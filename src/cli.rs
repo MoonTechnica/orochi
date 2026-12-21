@@ -182,6 +182,10 @@ pub enum Command {
         /// Show the requested sign-ins without running any CLI.
         #[arg(long)]
         list: bool,
+        // The desktop rechecks an individual message again after acquiring
+        // the terminal lock. It must never fall through to a named renewal.
+        #[arg(long, hide = true, conflicts_with = "all")]
+        pending_at: Option<i64>,
     },
     /// Show the MCP servers agents are given here, and sign in to the remote ones.
     Mcp {
@@ -581,7 +585,8 @@ pub enum AgentsCommand {
     /// Ask each agent what it supports over ACP and say what Orochi does about each answer.
     /// Starts the agents and opens a session; sends nothing unless --prompt is given.
     Check {
-        /// The agents to ask (every installed one when none is named).
+        /// The agents to ask (installed, enabled agents by default). A named,
+        /// detected CLI can be checked before enabling it without --prompt.
         agents: Vec<String>,
         /// Also ask one short question, to see what a turn reports, whether it stops when
         /// cancelled, and whether its session loads again. Spends a little of the account.
@@ -590,6 +595,12 @@ pub enum AgentsCommand {
     },
     /// The harness descriptors Orochi knows, or one of them with what was last measured.
     Show { id: Option<String> },
+    /// Reviewed local ACP launch commands, including agents outside the registry.
+    /// Reads no registry, installs nothing and starts no agents.
+    Catalog {
+        /// Match an id, name, registry alias or executable.
+        query: Option<String>,
+    },
     /// The agents the ACP registry lists, and how each would be put in here.
     Registry {
         /// Only entries whose id or name contains this.
@@ -607,6 +618,9 @@ pub enum AgentsCommand {
         #[arg(long)]
         no_install: bool,
     },
+    /// Check and register a trusted local ACP stdio command. No prompt is sent.
+    /// Arguments are stored locally. Keep credentials in the agent's own login.
+    Register(crate::harness::Registration),
     /// Forget an added harness: its descriptor, its measurements and its installed command.
     Remove { id: String },
     /// Look for ACP agents already installed on this machine and list them, turned off
@@ -739,6 +753,45 @@ pub async fn execute(mut cli: Cli) -> Result<u8> {
         && std::io::stdout().is_terminal()
     {
         cli.command = Some(Command::Chat);
+    }
+    // The offline catalog is bundled. It should work before setup, with a
+    // broken config, or with no writable home, without waking any routines.
+    if let Some(Command::Agents {
+        command: Some(AgentsCommand::Catalog { query }),
+        ..
+    }) = &cli.command
+    {
+        ensure!(cli.worktree.is_none(), "--worktree starts a conversation");
+        let mut rows = crate::harness::detect::catalog();
+        if let Some(query) = query {
+            rows.retain(|entry| entry.matches(query));
+        }
+        if cli.json {
+            println!("{}", serde_json::to_string_pretty(&rows)?);
+        } else {
+            for row in rows {
+                let launch = row.launch();
+                let source = if row.setup.is_some() {
+                    "setup required".to_owned()
+                } else if row.registry_ids.is_empty() {
+                    "local only".to_owned()
+                } else {
+                    row.registry_ids.join(", ")
+                };
+                println!(
+                    "{:<22} {:<3} {:<44} {:<25} {}",
+                    row.id,
+                    row.acp_version.label(),
+                    launch,
+                    source,
+                    row.name
+                );
+                if let Some(setup) = row.setup {
+                    println!("    {setup}\n    {}", row.docs);
+                }
+            }
+        }
+        return Ok(0);
     }
     let paths = Paths::resolve(cli.config, cli.data_dir)?;
     crate::setup::register_data(&paths.data);
@@ -922,13 +975,27 @@ pub async fn execute(mut cli: Cli) -> Result<u8> {
     config.sandbox.force = cli.sandbox;
     config.discovery.offline = cli.offline;
     let sign_in = match &cli.command {
-        Some(Command::Login { agents, list, all }) => {
+        Some(Command::Login {
+            agents,
+            list,
+            all,
+            pending_at,
+        }) => {
             use crate::login::Selection;
             ensure!(
                 cli.agent.is_none() || (!*all && agents.is_empty()),
                 "choose agents after login or use --agent, not both"
             );
-            let selected = if *all {
+            let selected = if let Some(observed_at) = *pending_at {
+                ensure!(
+                    agents.len() == 1 && observed_at > 0,
+                    "expected one pending agent"
+                );
+                Selection::PendingOne(crate::login::Notice {
+                    agent: agents[0].clone(),
+                    observed_at,
+                })
+            } else if *all {
                 Selection::Installed
             } else if !agents.is_empty() {
                 Selection::Named(agents.clone())
@@ -1103,23 +1170,31 @@ pub async fn execute(mut cli: Cli) -> Result<u8> {
         (_, Some(worktree)) => Some(crate::worktrees::hold(&worktree)?),
     };
     let store = Store::open(&paths.data)?;
-    // A command scan is local inventory. Even on a machine with overdue
-    // routines it must not wake another agent or change a running session.
-    let scanning = matches!(
+    // Looking at the inventory cannot change the state of running agents.
+    // Checks and installations still supervise the processes they start.
+    #[cfg(unix)]
+    let inventory_only = matches!(
         cli.command,
         Some(Command::Agents {
-            command: Some(AgentsCommand::Detect { .. }),
+            command: Some(
+                AgentsCommand::Detect { .. }
+                    | AgentsCommand::Registry { .. }
+                    | AgentsCommand::Show { .. }
+            ),
             ..
         })
     );
     // Routines waiting with nobody keeping time for them (after a restart, say) are picked up
     // by whichever command runs first. Asking is a lookup and a lock; never fatal.
     if !cli.dry_run
-        && !scanning
         && !matches!(
             cli.command,
             Some(
-                Command::Keeper { .. }
+                // Managing or checking an agent must not run unrelated queued work.
+                Command::Agents {
+                    command: Some(_),
+                    ..
+                } | Command::Keeper { .. }
                     | Command::Routines { .. }
                     | Command::Resident { .. }
                     | Command::Notices { .. }
@@ -1130,10 +1205,18 @@ pub async fn execute(mut cli: Cli) -> Result<u8> {
         let _ = crate::keeper::ensure(&config, &paths.config, &paths.data);
     }
     #[cfg(unix)]
-    if !cli.offline && !scanning {
+    if !cli.offline && !inventory_only {
         let leases = paths.data.join("processes");
         crate::process::enable(std::env::current_exe()?, leases.clone())?;
-        if !cli.dry_run {
+        if !cli.dry_run
+            && !matches!(
+                cli.command,
+                Some(Command::Agents {
+                    command: Some(_),
+                    ..
+                })
+            )
+        {
             crate::research::launch(&paths.config, &paths.data);
             crate::harness::detect::launch(&paths.config, &paths.data);
         }
@@ -2983,6 +3066,9 @@ async fn agents_command(
             }
             Ok(0)
         }
+        AgentsCommand::Catalog { .. } => {
+            unreachable!("catalog is handled before loading user data")
+        }
         AgentsCommand::Registry { query } => {
             let entries = registry::fetch().await?;
             let query = query.map(|q| q.to_lowercase());
@@ -3045,6 +3131,12 @@ async fn agents_command(
             provider,
             no_install,
         } => {
+            ensure!(
+                harness::Set::read(data)
+                    .get(registry::local_id(&id))
+                    .is_none_or(|h| !h.registered),
+                "a local ACP registration already uses this ID. Remove it before adding {id}"
+            );
             let provider = provider
                 .map(|name| {
                     crate::types::Provider::new(&name)
@@ -3082,35 +3174,70 @@ async fn agents_command(
                 && let Some(adapter) = &described.adapter
                 && let Some(package) = &adapter.npm
             {
-                described.command = registry::command_of(package, &adapter.version, data).await?;
+                let bins = registry::npm_bins(package, &adapter.version, data).await?;
+                described.command = entry.npm_command(&bins)?;
             }
-            let path = harness::save(data, &described)?;
-            harness::load(data);
-            println!("Wrote {}", path.display());
-            // The configuration as it is now that the harness is a preset.
+            // Keep an incomplete download out of the roster. A failed
+            // upgrade must leave the previous descriptor intact as well.
+            harness::stage_install(&described)?;
             let config = Config::load(&paths.config)?;
-            let Some(agent) = config.agents.iter().find(|a| a.id == described.id) else {
-                println!(
-                    "discovery.auto_add is off: add it yourself as\n\n[[agents]]\nid = \"{}\"\nprovider = \"{}\"\ncommand = \"{}\"\nargs = {:?}",
-                    described.id, described.provider, described.command, described.args
-                );
+            let agent = config.agents.iter().find(|a| a.id == described.id);
+            let launch = match agent.filter(|_| !no_install) {
+                Some(agent) => {
+                    match crate::discovery::prepare(agent, &config.discovery, data).await {
+                        Ok(launch) => Some(launch),
+                        Err(error) => {
+                            eprintln!("Not installed: {}", error.message);
+                            return Ok(1);
+                        }
+                    }
+                }
+                None => None,
+            };
+            let path = harness::save(data, &described)?;
+            if !as_json {
+                println!("Wrote {}", path.display());
+            }
+            let Some(launch) = launch else {
+                if as_json {
+                    let state = if agent.is_none() {
+                        "manual"
+                    } else {
+                        "configured"
+                    };
+                    println!("{}", json!({"id": described.id, "state": state}));
+                } else if agent.is_none() {
+                    println!(
+                        "discovery.auto_add is off: add it yourself as\n\n[[agents]]\nid = \"{}\"\nprovider = \"{}\"\ncommand = \"{}\"\nargs = {:?}",
+                        described.id, described.provider, described.command, described.args
+                    );
+                }
                 return Ok(0);
             };
-            if no_install {
-                return Ok(0);
-            }
-            match crate::discovery::prepare(agent, &config.discovery, data).await {
-                Ok(launch) => println!("Installed {}", launch.command),
-                Err(error) => {
-                    eprintln!("Not installed: {}", error.message);
-                    return Ok(1);
-                }
+            if !as_json {
+                println!("Installed {}", launch.command);
             }
             let reports = harness::check::run(&config, data, &[described.id.clone()], false).await;
-            for report in &reports {
-                println!("\n{}", harness::check::render(report));
+            let exit = record_check(&reports)?;
+            if as_json {
+                let report = reports.first().context("missing ACP check result")?;
+                let state = if report.needs_login() {
+                    "needs_login"
+                } else if report.failed.is_some() {
+                    "check_failed"
+                } else {
+                    "ready"
+                };
+                println!(
+                    "{}",
+                    json!({"id": described.id, "state": state, "check": report})
+                );
+            } else {
+                for report in &reports {
+                    println!("\n{}", harness::check::render(report));
+                }
             }
-            record_check(&reports)
+            Ok(exit)
         }
         AgentsCommand::Detect {
             background,
@@ -3149,9 +3276,50 @@ async fn agents_command(
             }
             Ok(0)
         }
+        AgentsCommand::Register(request) => {
+            let protocol = request.protocol;
+            let report = tokio::select! {
+                result = request.run(config, data) => result?,
+                _ = tokio::signal::ctrl_c() => return Ok(130),
+            };
+            if report.needs_login() {
+                store.request_login(&report.agent)?;
+            }
+            if as_json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                println!(
+                    "Registered {} (ACP {}, disabled).",
+                    report.agent,
+                    protocol.label()
+                );
+                if report.needs_login() {
+                    println!("Sign in using `orochi login {}`.", report.agent);
+                }
+                println!("Enable with `orochi roster set {}`.", report.agent);
+            }
+            Ok(0)
+        }
         AgentsCommand::Remove { id } => {
             let installed = harness::Set::read(data).get(&id);
+            if installed.as_ref().is_some_and(|h| h.registered) && paths.config.is_file() {
+                // Enabling the preset writes it to the roster. Forget only
+                // the entry bound to this descriptor, never an unrelated CLI.
+                let saved: Config = toml::from_str(&std::fs::read_to_string(&paths.config)?)?;
+                let matches = |a: &crate::config::AgentConfig| {
+                    a.id == id && a.harness.as_deref() == Some(id.as_str())
+                };
+                if saved.agents.iter().any(matches) {
+                    Config::edit(&paths.config, config, |config| {
+                        config.agents.retain(|agent| !matches(agent));
+                        Ok(())
+                    })?;
+                }
+            }
             harness::remove(data, &id)?;
+            if installed.as_ref().is_some_and(|h| h.registered) {
+                store.signed_in(&id, crate::login::timestamp())?;
+            }
             if installed.as_ref().is_some_and(|harness| harness.detected) {
                 harness::detect::dismiss(data, &id)?;
             }

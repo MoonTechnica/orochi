@@ -18,6 +18,10 @@ use std::{
 use tokio::{sync::oneshot, task::JoinHandle};
 
 mod tool_calls;
+mod v2;
+
+use crate::harness::AcpVersion;
+use agent_client_protocol::schema::v2 as protocol2;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Selector {
@@ -95,7 +99,9 @@ pub fn selector(state: &Value, category: &str) -> Option<Selector> {
         .as_array()?
         .iter()
         .find_map(|option| {
-            let id = option["id"].as_str()?;
+            let id = option["configId"]
+                .as_str()
+                .or_else(|| option["id"].as_str())?;
             let matches = option["category"].as_str() == Some(category)
                 || id == category
                 || (category == "thought_level"
@@ -131,6 +137,7 @@ struct RequestHeader<'a> {
 #[derive(Default)]
 struct Observation {
     request_id: Value,
+    v2_turn: Option<v2::Turn>,
     session: Value,
     // Keep the original method tags for sign-in. The SDK falls back to
     // untagged Agent for unknown method types and can skip malformed fields.
@@ -156,6 +163,84 @@ struct Observation {
     /// of the agent's own that reports nothing until it is done, so a turn is not quiet while
     /// any is open: the harness has its own limit on a tool, and the whole budget is the last.
     calls: tool_calls::Calls,
+}
+
+/// Both protocol versions share this envelope. The contents of an update
+/// (including a v2 completion error) must survive changes to the SDK schema.
+#[derive(Debug, Clone, Serialize, Deserialize, agent_client_protocol::JsonRpcNotification)]
+#[notification(method = "session/update")]
+#[serde(rename_all = "camelCase")]
+struct WireUpdate {
+    session_id: String,
+    update: Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonRpcRequest)]
+#[request(method = "session/request_permission", response = RequestPermissionResponse)]
+#[serde(transparent)]
+struct WirePermission(Value);
+
+impl Observation {
+    fn update(
+        &mut self,
+        update: &Value,
+        events: &Option<EventSink>,
+        provider: crate::types::Provider,
+    ) {
+        self.heard = Some(std::time::Instant::now());
+        if self.stream
+            && let ("tool_call" | "tool_call_update", Some(id)) = (
+                update["sessionUpdate"].as_str().unwrap_or_default(),
+                update["toolCallId"].as_str(),
+            )
+        {
+            self.calls.observe(
+                id,
+                update["sessionUpdate"] == "tool_call",
+                update["status"].as_str(),
+            );
+        }
+        if update["sessionUpdate"] == "config_option_update" {
+            self.session["configOptions"] = update["configOptions"].clone();
+        }
+        if self.stream
+            && let Some(events) = events
+            && let Some(progress) = progress(update)
+        {
+            let _ = events.send(ExecutionEvent::Progress(progress));
+        }
+        if self.stream
+            && update["sessionUpdate"] == "agent_message_chunk"
+            && let Some(text) = update["content"]["text"].as_str()
+        {
+            self.reply.push_str(text);
+            if self.reply.len() > 4000 {
+                let cut = self.reply.len() - 4000;
+                let cut = (cut..self.reply.len())
+                    .find(|i| self.reply.is_char_boundary(*i))
+                    .unwrap_or(cut);
+                self.reply.drain(..cut);
+            }
+            if let Some(events) = events {
+                let _ = events.send(ExecutionEvent::Text(
+                    text.to_owned(),
+                    update["messageId"].as_str().map(str::to_owned),
+                ));
+            } else {
+                print!("{}", text.replace('\u{1b}', "\\x1b"));
+                let _ = std::io::stdout().flush();
+            }
+        }
+        if update["sessionUpdate"] == "usage_update" && self.stream {
+            self.requests = self.requests.saturating_add(1);
+        }
+        if let Some(usage) = ProviderAdapter(provider).get_usage(update) {
+            self.usage = usage;
+        }
+        if let Some(quota) = ProviderAdapter(provider).get_quota(update) {
+            self.quota = Some(quota);
+        }
+    }
 }
 
 struct Lifecycle(Option<JoinHandle<()>>);
@@ -774,6 +859,7 @@ enum Purpose {
     Execution,
     Isolated,
     Login,
+    Registration,
 }
 
 pub struct Client {
@@ -1044,9 +1130,44 @@ impl Client {
         )
         .await
     }
+    /// A user-requested local registration must pass initialize before an
+    /// authentication error from session/new can count as evidence of ACP.
+    pub(crate) async fn for_registration(
+        config: AgentConfig,
+        root: &Path,
+        timeout: Duration,
+    ) -> Result<Self, AgentError> {
+        Self::start_inner(
+            config,
+            root,
+            PermissionMode::Deny,
+            timeout,
+            None,
+            None,
+            Purpose::Registration,
+            None,
+            true,
+            vec![],
+            None,
+            None,
+            Seen::default(),
+        )
+        .await
+    }
+
+    async fn sign_in(&self, request: AuthenticateRequest) -> Result<(), AgentError> {
+        if self.config.acp_version.is_v1() {
+            self.request(request).await?;
+        } else {
+            self.request(protocol2::LoginAuthRequest::try_from(request).map_err(v2::conversion)?)
+                .await?;
+        }
+        Ok(())
+    }
+
     pub(crate) async fn authenticate(&mut self, id: AuthMethodId) -> Result<(), AgentError> {
         self.timeout = Duration::from_secs(600);
-        self.request(AuthenticateRequest::new(id)).await.map(|_| ())
+        self.sign_in(AuthenticateRequest::new(id)).await
     }
 
     /// Advisory and foreground-only. Never add a status round trip to routing.
@@ -1101,8 +1222,15 @@ impl Client {
         resume: Option<ResumeSession<'_>>,
         seen: Seen<'_>,
     ) -> Result<Self, AgentError> {
+        if let Some(gate) = crate::harness::disabled_acp_gate(&config) {
+            return Err(AgentError::new(
+                ErrorKind::Unavailable,
+                format!("Muse Code ACP is disabled by {gate}."),
+            ));
+        }
         let isolated = purpose != Purpose::Execution;
         let login = purpose == Purpose::Login;
+        let version = config.acp_version;
         let observations = Arc::new(Mutex::new(Observation::default()));
         let debug_state = observations.clone();
         let provider = config.provider;
@@ -1164,7 +1292,10 @@ impl Client {
             }
             if login && value.pointer("/result/protocolVersion").is_some() {
                 state.login_status = value
-                    .pointer("/result/agentCapabilities/auth/status")
+                    .pointer(match version {
+                        AcpVersion::V1 => "/result/agentCapabilities/auth/status",
+                        AcpVersion::V2 => "/result/capabilities/auth/status",
+                    })
                     .is_some_and(Value::is_object);
             }
             if let Some(methods) = value.pointer_mut("/result/authMethods") {
@@ -1202,76 +1333,44 @@ impl Client {
         let (ready_tx, ready_rx) = oneshot::channel();
         let (shutdown_tx, shutdown_rx) = oneshot::channel();
         let lifecycle = Lifecycle(Some(tokio::spawn(async move {
-            let result = agent_client_protocol::Client
-                .builder()
+            let builder = match version {
+                AcpVersion::V1 => agent_client_protocol::Client.builder(),
+                AcpVersion::V2 => agent_client_protocol::Client.v2(),
+            };
+            let result = builder
                 .on_receive_notification(
-                    async move |notification: SessionNotification, _cx| {
-                        let value = serde_json::to_value(&notification).unwrap_or_default();
+                    async move |notification: WireUpdate, _cx| {
                         let mut state = notification_state.lock().expect("observation mutex");
-                        if value["sessionId"] != state.session["sessionId"] {
+                        if state.session["sessionId"] != notification.session_id
+                            || !notification.update.is_object()
+                        {
                             return Ok(());
                         }
-                        state.heard = Some(std::time::Instant::now());
-                        let update = &value["update"];
-                        if state.stream
-                            && let ("tool_call" | "tool_call_update", Some(id)) = (
-                                update["sessionUpdate"].as_str().unwrap_or_default(),
-                                update["toolCallId"].as_str(),
-                            )
-                        {
-                            state.calls.observe(
-                                id,
-                                update["sessionUpdate"] == "tool_call",
-                                update["status"].as_str(),
-                            );
-                        }
-                        if update["sessionUpdate"] == "config_option_update" {
-                            state.session["configOptions"] = update["configOptions"].clone();
-                        }
-                        if state.stream
-                            && let Some(events) = &notification_events
-                            && let Some(progress) = progress(update)
-                        {
-                            let _ = events.send(ExecutionEvent::Progress(progress));
-                        }
-                        if state.stream
-                            && update["sessionUpdate"] == "agent_message_chunk"
-                            && let Some(text) = update["content"]["text"].as_str()
-                        {
-                            state.reply.push_str(text);
-                            if state.reply.len() > 4000 {
-                                let cut = state.reply.len() - 4000;
-                                let cut = (cut..state.reply.len())
-                                    .find(|i| state.reply.is_char_boundary(*i))
-                                    .unwrap_or(cut);
-                                state.reply.drain(..cut);
-                            }
-                            if let Some(events) = &notification_events {
-                                let _ = events.send(ExecutionEvent::Text(
-                                    text.to_owned(),
-                                    update["messageId"].as_str().map(str::to_owned),
-                                ));
-                            } else {
-                                print!("{}", text.replace('\u{1b}', "\\x1b"));
-                                let _ = std::io::stdout().flush();
-                            }
-                        }
-                        if update["sessionUpdate"] == "usage_update" && state.stream {
-                            state.requests = state.requests.saturating_add(1);
-                        }
-                        if let Some(usage) = ProviderAdapter(provider).get_usage(update) {
-                            state.usage = usage;
-                        }
-                        if let Some(quota) = ProviderAdapter(provider).get_quota(update) {
-                            state.quota = Some(quota);
+                        if version.is_v1() {
+                            state.update(&notification.update, &notification_events, provider);
+                        } else {
+                            state.update_v2(notification.update, &notification_events, provider);
                         }
                         Ok(())
                     },
                     agent_client_protocol::on_receive_notification!(),
                 )
                 .on_receive_request(
-                    async move |request: RequestPermissionRequest, responder, _connection| {
-                        let value = serde_json::to_value(&request).unwrap_or_default();
+                    async move |request: WirePermission, responder, _connection| {
+                        let value = match version {
+                            AcpVersion::V1 => {
+                                serde_json::from_value::<RequestPermissionRequest>(request.0)
+                                    .ok()
+                                    .and_then(|request| serde_json::to_value(request).ok())
+                            }
+                            AcpVersion::V2 => v2::permission(request.0),
+                        };
+                        let Some(value) = value else {
+                            permission_state.lock().expect("observation mutex").denied = true;
+                            return responder.respond(RequestPermissionResponse::new(
+                                RequestPermissionOutcome::Cancelled,
+                            ));
+                        };
                         let active = {
                             let mut state = permission_state.lock().expect("observation mutex");
                             state.waiting += 1;
@@ -1507,33 +1606,33 @@ impl Client {
             lease,
             browser: (!isolated).then(|| (read_only, root.to_path_buf())),
         };
-        let initialized = client
-            .request(
-                InitializeRequest::new(ProtocolVersion::V1)
-                    .client_info(Implementation::new("orochi", env!("CARGO_PKG_VERSION")))
-                    // Said only where a question has somewhere to go: an agent told its
-                    // client takes questions asks them as a form and not in its reply.
-                    .client_capabilities(if login {
-                        ClientCapabilities::new().auth(
-                            AuthCapabilities::new()
-                                .terminal(crate::login::safe_program(&client.config)),
-                        )
-                    } else if asks {
-                        ClientCapabilities::new().elicitation(
-                            ElicitationCapabilities::new().form(ElicitationFormCapabilities::new()),
-                        )
-                    } else {
-                        ClientCapabilities::new()
-                    }),
-            )
-            .await?;
-        if initialized.protocol_version != ProtocolVersion::V1 {
-            return Err(AgentError::new(
-                ErrorKind::Configuration,
-                "agent did not negotiate ACP v1",
-            ));
-        }
-        let mut advertised = serde_json::to_value(initialized).unwrap_or_default();
+        let initialize = InitializeRequest::new(ProtocolVersion::V1)
+            .client_info(Implementation::new("orochi", env!("CARGO_PKG_VERSION")))
+            // Said only where a question has somewhere to go: an agent told its
+            // client takes questions asks them as a form and not in its reply.
+            .client_capabilities(if login {
+                ClientCapabilities::new().auth(
+                    AuthCapabilities::new().terminal(crate::login::safe_program(&client.config)),
+                )
+            } else if asks {
+                ClientCapabilities::new().elicitation(
+                    ElicitationCapabilities::new().form(ElicitationFormCapabilities::new()),
+                )
+            } else {
+                ClientCapabilities::new()
+            });
+        let mut advertised = if version.is_v1() {
+            let initialized = client.request(initialize).await?;
+            if initialized.protocol_version != ProtocolVersion::V1 {
+                return Err(AgentError::new(
+                    ErrorKind::Configuration,
+                    "agent did not negotiate ACP v1",
+                ));
+            }
+            serde_json::to_value(initialized).unwrap_or_default()
+        } else {
+            client.initialize_v2(initialize).await?
+        };
         if login
             || advertised["authMethods"]
                 .as_array()
@@ -1549,13 +1648,18 @@ impl Client {
                 advertised["authMethods"] = methods;
             }
         }
+        if version == AcpVersion::V2 {
+            v2::normalize_auth(&mut advertised);
+        }
         client.advertised = advertised;
         if login {
             return Ok(client);
         }
         let advertised = &client.advertised;
-        if let Some(request) = crate::login::stored(&client.config, &advertised["authMethods"]) {
-            client.request(request).await?;
+        if purpose != Purpose::Registration
+            && let Some(request) = crate::login::stored(&client.config, &advertised["authMethods"])
+        {
+            client.sign_in(request).await?;
         }
         if !seen.models.is_empty() && seen.identity == client.discovery_identity() {
             client.seen = seen.models.to_vec();
@@ -1579,9 +1683,18 @@ impl Client {
         .unwrap_or_default();
         let advertised_mcp = &agent_capabilities["mcpCapabilities"];
         client.capabilities.mcp = crate::mcp::Support {
+            stdio: version.is_v1() || advertised_mcp["stdio"] == true,
             http: advertised_mcp["http"].as_bool().unwrap_or(false),
             sse: advertised_mcp["sse"].as_bool().unwrap_or(false),
         };
+        if purpose == Purpose::Registration {
+            return Ok(client);
+        }
+        if !client.capabilities.mcp.stdio {
+            // Our mailbox uses a stdio MCP server. Do not announce an
+            // unreachable teammate or start a relay for it.
+            client.peer = None;
+        }
         // Routing advisers get no tools beyond the agent's own, so they are given no servers.
         if !isolated {
             client.attach_execution_servers(mcp);
@@ -1662,7 +1775,7 @@ impl Client {
             .summary()
     }
     pub(crate) fn discovery_identity(&self) -> String {
-        crate::context::hash(&[
+        let identity = crate::context::hash(&[
             self.config.provider.as_str().as_bytes(),
             self.config.command.as_bytes(),
             &serde_json::to_vec(&self.config.args).unwrap_or_default(),
@@ -1677,7 +1790,15 @@ impl Client {
             self.advertised["_meta"]["orochi.dev/capabilities"]
                 .to_string()
                 .as_bytes(),
-        ])
+        ]);
+        if self.config.acp_version.is_v1() {
+            identity
+        } else {
+            format!("v2:{identity}")
+        }
+    }
+    pub(crate) fn disconnected(&self) -> bool {
+        self.connection.is_incoming_closed()
     }
     fn select(&self, category: &str) -> Option<Selector> {
         selector(
@@ -1742,6 +1863,9 @@ impl Client {
     /// peer first — a routing adviser has neither — then the MCP servers configured for this
     /// run, minus the ones this agent cannot take.
     fn coordination(&self) -> Vec<McpServer> {
+        if !self.capabilities.mcp.stdio {
+            return self.mcp.clone();
+        }
         let mut servers = match self.peer.as_ref().and_then(|peer| {
             peer.relay
                 .as_ref()
@@ -1856,8 +1980,20 @@ impl Client {
         let request = NewSessionRequest::new(root)
             .mcp_servers(self.coordination())
             .meta(self.session_meta.clone());
-        let session = self.request(request).await?;
-        self.capabilities.session_id = session.session_id.to_string();
+        self.capabilities.session_id = if self.config.acp_version.is_v1() {
+            self.request(request).await?.session_id.to_string()
+        } else {
+            self.request(protocol2::NewSessionRequest::try_from(request).map_err(v2::conversion)?)
+                .await?
+                .session_id
+                .to_string()
+        };
+        if self.capabilities.session_id.trim().is_empty() {
+            return Err(AgentError::new(
+                ErrorKind::Configuration,
+                "ACP session/new returned an empty session ID",
+            ));
+        }
         self.loaded = false;
         // Raw response retained by the SDK observer also preserves legacy model fields.
         self.discover().await
@@ -1872,14 +2008,17 @@ impl Client {
         self.observations.lock().expect("observation mutex").session =
             json!({"sessionId": session});
         // A reloaded session needs the mailbox server again; it is not carried over.
-        let response = self
-            .request(
-                LoadSessionRequest::new(session.to_owned(), root)
-                    .mcp_servers(self.coordination())
-                    .meta(self.session_meta.clone()),
-            )
-            .await?;
-        let mut state = serde_json::to_value(response).unwrap_or_default();
+        let request = LoadSessionRequest::new(session.to_owned(), root)
+            .mcp_servers(self.coordination())
+            .meta(self.session_meta.clone());
+        let mut state = if self.config.acp_version.is_v1() {
+            serde_json::to_value(self.request(request).await?)
+        } else {
+            let request =
+                protocol2::ResumeSessionRequest::try_from(request).map_err(v2::conversion)?;
+            serde_json::to_value(self.request(request).await?)
+        }
+        .unwrap_or_default();
         state["sessionId"] = json!(session);
         {
             let mut observed = self.observations.lock().expect("observation mutex");
@@ -1894,15 +2033,20 @@ impl Client {
         self.discover().await
     }
     async fn set_config(&self, id: &str, value: &str) -> Result<(), AgentError> {
-        let response = self
-            .request(SetSessionConfigOptionRequest::new(
-                self.capabilities.session_id.clone(),
-                id.to_owned(),
-                value,
-            ))
-            .await?;
+        let request = SetSessionConfigOptionRequest::new(
+            self.capabilities.session_id.clone(),
+            id.to_owned(),
+            value,
+        );
+        let options = if self.config.acp_version.is_v1() {
+            serde_json::to_value(self.request(request).await?.config_options)
+        } else {
+            let request = protocol2::SetSessionConfigOptionRequest::try_from(request)
+                .map_err(v2::conversion)?;
+            serde_json::to_value(self.request(request).await?.config_options)
+        };
         self.observations.lock().expect("observation mutex").session["configOptions"] =
-            serde_json::to_value(response.config_options).unwrap_or_default();
+            options.unwrap_or_default();
         Ok(())
     }
     async fn set_model(&self, model: &str) -> Result<(), AgentError> {
@@ -2000,7 +2144,11 @@ impl Client {
         let mut names = std::collections::BTreeMap::new();
         if let Some(s) = &model_selector {
             for option in state["configOptions"].as_array().into_iter().flatten() {
-                if option["id"].as_str() == Some(s.id.as_str()) {
+                if option["configId"]
+                    .as_str()
+                    .or_else(|| option["id"].as_str())
+                    == Some(s.id.as_str())
+                {
                     option_names(&option["options"], &mut names);
                 }
             }
@@ -2259,11 +2407,23 @@ impl Client {
                 tokio::time::sleep(wait).await;
             }
         };
+        let turn = async {
+            if self.config.acp_version.is_v1() {
+                self.connection
+                    .send_request(request)
+                    .block_task()
+                    .await
+                    .map(|response| response.stop_reason)
+                    .map_err(|err| self.classify(&err.to_string(), true))
+            } else {
+                self.prompt_v2(request).await
+            }
+        };
         let result = tokio::select! {
             _ = &mut deliver => unreachable!("delivery never ends on its own"),
             _ = gone_quiet => { self.cancel(); Err(AgentError::new(ErrorKind::Timeout, "agent went quiet and was stopped")) }
-            result = tokio::time::timeout(timeout, self.connection.send_request(request).block_task()) => match result {
-                Ok(Ok(response)) => match response.stop_reason {
+            result = tokio::time::timeout(timeout, turn) => match result {
+                Ok(Ok(reason)) => match reason {
                     StopReason::EndTurn => Ok(true),
                     StopReason::MaxTokens => Ok(false),
                     StopReason::MaxTurnRequests => Err(AgentError::new(ErrorKind::TurnLimit, "agent reached its request limit for this turn")),
@@ -2271,7 +2431,7 @@ impl Client {
                     StopReason::Cancelled => Err(AgentError::new(ErrorKind::Cancelled, "agent cancelled the turn")),
                     _ => Err(AgentError::new(ErrorKind::Cancelled, "agent stopped the turn")),
                 },
-                Ok(Err(error)) => Err(self.classify(&error.to_string(), true)),
+                Ok(Err(error)) => Err(error),
                 Err(_) => { self.cancel(); Err(AgentError::new(ErrorKind::Timeout, "agent prompt timed out")) }
             },
             _ = tokio::signal::ctrl_c() => { self.cancel(); Err(AgentError::new(ErrorKind::Cancelled, "interrupted")) }
@@ -2290,6 +2450,7 @@ impl Client {
         let denied = {
             let mut state = self.observations.lock().expect("observation mutex");
             state.stream = false;
+            state.v2_turn = None;
             state.denied
         };
         if let Some(events) = &self.events {
@@ -2484,6 +2645,10 @@ impl Client {
         ));
     }
     pub async fn stop(&mut self) {
+        if self.config.acp_version == AcpVersion::V2 && !self.capabilities.session_id.is_empty() {
+            let request = protocol2::CloseSessionRequest::new(self.capabilities.session_id.clone());
+            let _ = tokio::time::timeout(Duration::from_secs(1), self.request(request)).await;
+        }
         if let Some(tx) = self.shutdown.take() {
             let _ = tx.send(());
         }

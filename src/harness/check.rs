@@ -83,6 +83,8 @@ pub struct Turn {
 pub struct Cancel {
     pub honoured: bool,
     pub ms: u64,
+    #[serde(default)]
+    pub timed_out: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -111,6 +113,10 @@ pub struct Report {
     pub prompt_image: bool,
     pub prompt_audio: bool,
     pub prompt_embedded: bool,
+    #[serde(default)]
+    pub acp_version: super::AcpVersion,
+    #[serde(default = "default_stdio")]
+    pub mcp_stdio: bool,
     pub mcp_http: bool,
     pub mcp_sse: bool,
     /// What else it advertises about sessions (`sessionCapabilities`), by key.
@@ -127,6 +133,10 @@ pub struct Report {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn: Option<Turn>,
     pub findings: Vec<Finding>,
+}
+
+fn default_stdio() -> bool {
+    true
 }
 
 impl Report {
@@ -147,7 +157,7 @@ pub fn path(data: &Path, agent: &str) -> PathBuf {
 pub fn read(data: &Path, agent: &str) -> Option<Report> {
     serde_json::from_slice(&std::fs::read(path(data, agent)).ok()?).ok()
 }
-fn keep(data: &Path, report: &Report) -> anyhow::Result<()> {
+pub(super) fn keep(data: &Path, report: &Report) -> anyhow::Result<()> {
     anyhow::ensure!(
         !report.agent.is_empty()
             && report
@@ -204,6 +214,8 @@ fn advertised(report: &mut Report, client: &Client) {
     report.prompt_audio = capabilities["promptCapabilities"]["audio"]
         .as_bool()
         .unwrap_or(false);
+    report.acp_version = client.config.acp_version;
+    report.mcp_stdio = client.capabilities.mcp.stdio;
     report.mcp_http = client.capabilities.mcp.http;
     report.mcp_sse = client.capabilities.mcp.sse;
     report.session = capabilities["sessionCapabilities"]
@@ -390,7 +402,13 @@ fn findings(report: &Report, agent: &AgentConfig) -> Vec<Finding> {
             "takes no embedded context: an attached text file is sent as a link".into(),
         );
     }
-    if !report.mcp_http {
+    if !report.mcp_stdio {
+        say(
+            Level::Note,
+            "mcp_stdio",
+            "no stdio MCP support advertised. Local tools and the mailbox are omitted".into(),
+        );
+    } else if !report.mcp_http {
         say(
             Level::Note,
             "mcp_remote",
@@ -490,10 +508,15 @@ fn findings(report: &Report, agent: &AgentConfig) -> Vec<Finding> {
                 "cancel",
                 format!("stops on `session/cancel` ({} ms)", cancel.ms),
             ),
+            Some(cancel) if cancel.timed_out => say(
+                Level::Gap,
+                "cancel",
+                "the turn did not end after cancellation and the process was stopped".into(),
+            ),
             Some(_) => say(
                 Level::Gap,
                 "cancel",
-                "did not end a cancelled turn in time: it is stopped by ending its process".into(),
+                "cancellation was not acknowledged. A fast reply may have finished first".into(),
             ),
             None => {}
         }
@@ -506,7 +529,12 @@ fn findings(report: &Report, agent: &AgentConfig) -> Vec<Finding> {
             Some(false) => say(
                 Level::Gap,
                 "session_load_measured",
-                "advertises `session/load` but the session it made could not be loaded".into(),
+                if report.acp_version.is_v1() {
+                    "the session could not be loaded with `session/load`"
+                } else {
+                    "the session could not be resumed with `session/resume`"
+                }
+                .into(),
             ),
             None => {}
         }
@@ -589,6 +617,7 @@ async fn turn(launch: &AgentConfig, timeout: Duration, room: &Path) -> Turn {
                     Some(Err(error)) if error.kind == ErrorKind::Cancelled
                 ),
                 ms: sent.elapsed().as_millis() as u64,
+                timed_out: outcome.is_none(),
             });
         }
     }
@@ -604,11 +633,71 @@ async fn turn(launch: &AgentConfig, timeout: Duration, room: &Path) -> Turn {
     turn
 }
 
+/// Require a real handshake and session, without executing a prompt, even
+/// when the launch was provided explicitly. A signed-out server can be saved
+/// only after successful negotiation and a session-level auth challenge.
+pub(super) async fn registration(
+    config: &Config,
+    data: &Path,
+    harness: &super::Harness,
+) -> anyhow::Result<Report> {
+    use anyhow::Context;
+    let mut agent = harness.agent();
+    agent.enabled = true;
+    let search = crate::discovery::effective_path(&agent, data);
+    agent
+        .env
+        .insert("PATH".into(), search.to_string_lossy().into_owned());
+    let room = tempfile::Builder::new()
+        .prefix("orochi-register-")
+        .tempdir()?;
+    let root = room.path().canonicalize()?;
+    let timeout = Duration::from_secs(config.scheduler.discovery_timeout_secs.clamp(1, 60));
+    let started = Instant::now();
+    let mut client = Client::for_registration(agent.clone(), &root, timeout)
+        .await
+        .map_err(|err| {
+            anyhow::anyhow!(
+                "no ACP {} handshake ({}). Check the command and protocol version",
+                agent.acp_version.label(),
+                err.kind.key()
+            )
+        })?;
+    let result = tokio::time::timeout(timeout, client.new_session(&root)).await;
+    let mut report = Report {
+        agent: agent.id.clone(),
+        harness: agent.harness.clone(),
+        at: crate::types::now(),
+        orochi: env!("CARGO_PKG_VERSION").into(),
+        start_ms: started.elapsed().as_millis() as u64,
+        ..Report::default()
+    };
+    advertised(&mut report, &client);
+    let disconnected = client.disconnected();
+    client.stop().await;
+    if let Err(error) = result.context("ACP session/new timed out")? {
+        anyhow::ensure!(
+            error.kind == ErrorKind::Authentication,
+            "ACP session/new failed ({}). Check the agent settings",
+            error.kind.key()
+        );
+        report.failed = Some(ErrorKind::Authentication.key().into());
+    } else {
+        anyhow::ensure!(
+            !disconnected,
+            "agent disconnected while opening the ACP session"
+        );
+        report.findings = findings(&report, &agent);
+    }
+    Ok(report)
+}
+
 /// Asks one agent. Never fails: an agent that cannot be started is a report that says so.
 pub async fn check(config: &Config, data: &Path, agent: &AgentConfig, prompt: bool) -> Report {
     let harness = super::of(agent);
     let mut report = Report {
         agent: agent.id.clone(),
+        acp_version: agent.acp_version,
         harness: harness.as_ref().map(|h| h.id.clone()),
         at: crate::types::now(),
         orochi: env!("CARGO_PKG_VERSION").into(),
@@ -616,7 +705,30 @@ pub async fn check(config: &Config, data: &Path, agent: &AgentConfig, prompt: bo
         ..Report::default()
     };
     let timeout = Duration::from_secs(config.scheduler.discovery_timeout_secs);
-    let launch = match crate::discovery::prepare(agent, &config.discovery, data).await {
+    // Only a named, prompt-free check can reach a disabled, detected CLI.
+    // Resolve the existing program without installing anything or changing
+    // its roster entry. Bulk checks continue to skip disabled agents.
+    let preview;
+    let discovery;
+    let (agent, settings) = if !agent.enabled
+        && !prompt
+        && harness
+            .as_ref()
+            .is_some_and(|h| (h.detected || h.registered) && h.id == agent.id)
+    {
+        preview = AgentConfig {
+            enabled: true,
+            ..agent.clone()
+        };
+        discovery = crate::config::DiscoveryConfig {
+            auto_install: false,
+            ..config.discovery.clone()
+        };
+        (&preview, &discovery)
+    } else {
+        (agent, &config.discovery)
+    };
+    let launch = match crate::discovery::prepare(agent, settings, data).await {
         Ok(launch) => launch,
         Err(error) => {
             report.failed = Some(error.message);

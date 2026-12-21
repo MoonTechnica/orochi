@@ -149,7 +149,9 @@ headless browser, each session in its own context.
 | [Antigravity](https://zed.dev/acp/agent/antigravity-acp) | its own ACP server |
 | [OpenCode](https://opencode.ai/docs/) | `opencode acp` — also the way to run **local models** (LM Studio, Ollama, llama.cpp) |
 | [Grok Build](https://docs.grok.com/build/overview) and [Cursor](https://cursor.com/docs/cli/acp) | Optional. Discover the installed CLI and enable it in the roster. |
-| Anything else that speaks ACP | `orochi agents add <id>` from the [ACP registry](https://agentclientprotocol.com/registry), or an `[[agents]]` entry with its command |
+| [Muse Code](https://meta-models.github.io/muse-code-sdk/1.4/guides/editors-acp/) | `muse acp` with the local Meta account. Discover an existing CLI or run `orochi agents add muse-code` on a platform with a verified download. |
+| [Other reviewed commands](docs/acp-coverage.md) | Search with `orochi agents catalog [query]`. On desktop, open **Settings → Agents and models → Add from the ACP registry…**. Local-only entries show their setup instructions. |
+| Another ACP agent over stdio | Use `orochi agents add <id>` for a supported [registry distribution](https://agentclientprotocol.com/get-started/registry). For a trusted local program use **Add local ACP agent…** or `orochi agents register my-agent -- /absolute/path/to/cli acp`. Choose `--protocol v2` before `--` for [v2 preview](docs/acp-coverage.md#protocol-versions). |
 
 A conversation normally continues on the same agent. If it stops mid-task, a different eligible agent can take over immediately. A message sent while an agent works — yours, or another agent's — is handed to the turn that is running where the agent takes one (Claude Code and Codex do), instead of waiting for its end. `orochi agents check` asks each agent what it supports over ACP and says what Orochi does about each answer; see [Harness management](docs/harness-management.md).
 
@@ -286,8 +288,9 @@ The macOS bundle is signed and notarized when the signing secrets are set, and b
 
 Install the CLIs you want to use. `orochi login <agent>` opens the agent's own sign-in.
 In the terminal chat or desktop composer, use `/login grok cursor` to choose both or `/login`
-for all pending accounts. The desktop **Sign in…** action opens Terminal. Shared native profiles
-sign in once. Providers may require separate approvals. [Supported methods and boundaries](docs/agent-sign-in.md).
+for all pending accounts. On desktop, **Log in** on a member's message opens that account's
+sign-in in Terminal. Return to the member's thread and ask them to continue. Shared native
+profiles sign in once. Providers may require separate approvals. [Supported methods and boundaries](docs/agent-sign-in.md).
 
 | Agent ID | Detection / connection method | Source |
 |---|---|---|
@@ -307,6 +310,7 @@ orochi setup --install claude # also a CLI itself (claude, codex or antigravity)
 orochi setup --sandbox        # also the sandbox host: Lima if missing, then the VM, Incus and the image
 orochi login --list           # preview pending accounts without starting an agent
 orochi login                  # run the requested sign-ins in this terminal
+orochi agents catalog muse    # review ACP commands and their sources, even offline
 orochi agents detect --offline # list installed optional CLIs without a registry request
 orochi login --all --list     # preview all installed native sign-ins on the roster
 orochi agents --discover

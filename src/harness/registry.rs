@@ -14,7 +14,9 @@ use serde::Deserialize;
 use std::{collections::BTreeMap, path::Path, time::Duration};
 
 pub const INDEX: &str = "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json";
-/// The registry's ids for harnesses Orochi already describes, and the id each has here.
+/// Registry entries whose installation is managed by the built-in descriptor.
+/// A native CLI distributed as a checked registry archive (Muse) still goes
+/// through the regular archive path, including in the desktop registry picker.
 const BUILT_IN: [(&str, &str); 8] = [
     ("claude-acp", "claude"),
     ("codex-acp", "codex"),
@@ -95,6 +97,64 @@ pub fn bundled_id(id: &str) -> Option<&'static str> {
         .map(|(_, here)| *here)
 }
 
+// Distinct distributions that expose the same executable. Native installs
+// keep the chosen registry id. Only local detection folds the pair together.
+const ALIASES: [(&str, &str); 1] = [("kimi-code", "kimi")];
+
+pub fn local_id(id: &str) -> &str {
+    ALIASES
+        .iter()
+        .find(|(listed, _)| *listed == id)
+        .map(|(_, here)| *here)
+        .or_else(|| bundled_id(id))
+        .unwrap_or(id)
+}
+
+pub(super) fn aliases(local: &str) -> impl Iterator<Item = &'static str> + '_ {
+    ALIASES
+        .iter()
+        .filter(move |(_, here)| *here == local)
+        .map(|(listed, _)| *listed)
+}
+
+/// The registry ids that lead to one local ACP command.
+pub(super) fn published_ids(local: &str) -> Vec<String> {
+    let mut ids: Vec<_> = BUILT_IN
+        .iter()
+        .filter(|(_, here)| *here == local)
+        .map(|(listed, _)| (*listed).to_owned())
+        .collect();
+    if ids.is_empty() {
+        ids.push(local.to_owned());
+    }
+    ids.extend(aliases(local).map(str::to_owned));
+    ids
+}
+
+/// Apply only reviewed differences from the published launch arguments.
+/// Do not forward an account/model choice as a default for a different user.
+pub(super) fn launch_defaults(
+    id: &str,
+    args: &mut Vec<String>,
+    env: &mut BTreeMap<String, String>,
+) {
+    match id {
+        "sigit" if args.is_empty() => args.push("--acp".into()),
+        "github-copilot-cli" if args.as_slice() == ["--acp"] => args.push("--stdio".into()),
+        "fast-agent"
+            if env
+                .get("FAST_AGENT_MODEL")
+                .is_some_and(|v| v == "codexplan") =>
+        {
+            env.remove("FAST_AGENT_MODEL");
+        }
+        "muse-code" if env.get("MUSE_EXPERIMENTAL_ACP").is_some_and(|v| v == "on") => {
+            env.remove("MUSE_EXPERIMENTAL_ACP");
+        }
+        _ => {}
+    }
+}
+
 impl Entry {
     pub fn built_in(&self) -> Option<&'static str> {
         bundled_id(&self.id)
@@ -106,11 +166,19 @@ impl Entry {
         if let Some(here) = self.built_in() {
             return Way::BuiltIn(here);
         }
-        if self.archive().is_some_and(|b| b.sha256.is_some()) {
+        if self.archive().is_some_and(|b| {
+            b.sha256
+                .as_deref()
+                .is_some_and(|sum| sum.len() == 64 && sum.bytes().all(|c| c.is_ascii_hexdigit()))
+        }) {
             return Way::Archive;
         }
-        if self.distribution.npx.is_some() {
-            return Way::Npm;
+        if let Some(npx) = &self.distribution.npx {
+            return if pinned(&npx.package).is_some() {
+                Way::Npm
+            } else {
+                Way::ByHand("its npm package names no exact version")
+            };
         }
         if self.archive().is_some() {
             return Way::ByHand("its archive is published without a checksum");
@@ -144,17 +212,20 @@ pub async fn fetch() -> Result<Vec<Entry>> {
         .connect_timeout(Duration::from_secs(15))
         .timeout(Duration::from_secs(60))
         .build()?;
-    let response = client
+    let mut response = client
         .get(&url)
         .send()
         .await
         .and_then(|r| r.error_for_status())
         .context("the ACP registry could not be read")?;
-    let bytes = response.bytes().await?;
-    ensure!(
-        bytes.len() <= 8 << 20,
-        "the registry index is larger than 8 MiB"
-    );
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        ensure!(
+            bytes.len() + chunk.len() <= 8 << 20,
+            "the registry index is larger than 8 MiB"
+        );
+        bytes.extend_from_slice(&chunk);
+    }
     let index: Index =
         serde_json::from_slice(&bytes).context("the registry index is not in its format")?;
     Ok(index.agents)
@@ -165,15 +236,15 @@ pub async fn fetch() -> Result<Vec<Entry>> {
 fn pinned(spec: &str) -> Option<(&str, &str)> {
     let at = spec.rfind('@').filter(|at| *at > 0)?;
     let (package, version) = (&spec[..at], &spec[at + 1..]);
-    (!package.is_empty() && !version.is_empty()).then_some((package, version))
+    (!package.is_empty() && semver::Version::parse(version).is_ok()).then_some((package, version))
 }
 
 /// `name==1.2.3` or `name@1.2.3`, extras dropped, as (package, version): the command `uvx`
 /// runs is the one named after the package.
 fn requirement(spec: &str) -> Option<(&str, &str)> {
-    let (package, version) = spec.split_once("==").or_else(|| pinned(spec))?;
+    let (package, version) = spec.split_once("==").or_else(|| spec.rsplit_once('@'))?;
     let package = package.split('[').next()?.trim();
-    let exact = !version.is_empty()
+    let exact = version.starts_with(|c: char| c.is_ascii_digit())
         && version
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || ".-+".contains(c));
@@ -271,7 +342,7 @@ pub fn describe(entry: &Entry, provider: Option<Provider>) -> Result<Harness> {
             )
         }
     };
-    let harness = Harness {
+    let mut harness = Harness {
         id: entry.id.clone(),
         name: crate::context::bounded(&entry.name, 80),
         provider: match provider {
@@ -281,26 +352,8 @@ pub fn describe(entry: &Entry, provider: Option<Provider>) -> Result<Harness> {
         command,
         args,
         env,
-        aliases: vec![],
         preset: true,
-        off: false,
-        detected: false,
-        web: false,
-        browser: false,
-        image: false,
-        native: None,
         adapter: Some(adapter),
-        lean: Default::default(),
-        prompt_meta: None,
-        errors: Default::default(),
-        usage: Default::default(),
-        subagents: Default::default(),
-        unattended_mode: None,
-        reads: vec![],
-        skills: None,
-        color: None,
-        quota: None,
-        signin: Default::default(),
         install: super::Install {
             docs: entry.website.clone().or(entry.repository.clone()),
             ..Default::default()
@@ -310,7 +363,26 @@ pub fn describe(entry: &Entry, provider: Option<Provider>) -> Result<Harness> {
             version: entry.version.clone(),
         }),
         sources: vec![INDEX.into()],
+        ..Harness::blank()
     };
+    launch_defaults(&entry.id, &mut harness.args, &mut harness.env);
+    if let Some(native) = super::Set::bundled().get(&entry.id) {
+        ensure!(
+            way == Way::Archive
+                && harness.command.trim_end_matches(".exe") == native.command
+                && harness.args == native.args
+                && harness.env == native.env,
+            "{} no longer matches its reviewed ACP command",
+            entry.id
+        );
+        harness = Harness {
+            preset: true,
+            provider: provider.unwrap_or(native.provider),
+            adapter: harness.adapter,
+            registry: harness.registry,
+            ..(*native).clone()
+        };
+    }
     harness.validate()?;
     Ok(harness)
 }
@@ -340,10 +412,56 @@ pub fn adopt(entry: &Entry, bundled: &Harness) -> Harness {
     harness
 }
 
-/// The command an npm package installs, asked of the npm registry without installing anything
-/// (`npm view <package>@<version> bin --json`): the one named after the package, else its only
-/// one.
+/// Resolve a package unrelated to an existing registry entry. Registered
+/// agents instead use Entry::npm_command, with the same manifest lookup.
 pub async fn command_of(package: &str, version: &str, data: &Path) -> Result<String> {
+    let bins = npm_bins(package, version, data).await?;
+    default_npm_command(package, version, &bins)
+}
+
+impl Entry {
+    /// A package can publish a dispatcher, several aliases and unrelated tools
+    /// alongside the ACP program. Use only an advertised, reviewed command for
+    /// a known agent, including where npm is a fallback for an absent archive.
+    pub fn npm_command(&self, bins: &serde_json::Value) -> Result<String> {
+        let (package, version) = self
+            .distribution
+            .npx
+            .as_ref()
+            .and_then(|npx| pinned(&npx.package))
+            .context("no pinned npm distribution")?;
+        let Some(row) = super::detect::catalog()
+            .into_iter()
+            .find(|row| row.registry_ids.contains(&self.id))
+        else {
+            return default_npm_command(package, version, bins);
+        };
+        let base = package.rsplit('/').next().unwrap_or(package);
+        std::iter::once(row.command)
+            .chain(row.alternate_commands)
+            .find(|name| {
+                let target = if name == base && bins.is_string() {
+                    bins.as_str()
+                } else {
+                    bins.get(name).and_then(|value| value.as_str())
+                };
+                target.is_some_and(|path| !path.is_empty())
+            })
+            .with_context(|| {
+                format!(
+                    "{package}@{version} publishes no reviewed ACP command for {}",
+                    self.id
+                )
+            })
+    }
+}
+
+/// Read the bin field without running any code from the package.
+pub(crate) async fn npm_bins(
+    package: &str,
+    version: &str,
+    data: &Path,
+) -> Result<serde_json::Value> {
     let path = crate::setup::search_path(Some(data));
     let npm = crate::discovery::find_in("npm", &path)
         .context("npm was not found; `orochi setup` puts Node.js in")?;
@@ -365,9 +483,12 @@ pub async fn command_of(package: &str, version: &str, data: &Path) -> Result<Str
         "npm could not find {package}@{version}: {}",
         crate::context::bounded(&String::from_utf8_lossy(&output.stderr), 500)
     );
-    let bins: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap_or_default();
+    serde_json::from_slice(&output.stdout).context("npm did not return executable names")
+}
+
+fn default_npm_command(package: &str, version: &str, bins: &serde_json::Value) -> Result<String> {
     let base = package.rsplit('/').next().unwrap_or(package);
-    let name = match &bins {
+    let name = match bins {
         serde_json::Value::Object(map) if map.contains_key(base) => base.to_owned(),
         serde_json::Value::Object(map) if map.len() == 1 => {
             map.keys().next().expect("one key").clone()

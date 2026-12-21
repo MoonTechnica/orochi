@@ -556,7 +556,21 @@ fn collaboration_waits_for_the_user_when_the_chosen_agent_requires_login() {
         assert!(!result.status.success());
         assert!(s.prompts("backup").is_empty());
         let store = orochi::storage::Store::open(&s.temp.path().join("data")).unwrap();
-        assert!(store.login_requests().unwrap().contains_key("primary"));
+        let observed = store.login_requests().unwrap()["primary"];
+        let activity = orochi::activity::Activity::attach(&s.temp.path().join("data"), 30).unwrap();
+        let (role, data): (String, String) = activity
+            .connection()
+            .query_row(
+                "SELECT role, data FROM v_timeline WHERE kind='note' AND key='login_request'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(role, "manager");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&data).unwrap(),
+            serde_json::json!({"agent":"primary","observed_at":observed})
+        );
         assert_eq!(s.prompts("primary").len(), usize::from(!discovery));
         s.env(
             0,

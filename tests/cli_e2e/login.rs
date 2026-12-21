@@ -95,6 +95,15 @@ fn sign_in_plans_are_non_executing_and_support_cli_names_and_registry_ids() {
         ("mistral-vibe", "vibe --setup"),
         ("cortex-code", "cortex auth login"),
         ("muse-code", "muse login"),
+        ("muse", "muse login"),
+        ("kimi-code", "kimi login"),
+        ("ante", "ante auth login"),
+        ("command-code", "command-code login"),
+        ("hermes", "hermes auth"),
+        ("mercury", "mercury acp --login"),
+        ("openclaw", "openclaw models auth add"),
+        ("openhands", "openhands login"),
+        ("wrongstack", "wstack auth"),
         ("codebuddy-code", "codebuddy"),
         ("bob", "bob"),
         ("dirac", "dirac auth"),
@@ -114,6 +123,64 @@ fn sign_in_plans_are_non_executing_and_support_cli_names_and_registry_ids() {
         assert!(!w.run(&["login", "--list", "--", bad]).status.success());
     }
     assert!(native(&w).is_empty() && w.log().is_empty());
+}
+
+#[test]
+fn a_chat_button_can_only_start_its_still_pending_cli_and_shared_profiles() {
+    let mut w = Workspace::new();
+    w.config.agents.clear();
+    for id in ["claude", "codex"] {
+        install(&w, id);
+        let mut agent = orochi::harness::known().get(id).unwrap().agent();
+        agent.command = w
+            .dir
+            .path()
+            .join("data/toolchain/bin")
+            .join(id)
+            .display()
+            .to_string();
+        w.config.agents.push(agent);
+        w.store().request_login(id).unwrap();
+    }
+    let mut reviewer = w.config.agents[1].clone();
+    reviewer.id = "reviewer".into();
+    w.config.agents.push(reviewer);
+    let cli = w.store();
+    cli.request_login("reviewer").unwrap();
+    let first = cli.login_requests().unwrap()["reviewer"].to_string();
+    cli.request_login("reviewer").unwrap();
+    let at = cli.login_requests().unwrap()["reviewer"].to_string();
+    assert_ne!(first, at);
+    let click = |observed: &str, actions: &[(&str, &str)]| {
+        terminal(
+            &w,
+            &["login", "--pending-at", observed, "--", "reviewer"],
+            actions,
+        )
+    };
+    success(&click(&first, &[]));
+    assert!(
+        native(&w).is_empty(),
+        "an older button cannot renew a login"
+    );
+    success(&click(&at, &[("NATIVE_READY", "temporary-code\n")]));
+    assert_eq!(native(&w), [json!(["codex", ["login"], null])]);
+    assert_eq!(
+        cli.login_requests().unwrap().keys().collect::<Vec<_>>(),
+        ["claude"]
+    );
+    success(&click(&at, &[]));
+    assert_eq!(
+        native(&w).len(),
+        1,
+        "another open window cannot renew a resolved request"
+    );
+    assert!(!w.run(&["login", "--pending-at", &at]).status.success());
+    assert!(
+        !w.run(&["login", "--pending-at", &at, "claude", "codex"])
+            .status
+            .success()
+    );
 }
 
 #[test]
@@ -741,4 +808,24 @@ fn acp_editors_can_launch_the_same_sign_in_batch_without_ever_receiving_a_creden
         assert_eq!(native(&w), vec![json!(["codex", ["login"], null])]);
         assert!(w.store().login_requests().unwrap().is_empty());
     }
+}
+
+#[test]
+fn a_v2_agent_can_offer_a_login_without_opening_a_session_or_spending_a_prompt() {
+    let mut w = Workspace::new();
+    let mut agent = super::v2_fixture("test", &w.dir.path().join("agent.jsonl"));
+    agent.enabled = false;
+    w.config.agents = vec![agent];
+    w.store().request_login("test").unwrap();
+    success(&terminal(&w, &["login", "test"], &[]));
+    let trace = requests(&w);
+    assert_eq!(
+        trace
+            .iter()
+            .map(|r| r["method"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["initialize", "auth/login", "auth/status"]
+    );
+    assert_eq!(trace[1]["params"]["methodId"], "official");
+    assert!(w.store().login_requests().unwrap().is_empty());
 }

@@ -33,6 +33,16 @@ fn fixture(agent: &str, behavior: &str, models: &str, log: &Path) -> AgentConfig
         .insert("MOCK_LOG".into(), log.to_string_lossy().into_owned());
     config
 }
+fn v2_fixture(id: &str, log: &Path) -> AgentConfig {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/mock_acp_v2.py");
+    let mut config = AgentConfig::preset(id, Provider::new("testv2").unwrap(), "python3", &[path]);
+    config.acp_version = orochi::harness::AcpVersion::V2;
+    config
+        .env
+        .insert("MOCK_LOG".into(), log.display().to_string());
+    config
+}
+
 struct Workspace {
     dir: tempfile::TempDir,
     config: Config,

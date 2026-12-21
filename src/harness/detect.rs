@@ -5,7 +5,7 @@
 //! listed with the presets, **off**: a program found by its name has not been chosen by
 //! anyone, so it is routed to only once the person turns it on (`orochi roster set <id>`, the
 //! window's checkbox). The harnesses bundled as presets are the ones on by default.
-use super::{Harness, Listed, Set, registry};
+use super::{AcpVersion, Harness, Listed, Set, registry};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -55,12 +55,14 @@ pub fn dismiss(data: &Path, id: &str) -> Result<()> {
 }
 
 /// How an entry's agent is started where it is already installed.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct Found {
     pub command: String,
     pub args: Vec<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub env: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "AcpVersion::is_v1")]
+    pub acp_version: AcpVersion,
 }
 
 /// A compact list of known ACP launch commands for the first offline scan.
@@ -70,18 +72,177 @@ pub struct Found {
 struct Local {
     id: String,
     name: String,
-    version: String,
-    docs: Option<String>,
+    // Only a registry entry has a release pin. The additional commands
+    // have upstream setup instructions and are for local discovery only.
+    version: Option<String>,
+    docs: String,
+    #[serde(default)]
+    alternate_commands: Vec<String>,
+    #[serde(default)]
+    variants: Vec<Found>,
+    #[serde(default)]
+    platform_commands: BTreeMap<String, String>,
     #[serde(flatten)]
     launch: Found,
+}
+
+impl Local {
+    fn alternatives(&self) -> impl Iterator<Item = &String> {
+        self.alternate_commands
+            .iter()
+            .chain(super::platform().and_then(|platform| self.platform_commands.get(&platform)))
+    }
+
+    fn find(&self, installed: &dyn Fn(&str) -> bool) -> Option<Found> {
+        let command = std::iter::once(&self.launch.command)
+            .chain(self.alternatives())
+            .find(|name| installed(name));
+        let Some(command) = command else {
+            return self
+                .variants
+                .iter()
+                .find(|v| installed(&v.command))
+                .cloned();
+        };
+        Some(Found {
+            command: command.clone(),
+            ..self.launch.clone()
+        })
+    }
 }
 
 fn commands() -> &'static [Local] {
     static COMMANDS: OnceLock<Vec<Local>> = OnceLock::new();
     COMMANDS.get_or_init(|| {
-        serde_json::from_str(include_str!("../../harnesses/acp-commands.json"))
-            .expect("bundled ACP commands")
+        let mut commands: Vec<Local> =
+            serde_json::from_str(include_str!("../../harnesses/acp-commands.json"))
+                .expect("bundled ACP commands");
+        let additional: Vec<Local> =
+            serde_json::from_str(include_str!("../../harnesses/acp-agents.json"))
+                .expect("additional ACP agent commands");
+        commands.extend(additional);
+        commands
     })
+}
+
+/// A reviewed alias that points at exactly the same native CLI. This lets a
+/// login use the very same executable the user detected, even when the other
+/// name is absent from PATH.
+pub(crate) fn primary_for_alias(id: &str, name: &str) -> Option<&'static str> {
+    let row = commands().iter().find(|c| c.id == id)?;
+    row.alternatives()
+        .any(|alias| alias == name)
+        .then_some(row.launch.command.as_str())
+}
+
+/// A reviewed command, independent of what has been found, installed or
+/// checked on this machine. Only the live registry provides install pins.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct CatalogEntry {
+    pub id: String,
+    pub name: String,
+    /// The searchable name from the ACP manual setup directory. It can
+    /// differ from both a registry name and the local executable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub directory_name: Option<String>,
+    pub command: String,
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub alternate_commands: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub variants: Vec<Found>,
+    #[serde(default)]
+    pub acp_version: AcpVersion,
+    /// An incomplete command is a setup template, never a detection rule.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup: Option<String>,
+    #[serde(default)]
+    pub registry_ids: Vec<String>,
+    pub docs: String,
+}
+
+impl CatalogEntry {
+    pub(crate) fn launch(&self) -> String {
+        std::iter::once(&self.command)
+            .chain(&self.args)
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    pub fn matches(&self, query: &str) -> bool {
+        let query = query.trim().to_lowercase();
+        [&self.id, &self.name, &self.launch()]
+            .into_iter()
+            .chain(self.directory_name.iter())
+            .chain(&self.alternate_commands)
+            .chain(&self.registry_ids)
+            .any(|name| name.to_lowercase().contains(&query))
+            || self.variants.iter().any(|v| {
+                format!("{} {}", v.command, v.args.join(" "))
+                    .to_lowercase()
+                    .contains(&query)
+            })
+    }
+}
+
+/// The same offline list for the terminal and desktop. Never includes a
+/// user-supplied command, environment, path or credential.
+pub fn catalog() -> Vec<CatalogEntry> {
+    let mut rows: Vec<_> = Set::bundled()
+        .all()
+        .iter()
+        .map(|h| CatalogEntry {
+            id: h.id.clone(),
+            name: h.title().into(),
+            directory_name: None,
+            command: h.command.clone(),
+            args: h.args.clone(),
+            acp_version: h.acp_version,
+            variants: Vec::new(),
+            setup: None,
+            alternate_commands: h.aliases.clone(),
+            registry_ids: registry::published_ids(&h.id),
+            docs: h
+                .install
+                .docs
+                .as_ref()
+                .or(h.sources.first())
+                .cloned()
+                .unwrap_or_default(),
+        })
+        .collect();
+    rows.extend(commands().iter().map(|local| CatalogEntry {
+        id: local.id.clone(),
+        name: local.name.clone(),
+        directory_name: None,
+        command: local.launch.command.clone(),
+        args: local.launch.args.clone(),
+        acp_version: local.launch.acp_version,
+        variants: local.variants.clone(),
+        setup: None,
+        alternate_commands: local.alternatives().cloned().collect(),
+        registry_ids: if local.version.is_some() {
+            registry::published_ids(&local.id)
+        } else {
+            vec![]
+        },
+        docs: local.docs.clone(),
+    }));
+    let templates: Vec<CatalogEntry> =
+        serde_json::from_str(include_str!("../../harnesses/acp-configured.json"))
+            .expect("bundled ACP setup templates");
+    rows.extend(templates);
+    rows.sort_by(|a, b| a.id.cmp(&b.id));
+    let directory: BTreeMap<String, String> =
+        serde_json::from_str(include_str!("../../harnesses/acp-directory.json"))
+            .expect("bundled ACP manual directory");
+    for (name, id) in directory {
+        if let Ok(index) = rows.binary_search_by(|row| row.id.cmp(&id)) {
+            rows[index].directory_name = Some(name);
+        }
+    }
+    rows
 }
 
 fn plain(name: &str) -> Option<String> {
@@ -89,6 +250,28 @@ fn plain(name: &str) -> Option<String> {
         .file_name()?
         .to_string_lossy();
     let name = name.strip_suffix(".exe").unwrap_or(&name);
+    // A shell, interpreter or package runner on PATH says nothing about
+    // which agent or module is installed behind it.
+    if matches!(
+        name.to_ascii_lowercase().as_str(),
+        "agent"
+            | "cmd"
+            | "sh"
+            | "zsh"
+            | "bash"
+            | "pwsh"
+            | "powershell"
+            | "python"
+            | "python3"
+            | "node"
+            | "npm"
+            | "npx"
+            | "uv"
+            | "uvx"
+            | "docker"
+    ) {
+        return None;
+    }
     (!name.is_empty()
         && !name.starts_with(['-', '.'])
         && name
@@ -101,6 +284,15 @@ fn plain(name: &str) -> Option<String> {
 /// starts it with: the executable its archive holds, else the command named after its package.
 /// `installed` answers whether a command of that name is on the search path.
 pub fn find(entry: &registry::Entry, installed: &dyn Fn(&str) -> bool) -> Option<Found> {
+    // A package name is not necessarily an executable (e.g. qwen-code).
+    // A reviewed local invocation takes precedence over guessing names or
+    // importing agent-specific environment overrides from the network.
+    if let Some(known) = commands()
+        .iter()
+        .find(|c| c.id == registry::local_id(&entry.id))
+    {
+        return known.find(installed);
+    }
     let distribution = &entry.distribution;
     let binary = super::platform()
         .and_then(|platform| distribution.binary.get(&platform))
@@ -124,25 +316,12 @@ pub fn find(entry: &registry::Entry, installed: &dyn Fn(&str) -> bool) -> Option
             .as_ref()
             .and_then(|p| Some((named(&p.package)?, &p.args, &p.env))),
     ];
-    // A package or platform archive can be named differently from its
-    // installed command (qwen-code → qwen, duo-darwin-arm64 → duo).
-    let known = commands().iter().find(|local| local.id == entry.id);
     ways.into_iter().flatten().find_map(|(command, args, env)| {
-        if let Some(local) = known
-            && local.launch.args == *args
-            && local.launch.command != command
-            && installed(&local.launch.command)
-        {
-            return Some(Found {
-                command: local.launch.command.clone(),
-                args: args.clone(),
-                env: env.clone(),
-            });
-        }
         installed(&command).then(|| Found {
             command,
             args: args.clone(),
             env: env.clone(),
+            acp_version: AcpVersion::default(),
         })
     })
 }
@@ -150,9 +329,12 @@ pub fn find(entry: &registry::Entry, installed: &dyn Fn(&str) -> bool) -> Option
 /// The descriptor of an agent found here: started where it is, listed, and off.
 pub fn describe(entry: &registry::Entry, found: Found) -> Result<Harness> {
     descriptor(
-        &entry.id,
+        registry::local_id(&entry.id),
         &entry.name,
-        &entry.version,
+        Some(Listed {
+            id: entry.id.clone(),
+            version: entry.version.clone(),
+        }),
         entry.website.clone().or(entry.repository.clone()),
         found,
     )
@@ -161,15 +343,21 @@ pub fn describe(entry: &registry::Entry, found: Found) -> Result<Harness> {
 fn descriptor(
     id: &str,
     name: &str,
-    version: &str,
+    listing: Option<Listed>,
     docs: Option<String>,
     found: Found,
 ) -> Result<Harness> {
+    let sources = if listing.is_some() {
+        vec![registry::INDEX.into()]
+    } else {
+        docs.iter().cloned().collect()
+    };
     let harness = Harness {
         id: id.into(),
         name: crate::context::bounded(name, 80),
         provider: registry::provider_for(id)?,
         command: found.command,
+        acp_version: found.acp_version,
         args: found.args,
         env: found.env,
         preset: true,
@@ -179,11 +367,8 @@ fn descriptor(
             docs,
             ..Default::default()
         },
-        registry: Some(Listed {
-            id: id.into(),
-            version: version.into(),
-        }),
-        sources: vec![registry::INDEX.into()],
+        registry: listing,
+        sources,
         ..Harness::blank()
     };
     harness.validate()?;
@@ -242,27 +427,41 @@ fn scan(
         changes.found.push(harness.id);
     }
     let skip = |id: &str| {
+        let local = registry::local_id(id);
         registry::bundled_id(id).is_some()
-            || bundled.get(id).is_some()
-            || on_disk(id)
-            || state.dismissed.iter().any(|removed| removed == id)
+            || bundled.get(local).is_some()
+            || on_disk(local)
+            || registry::aliases(local).any(on_disk)
+            || state
+                .dismissed
+                .iter()
+                .any(|removed| registry::local_id(removed) == local)
     };
+    // On a live scan the index supplies its own metadata. Commands documented
+    // outside the registry must also work when the network is available.
+    for local in commands() {
+        if (registry.is_some() && local.version.is_some()) || skip(&local.id) {
+            continue;
+        }
+        let Some(found) = local.find(installed) else {
+            continue;
+        };
+        let listing = local.version.as_ref().map(|version| Listed {
+            id: local.id.clone(),
+            version: version.clone(),
+        });
+        let harness = descriptor(
+            &local.id,
+            &local.name,
+            listing,
+            Some(local.docs.clone()),
+            found,
+        )?;
+        super::save(data, &harness)?;
+        changes.found.push(harness.id);
+    }
     // An offline scan must not postpone the next registry update.
     let Some(entries) = registry else {
-        for local in commands() {
-            if skip(&local.id) || !installed(&local.launch.command) {
-                continue;
-            }
-            let harness = descriptor(
-                &local.id,
-                &local.name,
-                &local.version,
-                local.docs.clone(),
-                local.launch.clone(),
-            )?;
-            super::save(data, &harness)?;
-            changes.found.push(harness.id);
-        }
         return Ok(changes);
     };
     for entry in entries {

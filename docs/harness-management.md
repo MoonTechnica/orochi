@@ -72,10 +72,15 @@ the probes made earlier in that run. Orochi checks the settings on the live exec
 age of the data and starts no agents. See [the limits of a preview](execution-profiles.md#preview-a-route).
 
 ```sh
-orochi agents check                 # every configured agent; sends no prompt
+orochi agents check                 # enabled, installed agents only
+orochi agents check muse-code       # also works for a detected CLI before enabling it
 orochi agents check codex --prompt  # also one short turn, a cancelled turn and a reload
 orochi --json agents check
 ```
+
+An explicit check of a disabled, detected CLI can start that program without enabling
+it or installing anything. Bulk checks skip disabled agents. A check with `--prompt`
+requires an enabled agent and can use model quota.
 
 Without `--prompt` the check starts the agent, opens a session in an empty temporary folder and
 reads what it advertises: `session/load`, the model selector and its models, the effort words and
@@ -107,27 +112,66 @@ Each report is kept as `<data>/harnesses/checked/<agent>.json`.
 ## Adding a harness from the ACP registry
 
 ```sh
-orochi agents registry [query]   # what the registry lists, and how each would be put in
+orochi agents catalog [query]    # reviewed startup commands and sources, offline
+orochi agents registry [query]   # live registry with install options for this machine
 orochi agents add <id> [--provider NAME] [--no-install]
 orochi agents remove <id>
 ```
 
-`add` reads the entry from the [ACP registry](https://agentclientprotocol.com/registry), writes a
-descriptor, installs the adapter into Orochi's own cache, and runs the check. The agent is then
-in the default list like a bundled one; no configuration is written.
+`add` reads the entry from the [ACP registry](https://agentclientprotocol.com/get-started/registry),
+prepares the adapter in Orochi's own cache, saves the descriptor, and runs the check.
+An interrupted installation leaves the existing roster intact. A completed installation
+that needs login stays available for sign-in. With `--no-install` or automatic additions
+disabled, Orochi can save the descriptor without installing the agent. An existing
+local registration with the same ID is protected. Use `orochi --json agents add <id>` to distinguish `ready`,
+`needs_login`, `check_failed`, `configured` (installation skipped) and `manual`
+(automatic additions disabled). A failed check or a pending login exits with status 1.
 
-Only what is pinned and can be verified is installed:
+The available installation methods depend on the published distribution.
 
 | The registry offers | Orochi |
 |---|---|
 | an archive for this platform **with** a SHA-256 | downloads it, checks the sum before unpacking |
 | an npm package at an exact version | installs it with install scripts disabled |
 | a Python package (`uvx`) at an exact version | installs it with `uv` from wheels only (`--only-binary :all:`, PyPI, no user configuration) into its own folder; macOS and Linux |
-| an archive without a checksum, or a Python package with no exact version | refuses, names the reason and the project's page |
+| no usable distribution with a valid checksum or exact package version | refuses and gives the reason |
 | an agent Orochi already has built in | says which one |
 
-The provider defaults to the registry id, so a new harness gets its own learning strata and
-generic policy priors rather than borrowing another vendor's.
+Large downloads can resume on the next attempt if the server accepts byte ranges.
+Orochi checks the full SHA-256, including previously saved bytes, before installation.
+New harnesses default to their registry ID as provider. Known launchers retain their
+reviewed provider, such as `meta` for Muse Code.
+
+## Register a trusted local ACP command
+
+An agent can be registered before it appears in either public list. Supply the actual
+stdio launch command after `--`. The steps below assume a locally installed Docker
+Agent and an existing team file.
+
+```sh
+orochi agents catalog docker
+orochi agents register my-team --name "My team" -- docker agent serve acp "/absolute/path/my team.yaml"
+orochi agents check my-team
+orochi roster set my-team
+```
+
+Use a separate ID for each configuration of a shared executable. `--provider NAME` groups
+cost and routing history and `--protocol v2` opts into the ACP v2 preview. Both options
+go before `--`. The default protocol is v1. Use `acp_version = "v2"` on an `[[agents]]`
+entry if managing it directly in TOML. See [protocol versions](acp-coverage.md#protocol-versions).
+
+Orochi looks up the program once and records its absolute path. It starts the CLI with
+separate arguments in an empty temporary directory, declines permission requests and
+sends no prompt. The program still has its ordinary operating system permissions.
+Keep credentials out of arguments. Use the program's own login or credential manager.
+Replace setup placeholders and supply a trusted path before running a command.
+
+Orochi saves the registration after `initialize` negotiates the requested protocol
+and `session/new` returns a valid session or requests authentication. In the latter
+case, sign in with `orochi login my-team` and run the check again. Registration works
+with automatic discovery disabled. It leaves routing disabled until you enable the
+agent. `orochi agents remove my-team` removes the local descriptor, its check and the
+roster entry bound to it. The external executable and team file stay on disk.
 
 ## Agents already on the machine
 
@@ -139,19 +183,17 @@ orochi roster set <id>         # turn one on
 
 An ACP agent that is already installed is listed without being asked for. Once a day (after a
 run's discovery, and when the window opens) Orochi reads the ACP registry and looks on its search
-path for each entry's command — the executable its archive holds, else the command named after
-its npm or Python package. One that is there gets a descriptor that starts it where it is, with
-the registry's own arguments; nothing is installed. A harness Orochi describes but does not list
-by default (Gemini CLI, Grok Build or Cursor) is listed the same way.
+path for the reviewed commands. For entries new to Orochi, it also looks for the archive
+executable or a command named for the package. A match gets a descriptor that starts the
+program where it is. Detection installs nothing. Optional bundled harnesses (Gemini CLI,
+Grok Build, Cursor and Muse Code) can be discovered the same way.
 
 **Find installed CLIs** on the desktop and `agents detect --offline` use the same local scan.
-They check the bundled harnesses and [37 additional command definitions](../harnesses/acp-commands.json)
-from the [ACP registry](https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json)
-on 2026-12-20. Each entry names an executable and the arguments that start it in ACP mode.
-Its version identifies the registry entry. Detection runs no program to inspect its version.
-The list uses the actual CLI names (including `qwen` and `dirac`), lists the two Kimi
-packages once under `kimi` and leaves the fast-agent model to the user's configuration.
-It contains no download instructions. A local scan keeps the next registry update due.
+They check the bundled harnesses, [reviewed registry commands](../harnesses/acp-commands.json)
+and [additional documented commands](../harnesses/acp-agents.json). The [coverage
+notes](acp-coverage.md) list sources, exceptions and how to repeat the audit.
+A version here identifies the registry entry. Detection never runs a program to
+inspect its version or contact its provider. A local scan keeps the next registry update due.
 
 If a CLI offers ACP directly as well as through a separate bridge, a descriptor can
 specify `[native]` with `command` and `acp_args`. For example, the Antigravity preset
@@ -290,10 +332,11 @@ hosts it started.
 
 ## In the window
 
-Settings → Agents and models lists every harness under the roster: the agents it describes, what
-each answered when last checked, a **Check** per agent (no prompt, so nothing is spent), and
-**Add from the ACP registry…**, which lists the registry and offers Add only for what Orochi
-would install. Checking, the registry and adding run the CLI's own commands.
+**Settings → Agents and models** lists harnesses, their agents and the last check.
+**Check** sends no prompt. **Add from the ACP registry…** also searches documented
+commands outside the registry and works offline with the bundled catalog. **Configure…**
+opens a setup form, with one argument per line. Use **Add local ACP agent…** for
+an unlisted CLI. Review the executable and arguments before choosing **Check and register**.
 
 ## Status
 

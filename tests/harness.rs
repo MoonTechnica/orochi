@@ -7,7 +7,7 @@ use orochi::{
     harness::{self, Harness, Set, registry},
     types::Provider,
 };
-use serde_json::json;
+use serde_json::{Value, json};
 use std::{
     io::{BufRead, BufReader},
     os::unix::fs::PermissionsExt,
@@ -285,6 +285,19 @@ fn a_registry_entry_becomes_a_descriptor_only_where_it_is_pinned_and_can_be_veri
     // A package with no version could be anything tomorrow.
     assert!(registry::describe(&entry(json!({"npx": {"package": "@acme/agent"}})), None).is_err());
 
+    for loose in [
+        "acme@latest",
+        "acme@next",
+        "@org/package",
+        "@org/package@1",
+        "acme@*",
+    ] {
+        let npm = entry(json!({"npx":{"package":loose}}));
+        assert!(matches!(npm.way(), registry::Way::ByHand(_)), "{loose}");
+        assert!(registry::describe(&npm, None).is_err());
+    }
+    let prerelease = entry(json!({"npx":{"package":"@org/package@1.0.0-beta.2"}}));
+    assert_eq!(prerelease.way(), registry::Way::Npm);
     let archive = entry(json!({"binary": {
         platform.clone(): {"archive": "https://example.com/acme.tar.gz", "cmd": "./bin/acme", "sha256": sum.to_uppercase()},
         "plan9-mips": {"archive": "https://example.com/other.tar.gz", "cmd": "./acme"},
@@ -322,7 +335,7 @@ fn a_registry_entry_becomes_a_descriptor_only_where_it_is_pinned_and_can_be_veri
         (Some("acme-agent"), "2.0.1", "acme-agent")
     );
     assert_eq!(described.args, ["acp"]);
-    for loose in ["acme", "acme>=2", "acme==2.*"] {
+    for loose in ["acme", "acme>=2", "acme==2.*", "acme@latest", "acme==main"] {
         let loose = entry(json!({"uvx": {"package": loose}}));
         assert!(matches!(loose.way(), registry::Way::ByHand(_)), "{loose:?}");
         assert!(registry::describe(&loose, None).is_err());
@@ -405,6 +418,29 @@ impl Workspace {
             self.dir.path().join("repo").to_str().unwrap(),
         ]);
         command
+    }
+    // Write the initial config once so roster changes persist between calls.
+    // No installed providers, credentials, registry or login shell are used.
+    fn offline_commands(&self) -> impl Fn(&[&str]) -> Output + '_ {
+        let base = self.command();
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mock_acp.py");
+        move |args| {
+            let out = Command::new(base.get_program())
+                .args(base.get_args())
+                .args(args)
+                .env_clear()
+                .env("HOME", self.dir.path())
+                .env("SHLVL", "1")
+                .env("PATH", "/usr/bin:/bin")
+                .env("OROCHI_SEARCH_DIRS", "")
+                .env("OROCHI_ACP_REGISTRY", "must-not-be-read")
+                .env("FIXTURE", &fixture)
+                .stdin(Stdio::null())
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{args:?}: {}", text(&out));
+            out
+        }
     }
     fn run(&self, args: &[&str]) -> Output {
         self.command()
@@ -553,6 +589,7 @@ fn a_spending_check_measures_a_turn_a_cancellation_and_a_reload_and_only_when_as
     // An agent that answers the whole of a turn it was told to stop is said to be one.
     assert_eq!(deaf["turn"]["cancel"]["honoured"], false);
     assert_eq!(finding(deaf, "cancel")["level"], "gap");
+    assert_eq!(deaf["turn"]["cancel"]["timed_out"], false);
 }
 
 #[test]
@@ -584,6 +621,33 @@ fn a_check_that_needs_authentication_is_actionable_from_login_with_or_without_a_
         let requests: serde_json::Value = serde_json::from_slice(&pending.stdout).unwrap();
         assert_eq!(requests[0]["agents"], json!(["example"]));
     }
+}
+
+#[test]
+fn muse_requests_only_its_native_login_when_the_session_cannot_open() {
+    let mut w = Workspace::new();
+    w.fixture("muse-code", &[
+        ("MOCK_AUTH_METHODS", r#"[{"id":"device","name":"Log in to Muse"}]"#),
+        ("MOCK_NEW_ERROR", r#"{"code":-32603,"message":"log in to Muse before opening a session","data":{"private":"secret-url-or-code"}}"#),
+    ]);
+    w.config.agents[0].harness = Some("muse-code".into());
+    w.config.agents[0].provider = Provider::new("meta").unwrap();
+    let checked = w.run(&["agents", "check", "muse-code"]);
+    assert_eq!(checked.status.code(), Some(1), "{}", text(&checked));
+    assert!(
+        text(&checked).contains("/login muse-code"),
+        "{}",
+        text(&checked)
+    );
+    assert!(!text(&checked).contains("secret-url-or-code"));
+    let pending = w.run(&["--json", "login"]);
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&pending.stdout).unwrap(),
+        json!([{"agents":["muse-code"],"command":"muse login"}])
+    );
+    let log = std::fs::read_to_string(w.dir.path().join("muse-code.jsonl")).unwrap();
+    assert!(log.contains("session/new"));
+    assert!(!log.contains("authenticate") && !log.contains("session/prompt"));
 }
 
 #[test]
@@ -836,6 +900,141 @@ fn an_agent_added_from_the_registry_is_installed_checked_routable_and_removed_wi
 }
 
 #[test]
+fn muse_can_be_added_as_a_verified_standalone_executable_without_a_global_install() {
+    use sha2::{Digest, Sha256};
+    let site = tempfile::tempdir().unwrap();
+    let served = Served::new(site.path());
+    let mut w = Workspace::new();
+    w.config.discovery.auto_add = true;
+    let body = r#"#!/usr/bin/env python3
+import os, sys
+assert sys.argv[1:] == ["acp"]
+assert os.environ.get("MUSE_EXPERIMENTAL_ACP") == "TRUE"
+os.execv(sys.executable, [sys.executable, os.environ["FIXTURE"]])
+"#;
+    std::fs::write(site.path().join("raw"), body).unwrap();
+    let index = json!({"agents":[{
+        "id":"muse-code", "name":"Muse Code", "version":"1.5.1",
+        "distribution":{"binary":{harness::platform().unwrap(): {
+            "cmd":"./muse","args":["acp"], "env":{"MUSE_EXPERIMENTAL_ACP":"on"},
+            "archive":format!("{}/raw?file=muse",served.url),
+            "sha256":format!("{:x}",Sha256::digest(body.as_bytes()))
+        }}}
+    }]});
+    std::fs::write(site.path().join("registry.json"), index.to_string()).unwrap();
+    let trace = w.dir.path().join("muse.jsonl");
+    let attempt = |args: &[&str], error: &str| {
+        let output = w
+            .command()
+            .args(args)
+            .env_clear()
+            .env("HOME", w.dir.path())
+            .env("PATH", "/usr/bin:/bin")
+            .env("OROCHI_SEARCH_DIRS", "")
+            .env("MUSE_EXPERIMENTAL_ACP", "TRUE")
+            .env(
+                "OROCHI_ACP_REGISTRY",
+                format!("{}/registry.json", served.url),
+            )
+            .env(
+                "FIXTURE",
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mock_acp.py"),
+            )
+            .env("MOCK_LOG", &trace)
+            .env("MOCK_NEW_ERROR", error)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(i32::from(!error.is_empty())),
+            "{args:?}: {}",
+            text(&output)
+        );
+        output.stdout
+    };
+    let run = |args: &[&str]| attempt(args, "");
+    let catalog: Value =
+        serde_json::from_slice(&run(&["--json", "agents", "catalog", "muse-code"])).unwrap();
+    assert_eq!(catalog[0]["command"], "muse");
+    assert_eq!(catalog[0]["registry_ids"], json!(["muse-code"]));
+    let before: Value = serde_json::from_slice(&run(&["--json", "agents", "registry"])).unwrap();
+    assert_eq!(before[0]["way"], "archive");
+    assert_eq!(before[0]["added"], false);
+    assert!(!trace.exists());
+    let added: Value =
+        serde_json::from_slice(&run(&["--json", "agents", "add", "muse-code"])).unwrap();
+    assert_eq!(added["id"], "muse-code");
+    assert_eq!(added["state"], "ready");
+    assert_eq!(added["check"]["agent"], "muse-code");
+    for (gate, value) in [
+        ("MUSE_EXPERIMENTAL_ACP", "off"),
+        ("MUSE_EXPERIMENTAL_ACP", ""),
+        ("MUSE_EXPERIMENTAL_SDK_ENABLED", "not-a-valid-value"),
+    ] {
+        let output = w
+            .command()
+            .args(["--json", "agents", "check", "muse-code"])
+            .env_clear()
+            .env("HOME", w.dir.path())
+            .env("PATH", "/usr/bin:/bin")
+            .env("OROCHI_SEARCH_DIRS", "")
+            .env(gate, value)
+            .env("MOCK_LOG", &trace)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        let checked: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        assert_eq!(
+            checked[0]["failed"],
+            format!("Muse Code ACP is disabled by {gate}.")
+        );
+    }
+    assert_eq!(run(&["--json", "login"]), b"[]\n");
+    assert!(w.data().join("adapters/muse-1.5.1/muse").is_file());
+    let report = harness::check::read(&w.data(), "muse-code").unwrap();
+    assert_eq!(report.name.as_deref(), Some("fixture"));
+    let login: Value =
+        serde_json::from_slice(&run(&["--json", "login", "muse", "muse-code"])).unwrap();
+    assert_eq!(
+        login,
+        json!([{"agents":["muse-code"], "command":"muse login"}])
+    );
+    let log = std::fs::read_to_string(&trace).unwrap();
+    assert_eq!(
+        log.matches("\"method\": \"initialize\"").count(),
+        1,
+        "{log}"
+    );
+    assert!(!log.contains("session/prompt"));
+    // Authorization is still actionable after the install. A different
+    // startup error cannot trigger the login action.
+    for (code, message, state) in [
+        (
+            -32000,
+            "log in to Muse before opening a session",
+            "needs_login",
+        ),
+        (-32603, "this CLI requires a newer build", "check_failed"),
+    ] {
+        let result: Value = serde_json::from_slice(&attempt(
+            &["--json", "agents", "add", "muse-code"],
+            &json!({"code":code,"message":message}).to_string(),
+        ))
+        .unwrap();
+        assert_eq!(result["state"], state);
+        assert_eq!(result["check"]["agent"], "muse-code");
+        assert!(w.data().join("adapters/muse-1.5.1/muse").is_file());
+    }
+    let trace = std::fs::read_to_string(&trace).unwrap();
+    assert!(!trace.contains("session/prompt") && !trace.contains("authenticate"));
+    run(&["agents", "remove", "muse-code"]);
+    assert!(!w.data().join("adapters/muse-1.5.1/muse").exists());
+    assert!(!Set::read(&w.data()).get("muse-code").unwrap().preset);
+}
+
+#[test]
 fn an_archive_that_does_not_match_its_checksum_is_never_unpacked() {
     let site = tempfile::tempdir().unwrap();
     let served = Served::new(site.path());
@@ -865,6 +1064,7 @@ fn an_archive_that_does_not_match_its_checksum_is_never_unpacked() {
         .filter(|e| e.file_name() == "pocket-acp")
         .collect();
     assert!(left.is_empty(), "{left:?}");
+    assert!(!harness::directory(&w.data()).join("pocket.toml").exists());
 }
 
 #[test]
@@ -1232,6 +1432,7 @@ fn what_a_harness_keeps_on_a_machine_is_in_its_descriptor_and_the_sandbox_image_
             ".claude/settings.json",
             ".codex/config.toml",
             ".gemini/settings.json",
+            ".muse/hooks.json",
             "CLAUDE.md",
             "GEMINI.md"
         ]
@@ -1258,6 +1459,209 @@ fn what_a_harness_keeps_on_a_machine_is_in_its_descriptor_and_the_sandbox_image_
         assert!(image.contains(&format!("/var/lib/sbx/creds/{id}")), "{id}");
     }
     assert_eq!(image.matches("/var/lib/sbx/creds/").count(), stores.len());
+}
+
+#[test]
+fn muse_keeps_a_reviewed_native_launch_when_installed_from_the_registry() {
+    let platform = harness::platform().unwrap();
+    let mut entry = entry_named(
+        "muse-code",
+        json!({"binary": {platform.clone(): {
+            "archive": "https://example.com/?file=muse",
+            "sha256": "c".repeat(64),
+            "cmd": "./muse", "args": ["acp"],
+            "env": {"MUSE_EXPERIMENTAL_ACP": "on"}
+        }}}),
+    );
+    assert_eq!(entry.way(), registry::Way::Archive);
+    let installed = registry::describe(&entry, None).unwrap();
+    assert!(installed.preset && !installed.off && !installed.detected);
+    assert_eq!(installed.provider.as_str(), "meta");
+    assert_eq!(installed.command, "muse");
+    assert_eq!(installed.args, ["acp"]);
+    assert!(installed.env.is_empty());
+    assert_eq!(installed.signin.login.as_deref(), Some("muse login"));
+    assert!(installed.signin.acp.is_empty());
+    assert_eq!(installed.skills.as_deref(), Some(".config/muse/skills"));
+    assert_eq!(installed.registry.as_ref().unwrap().id, "muse-code");
+    let adapter = installed.adapter.as_ref().unwrap();
+    assert_eq!(adapter.archive().unwrap().sha256, "c".repeat(64));
+    assert_eq!(adapter.version, entry.version);
+    assert_eq!(
+        registry::describe(&entry, Provider::new("company"))
+            .unwrap()
+            .provider
+            .as_str(),
+        "company"
+    );
+    // A remote entry may update the checksum. It cannot silently change
+    // the local trust boundary or turn a different executable into Muse.
+    entry
+        .distribution
+        .binary
+        .get_mut(&platform)
+        .unwrap()
+        .args
+        .push("--trust-workspace".into());
+    assert!(registry::describe(&entry, None).is_err());
+    let binary = entry.distribution.binary.get_mut(&platform).unwrap();
+    binary.args.pop();
+    binary.cmd = "./unrelated".into();
+    assert!(registry::describe(&entry, None).is_err());
+    entry.distribution.binary.get_mut(&platform).unwrap().sha256 = None;
+    assert!(matches!(entry.way(), registry::Way::ByHand(_)));
+    assert!(registry::describe(&entry, None).is_err());
+}
+
+#[test]
+fn a_scan_respects_known_executable_names_aliases_and_local_only_agents() {
+    use harness::detect;
+    let root = tempfile::tempdir().unwrap();
+    let data = root.path();
+    let entries = vec![
+        entry_named(
+            "kimi-code",
+            json!({"npx": {"package": "@moonshot-ai/kimi-code@2.10.1", "args":["acp"]}}),
+        ),
+        entry_named(
+            "kimi",
+            json!({"binary": {"darwin-aarch64":{"archive":"https://example.com/kimi", "cmd":"./kimi", "args":["acp"]}}}),
+        ),
+        entry_named(
+            "qoder",
+            json!({"npx":{"package":"@qoder-ai/qodercli@1.2.1","args":["--acp"]}}),
+        ),
+        entry_named("sigit", json!({"npx":{"package":"@smbcloud/sigit@1.7.12"}})),
+        entry_named(
+            "fast-agent",
+            json!({"uvx":{"package":"fast-agent-acp==0.10.66","args":["-x"],"env":{"FAST_AGENT_MODEL":"codexplan"}}}),
+        ),
+        entry_named(
+            "github-copilot-cli",
+            json!({"npx":{"package":"@github/copilot@1.0.129","args":["--acp"]}}),
+        ),
+        entry_named(
+            "qwen-code",
+            json!({"npx":{"package":"@qwen-code/qwen-code@0.30.9","args":["--acp","--experimental-skills"]}}),
+        ),
+    ];
+    let installed = |name: &str| {
+        matches!(
+            name,
+            "kimi"
+                | "qoder"
+                | "sigit"
+                | "copilot"
+                | "fast-agent-acp"
+                | "hermes"
+                | "qwen-code"
+                | "mcode"
+                | "perplexity"
+                | "pplx"
+                | "agent"
+                | "cmd"
+                | "python"
+        )
+    };
+    let changes = detect::sync(data, &entries, &installed).unwrap();
+    assert_eq!(
+        changes.found,
+        [
+            "hermes",
+            "kimi",
+            "qoder",
+            "sigit",
+            "fast-agent",
+            "github-copilot-cli"
+        ]
+    );
+    let set = Set::read(data);
+    let hermes = set.get("hermes").unwrap();
+    assert!(hermes.detected && hermes.off && hermes.registry.is_none() && hermes.adapter.is_none());
+    assert_eq!(hermes.args, ["acp"]);
+    assert!(hermes.sources[0].contains("hermes-agent.nousresearch.com"));
+    let kimi = set.get("kimi").unwrap();
+    assert_eq!(kimi.command, "kimi");
+    assert_eq!(kimi.registry.as_ref().unwrap().id, "kimi-code");
+    assert!(set.get("kimi-code").is_none());
+    assert_eq!(set.get("qoder").unwrap().command, "qoder");
+    for entry in &entries[3..6] {
+        let detected = set.get(&entry.id).unwrap();
+        let installed = registry::describe(entry, None).unwrap();
+        assert_eq!(detected.args, installed.args);
+        assert_eq!(detected.env, installed.env);
+    }
+    assert!(set.get("fast-agent").unwrap().env.is_empty());
+    assert_eq!(set.get("sigit").unwrap().args, ["--acp"]);
+    assert_eq!(
+        set.get("github-copilot-cli").unwrap().args,
+        ["--acp", "--stdio"]
+    );
+    assert!(
+        detect::sync(data, &entries, &installed)
+            .unwrap()
+            .found
+            .is_empty()
+    );
+    harness::remove(data, "kimi").unwrap();
+    detect::dismiss(data, "kimi-code").unwrap();
+    assert!(
+        detect::sync(data, &entries, &installed)
+            .unwrap()
+            .found
+            .is_empty()
+    );
+    // Explicitly selecting the new npm distribution still works. A subsequent
+    // detection must not add the old distribution beside it.
+    let fresh = tempfile::tempdir().unwrap();
+    let mut pinned = registry::describe(&entries[0], None).unwrap();
+    pinned.command = "kimi".into();
+    harness::save(fresh.path(), &pinned).unwrap();
+    assert!(
+        detect::sync(fresh.path(), &entries, &|name| name == "kimi")
+            .unwrap()
+            .found
+            .is_empty()
+    );
+}
+
+#[test]
+fn only_automatically_detected_launch_defaults_are_updated_in_memory() {
+    let data = tempfile::tempdir().unwrap();
+    let mut previous = Harness::parse(
+        r#"
+id = "muse-code"
+name = "Muse Code"
+provider = "muse-code"
+command = "muse"
+args = ["acp"]
+preset = true
+off = true
+detected = true
+[env]
+MUSE_EXPERIMENTAL_ACP = "on"
+[registry]
+id = "muse-code"
+version = "1.5.1"
+"#,
+    )
+    .unwrap();
+    let path = harness::save(data.path(), &previous).unwrap();
+    let original = std::fs::read(&path).unwrap();
+    let updated = Set::read(data.path()).get("muse-code").unwrap();
+    assert_eq!(updated.signin.login.as_deref(), Some("muse login"));
+    assert!(updated.off && updated.env.is_empty());
+    assert_eq!(updated.skills.as_deref(), Some(".config/muse/skills"));
+    assert_eq!(updated.provider.as_str(), "meta");
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+    previous.detected = false;
+    previous.off = false;
+    previous.args.push("--trust-workspace".into());
+    harness::save(data.path(), &previous).unwrap();
+    let kept = Set::read(data.path()).get("muse-code").unwrap();
+    assert_eq!(kept.args, previous.args);
+    assert_eq!(kept.env, previous.env);
+    assert!(!kept.off);
 }
 
 #[test]
@@ -1289,9 +1693,21 @@ fn an_acp_agent_found_on_this_machine_is_listed_off_and_only_what_was_found_is_e
     );
     assert!(detect::find(&entries[2], &|name| name == "snake").is_none());
 
-    // Everything is "installed" here, a built-in harness's bridge included: that one is
-    // already described and is never written a second time.
-    let changes = detect::sync(data.path(), &entries, &|_| true).unwrap();
+    // A built-in harness's bridge is installed too. It is never written a second time.
+    let installed = |name: &str| {
+        matches!(
+            name,
+            "gemini"
+                | "grok"
+                | "cursor-agent"
+                | "muse"
+                | "goose"
+                | "copilot"
+                | "snake-agent"
+                | "codex-acp"
+        )
+    };
+    let changes = detect::sync(data.path(), &entries, &installed).unwrap();
     // The bundled, optional agents join the list when their commands are here.
     assert_eq!(
         changes.found,
@@ -1299,6 +1715,7 @@ fn an_acp_agent_found_on_this_machine_is_listed_off_and_only_what_was_found_is_e
             "gemini",
             "grok-build",
             "cursor",
+            "muse-code",
             "goose",
             "copilot-cli",
             "snake"
@@ -1309,6 +1726,7 @@ fn an_acp_agent_found_on_this_machine_is_listed_off_and_only_what_was_found_is_e
     for (id, cli, args, login) in [
         ("grok-build", "grok", vec!["agent", "stdio"], "grok login"),
         ("cursor", "cursor-agent", vec!["acp"], "cursor-agent login"),
+        ("muse-code", "muse", vec!["acp"], "muse login"),
     ] {
         let agent = set.get(id).unwrap();
         assert!(agent.preset && agent.off && agent.detected);
@@ -1340,7 +1758,7 @@ fn an_acp_agent_found_on_this_machine_is_listed_off_and_only_what_was_found_is_e
     let changes = detect::sync(data.path(), &entries, &|name| name == "copilot").unwrap();
     assert_eq!(
         changes.gone,
-        ["gemini", "grok-build", "cursor", "goose"],
+        ["gemini", "grok-build", "cursor", "muse-code", "goose"],
         "a found agent goes with its command"
     );
     // Gemini is as bundled again: described, and not listed.
@@ -1352,8 +1770,11 @@ fn an_acp_agent_found_on_this_machine_is_listed_off_and_only_what_was_found_is_e
     // Taken out by the person, it is not put back by the next look.
     harness::remove(data.path(), "copilot-cli").unwrap();
     detect::dismiss(data.path(), "copilot-cli").unwrap();
-    let changes = detect::sync(data.path(), &entries, &|_| true).unwrap();
-    assert_eq!(changes.found, ["gemini", "grok-build", "cursor", "goose"]);
+    let changes = detect::sync(data.path(), &entries, &installed).unwrap();
+    assert_eq!(
+        changes.found,
+        ["gemini", "grok-build", "cursor", "muse-code", "goose"]
+    );
 }
 
 #[test]
@@ -1363,8 +1784,14 @@ fn offline_detection_matches_real_command_names_without_running_any_of_them() {
     let data = w.data();
     let bin = data.join("toolchain/bin");
     std::fs::create_dir_all(&bin).unwrap();
-    let entries: Vec<serde_json::Value> =
+    let mut entries: Vec<serde_json::Value> =
         serde_json::from_str(include_str!("../harnesses/acp-commands.json")).unwrap();
+    entries.extend(
+        serde_json::from_str::<Vec<serde_json::Value>>(include_str!(
+            "../harnesses/acp-agents.json"
+        ))
+        .unwrap(),
+    );
     let mut commands = std::collections::BTreeSet::new();
     let marker = data.join("ran");
     for row in &entries {
@@ -1372,7 +1799,7 @@ fn offline_detection_matches_real_command_names_without_running_any_of_them() {
         assert!(commands.insert(cli), "duplicate command: {cli}");
         assert!(
             cli.bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+                .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
         );
         let path = bin.join(cli);
         std::fs::write(&path, "#!/bin/sh\ntouch \"$HOME/data/ran\"\nexit 1\n").unwrap();
@@ -1403,6 +1830,10 @@ fn offline_detection_matches_real_command_names_without_running_any_of_them() {
         assert!(h.off && h.detected && h.preset && h.adapter.is_none());
         assert_eq!(row["command"], h.command);
         assert_eq!(row["args"], json!(h.args));
+        assert_eq!(h.registry.is_some(), row.get("version").is_some());
+        assert_eq!(h.install.docs.as_deref(), row["docs"].as_str());
+        assert_eq!(json!(h.env), row.get("env").cloned().unwrap_or(json!({})));
+        assert!(!h.sources.is_empty());
     }
     let plan = run(&["--json", "login", "--all"]);
     for (id, cli) in [
@@ -1413,6 +1844,15 @@ fn offline_detection_matches_real_command_names_without_running_any_of_them() {
         ("codebuddy-code", "codebuddy"),
         ("kiro", "kiro-cli login"),
         ("poolside", "pool login"),
+        ("command-code", "command-code login"),
+        ("mercury", "mercury acp --login"),
+        ("hermes", "hermes auth"),
+        ("openhands", "openhands login"),
+        ("dexto", "dexto login"),
+        ("mimo-code", "mimo auth login"),
+        ("palgu-agent", "palgu-agent acp login"),
+        ("todoforai", "tfa-cli login"),
+        ("trae-cli", "traecli login"),
     ] {
         assert!(
             plan.as_array()
@@ -1428,6 +1868,56 @@ fn offline_detection_matches_real_command_names_without_running_any_of_them() {
         json!([])
     );
     assert!(harness::detect::due(&data));
+    // A machine can expose just one of the package's aliases. Login must
+    // invoke that exact command, even when the more common name is absent.
+    let aliases = [
+        ("codebuddy-code", "codebuddy", "cbc", "cbc"),
+        ("qoder", "qodercli", "qoder", "qoder login"),
+        ("dimcode", "dim", "dimcode", "dimcode auth login"),
+        ("kilo", "kilo", "kilocode", "kilocode account login"),
+        ("command-code", "command-code", "cmdc", "cmdc login"),
+        ("todoforai", "tfa-cli", "todoai", "todoai login"),
+    ];
+    for (_, primary, alias, _) in aliases {
+        std::fs::rename(bin.join(primary), bin.join(alias)).unwrap();
+    }
+    let updated = run(&["--json", "agents", "detect", "--offline"]);
+    assert_eq!(updated["found"].as_array().unwrap().len(), aliases.len());
+    let plan = run(&["--json", "login", "--all"]);
+    for (id, _, alias, login) in aliases {
+        let harness = Set::read(&data).get(id).unwrap();
+        assert!(harness.off && harness.detected);
+        assert_eq!(harness.command, alias);
+        assert!(
+            plan.as_array()
+                .unwrap()
+                .iter()
+                .any(|request| { request["agents"] == json!([id]) && request["command"] == login }),
+            "missing {login} for {id}"
+        );
+    }
+    // These alternatives use different launch arguments. Their detected
+    // descriptors must follow the binary that is actually installed.
+    for (primary, alias) in [
+        ("agentpark-acp", "agentpark"),
+        ("zcode-acp", "zcode-acp-server"),
+        ("xiuper", "autodev"),
+    ] {
+        std::fs::rename(bin.join(primary), bin.join(alias)).unwrap();
+    }
+    let updated = run(&["--json", "agents", "detect", "--offline"]);
+    assert_eq!(updated["found"].as_array().unwrap().len(), 3);
+    let set = Set::read(&data);
+    for (id, alias, args) in [
+        ("agentpark", "agentpark", vec!["acp"]),
+        ("zcode-acp", "zcode-acp-server", vec![]),
+        ("autodev", "autodev", vec!["acp"]),
+    ] {
+        let h = set.get(id).unwrap();
+        assert!(h.off && h.detected);
+        assert_eq!(h.command, alias);
+        assert_eq!(h.args, args);
+    }
     assert!(!marker.exists(), "detection and previews never start a CLI");
     let entry = entry_named(
         "qwen-code",
@@ -1477,30 +1967,100 @@ async fn antigravity_supports_the_standalone_cli_and_keeps_an_explicit_server() 
 }
 
 #[test]
-fn grok_and_cursor_are_detected_offline_enabled_explicitly_and_open_in_their_native_acp_modes() {
+fn every_catalog_command_reaches_a_fixture_session_without_a_prompt_or_a_roster_change() {
+    let mut w = Workspace::new();
+    w.config.discovery.auto_add = true;
+    w.config.discovery.auto_install = false;
+    let run = w.offline_commands();
+    let bin = w.data().join("toolchain/bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let catalog: Vec<_> = harness::detect::catalog()
+        .into_iter()
+        .filter(|row| row.setup.is_none())
+        .collect();
+    let executable = |name: &str, script: &str| {
+        let path = bin.join(name);
+        std::fs::write(&path, script).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    for row in &catalog {
+        executable(
+            &row.command,
+            &format!(
+                r#"#!/usr/bin/env python3
+import os, sys
+assert sys.argv[1:] == {args}, sys.argv
+os.environ["MOCK_LOG"] = os.path.join(os.environ["HOME"], "{id}.jsonl")
+fixture = os.path.join(os.path.dirname(os.environ["FIXTURE"]), "{fixture}")
+os.execv(sys.executable, [sys.executable, fixture])
+"#,
+                args = json!(row.args),
+                fixture = if row.acp_version == harness::AcpVersion::V2 {
+                    "mock_acp_v2.py"
+                } else {
+                    "mock_acp.py"
+                },
+                id = row.id
+            ),
+        );
+    }
+    // The bridges' companion programs must be present, never invoked.
+    for name in ["claude", "codex", "agy"] {
+        executable(name, "#!/bin/sh\nexit 91\n");
+    }
+    run(&["agents", "detect", "--offline"]);
+    // The bundled, initially disabled OpenCode preset isn't a detected CLI.
+    run(&["roster", "set", "opencode"]);
+    let roster = || {
+        let value: Value =
+            serde_json::from_slice(&run(&["--json", "roster", "show"]).stdout).unwrap();
+        value["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| {
+                (
+                    row["id"].as_str().unwrap().to_owned(),
+                    row["enabled"].as_bool().unwrap(),
+                )
+            })
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let before = roster();
+    assert_eq!(before.len(), catalog.len());
+    let mut args = vec!["--json", "agents", "check"];
+    args.extend(catalog.iter().map(|r| r.id.as_str()));
+    let reports: Vec<Value> = serde_json::from_slice(&run(&args).stdout).unwrap();
+    assert_eq!(reports.len(), catalog.len());
+    for (row, report) in catalog.iter().zip(reports) {
+        assert_eq!(report["agent"], row.id);
+        assert_eq!(report["models"].as_array().unwrap().len(), 2, "{}", row.id);
+        let log = std::fs::read_to_string(w.dir.path().join(format!("{}.jsonl", row.id))).unwrap();
+        let methods: Vec<_> = log
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap()["method"].clone())
+            .collect();
+        for method in ["initialize", "session/new"] {
+            assert_eq!(
+                methods.iter().filter(|m| *m == method).count(),
+                1,
+                "{}",
+                row.id
+            );
+        }
+        assert!(!methods.contains(&json!("session/prompt")), "{}", row.id);
+    }
+    assert_eq!(roster(), before);
+}
+
+#[test]
+fn optional_native_agents_are_detected_checked_offline_and_enabled_explicitly() {
     let mut w = Workspace::new();
     w.config.discovery.auto_add = true;
     w.config.classifier.enabled = false;
-    let base = w.command();
+    let run = w.offline_commands();
     let bin = w.data().join("toolchain/bin");
     std::fs::create_dir_all(&bin).unwrap();
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mock_acp.py");
-    let run = |args: &[&str]| {
-        let out = Command::new(base.get_program())
-            .args(base.get_args())
-            .args(args)
-            .env_clear()
-            .env("HOME", w.dir.path())
-            .env("PATH", "/usr/bin:/bin")
-            .env("OROCHI_SEARCH_DIRS", "")
-            .env("OROCHI_ACP_REGISTRY", "disabled-for-this-test")
-            .env("FIXTURE", &fixture)
-            .stdin(Stdio::null())
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "{args:?}: {}", text(&out));
-        out
-    };
     let agents = [
         (
             "grok-build",
@@ -1509,6 +2069,7 @@ fn grok_and_cursor_are_detected_offline_enabled_explicitly_and_open_in_their_nat
             "cached_token",
         ),
         ("cursor", "cursor-agent", json!(["acp"]), "cursor_login"),
+        ("muse-code", "muse", json!(["acp"]), "muse-login"),
     ];
     for (_, cli, args, method) in &agents {
         let path = bin.join(cli);
@@ -1518,6 +2079,8 @@ fn grok_and_cursor_are_detected_offline_enabled_explicitly_and_open_in_their_nat
                 r#"#!/usr/bin/env python3
 import json, os, sys
 assert sys.argv[1:] == {args}, sys.argv
+if "{cli}" == "muse":
+    assert "MUSE_EXPERIMENTAL_ACP" not in os.environ
 os.environ["MOCK_LOG"] = os.path.join(os.environ["HOME"], "{cli}.log")
 os.environ["MOCK_AUTH_METHODS"] = json.dumps([dict(id="{method}",name="Existing sign-in")])
 os.execv(sys.executable, [sys.executable, os.environ["FIXTURE"]])
@@ -1529,7 +2092,10 @@ os.execv(sys.executable, [sys.executable, os.environ["FIXTURE"]])
     }
     let detected = run(&["--json", "agents", "detect", "--offline"]);
     let changes: serde_json::Value = serde_json::from_slice(&detected.stdout).unwrap();
-    assert_eq!(changes["found"], json!(["grok-build", "cursor"]));
+    assert_eq!(
+        changes["found"],
+        json!(["grok-build", "cursor", "muse-code"])
+    );
     assert!(harness::detect::due(&w.data()));
     let shown: serde_json::Value =
         serde_json::from_slice(&run(&["--json", "config", "show"]).stdout).unwrap();
@@ -1558,6 +2124,43 @@ os.execv(sys.executable, [sys.executable, os.environ["FIXTURE"]])
         assert_eq!(plan[0]["command"], format!("{cli} login"));
         let trace = w.dir.path().join(format!("{cli}.log"));
         assert!(!trace.exists());
+        if id == "muse-code" {
+            assert_eq!(agent["provider"], "meta");
+            let checked: serde_json::Value =
+                serde_json::from_slice(&run(&["--json", "agents", "check", id]).stdout).unwrap();
+            assert_eq!(checked[0]["agent"], id);
+            assert!(checked[0]["failed"].is_null());
+            let checked_calls: Vec<serde_json::Value> = std::fs::read_to_string(&trace)
+                .unwrap()
+                .lines()
+                .map(|s| serde_json::from_str(s).unwrap())
+                .collect();
+            let methods: Vec<_> = checked_calls
+                .iter()
+                .map(|r| r["method"].as_str().unwrap())
+                .collect();
+            assert_eq!(&methods[..2], ["initialize", "session/new"]);
+            assert!(
+                methods[2..]
+                    .iter()
+                    .all(|&m| m == "session/set_config_option")
+            );
+            assert_eq!(checked_calls[1]["params"]["mcpServers"], json!([]));
+            assert_ne!(
+                checked_calls[1]["params"]["cwd"],
+                w.dir.path().join("repo").to_str().unwrap()
+            );
+            let after: serde_json::Value =
+                serde_json::from_slice(&run(&["--json", "roster", "show"]).stdout).unwrap();
+            assert!(
+                after["agents"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|a| a["id"] == id && a["enabled"] == false)
+            );
+            std::fs::remove_file(&trace).unwrap();
+        }
         run(&["roster", "set", id]);
         run(&["--no-eval", "--agent", id, "Write a greeting"]);
         let log = std::fs::read_to_string(trace).unwrap();
@@ -1566,9 +2169,14 @@ os.execv(sys.executable, [sys.executable, os.environ["FIXTURE"]])
             .map(|line| serde_json::from_str(line).unwrap())
             .collect();
         assert_eq!(requests[0]["method"], "initialize");
-        assert_eq!(requests[1]["method"], "authenticate");
-        assert_eq!(requests[1]["params"]["methodId"], method);
-        assert_eq!(requests[2]["method"], "session/new");
+        if id == "muse-code" {
+            assert_eq!(requests[1]["method"], "session/new");
+            assert!(!requests.iter().any(|r| r["method"] == "authenticate"));
+        } else {
+            assert_eq!(requests[1]["method"], "authenticate");
+            assert_eq!(requests[1]["params"]["methodId"], method);
+            assert_eq!(requests[2]["method"], "session/new");
+        }
         assert_eq!(
             requests
                 .iter()
@@ -1749,5 +2357,278 @@ fn a_form_is_asked_as_choices_and_one_that_needs_typing_is_left_to_the_reply() {
         "requestedSchema": {"type": "object", "required": ["name"], "properties": {
             "name": {"type": "string"}, "kind": {"type": "string", "enum": ["a", "b"]}}}}))
         .is_none()
+    );
+}
+
+#[test]
+fn configured_commands_require_values_and_explicit_registration_before_use() {
+    let w = Workspace::new();
+    // A local registration must work even when adding new defaults is off.
+    assert!(!w.config.discovery.auto_add);
+    let run = w.offline_commands();
+    let bin = w.data().join("toolchain/bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let marker = w.dir.path().join("invoked");
+    let templates: Vec<_> = harness::detect::catalog()
+        .into_iter()
+        .filter(|r| r.setup.is_some())
+        .collect();
+    assert!(templates.iter().any(|row| row.id == "docker-agent"));
+    fn executable(command: &str) -> &str {
+        command
+            .strip_prefix("<path-to-")
+            .and_then(|s| s.strip_suffix('>'))
+            .unwrap_or(command)
+    }
+    for row in &templates {
+        let command = executable(&row.command);
+        let script = bin.join(command);
+        std::fs::write(
+            &script,
+            r#"#!/usr/bin/env python3
+import json,os,sys
+with open(os.path.join(os.getenv("HOME"),"invoked"),"a") as f:
+    print(json.dumps(sys.argv[1:]),file=f)
+os.environ['MOCK_LOG'] = os.path.join(os.getenv("HOME"),"checks.jsonl")
+os.execv(sys.executable,[sys.executable,os.environ['FIXTURE']])
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    run(&["agents", "detect", "--offline"]);
+    assert!(!marker.exists());
+    let mut expected = vec![];
+    for row in &templates {
+        assert!(Set::read(&w.data()).get(&row.id).is_none());
+        let command = if row.command.starts_with("<path-to-") {
+            bin.join(executable(&row.command)).display().to_string()
+        } else {
+            row.command.clone()
+        };
+        let args: Vec<_> = row
+            .args
+            .iter()
+            .map(|a| {
+                a.replace("<agent.yaml>", "/my team/agent.yaml")
+                    .replace("<key command>", "pass show kaagum")
+                    .replace("<model>", "example-model")
+                    .replace("<name>", "sample")
+                    .replace("<backend>", "mock")
+                    .replace("<host:port>", "localhost:8000")
+                    .replace("<fount_ide_agent.mjs>", "/local/bridge.mjs")
+            })
+            .collect();
+        let mut argv = vec![
+            "--json", "agents", "register", &row.id, "--name", &row.name, "--", &command,
+        ];
+        argv.extend(args.iter().map(String::as_str));
+        let report: Value = serde_json::from_slice(&run(&argv).stdout).unwrap();
+        assert!(report["failed"].is_null());
+        assert_eq!(report["agent"], row.id);
+        assert_eq!(report["models"].as_array().unwrap().len(), 2);
+        let saved = Set::read(&w.data()).get(&row.id).unwrap();
+        assert!(saved.registered && saved.off && !saved.detected);
+        assert_eq!(saved.args, args);
+        assert_eq!(saved.agent().harness.as_ref(), Some(&row.id));
+        assert!(Path::new(&saved.command).is_absolute());
+        expected.push(json!(args));
+    }
+    let actual: Vec<Value> = std::fs::read_to_string(&marker)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(actual, expected);
+    assert!(
+        !std::fs::read_to_string(w.dir.path().join("checks.jsonl"))
+            .unwrap()
+            .contains("session/prompt")
+    );
+    let roster = || {
+        let result = run(&["--json", "roster", "show"]);
+        serde_json::from_slice::<Value>(&result.stdout).unwrap()["agents"]
+            .as_array()
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(roster().len(), templates.len());
+    assert!(roster().iter().all(|a| a["enabled"] == false));
+    run(&["agents", "check", "docker-agent"]);
+    run(&["roster", "set", "docker-agent"]);
+    assert!(
+        roster()
+            .iter()
+            .any(|a| a["id"] == "docker-agent" && a["enabled"] == true)
+    );
+    run(&["agents", "remove", "docker-agent"]);
+    assert!(roster().iter().all(|a| a["id"] != "docker-agent"));
+    assert!(bin.join("docker").is_file());
+    assert!(harness::check::read(&w.data(), "docker-agent").is_none());
+}
+
+#[test]
+fn an_unlisted_credential_challenge_is_saved_only_after_negotiating_acp() {
+    let w = Workspace::new();
+    let command = w.dir.path().join("trusted cli");
+    let source = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/mock_acp_v2.py");
+    std::fs::write(
+        &command,
+        format!("#!/bin/sh\nV2_AUTH=1 MOCK_LOG=\"$HOME/log\" exec /usr/bin/python3 '{source}'\n"),
+    )
+    .unwrap();
+    std::fs::set_permissions(&command, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let run = w.offline_commands();
+    let report: Value = serde_json::from_slice(
+        &run(&[
+            "--json",
+            "agents",
+            "register",
+            "my_cli",
+            "--protocol",
+            "v2",
+            "--provider",
+            "personal",
+            "--",
+            command.to_str().unwrap(),
+            "acp",
+        ])
+        .stdout,
+    )
+    .unwrap();
+    assert_eq!(report["failed"], "authentication");
+    assert_eq!(report["auth_methods"], json!(["official"]));
+    assert_eq!(report["acp_version"], "v2");
+    let saved = Set::read(&w.data()).get("my_cli").unwrap();
+    assert_eq!(saved.agent().acp_version, harness::AcpVersion::V2);
+    assert_eq!(saved.provider.as_str(), "personal");
+    assert!(saved.off);
+    let pending = orochi::storage::Store::open(&w.data())
+        .unwrap()
+        .login_requests()
+        .unwrap();
+    assert!(pending.contains_key("my_cli"));
+    let log = std::fs::read_to_string(w.dir.path().join("log")).unwrap();
+    assert_eq!(log.lines().count(), 2);
+    assert!(!log.contains("auth/login") && !log.contains("session/prompt"));
+    let out = w
+        .command()
+        .args(["agents", "add", "my_cli", "--no-install"])
+        .env("OROCHI_ACP_REGISTRY", "must-not-be-read")
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(
+        text(&out).contains("local ACP registration"),
+        "{}",
+        text(&out)
+    );
+    assert!(Set::read(&w.data()).get("my_cli").unwrap().registered);
+    run(&["agents", "remove", "my_cli"]);
+    assert!(
+        orochi::storage::Store::open(&w.data())
+            .unwrap()
+            .login_requests()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn registration_rejects_protocol_mismatches_and_incomplete_sessions() {
+    let w = Workspace::new();
+    let source = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/mock_acp_v2.py");
+    let descriptor = harness::directory(&w.data()).join("unknown.toml");
+    for mode in ["V2_WRONG_VERSION", "V2_NO_SESSION", "V2_NO_ID"] {
+        let cli = w.dir.path().join("unknown");
+        std::fs::write(
+            &cli,
+            format!("#!/bin/sh\n{mode}=1 exec /usr/bin/python3 '{source}'\n"),
+        )
+        .unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let out = w
+            .command()
+            .args(["agents", "register", "unknown", "--protocol", "v2", "--"])
+            .arg(&cli)
+            .env_clear()
+            .env("HOME", w.dir.path())
+            .env("PATH", "/usr/bin:/bin")
+            .env("OROCHI_SEARCH_DIRS", "")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "{mode}");
+        let stage = if mode == "V2_NO_ID" {
+            "session/new"
+        } else {
+            "handshake"
+        };
+        assert!(text(&out).contains(stage), "{mode}: {}", text(&out));
+        assert!(!descriptor.exists());
+        assert!(harness::check::read(&w.data(), "unknown").is_none());
+    }
+}
+
+#[test]
+fn registration_rejects_unverified_commands_credentials_and_collisions() {
+    let w = Workspace::new();
+    let command = w.dir.path().join("bad");
+    let marker = w.dir.path().join("invoked");
+    std::fs::write(
+        &command,
+        r#"#!/bin/sh
+touch "$HOME/invoked"
+echo "authentication required" >&2
+exit 1
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&command, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let cli = command.to_str().unwrap();
+    for (id, args) in [
+        ("bad", vec![cli, "--api-key", "sk-should-not-appear"]),
+        ("bad", vec![cli, "--secret=sk-should-not-appear"]),
+        ("bad", vec![cli, "--clientSecret", "sk-should-not-appear"]),
+        ("bad", vec![cli, "--openai-api-key", "not-a-real-key"]),
+        ("bad", vec![cli, "--auth=sk-should-not-appear"]),
+        (
+            "bad",
+            vec![cli, "https://x.test/cli?key=sk-should-not-appear"],
+        ),
+        ("bad", vec![cli, "--model=<model>"]),
+        ("bad", vec!["./bad"]),
+        ("codex", vec![cli]),
+        ("opencode-v2", vec![cli]),
+        ("../bad", vec![cli]),
+        ("bad", vec![cli]),
+    ] {
+        let out = w
+            .command()
+            .args(["agents", "register", id, "--"])
+            .args(&args)
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", w.dir.path())
+            .env("OROCHI_SEARCH_DIRS", "")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "{id}");
+        assert!(!text(&out).contains("sk-should-not-appear"));
+        assert_eq!(
+            marker.exists(),
+            id == "bad" && args == [cli],
+            "{}",
+            text(&out)
+        );
+        assert!(!harness::directory(&w.data()).join("bad.toml").exists());
+    }
+    assert!(
+        orochi::storage::Store::open(&w.data())
+            .unwrap()
+            .login_requests()
+            .unwrap()
+            .is_empty()
     );
 }

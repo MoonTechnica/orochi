@@ -12,12 +12,23 @@ use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::Path};
 
-/// What an agent said it takes beyond stdio, which every ACP agent must support.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// V1 requires stdio. V2 only accepts explicitly advertised transports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Support {
+    pub stdio: bool,
     pub http: bool,
     pub sse: bool,
+}
+
+impl Default for Support {
+    fn default() -> Self {
+        Self {
+            stdio: true,
+            http: false,
+            sse: false,
+        }
+    }
 }
 
 /// What a server has to say for itself before Orochi will hand it to an agent. The same rule
@@ -612,6 +623,9 @@ pub(crate) fn destination(
     sandboxed: bool,
 ) -> Result<Destination, &'static str> {
     match server.transport {
+        McpTransport::Stdio if !support.stdio => {
+            Err("the agent does not support stdio MCP servers")
+        }
         McpTransport::Stdio if sandboxed => {
             Err("a host stdio server cannot run inside the sandbox")
         }

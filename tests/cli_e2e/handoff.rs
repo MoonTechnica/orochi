@@ -628,6 +628,166 @@ fn a_failed_session_load_hands_off_with_history_without_reopening_the_broken_age
 }
 
 #[test]
+fn a_login_request_for_a_direct_reply_stays_with_the_member_who_received_it() {
+    use orochi::activity::{Activity, SeatState};
+    let mut w = Workspace::new();
+    w.config.mailbox.enabled = true;
+    success(&w.run(&["Review the tests"]));
+    let db = Activity::attach(&w.dir.path().join("data"), 30).unwrap();
+    let (thread, turn): (String, String) = db
+        .connection()
+        .query_row("SELECT thread_id, id FROM turns LIMIT 1", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    let original = db
+        .create_seat(&turn, 1, "reviewer", false, true, None, None)
+        .unwrap();
+    db.seat_member(&original, "reviewer", None).unwrap();
+    db.seat_state(&original, SeatState::Done).unwrap();
+    success(&w.run(&[
+        "threads",
+        "send",
+        &thread,
+        "Check the edge cases",
+        "--thread",
+        "reviewer",
+    ]));
+    w.config.agents[0].env.insert(
+        "MOCK_ERROR".into(),
+        json!({"code":401,"message":"expired access token"}).to_string(),
+    );
+    let mut host = w
+        .command()
+        .args(["host", "--thread", &thread])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while std::time::Instant::now() < deadline && host.try_wait().unwrap().is_none() {
+        if db
+            .connection()
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM items WHERE key='login_request')",
+                [],
+                |r| r.get::<_, bool>(0),
+            )
+            .unwrap()
+        {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(40));
+    }
+    let _ = host.kill();
+    host.wait().unwrap();
+    let view = db.thread(&thread).unwrap().unwrap();
+    let notes: Vec<_> = view
+        .items
+        .iter()
+        .filter(|i| i.key.as_deref() == Some("login_request"))
+        .collect();
+    assert_eq!(
+        notes.len(),
+        1,
+        "{:?}",
+        view.items
+            .iter()
+            .map(|i| (&i.kind, &i.member, &i.key))
+            .collect::<Vec<_>>()
+    );
+    let notice = notes[0];
+    assert_eq!(notice.member.as_deref(), Some("reviewer"));
+    assert_ne!(notice.seat_id.as_deref(), Some(original.as_str()));
+    assert!(
+        view.seats
+            .iter()
+            .any(|s| Some(&s.seat_id) == notice.seat_id.as_ref() && !s.lead)
+    );
+    assert_eq!(
+        notice.data,
+        Some(json!({"agent":"test", "observed_at":w.store().login_requests().unwrap()["test"]}))
+    );
+}
+
+#[test]
+fn desktop_only_posts_a_sign_in_request_when_authentication_blocks_the_seat() {
+    for stage in ["initialize", "session/prompt", "spare succeeds"] {
+        let mut w = pair();
+        if stage != "spare succeeds" {
+            w.config.agents.truncate(1);
+        }
+        if stage == "session/prompt" {
+            w.config.agents[0].env.insert(
+                "MOCK_ERROR".into(),
+                json!({"code":401,"message":"expired access token"}).to_string(),
+            );
+        } else {
+            w.config.agents[0]
+                .env
+                .insert("MOCK_BEHAVIOR".into(), "auth".into());
+        }
+        let thread = super::thread_in(&w);
+        let db = orochi::activity::Activity::attach(&w.dir.path().join("data"), 30).unwrap();
+        let turn = db
+            .queue_turn(&thread, "Write a greeting", &[], "solo", "desktop")
+            .unwrap();
+        let mut host = w
+            .command()
+            .args(["host", "--thread", &thread])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        super::until("host did not finish the turn", || {
+            db.connection()
+                .query_row(
+                    "SELECT state IN ('failed','completed') FROM turns WHERE id=?1",
+                    [&turn],
+                    |r| r.get::<_, bool>(0),
+                )
+                .unwrap()
+        });
+        let _ = host.kill();
+        host.wait().unwrap();
+        let view = db.thread(&thread).unwrap().unwrap();
+        let notes: Vec<_> = view
+            .items
+            .iter()
+            .filter(|i| i.key.as_deref() == Some("login_request"))
+            .collect();
+        let pending = w.store().login_requests().unwrap();
+        if stage == "spare succeeds" {
+            assert!(notes.is_empty());
+            assert_eq!(spare(&w).len(), 1);
+            continue;
+        }
+        assert_eq!(
+            notes.len(),
+            1,
+            "{stage}: {:?}",
+            view.items
+                .iter()
+                .map(|i| (&i.kind, &i.key))
+                .collect::<Vec<_>>()
+        );
+        let note = notes[0];
+        assert_eq!(note.kind, "note");
+        assert_eq!(note.turn, turn);
+        assert!(
+            view.seats
+                .iter()
+                .any(|s| Some(&s.seat_id) == note.seat_id.as_ref() && s.lead)
+        );
+        assert_eq!(
+            note.data,
+            Some(json!({"agent":"codex","observed_at":pending["codex"]}))
+        );
+        assert_eq!(note.text, "Sign-in required.");
+    }
+}
+
+#[test]
 fn login_is_requested_in_place_without_another_agent_or_a_cooldown() {
     for stage in ["initialize", "session/load", "session/prompt"] {
         let mut w = pair();
@@ -996,5 +1156,40 @@ fn a_safety_stop_or_explicit_noninteractive_pin_stays_on_the_selected_agent() {
             "{stop}"
         );
         assert!(spare(&w).is_empty(), "{stop}");
+    }
+}
+
+#[test]
+fn acp_v2_failures_pass_the_task_to_a_different_agent_once_and_auth_waits_for_the_person() {
+    for outcome in ["drop", "quota", "expired"] {
+        let mut w = pair();
+        let mut first = super::v2_fixture("first", &w.dir.path().join("agent.jsonl"));
+        first.env.insert("V2_OUTCOME".into(), outcome.into());
+        w.config.agents[0] = first;
+        let out = chat_with(&w, &["--agent", "first"], "Write an indigo greeting\n");
+        let log = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(
+            calls(&w, "agent.jsonl", "session/prompt").len(),
+            1,
+            "{outcome}: {log}"
+        );
+        assert!(calls(&w, "agent.jsonl", "auth/login").is_empty());
+        let pending = w.store().login_requests().unwrap();
+        if outcome == "expired" {
+            assert!(pending.contains_key("first"), "{log}");
+            assert!(spare(&w).is_empty(), "{log}");
+        } else {
+            success(&out);
+            let prompts = spare(&w);
+            assert_eq!(prompts.len(), 1, "{outcome}: {log}");
+            assert!(
+                prompts[0]["prompt"][0]["text"]
+                    .as_str()
+                    .unwrap()
+                    .contains("indigo greeting"),
+                "{log}"
+            );
+            assert!(pending.is_empty());
+        }
     }
 }

@@ -344,6 +344,10 @@ pub fn open_issue(root: &Path, number: Option<u64>) -> Result<()> {
         Some(number) => format!("{}/issues/{number}", repo.url()),
         None => format!("{}/issues", repo.url()),
     };
+    open_in_browser(&url)
+}
+
+fn open_in_browser(url: &str) -> Result<()> {
     let mut command = if cfg!(target_os = "macos") {
         std::process::Command::new("/usr/bin/open")
     } else if cfg!(windows) {
@@ -663,7 +667,7 @@ pub fn login_invocation(
         .arg("login");
     match agent.map(Selection::parse) {
         None => {}
-        Some(Selection::Pending) => anyhow::bail!("invalid agent name"),
+        Some(Selection::Pending | Selection::PendingOne(_)) => anyhow::bail!("invalid agent name"),
         Some(Selection::Installed) => {
             command.arg("--all");
         }
@@ -688,6 +692,10 @@ pub fn login_terminal_command(
     agent: Option<&str>,
 ) -> Result<String> {
     let command = login_invocation(binary, config, data, agent)?;
+    terminal_words(&command)
+}
+
+pub fn terminal_words(command: &std::process::Command) -> Result<String> {
     std::iter::once(command.get_program())
         .chain(command.get_args())
         .map(|word| {
@@ -708,31 +716,24 @@ pub fn login_terminal_command(
         .map(|args| args.join(" "))
 }
 
-/// Opens a vendor's install instructions in the browser. Only an `https` page of the ones the
-/// Setup screen names is opened: a window never gets to run `open` on anything it likes.
+/// Allow only setup pages and compiled-in ACP references. A live registry
+/// entry cannot supply a new URL for the window to open.
 pub fn open_docs(config: &Path, url: &str) -> Result<()> {
-    let loaded = orochi::config::Config::load(config).unwrap_or_default();
-    let known = orochi::setup::status_with(&loaded, config, Path::new("/nonexistent"), false)
-        .agents
+    let known = orochi::harness::detect::catalog()
         .iter()
-        .any(|a| a.docs.as_deref() == Some(url));
+        .any(|row| row.docs == url)
+        || {
+            let loaded = orochi::config::Config::load(config).unwrap_or_default();
+            orochi::setup::status_with(&loaded, config, Path::new("/nonexistent"), false)
+                .agents
+                .iter()
+                .any(|a| a.docs.as_deref() == Some(url))
+        };
     ensure!(
         url.starts_with("https://") && known,
         "not a page this window opens"
     );
-    let mut command = if cfg!(target_os = "macos") {
-        std::process::Command::new("/usr/bin/open")
-    } else {
-        std::process::Command::new("xdg-open")
-    };
-    command
-        .arg(url)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .context("could not open the browser")?;
-    Ok(())
+    open_in_browser(url)
 }
 
 /// Stores a value agents in sandboxes read (an API key), in this machine's keychain.
@@ -881,14 +882,48 @@ pub fn check_agent(
         .context("that agent is not installed, so there is nothing to ask")
 }
 
+/// A user-provided launch from the local settings screen. Do not accept a
+/// shell line, extra global flags, environment variables or credential data.
+pub fn register_agent(
+    binary: &Path,
+    config: &Path,
+    data: &Path,
+    request: &orochi::harness::Registration,
+) -> Result<orochi::harness::check::Report> {
+    request.validate()?;
+    let name = request.name.as_ref().map(|s| format!("--name={s}"));
+    let provider = request.provider.as_ref().map(|s| format!("--provider={s}"));
+    let mut args = vec![
+        "register",
+        request.id.as_str(),
+        "--protocol",
+        request.protocol.label(),
+    ];
+    args.extend(name.as_deref());
+    args.extend(provider.as_deref());
+    args.push("--");
+    args.extend(request.launch.iter().map(String::as_str));
+    let response = agents_command(binary, config, data, &args)?;
+    let report: orochi::harness::check::Report =
+        serde_json::from_slice(&response).context("the local ACP check could not be read")?;
+    ensure!(
+        report.agent == request.id
+            && report.acp_version == request.protocol
+            && report.harness.as_deref() == Some(request.id.as_str())
+            && (report.failed.is_none() || report.needs_login()),
+        "unexpected local ACP registration result"
+    );
+    Ok(report)
+}
+
 /// The ACP registry as the CLI reads it: each agent and how Orochi would put it in.
 pub fn agent_registry(binary: &Path, config: &Path, data: &Path) -> Result<serde_json::Value> {
     let printed = agents_command(binary, config, data, &["registry"])?;
     serde_json::from_slice(&printed).context("the registry could not be read")
 }
 
-/// Adds an agent from the registry (pinned and verified, or refused) or removes one that was
-/// added. What the command said is returned as it said it.
+/// A successful install may still require login. Keep the machine-readable
+/// result separate from installation errors and human-readable CLI output.
 pub fn change_agent(
     binary: &Path,
     config: &Path,
@@ -904,6 +939,19 @@ pub fn change_agent(
                 .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)),
         "not an agent id"
     );
+    if add {
+        let printed = agents_command(binary, config, data, &["add", id])?;
+        let result: serde_json::Value = serde_json::from_slice(&printed)
+            .context("the installation result could not be read")?;
+        let state = result["state"].as_str().unwrap_or_default();
+        let local = orochi::harness::registry::bundled_id(id).unwrap_or(id);
+        ensure!(
+            result["id"] == local
+                && matches!(state, "ready" | "needs_login" | "check_failed" | "manual"),
+            "unexpected installation result for {id}"
+        );
+        return Ok(state.to_owned());
+    }
     let output = std::process::Command::new(binary)
         .args(["--config"])
         .arg(config)
@@ -911,13 +959,13 @@ pub fn change_agent(
         .arg(data)
         .arg("--cwd")
         .arg(data)
-        .args(["agents", if add { "add" } else { "remove" }, id])
+        .args(["agents", "remove", id])
         .stdin(std::process::Stdio::null())
         .output()
         .with_context(|| format!("starting {}", binary.display()))?;
     let said = String::from_utf8_lossy(&output.stdout).trim().to_owned();
     ensure!(
-        output.status.success() || add && said.contains("Wrote "),
+        output.status.success(),
         "{}",
         String::from_utf8_lossy(&output.stderr).trim()
     );
@@ -934,6 +982,10 @@ pub struct HarnessRow {
     pub added: bool,
     /// Found installed on this machine by its name, and off until turned on.
     pub detected: bool,
+    pub registered: bool,
+    pub acp_version: orochi::harness::AcpVersion,
+    /// A documented local ACP command without a distribution in the registry.
+    pub local_only: bool,
     /// The configured agents it describes.
     pub agents: Vec<String>,
     pub checked: Vec<orochi::harness::check::Report>,
@@ -1082,6 +1134,8 @@ pub fn detect_installed(data: &Path) -> Result<orochi::harness::detect::Changes>
 pub struct PendingLogin {
     pub agents: Vec<String>,
     pub observed_at: i64,
+    /// Profiles sharing a login can be blocked in different conversations.
+    pub observations: std::collections::BTreeMap<String, i64>,
 }
 
 impl Client {
@@ -1209,6 +1263,7 @@ impl Client {
     /// Reads files only: nothing is started.
     pub fn harnesses(&self) -> Result<Vec<HarnessRow>> {
         let set = orochi::harness::load(&self.data);
+        let bundled = orochi::harness::Set::bundled();
         let config = orochi::config::Config::load(&self.config)?;
         Ok(set
             .all()
@@ -1226,6 +1281,11 @@ impl Client {
                     name: harness.title().to_owned(),
                     provider: harness.provider.to_string(),
                     detected: harness.detected,
+                    registered: harness.registered,
+                    acp_version: harness.acp_version,
+                    local_only: harness.detected
+                        && harness.registry.is_none()
+                        && bundled.get(&harness.id).is_none(),
                     added: orochi::harness::directory(&self.data)
                         .join(format!("{}.toml", harness.id))
                         .is_file(),
@@ -1559,21 +1619,68 @@ impl Client {
         }
         orochi::harness::load(&self.data);
         let config = orochi::config::Config::load(&self.config)?;
-        Ok(
-            orochi::login::plan(&config, &self.store, &orochi::login::Selection::Pending)?
-                .into_iter()
-                .map(|request| PendingLogin {
-                    observed_at: request
-                        .agents
-                        .iter()
-                        .filter_map(|id| pending.get(id))
-                        .copied()
-                        .max()
-                        .unwrap_or_default(),
-                    agents: request.agents,
-                })
-                .collect(),
-        )
+        Ok(orochi::login::plan_from(
+            &config,
+            &self.data,
+            &orochi::login::Selection::Pending,
+            &pending,
+        )?
+        .into_iter()
+        .map(|request| {
+            let observations: std::collections::BTreeMap<_, _> = request
+                .agents
+                .iter()
+                .filter_map(|id| pending.get(id).map(|at| (id.clone(), *at)))
+                .collect();
+            PendingLogin {
+                observed_at: observations.values().copied().max().unwrap_or_default(),
+                agents: request.agents,
+                observations,
+            }
+        })
+        .collect())
+    }
+
+    /// A chat button identifies a local activity row, never a command or agent
+    /// supplied by a surface. Only a still-pending, enabled profile can launch.
+    pub fn login_from_message(
+        &self,
+        binary: &Path,
+        thread: &str,
+        seq: i64,
+    ) -> Result<Option<std::process::Command>> {
+        use orochi::login::Notice;
+        use rusqlite::OptionalExtension;
+        let data: Option<String> = self
+            .activity
+            .connection()
+            .query_row(
+                "SELECT data FROM v_timeline WHERE thread_id=?1 AND seq=?2
+                   AND kind='note' AND key=?3 AND status IS NULL AND attempt_id IS NULL
+                   AND seat_id IS NOT NULL AND data IS NOT NULL",
+                rusqlite::params![thread, seq, Notice::KEY],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(data) = data else { return Ok(None) };
+        let notice: Notice = serde_json::from_str(&data)?;
+        orochi::harness::load(&self.data);
+        let config = orochi::config::Config::load(&self.config)?;
+        if notice
+            .pending_agent(&config, &self.store.login_requests()?)
+            .is_none()
+        {
+            return Ok(None);
+        }
+        // A terminal can take time to open. The CLI repeats this check with
+        // the login lock held, before starting any interactive command.
+        let mut command = login_invocation(binary, &self.config, &self.data, None)?;
+        command
+            .arg("--pending-at")
+            .arg(notice.observed_at.to_string())
+            .arg("--")
+            .arg(notice.agent);
+        Ok(Some(command))
     }
 
     pub fn placement(&self, root: &Path) -> Result<Placement> {

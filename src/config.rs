@@ -654,6 +654,8 @@ pub struct AgentConfig {
     pub id: String,
     pub provider: Provider,
     pub command: String,
+    #[serde(default, skip_serializing_if = "crate::harness::AcpVersion::is_v1")]
+    pub acp_version: crate::harness::AcpVersion,
     #[serde(default)]
     pub args: Vec<String>,
     #[serde(default)]
@@ -791,6 +793,7 @@ impl AgentConfig {
             id: id.into(),
             provider,
             command: command.into(),
+            acp_version: crate::harness::AcpVersion::default(),
             args: args.iter().map(|a| (*a).into()).collect(),
             env: BTreeMap::new(),
             enabled: true,
@@ -1515,11 +1518,14 @@ impl Config {
         } else {
             Self::default()
         };
-        if config.discovery.auto_add {
-            for preset in Self::default().agents {
-                if !config.agents.iter().any(|agent| agent.id == preset.id) {
-                    config.agents.push(preset);
-                }
+        // Explicitly registered local launches are user choices even when
+        // automatic discovery and adding new built-ins are both disabled.
+        for harness in crate::harness::known().all() {
+            if harness.preset
+                && (config.discovery.auto_add || harness.registered)
+                && !config.agents.iter().any(|agent| agent.id == harness.id)
+            {
+                config.agents.push(harness.agent());
             }
         }
         config.validate()?;
@@ -1654,9 +1660,9 @@ impl Config {
                 agent.harness.as_deref().is_none_or(|id| {
                     !id.is_empty()
                         && id.len() <= 64
-                        && id
-                            .chars()
-                            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+                        && id.chars().all(|c| {
+                            c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_'
+                        })
                 }),
                 "{}: harness is the id of a harness descriptor",
                 agent.id

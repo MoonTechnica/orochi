@@ -1,0 +1,80 @@
+[
+  {
+    "id": "acp-llm-adapter", "name": "acp-llm-adapter",
+    "command": "acp-llm-adapter", "args": ["serve", "--backend", "<backend>"],
+    "setup": "Choose deepseek, glm or groq. Configure LLM_API_KEY outside Orochi. The mock backend needs no account.",
+    "docs": "https://github.com/euri10/acp-llm-adapter"
+  },
+  {
+    "id": "agent-bridge", "name": "Agent Bridge (community adapter)",
+    "command": "agent-bridge", "args": ["acp", "<name>"],
+    "setup": "Specify a trusted local entry name from your Agent Bridge configuration.",
+    "docs": "https://www.npmjs.com/package/@xiaohuzai/agent-bridge"
+  },
+  {
+    "id": "docker-agent", "name": "Docker Agent (cagent)",
+    "command": "docker", "args": ["agent", "serve", "acp", "<agent.yaml>"],
+    "setup": "Use an absolute path to a trusted agent or team YAML, or its Docker image reference.",
+    "docs": "https://docs.docker.com/ai/docker-agent/features/acp/"
+  },
+  {
+    "id": "eda", "name": "Eda",
+    "command": "<path-to-eda>", "args": ["--acp"],
+    "docs": "https://www.npmjs.com/package/@edagents/eda",
+    "setup": "Specify the absolute path of the trusted executable. Other programs may use the same name."
+  },
+  {
+    "id": "fount", "name": "fount",
+    "command": "deno", "args": ["run", "--no-prompt", "--allow-env=FOUNT_URL,FOUNT_API_KEY,FOUNT_CHAR", "--allow-net=<host:port>", "<fount_ide_agent.mjs>"],
+    "setup": "Use the trusted local bridge script and your fount host. Set FOUNT_URL, FOUNT_CHAR and FOUNT_API_KEY outside Orochi. Never paste a URL containing a key.",
+    "docs": "https://github.com/steve02081504/fount/blob/master/src/public/parts/shells/ideIntegration/public/fount_ide_agent.mjs"
+  },
+  {
+    "id": "gamedev", "name": "AI Game Dev",
+    "command": "<path-to-gamedev>", "args": ["acp"],
+    "docs": "https://www.npmjs.com/package/@baizor/gamedev",
+    "setup": "Specify the absolute path of the trusted executable. Other programs may use the same name."
+  },
+  {
+    "id": "junior", "name": "Sentry Junior",
+    "command": "<path-to-junior>", "args": ["acp"],
+    "docs": "https://www.npmjs.com/package/@sentry/junior",
+    "setup": "Specify the absolute path of the trusted executable. Other programs may use the same name."
+  },
+  {
+    "id": "kaagum", "name": "Kaagum",
+    "command": "kaagum", "args": ["--api-key-command=<key command>", "--model=<model>"],
+    "setup": "Specify a trusted command for reading the credential and a model ID. Do not enter the credential itself.",
+    "docs": "https://git.systemreboot.net/kaagum/tree/README.md"
+  },
+  {
+    "id": "lintang", "name": "Lintang",
+    "command": "<path-to-lnt>", "args": ["--acp"],
+    "docs": "https://www.npmjs.com/package/@lintang-ai/lnt",
+    "setup": "Specify the absolute path of the trusted executable. Other programs may use the same name."
+  },
+  {
+    "id": "localharness", "name": "localharness",
+    "command": "localharness", "args": ["acp", "--as", "<name>"],
+    "setup": "Enter the name of an existing localharness identity.",
+    "docs": "https://github.com/compusophy/localharness#quickstart"
+  },
+  {
+    "id": "orion-code", "name": "Orion Code",
+    "command": "<path-to-orion>", "args": ["acp"],
+    "docs": "https://www.npmjs.com/package/@orion-agents/orion-code",
+    "setup": "Specify the absolute path of the trusted executable. Other programs may use the same name."
+  },
+  {
+    "id": "shardflux", "name": "Shardflux",
+    "command": "<path-to-shard>", "args": ["acp"],
+    "docs": "https://www.npmjs.com/package/@shardflux/cli",
+    "setup": "Specify the absolute path of the trusted executable. Other programs may use the same name."
+  },
+  {
+    "id": "zencode", "name": "ZenCODE",
+    "command": "<path-to-zen>", "args": ["--acp"],
+    "setup": "Use the absolute path of ZenCODE’s zen executable. Other programs also use this name.",
+    "docs": "https://github.com/gerardogrisolini/ZenCODE/blob/main/Docs/xcode.md"
+  }
+]

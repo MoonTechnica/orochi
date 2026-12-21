@@ -3816,6 +3816,7 @@ mod mcp {
         assert!(skipped.iter().any(|(name, _)| name == "remote"));
 
         let support = orochi::mcp::Support {
+            stdio: true,
             http: true,
             sse: false,
         };

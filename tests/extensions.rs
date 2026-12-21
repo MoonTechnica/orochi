@@ -68,6 +68,11 @@ fn skills_come_from_orochi_its_plugins_and_this_machines_clis_first_of_a_name_wi
     );
     skill(&home.join(".claude/skills/synced"), "deploy", "Deploy it");
     skill(&home.join(".codex/skills"), "poster", "Make a poster");
+    skill(
+        &home.join(".config/muse/skills"),
+        "sketch",
+        "Sketch a design",
+    );
     skill(&home.join(".agents/skills"), "browse", "Use the browser");
     make_plugin(&plugins::dir(&data).join("kit"), "kit");
 
@@ -85,6 +90,7 @@ fn skills_come_from_orochi_its_plugins_and_this_machines_clis_first_of_a_name_wi
             ("kit:check", "plugin:orochi/kit"),
             ("deploy", "claude"),
             ("poster", "codex"),
+            ("sketch", "muse-code"),
             ("browse", "agents"),
         ]
     );

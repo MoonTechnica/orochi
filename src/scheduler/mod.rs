@@ -33,6 +33,9 @@ pub struct DiscoveryFailure {
     /// The agent's CLI is not installed (an unused preset rather than a problem).
     #[serde(skip)]
     pub missing: bool,
+    /// Only make this a message if discovery actually blocks the seat.
+    #[serde(skip)]
+    pub(crate) login_at: Option<i64>,
 }
 pub async fn discover(
     config: &Config,
@@ -131,6 +134,7 @@ async fn discover_agents(
                 agent: agent.id.clone(),
                 kind: ErrorKind::Unavailable,
                 missing: availability.status == "not_installed",
+                login_at: None,
                 error: availability
                     .detail
                     .unwrap_or_else(|| availability.status.into()),
@@ -141,6 +145,7 @@ async fn discover_agents(
                 kind: quota::cooldown_reason(&runtime, &agent.id, "*", now()),
                 error: "agent/account is in cooldown".into(),
                 missing: false,
+                login_at: None,
             });
         } else {
             configs.push(agent.clone());
@@ -245,12 +250,13 @@ async fn discover_agents(
                 clients.push(client);
             }
             Err(error) => {
-                update_failure(store, &agent.id, model.unwrap_or("*"), &error)?;
+                let login_at = update_failure(store, &agent.id, model.unwrap_or("*"), &error)?;
                 failures.push(DiscoveryFailure {
                     agent: agent.id,
                     error: error.to_string(),
                     kind: error.kind,
                     missing: false,
+                    login_at,
                 });
             }
         }
@@ -282,14 +288,14 @@ pub(crate) fn update_failure(
     agent: &str,
     model: &str,
     error: &AgentError,
-) -> Result<()> {
+) -> Result<Option<i64>> {
     // A fresh login can fix this immediately. Never block a reauthenticated
     // account on a timer, or clear a real quota window to let it back in.
     if error.kind == ErrorKind::Authentication {
-        return store.request_login(agent);
+        return store.observe_login(agent).map(Some);
     }
     if error.kind.stops_turn() {
-        return Ok(());
+        return Ok(None);
     }
     // A limit met on a model whose own pool is spent (Claude's Fable week) is that model's: the
     // account's other models have not been shown to be out of anything.
@@ -314,7 +320,8 @@ pub(crate) fn update_failure(
     } else {
         "*"
     };
-    store.update_runtime(agent, scope, |state| quota::fail(state, error, now()))
+    store.update_runtime(agent, scope, |state| quota::fail(state, error, now()))?;
+    Ok(None)
 }
 pub(crate) fn update_success(store: &Store, agent: &str, model: &str) -> Result<()> {
     let upstream = quota::upstream(model).map(|u| format!("{}{u}", quota::UPSTREAM));
@@ -719,6 +726,7 @@ async fn run_recorded(
                     kind: ErrorKind::Unavailable,
                     missing: true,
                     error: "no saved capabilities for this environment".into(),
+                    login_at: None,
                 });
                 continue;
             };
@@ -905,6 +913,13 @@ async fn run_recorded(
             && failures.iter().any(|f| f.kind == ErrorKind::Authentication)
         {
             turn.interruption = Some(ErrorKind::Authentication);
+            for failure in &failures {
+                crate::login::Notice::record(
+                    options.seat.as_ref(),
+                    &failure.agent,
+                    failure.login_at,
+                );
+            }
             bail!("no eligible execution candidate · sign in with /login or orochi login");
         }
         if ranked.is_empty() && !options.dry_run && attempt == 0 && previous_agent.is_none() {
@@ -1720,7 +1735,8 @@ async fn run_recorded(
                         "agent did not finish or evaluator checks failed",
                     )
                 });
-                update_failure(store, &candidate.agent, &candidate.model, &error)?;
+                let login_at = update_failure(store, &candidate.agent, &candidate.model, &error)?;
+                crate::login::Notice::record(options.seat.as_ref(), &candidate.agent, login_at);
                 if error.kind == ErrorKind::RateLimit {
                     limits.offered(&clients[index], options.overrides.model.as_deref());
                 }
@@ -1887,7 +1903,17 @@ async fn run_recorded(
                         }
                         Ok(Err(problem)) => {
                             notify(problem.to_string());
-                            update_failure(store, &candidate.agent, &candidate.model, &problem)?;
+                            let login_at = update_failure(
+                                store,
+                                &candidate.agent,
+                                &candidate.model,
+                                &problem,
+                            )?;
+                            crate::login::Notice::record(
+                                options.seat.as_ref(),
+                                &candidate.agent,
+                                login_at,
+                            );
                             turn.interruption = Some(problem.kind);
                             if problem.kind.stops_turn() {
                                 return Ok(130);

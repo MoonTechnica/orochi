@@ -320,23 +320,33 @@ fn pending_logins(open: State<'_, Open>) -> Result<Vec<PendingLogin>, String> {
 #[tauri::command]
 fn setup_login(open: State<'_, Open>, agent: Option<String>) -> Result<(), String> {
     let (config, data) = open.0.lock().unwrap().paths();
+    let login = orochi_desktop::view::login_invocation(&orochi(), &config, &data, agent.as_deref())
+        .map_err(fail)?;
+    open_login(login)
+}
+
+#[tauri::command]
+fn login_from_message(open: State<'_, Open>, thread: String, seq: i64) -> Result<bool, String> {
+    let login = open
+        .0
+        .lock()
+        .unwrap()
+        .login_from_message(&orochi(), &thread, seq)
+        .map_err(fail)?;
+    let Some(login) = login else { return Ok(false) };
+    open_login(login)?;
+    Ok(true)
+}
+
+fn open_login(login: std::process::Command) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
-        let command = orochi_desktop::view::login_terminal_command(
-            &orochi(),
-            &config,
-            &data,
-            agent.as_deref(),
-        )
-        .map_err(fail)?;
+        let command = orochi_desktop::view::terminal_words(&login).map_err(fail)?;
         in_terminal(&command)
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let command =
-            orochi_desktop::view::login_invocation(&orochi(), &config, &data, agent.as_deref())
-                .map_err(fail)?;
-        login_terminal::open(command).map_err(|error| error.to_string())
+        login_terminal::open(login).map_err(|error| error.to_string())
     }
 }
 
@@ -1611,6 +1621,25 @@ async fn check_agent(
 }
 
 #[tauri::command]
+async fn register_agent(
+    open: State<'_, Open>,
+    request: orochi::harness::Registration,
+) -> Result<orochi::harness::check::Report, String> {
+    let (config, data) = open.0.lock().unwrap().paths();
+    tauri::async_runtime::spawn_blocking(move || {
+        orochi_desktop::view::register_agent(&orochi(), &config, &data, &request)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(fail)
+}
+
+#[tauri::command]
+fn agent_catalog() -> Vec<orochi::harness::detect::CatalogEntry> {
+    orochi::harness::detect::catalog()
+}
+
+#[tauri::command]
 async fn agent_registry(open: State<'_, Open>) -> Result<serde_json::Value, String> {
     let (config, data) = open.0.lock().unwrap().paths();
     tauri::async_runtime::spawn_blocking(move || {
@@ -2498,6 +2527,7 @@ fn main() {
             places,
             set_place,
             setup_login,
+            login_from_message,
             pending_logins,
             open_docs,
             cancel_job,
@@ -2588,6 +2618,8 @@ fn main() {
             suggest_roster,
             harnesses,
             check_agent,
+            agent_catalog,
+            register_agent,
             agent_registry,
             change_agent,
             refresh_models,

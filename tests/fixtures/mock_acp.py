@@ -839,6 +839,9 @@ for line in sys.stdin:
                 os.environ["MOCK_AUTH_STATUS"] = os.environ["MOCK_AFTER_AUTH"]
             result(request, {})
     elif method in ("session/new", "session/load"):
+        if method == "session/new" and os.environ.get("MOCK_NEW_ERROR"):
+            send({"id": request["id"], "error": json.loads(os.environ["MOCK_NEW_ERROR"])})
+            continue
         if method == "session/load" and os.environ.get("MOCK_LOAD_ERROR"):
             send({"id": request["id"], "error": json.loads(os.environ["MOCK_LOAD_ERROR"])})
             continue

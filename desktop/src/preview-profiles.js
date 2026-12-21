@@ -16,13 +16,13 @@
       return;
     }
     if (name === "pending_logins") return [];
-    if (name === "preview_profile" || name === "setup_login") {
+    if (name === "preview_profile" || name === "setup_login" || name === "login_from_message") {
       let language = window.navigator.language;
       try {
         const saved = JSON.parse(localStorage.getItem("lang"));
         if (typeof saved === "string" && saved) language = saved;
       } catch { /* Storage can be unavailable in a standalone preview. */ }
-      if (name === "setup_login") {
+      if (name !== "preview_profile") {
         return Promise.reject(language.startsWith("ja")
           ? "サインインには Orochi デスクトップアプリをお使いください。"
           : "Open the Orochi desktop app to sign in.");

@@ -54,20 +54,32 @@ pub fn dir(data: &Path) -> PathBuf {
 }
 
 /// The machine's skill folders, by the CLI that keeps them.
-fn machine_dirs(home: Option<&Path>) -> Vec<(String, PathBuf)> {
-    let Some(home) = home else {
+fn machine_dirs(root: Option<&Path>) -> Vec<(String, PathBuf)> {
+    let Some(root) = root else {
         return vec![];
     };
     // Each CLI's own folder is in its harness's descriptor; `~/.agents/skills` is the one
     // several of them share.
+    // A supplied test or alternate home must not import the current user's
+    // XDG settings. The XDG spec requires an absolute path.
+    let config = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_absolute() && home().as_deref() == Some(root));
     let mut dirs: Vec<(String, PathBuf)> = crate::harness::known()
         .all()
         .iter()
-        .filter_map(|harness| Some((harness.id.clone(), home.join(harness.skills.as_ref()?))))
+        .filter_map(|harness| {
+            let folder = harness.skills.as_deref()?;
+            let dir = match (folder.strip_prefix(".config/"), &config) {
+                (Some(relative), Some(config)) => config.join(relative),
+                _ => root.join(folder),
+            };
+            Some((harness.id.clone(), dir))
+        })
         .collect();
     // The first of a name wins, so the order is fixed: by id, which is the order it always was.
     dirs.sort();
-    dirs.push(("agents".into(), home.join(".agents/skills")));
+    dirs.push(("agents".into(), root.join(".agents/skills")));
     dirs
 }
 

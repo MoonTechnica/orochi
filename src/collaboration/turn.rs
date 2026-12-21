@@ -604,6 +604,11 @@ async fn select(
             (f.kind == ErrorKind::Authentication || f.kind.stops_turn())
                 && (overrides.agent.as_deref() == Some(&f.agent) || clients.is_empty())
         }) {
+            if failure.kind == ErrorKind::Authentication {
+                for blocked in &discovered {
+                    crate::login::Notice::record(seat, &blocked.agent, blocked.login_at);
+                }
+            }
             return Err(AgentError::new(failure.kind, failure.error.clone()).into());
         }
         let needs_login = discovered
@@ -612,7 +617,7 @@ async fn select(
             .map(|f| f.error.clone());
         failures.extend(
             discovered
-                .into_iter()
+                .iter()
                 .map(|f| format!("stage {} / {}: {}", turn.stage, f.agent, f.error)),
         );
         let runtime = store.runtime()?;
@@ -653,6 +658,9 @@ async fn select(
             && !preferred
             && let Some(message) = needs_login
         {
+            for blocked in &discovered {
+                crate::login::Notice::record(seat, &blocked.agent, blocked.login_at);
+            }
             return Err(AgentError::new(ErrorKind::Authentication, message).into());
         }
         // Give a different eligible agent the work first. A model-specific
@@ -1109,7 +1117,9 @@ async fn attempt(
                 if cancelled {
                     return Err(error.into());
                 }
-                scheduler::update_failure(store, &candidate.agent, &candidate.model, &error)?;
+                let login_at =
+                    scheduler::update_failure(store, &candidate.agent, &candidate.model, &error)?;
+                crate::login::Notice::record(seat, &candidate.agent, login_at);
                 if error.kind == ErrorKind::Authentication {
                     return Err(error.into());
                 }
