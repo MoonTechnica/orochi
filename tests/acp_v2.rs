@@ -1,13 +1,13 @@
 #![cfg(unix)]
 //! ACP v2 preview on stdio, exercised without a provider.
 use orochi::{
-    acp::{Client, ExecutionEvent, Progress},
+    acp::{Client, ExecutionEvent, Progress, Steering},
     agents::ErrorKind,
     config::{AgentConfig, McpServerConfig, McpTransport, PermissionMode},
     harness::AcpVersion,
     types::Provider,
 };
-use std::{path::Path, time::Duration};
+use std::{path::Path, sync::Arc, time::Duration};
 use tokio::sync::mpsc;
 
 const LIMIT: Duration = Duration::from_secs(5);
@@ -33,6 +33,54 @@ async fn start(root: &Path) -> (Client, mpsc::UnboundedReceiver<ExecutionEvent>)
             .unwrap();
     (client, rx)
 }
+
+#[tokio::test]
+async fn a_queued_instruction_always_follows_the_prompt_on_both_protocols() {
+    for version in [AcpVersion::V1, AcpVersion::V2] {
+        let room = tempfile::tempdir().unwrap();
+        let mut agent = config(room.path());
+        agent.acp_version = version;
+        if version == AcpVersion::V1 {
+            agent.args =
+                vec![concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/mock_acp.py").into()];
+        }
+        agent.env.insert("MOCK_STEERING".into(), "4".into());
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut client =
+            Client::start_with_events(agent, room.path(), PermissionMode::Deny, LIMIT, Some(tx))
+                .await
+                .unwrap();
+        assert!(client.steers());
+        // Both futures are immediately ready on the first poll. A rejected
+        // early delivery and a later successful retry must not look like a pass.
+        for _ in 0..8 {
+            let steering = Arc::new(Steering::default());
+            let offered = steering.offer("keep it short");
+            client.steering = Some(steering);
+            assert!(client.prompt("wait".into(), LIMIT).await.unwrap());
+            let mut accepted = Vec::new();
+            while let Ok(event) = rx.try_recv() {
+                if let ExecutionEvent::Progress(Progress::Steered { offer, .. }) = event {
+                    accepted.push(offer);
+                }
+            }
+            assert_eq!(accepted, [Some(offered)]);
+        }
+        client.stop().await;
+        let log = std::fs::read_to_string(room.path().join("log")).unwrap();
+        let methods: Vec<_> = log
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .filter_map(|message| match message["method"].as_str()? {
+                "session/prompt" => Some("prompt"),
+                "_session/steering" => Some("steer"),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(methods, ["prompt", "steer"].repeat(8), "{version:?}");
+    }
+}
+
 #[tokio::test]
 async fn v2_waits_for_both_receipt_and_idle_and_does_not_echo_replay_or_upserts() {
     let room = tempfile::tempdir().unwrap();

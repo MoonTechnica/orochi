@@ -30,6 +30,7 @@ def options():
 
 model = "one"
 authenticated = False
+waiting_for_steering = False
 for line in sys.stdin:
     req = json.loads(line)
     log(req)
@@ -50,7 +51,8 @@ for line in sys.stdin:
             caps["session"]["mcp"] = {transport: {} for transport in os.environ["V2_MCP"].split(",")}
         if os.getenv("V2_NO_SESSION"):
             del caps["session"]
-        answer(protocolVersion=2, info=dict(name="Test V2", version="0.2.0"), capabilities=caps,
+        meta = {"_meta": {"steering": {"supported": True}}} if os.getenv("MOCK_STEERING") else {}
+        answer(protocolVersion=2, info=dict(name="Test V2", version="0.2.0"), capabilities=caps, **meta,
                authMethods=[dict(type="agent", methodId="official", name="Sign in")])
     elif method == "auth/status":
         answer(state="authenticated" if authenticated else "unauthenticated")
@@ -89,6 +91,7 @@ for line in sys.stdin:
         if prompt == "drop":
             sys.exit(0)
         if prompt == "wait":
+            waiting_for_steering = bool(os.getenv("MOCK_STEERING"))
             continue
         if prompt in ("denied", "allowed", "malformed", "other-session"):
             write(id="p", method="session/request_permission", params={
@@ -119,6 +122,13 @@ for line in sys.stdin:
         update("state_update", state="idle", stopReason=prompt if prompt in ("refusal", "max_tokens", "cancelled") else "end_turn")
         if prompt == "early":
             answer(messageId="u")
+    elif method == "_session/steering" and os.getenv("MOCK_STEERING"):
+        if waiting_for_steering:
+            waiting_for_steering = False
+            answer(outcome="injected")
+            update("state_update", state="idle", stopReason="end_turn")
+        else:
+            answer(outcome="promptRequired", reason="noRunningTurn")
     elif method == "session/cancel":
         update("state_update", state="idle", stopReason="cancelled")
     elif method == "session/close":

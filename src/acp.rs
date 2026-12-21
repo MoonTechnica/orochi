@@ -2419,9 +2419,11 @@ impl Client {
                 self.prompt_v2(request).await
             }
         };
+        // Both protocols enqueue session/prompt on the first poll of `turn`.
+        // A queued instruction can already be ready. Poll the prompt first so
+        // steering cannot reach an idle agent ahead of the turn it belongs to.
         let result = tokio::select! {
-            _ = &mut deliver => unreachable!("delivery never ends on its own"),
-            _ = gone_quiet => { self.cancel(); Err(AgentError::new(ErrorKind::Timeout, "agent went quiet and was stopped")) }
+            biased;
             result = tokio::time::timeout(timeout, turn) => match result {
                 Ok(Ok(reason)) => match reason {
                     StopReason::EndTurn => Ok(true),
@@ -2435,6 +2437,8 @@ impl Client {
                 Err(_) => { self.cancel(); Err(AgentError::new(ErrorKind::Timeout, "agent prompt timed out")) }
             },
             _ = tokio::signal::ctrl_c() => { self.cancel(); Err(AgentError::new(ErrorKind::Cancelled, "interrupted")) }
+            _ = gone_quiet => { self.cancel(); Err(AgentError::new(ErrorKind::Timeout, "agent went quiet and was stopped")) }
+            _ = &mut deliver => unreachable!("delivery never ends on its own"),
         };
         // A message being handed over as the turn ends has an answer on its way: without it
         // the message would be said again as the next turn.
