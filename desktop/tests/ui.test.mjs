@@ -8018,7 +8018,14 @@ test("a model-authored surface cannot impersonate the native sign-in action", as
 test("the chat shows pending accounts once and launches a single native login batch", async () => {
   let pending = [{ agents: ["codex", "codex-review"], command: "codex login" },
     { agents: ["claude"], command: "claude auth login" }];
-  const { el, calls, window } = await open({ pending_logins: () => pending, setup_login: null });
+  const { el, calls, window } = await open({
+    pending_logins: () => pending,
+    setup_login: null,
+    reconcile_login: ({ agent }) => {
+      pending = pending.filter((request) => !request.agents.includes(agent));
+      return { agent, name: "Codex", models: ["gpt-5"] };
+    },
+  });
   const box = el("login-requests");
   assert.equal(box.hidden, false);
   assert.match(box.render(), /codex, codex-review, claude/);
@@ -8026,7 +8033,6 @@ test("the chat shows pending accounts once and launches a single native login ba
   box.querySelectorAll("button")[0].dispatch("click");
   await settle();
   assert.deepEqual(calls.filter(([name]) => name === "setup_login"), [["setup_login", { agent: null }]]);
-  pending = [];
   window.fire("focus");
   await settle();
   assert.ok(box.hidden);
@@ -8097,8 +8103,9 @@ test("returning after Terminal sign-in refreshes only the affected agent and its
     }),
     pending_logins: () => pending,
     setup_login: null,
-    check_agent: ({ agent }) => {
+    reconcile_login: ({ agent }) => {
       if (agent === "cursor") {
+        pending = [];
         models = ["auto", "sonnet"];
         return { agent: "cursor", name: "Cursor", models };
       }
@@ -8115,15 +8122,14 @@ test("returning after Terminal sign-in refreshes only the affected agent and its
   await settle();
   assert.deepEqual(calls.filter(([n]) => n === "setup_login"), [["setup_login", { agent: "cursor" }]]);
 
-  // Simulate Terminal login succeeding: pending request cleared, CLI signed in.
+  // Simulate a successful CLI sign-in while Orochi's pending record is stale.
   signedIn = true;
-  pending = [];
   const before = calls.length;
   window.listeners.get("focus")();
   await new Promise((resolve) => setTimeout(resolve, 40));
 
   const after = calls.slice(before);
-  assert.deepEqual(after.filter(([n]) => n === "check_agent"), [["check_agent", { agent: "cursor" }]]);
+  assert.deepEqual(after.filter(([n]) => n === "reconcile_login"), [["reconcile_login", { agent: "cursor" }]]);
   assert.equal(after.some(([n]) => ["refresh_models", "suggest_roster", "send"].includes(n)), false);
   assert.equal(cursorCard().querySelectorAll("button").find((b) => b.dataset.login === "cursor").textContent, "Sign in again…");
   assert.match(cursorCard().render(), /auto/);
@@ -8156,7 +8162,7 @@ test("returning with a signed-in CLI but an ACP authentication error keeps the e
     }),
     pending_logins: () => pending,
     setup_login: null,
-    check_agent: ({ agent }) => ({ agent, failed: "authentication" }),
+    reconcile_login: ({ agent }) => ({ agent, failed: "authentication" }),
   });
   await openSettingsPage(el, "roster");
   el("settings-body").querySelectorAll("button").find((b) => b.dataset.login === "cursor").dispatch("click");
@@ -8166,7 +8172,7 @@ test("returning with a signed-in CLI but an ACP authentication error keeps the e
   window.listeners.get("focus")();
   await new Promise((resolve) => setTimeout(resolve, 40));
   const after = calls.slice(before);
-  assert.deepEqual(after.filter(([n]) => n === "check_agent"), [["check_agent", { agent: "cursor" }]]);
+  assert.deepEqual(after.filter(([n]) => n === "reconcile_login"), [["reconcile_login", { agent: "cursor" }]]);
   assert.equal(after.some(([n]) => n === "refresh_models"), false);
   assert.equal(after.filter(([n]) => n === "pending_logins").length >= 2, true);
   assert.equal(el("settings-body").querySelectorAll("button").find((b) => b.dataset.login === "cursor").textContent, "Sign in again…");

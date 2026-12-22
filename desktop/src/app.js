@@ -15699,22 +15699,22 @@ async function refreshAfterLoginReturn() {
   const affected = new Set(activeLoginAgents);
   if (messageLogin?.agent) affected.add(messageLogin.agent);
   await refreshLogins(true);
-  const ready = [...affected].filter((id) => !loginNames.includes(id));
-  if (ready.length && !loginReturnBusy) {
+  if (affected.size && !loginReturnBusy) {
     loginReturnBusy = true;
     try {
-      for (const agent of ready) {
+      for (const agent of affected) {
         try {
-          const answered = await invoke("check_agent", { agent });
+          const answered = await invoke("reconcile_login", { agent });
           if (answered && !answered.failed) {
             activeLoginAgents.delete(agent);
-          } else if (answered?.failed === "authentication") {
-            await refreshLogins();
           }
         } catch (error) {
           report(String(error));
         }
       }
+      // A successful conformance check can clear a stale request even when
+      // the Terminal login command itself did not update Orochi's database.
+      await refreshLogins();
     } finally {
       loginReturnBusy = false;
     }

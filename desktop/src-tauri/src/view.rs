@@ -882,6 +882,26 @@ pub fn check_agent(
         .context("that agent is not installed, so there is nothing to ask")
 }
 
+/// Recheck an agent after Terminal sign-in and clear only the request that
+/// was pending when the check began. A newer authentication failure survives.
+pub fn reconcile_login(
+    binary: &Path,
+    config: &Path,
+    data: &Path,
+    agent: &str,
+) -> Result<orochi::harness::check::Report> {
+    let store = orochi::storage::Store::open(data)?;
+    let observed = store.login_requests()?.get(agent).copied();
+    let report = check_agent(binary, config, data, agent)?;
+    if let Some(observed) = observed
+        && report.failed.is_none()
+        && !report.needs_login()
+    {
+        store.signed_in(agent, observed)?;
+    }
+    Ok(report)
+}
+
 /// A user-provided launch from the local settings screen. Do not accept a
 /// shell line, extra global flags, environment variables or credential data.
 pub fn register_agent(

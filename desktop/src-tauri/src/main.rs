@@ -1626,6 +1626,22 @@ async fn check_agent(
     .map_err(fail)
 }
 
+/// Recheck the agent after its Terminal sign-in. A successful check also
+/// clears the exact pending observation that prompted the login.
+#[tauri::command]
+async fn reconcile_login(
+    open: State<'_, Open>,
+    agent: String,
+) -> Result<orochi::harness::check::Report, String> {
+    let (config, data) = open.0.lock().unwrap().paths();
+    tauri::async_runtime::spawn_blocking(move || {
+        orochi_desktop::view::reconcile_login(&orochi(), &config, &data, &agent)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(fail)
+}
+
 #[tauri::command]
 async fn register_agent(
     open: State<'_, Open>,
@@ -2633,6 +2649,7 @@ fn main() {
             suggest_roster,
             harnesses,
             check_agent,
+            reconcile_login,
             agent_catalog,
             register_agent,
             agent_registry,
