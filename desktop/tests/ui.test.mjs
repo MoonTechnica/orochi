@@ -8020,11 +8020,8 @@ test("the chat shows pending accounts once and launches a single native login ba
     { agents: ["claude"], command: "claude auth login" }];
   const { el, calls, window } = await open({
     pending_logins: () => pending,
-    setup_login: null,
-    reconcile_login: ({ agent }) => {
-      pending = pending.filter((request) => !request.agents.includes(agent));
-      return { agent, name: "Codex", models: ["gpt-5"] };
-    },
+    reconcile_login: ({ agent }) => ({ agent, failed: "authentication" }),
+    setup_login: () => { pending = []; },
   });
   const box = el("login-requests");
   assert.equal(box.hidden, false);
@@ -8134,6 +8131,23 @@ test("returning after Terminal sign-in refreshes only the affected agent and its
   assert.equal(cursorCard().querySelectorAll("button").find((b) => b.dataset.login === "cursor").textContent, "Sign in again…");
   assert.match(cursorCard().render(), /auto/);
   assert.match(cursorCard().render(), /sonnet/);
+});
+
+test("startup reconciles a CLI sign-in completed while Orochi was closed", async () => {
+  let pending = [{ agents: ["antigravity"], observed_at: 42, observations: { antigravity: 42 } }];
+  const { el, calls } = await open({
+    pending_logins: () => pending,
+    reconcile_login: ({ agent }) => {
+      assert.equal(agent, "antigravity");
+      pending = [];
+      return { agent, name: "Antigravity ACP Server", models: ["gemini-helium", "gemini-4-hydrogen"] };
+    },
+  });
+  assert.deepEqual(calls.filter(([name]) => name === "reconcile_login"), [
+    ["reconcile_login", { agent: "antigravity" }],
+  ]);
+  assert.equal(el("login-requests").hidden, true);
+  assert.deepEqual(calls.filter(([name]) => name === "setup_login"), []);
 });
 
 test("returning after a failed or cancelled login leaves the pending request and does not probe models", async () => {

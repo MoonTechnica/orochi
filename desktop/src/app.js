@@ -15242,7 +15242,9 @@ async function refresh(full) {
   // again once the seats and tasks that mark it are known. Nothing slower stands before it.
   if (!state.firstPaint) {
     state.firstPaint = true;
-    void refreshLogins();
+    // A CLI sign-in can finish while Orochi is closed. Reconcile persisted requests on
+    // startup too; waiting for a login button click or a focus transition misses that case.
+    void refreshAfterLoginReturn();
     state.tasks = state.tasks || [];
     drawSidebar();
   }
@@ -15699,6 +15701,9 @@ async function refreshAfterLoginReturn() {
   const affected = new Set(activeLoginAgents);
   if (messageLogin?.agent) affected.add(messageLogin.agent);
   await refreshLogins(true);
+  // The durable request is the handoff between Orochi and the vendor CLI. It remains the
+  // source of truth across app restarts, even when this process did not launch the login.
+  for (const agent of loginNames) affected.add(agent);
   if (affected.size && !loginReturnBusy) {
     loginReturnBusy = true;
     try {
