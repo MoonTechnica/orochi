@@ -822,6 +822,7 @@ const WORDS = {
     "How to install": "インストール方法",
     "Sign in…": "サインイン…",
     "Sign in to continue": "サインインが必要です",
+    "credits": "クレジット",
     "I need you to sign in to {name}.": "{name} にログインしてください。",
     "I paused here because {name} needed a sign-in.": "{name} のログインが必要だったため、ここで作業を中断しました。",
     "Select Log in to start sign-in in Terminal. When done, ask me to continue.": "「ログイン」を押すとターミナルで認証が始まります。完了したら「続けて」と送ってください。",
@@ -6151,8 +6152,11 @@ function drawStatus() {
   host.replaceChildren();
   const byAgent = new Map();
   for (const row of state.agents) {
-    const known = byAgent.get(row.agent) || { agent: row.agent, cooling: 0, window: null, own: [], tiers: [] };
+    const known = byAgent.get(row.agent) || { agent: row.agent, cooling: 0, window: null, own: [], tiers: [], credits: new Map() };
     if (row.model === "*" && row.cooling > known.cooling) known.cooling = row.cooling;
+    for (const [pool, balance] of row.credits || []) {
+      if (!known.credits.has(pool)) known.credits.set(pool, balance);
+    }
     // The first meter is the account's own allowance. A window that does not route (Claude's Fable
     // week) is one tier's pool: it has a meter of its own beside it, named for the tier, and is
     // never taken for the account's.
@@ -6170,11 +6174,18 @@ function drawStatus() {
     byAgent.set(row.agent, known);
   }
   for (const known of byAgent.values()) {
-    if (!known.cooling && !known.window && !known.tiers.length) continue;
+    if (!known.cooling && !known.window && !known.tiers.length && !known.credits.size) continue;
     const node = text("button", "account");
     node.type = "button";
     node.append(face(known.agent, accountProvider(known.agent)));
     node.append(text("span", "name", known.agent));
+    for (const balance of known.credits.values()) {
+      const amount = Number(balance);
+      const formatted = Number.isFinite(amount)
+        ? amount.toLocaleString(undefined, { maximumFractionDigits: 1 })
+        : balance;
+      node.append(text("span", "credit-balance", `${formatted} ${t("credits")}`));
+    }
     if (known.cooling) {
       node.append(text("span", "used", `${t("cooling")} ${span(known.cooling * 1000)}`));
       node.dataset.tight = "true";
