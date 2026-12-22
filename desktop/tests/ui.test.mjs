@@ -1189,6 +1189,17 @@ test("agents shows readiness and what is left of a quota", async () => {
   assert.match(drawn, /300s/);
 });
 
+test("the account status shows provider credit with at most one decimal place", async () => {
+  const { el } = await open({ agents: [{
+    agent: "codex", model: "*", status: "available", cooling: 0, reset_at: null,
+    quota_estimate: 0, failures: 0, windows: [["5h", 0, null, true]],
+    credits: [["spend_limit/credits", "66.9084377500"]],
+  }] }, { language: "ja-JP" });
+  const status = el("accounts").querySelectorAll(".account")[0];
+  assert.match(status.textContent, /66\.9 クレジット/);
+  assert.doesNotMatch(status.textContent, /66\.908/);
+});
+
 test("a working team stays visible after a solo answer without presenting a report as a check", async () => {
   const thread = structuredClone(recorded.thread);
   thread.seats = [{ ...thread.seats[0], role: "solo", turn: "new" }];
