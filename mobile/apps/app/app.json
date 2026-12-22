@@ -158,7 +158,8 @@
       "fallbackToCacheTimeout": 0,
       "requestHeaders": {
         "expo-channel-name": "production"
-      }
+      },
+      "url": "https://u.expo.dev/774fa856-bc2c-4ef9-be1c-b818e85d31ee"
     },
     "owner": "moon-technica"
   }

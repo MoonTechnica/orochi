@@ -27,4 +27,4 @@ if (id && !j.expo.updates.url) {
   fs.writeFileSync("app.json", JSON.stringify(j, null, 2) + "\n");
   console.error("app.json: updates.url set; install a new build once (mise run mobile:install)");
 }'
-npx --yes eas-cli update --channel production --platform ios --message "$message" --non-interactive
+npx --yes eas-cli update --channel production --platform ios --environment production --message "$message" --non-interactive
