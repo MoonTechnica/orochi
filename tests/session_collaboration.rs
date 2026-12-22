@@ -1333,7 +1333,9 @@ mod graph {
             vec![part("a", &["../outside"], &[])],
             vec![part("a", &["/etc"], &[])],
             vec![],
-            (0..13).map(|i| part(&format!("p{i}"), &[], &[])).collect(),
+            (0..=orochi::collaboration::graph::MAX_PARTS)
+                .map(|i| part(&format!("p{i}"), &[], &[]))
+                .collect(),
         ];
         for parts in refused {
             assert!(waves(&parts, 4).is_err(), "{parts:?}");
@@ -1906,6 +1908,15 @@ fn a_divided_design_seats_one_implementer_for_each_part_that_runs_at_once() {
         .iter()
         .map(|id| part(id, &[id], &[]))
         .collect();
+    let bounded = plan::with_parts_limit(&task, wide.clone(), 8).unwrap();
+    assert_eq!(
+        bounded
+            .participants
+            .iter()
+            .filter(|p| p.role == Role::Implementer)
+            .count(),
+        4
+    );
     let team = plan::with_parts(&task, wide).unwrap();
     team.validate(&Config::default()).unwrap();
     assert_eq!(
@@ -1913,7 +1924,7 @@ fn a_divided_design_seats_one_implementer_for_each_part_that_runs_at_once() {
             .iter()
             .filter(|p| p.role == Role::Implementer)
             .count(),
-        4
+        5
     );
     // Nothing to run side by side, or nothing Orochi can order: no team.
     let chain = vec![part("a", &["a"], &[]), part("b", &["b"], &["a"])];
@@ -2245,4 +2256,76 @@ fn collaboration_scopes_profiles_hooks_and_servers_to_the_chosen_seat() {
             && prompt.contains("REVIEW_CONTEXT"),
         "{prompt}"
     );
+}
+
+#[test]
+fn large_work_graph_respects_a_narrow_team_and_cross_module_dependencies() {
+    use orochi::collaboration::{
+        graph::{MAX_PARTS, waves},
+        plan,
+    };
+    use orochi::router::profiler;
+    let dir = tempfile::tempdir().unwrap();
+    let mut task = profiler::profile("32人の開発チームでモジュールを分担して実装", dir.path());
+    task.seats = Some(32);
+    let parts: Vec<_> = (0..MAX_PARTS)
+        .map(|i| Part {
+            id: format!("part-{i}"),
+            paths: vec![format!("src/area-{}", i % 32)],
+            brief: format!("Deliver part {i}"),
+            after: if i >= 32 {
+                vec![
+                    format!("part-{}", i - 32),
+                    format!("part-{}", (i - 32) / 32 * 32 + (i + 1) % 32),
+                ]
+            } else {
+                vec![]
+            },
+        })
+        .collect();
+    let mut config = Config::default();
+    config.org.max_members = 32;
+    for limit in [4, 10, 32] {
+        let plan = plan::with_parts_limit(&task, parts.clone(), limit).unwrap();
+        plan.validate(&config).unwrap();
+        assert!(plan.participants.len() <= limit);
+        let work = plan
+            .participants
+            .iter()
+            .filter(|p| p.role == Role::Implementer)
+            .count();
+        assert_eq!(work, limit - 2);
+        let mut seen = std::collections::BTreeSet::new();
+        for wave in plan.waves().unwrap() {
+            assert!(wave.len() <= work);
+            let mut next = seen.clone();
+            for unit in wave {
+                let mut local = seen.clone();
+                for part_name in unit.parts {
+                    let job = parts.iter().find(|p| p.id == part_name).unwrap();
+                    assert!(job.after.iter().all(|dep| local.contains(dep)));
+                    local.insert(part_name.clone());
+                    assert!(next.insert(part_name));
+                }
+            }
+            seen = next;
+        }
+        assert_eq!(seen.len(), MAX_PARTS);
+    }
+    let mut linear = parts.clone();
+    for (n, p) in linear.iter_mut().enumerate() {
+        p.after = if n == 0 {
+            vec![]
+        } else {
+            vec![format!("part-{}", n - 1)]
+        };
+    }
+    let chain = waves(&linear, 32).unwrap();
+    assert_eq!(chain.len(), 1);
+    assert_eq!(chain[0][0].parts.len(), MAX_PARTS);
+    let case = [
+        part("upper", &["Map"], &[]),
+        part("lower", &["map/小学校.luau"], &[]),
+    ];
+    assert_eq!(waves(&case, 10).unwrap()[0].len(), 1);
 }

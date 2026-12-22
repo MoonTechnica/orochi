@@ -7,7 +7,7 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, path::Path};
 
-pub const MAX_PARTS: usize = 12;
+pub const MAX_PARTS: usize = 128;
 const MAX_BRIEF: usize = 2048;
 const MAX_ID: usize = 32;
 
@@ -47,36 +47,13 @@ fn valid_id(id: &str) -> bool {
 
 /// Two parts may touch the same file: the same path, one inside the other, or either one
 /// never said where it writes.
-fn overlap(a: &[String], b: &[String]) -> bool {
+pub(crate) fn overlap(a: &[String], b: &[String]) -> bool {
     a.is_empty()
         || b.is_empty()
         || a.iter().any(|x| {
             b.iter()
                 .any(|y| Path::new(x).starts_with(y) || Path::new(y).starts_with(x))
         })
-}
-
-/// Dependencies including conservative ordering for potentially overlapping writes.
-pub(super) fn dependencies(parts: &[Part]) -> Result<Vec<Vec<bool>>> {
-    // Reuse the existing validation, including cycle and path checks.
-    waves(parts, parts.len().max(1))?;
-    let n = parts.len();
-    let mut edges = vec![vec![false; n]; n];
-    for (j, part) in parts.iter().enumerate() {
-        for dependency in &part.after {
-            let i = parts.iter().position(|p| p.id == *dependency).unwrap();
-            edges[i][j] = true;
-        }
-    }
-    for i in 0..n {
-        for j in i + 1..n {
-            let reach = closure(&edges);
-            if !reach[i][j] && !reach[j][i] && overlap(&parts[i].paths, &parts[j].paths) {
-                edges[i][j] = true;
-            }
-        }
-    }
-    Ok(closure(&edges))
 }
 
 fn closure(edges: &[Vec<bool>]) -> Vec<Vec<bool>> {
@@ -116,20 +93,39 @@ fn reduced(nodes: &[Vec<usize>], before: &[Vec<bool>]) -> Vec<Vec<bool>> {
 
 /// Fuses a group into its only successor while that successor has no other predecessor.
 fn contract(nodes: &mut Vec<Vec<usize>>, before: &[Vec<bool>]) {
-    loop {
-        let edges = reduced(nodes, before);
-        let n = nodes.len();
-        let chain = (0..n).find_map(|a| {
-            let next: Vec<usize> = (0..n).filter(|b| edges[a][*b]).collect();
-            (next.len() == 1 && (0..n).filter(|p| edges[*p][next[0]]).count() == 1)
-                .then(|| (a, next[0]))
-        });
-        let Some((a, b)) = chain else { return };
-        let tail = nodes.remove(b);
-        let a = if b < a { a - 1 } else { a };
-        nodes[a].extend(tail);
-        nodes.sort_by_key(|members| members.iter().min().copied());
+    // Collapse every linear chain in one pass. Each contracted edge has one
+    // predecessor at the destination and one successor at the source.
+    let edges = reduced(nodes, before);
+    let mut follows = vec![None; nodes.len()];
+    let mut has_parent = vec![false; nodes.len()];
+    for (i, row) in edges.iter().enumerate() {
+        let mut children = (0..row.len()).filter(|j| row[*j]);
+        if let Some(j) = children.next()
+            && children.next().is_none()
+            && edges.iter().filter(|r| r[j]).count() == 1
+        {
+            follows[i] = Some(j);
+            has_parent[j] = true;
+        }
     }
+    if has_parent.iter().all(|present| !*present) {
+        return;
+    }
+    let mut chains = vec![];
+    for (i, parent) in has_parent.into_iter().enumerate() {
+        if parent {
+            continue;
+        }
+        let mut next = Some(i);
+        let mut chain = vec![];
+        while let Some(at) = next {
+            chain.append(&mut nodes[at]);
+            next = follows[at];
+        }
+        chains.push(chain);
+    }
+    chains.sort_by_key(|members| members.iter().min().copied());
+    *nodes = chains;
 }
 
 /// Longest-path layers, each in listed order.
@@ -153,14 +149,14 @@ fn layers(nodes: &[Vec<usize>], before: &[Vec<bool>]) -> Vec<Vec<usize>> {
         .collect()
 }
 
-/// The waves a list of parts runs in when at most `width` sessions may work at once.
-/// Refuses the whole list rather than trimming it into something nobody proposed.
-pub fn waves(parts: &[Part], width: usize) -> Result<Vec<Vec<Unit>>> {
+/// Shared by the preview and the ready queue. Insert a new edge by connecting
+/// the predecessors of its source to the successors of its destination. Recomputing
+/// the whole transitive closure per pair used to make large plans impractical.
+pub(super) fn dependencies(parts: &[Part]) -> Result<Vec<Vec<bool>>> {
     ensure!(
         (1..=MAX_PARTS).contains(&parts.len()),
         "a work graph has 1..={MAX_PARTS} parts"
     );
-    ensure!(width >= 1, "a work graph needs at least one seat");
     let mut ids = BTreeSet::new();
     for part in parts {
         ensure!(
@@ -195,21 +191,42 @@ pub fn waves(parts: &[Part], width: usize) -> Result<Vec<Vec<Unit>>> {
             before[i][j] = true;
         }
     }
-    let reach = closure(&before);
+    let mut reach = closure(&before);
     ensure!(
         (0..n).all(|i| !reach[i][i]),
         "the parts wait for each other in a cycle"
     );
     // Neither order was stated, but both may write the same place: the one listed first goes
     // first. Ordering an unordered pair can never close a cycle.
+    // Compare conservatively even on case-insensitive checkouts.
+    let keys: Vec<Vec<String>> = parts
+        .iter()
+        .map(|p| p.paths.iter().map(|s| s.to_lowercase()).collect())
+        .collect();
     for i in 0..n {
         for j in i + 1..n {
-            let reach = closure(&before);
-            if !reach[i][j] && !reach[j][i] && overlap(&parts[i].paths, &parts[j].paths) {
-                before[i][j] = true;
+            if !reach[i][j] && !reach[j][i] && overlap(&keys[i], &keys[j]) {
+                let mut successors = reach[j].clone();
+                successors[j] = true;
+                for (prior, row) in reach.iter_mut().enumerate() {
+                    if prior == i || row[i] {
+                        for (edge, after) in row.iter_mut().zip(&successors) {
+                            *edge |= after;
+                        }
+                    }
+                }
             }
         }
     }
+    Ok(reach)
+}
+
+/// The waves a list of parts runs in when at most `width` sessions may work at once.
+/// Refuses the whole list rather than trimming it into something nobody proposed.
+pub fn waves(parts: &[Part], width: usize) -> Result<Vec<Vec<Unit>>> {
+    ensure!(width >= 1, "a work graph needs at least one seat");
+    let mut before = dependencies(parts)?;
+    let n = parts.len();
     let mut nodes: Vec<Vec<usize>> = (0..n).map(|i| vec![i]).collect();
     let levels = loop {
         contract(&mut nodes, &before);

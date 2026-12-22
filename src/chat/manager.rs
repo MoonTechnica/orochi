@@ -111,7 +111,7 @@ pub enum Done {
         stale: Option<Trial>,
     },
     /// The user's answer to an apply question.
-    Decision { trial: String, yes: bool },
+    Decision { trial: String, yes: Option<bool> },
 }
 
 type Run<'a> = Pin<Box<dyn Future<Output = Done> + 'a>>;
@@ -140,6 +140,9 @@ pub struct Manager<'a> {
     pub reports: Vec<(String, Instant)>,
     /// Applies the user (or the gate) approved, waiting for the tree to be free.
     pub approved: VecDeque<String>,
+    pub trial_scopes: BTreeMap<String, (u64, i64)>,
+    pub approval_scopes: BTreeMap<String, u64>,
+    decisions: BTreeMap<String, tokio::sync::oneshot::Sender<()>>,
     inbox: Option<crate::mailbox::Inbox>,
     /// Messages that reached the inbox, with when.
     pub mail: Vec<(crate::mailbox::Message, Instant)>,
@@ -388,17 +391,7 @@ impl<'a> Manager<'a> {
                 .unwrap_or_else(|| env.root.to_path_buf()),
             None => env.root.to_path_buf(),
         };
-        let (source, workspace_entry, directory) = (
-            target,
-            crate::workspaces::Workspace {
-                name: found.name.clone(),
-                root: found.root.clone(),
-                base: found.base.clone(),
-                title: found.title.clone(),
-                parent: found.parent.clone(),
-            },
-            env.workspace.clone(),
-        );
+        let (source, workspace_entry, directory) = (target, found.clone(), env.workspace.clone());
         self.running.push(workspace.to_owned());
         self.runs.push(Box::pin(async move {
             let name = workspace_entry.name.clone();
@@ -541,6 +534,19 @@ impl<'a> Manager<'a> {
         Ok((trial.clone(), Gate::Ask(describe(&trial))))
     }
 
+    /// A newer instruction invalidates an apply that has not started writing.
+    pub fn invalidate_approvals(&mut self, scope: u64) {
+        self.approved
+            .retain(|id| self.approval_scopes.get(id) != Some(&scope));
+        self.decisions
+            .retain(|id, _| self.approval_scopes.get(id) != Some(&scope));
+    }
+
+    pub fn finish_decision(&mut self, trial: &str) {
+        self.decisions.remove(trial);
+        self.applying.retain(|id| id != trial);
+    }
+
     /// Waits for the terminal's answer to the apply question.
     pub fn await_decision(
         &mut self,
@@ -549,8 +555,14 @@ impl<'a> Manager<'a> {
     ) {
         let trial = trial.to_owned();
         self.applying.push(trial.clone());
+        let (send, cancel) = tokio::sync::oneshot::channel();
+        self.decisions.insert(trial.clone(), send);
         self.runs.push(Box::pin(async move {
-            let yes = receiver.await.ok().flatten().is_some();
+            let yes = tokio::select! {
+                biased;
+                _ = cancel => None,
+                answer = receiver => Some(answer.ok().flatten().is_some()),
+            };
             Done::Decision { trial, yes }
         }));
     }
@@ -559,20 +571,28 @@ impl<'a> Manager<'a> {
     pub fn await_prompt(&mut self, trial: &str, store: crate::activity::Shared, prompt: String) {
         let trial = trial.to_owned();
         self.applying.push(trial.clone());
+        let (send, cancel) = tokio::sync::oneshot::channel();
+        self.decisions.insert(trial.clone(), send);
         self.runs.push(Box::pin(async move {
-            loop {
-                let answered = store.lock().expect("activity store").prompt_answer(&prompt);
-                match answered {
-                    Ok(Some(answer)) => {
-                        return Done::Decision {
-                            trial,
-                            yes: answer.is_some(),
-                        };
+            let answered = async {
+                loop {
+                    let answered = store.lock().expect("activity store").prompt_answer(&prompt);
+                    match answered {
+                        Ok(Some(answer)) => return answer.is_some(),
+                        Ok(None) => tokio::time::sleep(Duration::from_millis(500)).await,
+                        Err(_) => return false,
                     }
-                    Ok(None) => tokio::time::sleep(Duration::from_millis(500)).await,
-                    Err(_) => return Done::Decision { trial, yes: false },
                 }
-            }
+            };
+            let yes = tokio::select! {
+                biased;
+                _ = cancel => {
+                    let _ = store.lock().expect("activity store").answer_prompt(&prompt, None, "orochi");
+                    None
+                }
+                answer = answered => Some(answer),
+            };
+            Done::Decision { trial, yes }
         }));
     }
 

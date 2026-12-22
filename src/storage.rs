@@ -50,7 +50,7 @@ SELECT agent, model, task_type, provider, reasoning_level, mode,
                          THEN json_extract(record,'$.duration_ms') END), 0.0)
          AS mean_duration_ms,
        max(started_at) AS last_at
-FROM runs WHERE purpose='execution'
+FROM runs WHERE purpose='execution' AND error_kind IS NOT 'incomplete'
 GROUP BY agent, model, task_type, provider, reasoning_level, mode;
 
 DROP VIEW IF EXISTS v_runtime;
@@ -387,7 +387,7 @@ impl Store {
             let Ok(run) = serde_json::from_str::<RunRecord>(&row?) else {
                 continue;
             };
-            let Some(total) = run.usage.weighted() else {
+            let Some(total) = run.usage.weighted_turn(&run.candidate.agent) else {
                 continue;
             };
             let sample = (total, size_prior(run.context_size, run.scope));
@@ -445,7 +445,7 @@ impl Store {
             let (model, usage) = row?;
             if let Some(total) = usage
                 .and_then(|json| serde_json::from_str::<Usage>(&json).ok())
-                .and_then(|usage| usage.weighted())
+                .and_then(|usage| usage.weighted_turn(agent))
             {
                 all.push(total);
                 by_model.entry(model).or_default().push(total);
@@ -480,7 +480,7 @@ impl Store {
             // Weighted, to stay in the unit `typical_tokens` reports: a classification is one
             // short turn and is not cache-dominated the way the work is, so the two do not
             // shrink alike (measured 2026-09-22: 1.4x against 3.7x).
-            let Some(total) = run.usage.weighted() else {
+            let Some(total) = run.usage.weighted_turn(&run.candidate.agent) else {
                 continue;
             };
             let entry = spent.entry(run.candidate.agent).or_default();
@@ -583,7 +583,7 @@ impl Store {
             }
             if matches!(
                 run.error_kind.as_deref(),
-                Some("rate_limit" | "authentication" | "unavailable")
+                Some("rate_limit" | "authentication" | "unavailable" | "incomplete")
             ) {
                 continue;
             }
@@ -593,7 +593,7 @@ impl Store {
             }
             history.samples += 1;
             history.successes += usize::from(run.outcome == Outcome::Success);
-            if let Some(tokens) = run.usage.weighted() {
+            if let Some(tokens) = run.usage.weighted_turn(&run.candidate.agent) {
                 history.total_tokens += tokens as u64;
                 history.token_samples += 1;
             }
@@ -602,6 +602,31 @@ impl Store {
         Ok(history)
     }
     /// Match the arm and context before applying LIMIT; unrelated runs cannot crowd out samples.
+    pub(crate) fn recent_quality(&self, task: &TaskDescriptor, now: i64) -> Result<Vec<RunRecord>> {
+        // Bound the scan by the indexed recent window, including on a new
+        // task kind for which the store may have no matching records.
+        let mut statement = self.connection.prepare_cached(
+            "SELECT record FROM (
+                SELECT record,task_type,language,framework,complexity,started_at,rowid AS seq
+                FROM runs WHERE purpose='execution' AND started_at BETWEEN ?1 AND ?2
+                ORDER BY started_at DESC, rowid DESC LIMIT 256
+             ) WHERE task_type=?3 AND language=?4 AND framework IS ?5 AND complexity=?6
+             ORDER BY started_at DESC, seq DESC",
+        )?;
+        let rows = statement.query_map(
+            params![
+                now.saturating_sub(90 * 86400),
+                now,
+                task.task_type,
+                task.language,
+                task.framework,
+                task.complexity.key()
+            ],
+            |r| r.get::<_, String>(0),
+        )?;
+        rows.map(|row| Ok(serde_json::from_str(&row?)?)).collect()
+    }
+
     pub fn learning_runs(
         &self,
         candidate: &ExecutionCandidate,

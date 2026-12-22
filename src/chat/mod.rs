@@ -12,6 +12,7 @@ mod hold;
 pub mod host;
 pub mod manager;
 pub mod persist;
+mod team_finish;
 pub mod term;
 mod workflow;
 use persist::{Persisting, Round};
@@ -263,6 +264,10 @@ struct Message {
     /// The queued turn this message already is, when a client wrote it. `None` means the row
     /// is still to be written, which is what typing at a terminal does.
     queued: Option<String>,
+    steering_offer: Option<u64>,
+    /// A complete piped instruction waiting before this execution started. A capable
+    /// adapter may take it, but otherwise it remains an independent, ordered turn.
+    prequeued: bool,
     /// What the user asked for explicitly; otherwise Orochi decides.
     steps: Steps,
     /// Written by Orochi to hand background agents' results back to the lead, not typed.
@@ -444,10 +449,19 @@ struct Session<'a> {
     listening: bool,
     /// What the turn that started the helpers was classified as; their results are routed by it.
     helper_descriptor: Option<TaskDescriptor>,
+    report_scope: Option<u64>,
+    previous_requests: BTreeMap<u64, (String, Option<String>)>,
+    /// Report and persistent wakes belong to the initiating request, even
+    /// when another request has taken the foreground in the meantime.
+    retired_routes: BTreeMap<u64, BTreeSet<(String, String)>>,
+    reporting_previous: bool,
     /// How far each request is taken: `/level`, `--level`, the config, or words.
     level: Level,
     /// The request the persistent level is carrying through, while it is.
     persisting: Option<Persisting>,
+    corrections: String,
+    /// Kept between scheduler rounds so an interrupt cannot be lost before the next wake.
+    interrupt: crate::interrupt::Since,
     /// `/level` with nothing after it: the menu, run by the loop since it reads keys.
     level_menu: bool,
     /// Questions from seats other than the lead, first come first asked.
@@ -477,6 +491,9 @@ struct Recorded {
     thread: Option<String>,
     host: Option<String>,
     turn: Option<String>,
+    starting: Option<String>,
+    reserved_wake: Option<String>,
+    request_turn: Option<String>,
     /// What this session is to the store: a terminal a person types at, or a headless host a
     /// client queued work for. It names the owner and the origin of the turns it writes.
     kind: &'static str,
@@ -484,6 +501,16 @@ struct Recorded {
 }
 
 impl Recorded {
+    fn pending_stop(&self) -> Option<crate::activity::TurnStop> {
+        let target = self.turn.as_deref().or(self.starting.as_deref())?;
+        self.store()
+            .pending_stop(self.thread.as_deref()?, target)
+            .unwrap_or_else(|error| {
+                tracing::warn!(%error, "could not check a pending stop");
+                None
+            })
+    }
+
     fn open(
         config: &Config,
         store: &Store,
@@ -507,6 +534,9 @@ impl Recorded {
                 kind: if headless { "headless" } else { "terminal" },
                 origin: if headless { "desktop" } else { "terminal" },
                 turn: None,
+                starting: None,
+                reserved_wake: None,
+                request_turn: None,
             })
         })() {
             Ok(recorded) => Some(recorded),
@@ -556,13 +586,24 @@ impl Recorded {
         self.activity.lock().expect("activity store")
     }
 
+    fn release_wake(&mut self, successor: Option<&str>) -> Result<bool> {
+        let (Some(thread), Some(previous)) = (&self.thread, &self.reserved_wake) else {
+            return Ok(false);
+        };
+        let stopped = self.store().release_wake(thread, previous, successor)?;
+        self.reserved_wake = None;
+        Ok(stopped)
+    }
+
     /// `/new`: the next message opens a thread of its own.
     fn reset(&mut self) {
+        let _ = self.release_wake(None);
         if let Some(host) = self.host.take() {
             let _ = self.store().unregister_host(&host);
         }
         self.thread = None;
         self.turn = None;
+        self.request_turn = None;
     }
 }
 
@@ -605,9 +646,8 @@ pub async fn run_with(
     options: Options,
     keys: Option<Keyboard>,
 ) -> Result<u8> {
-    // Esc and Ctrl-C interrupt by raising SIGINT, so the handler must exist before any turn.
-    #[cfg(unix)]
-    let _sigint = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
+    // Esc and Ctrl-C interrupt by raising SIGINT, so the latch must exist before any turn.
+    crate::interrupt::listen().await;
     let headless = keys.is_some();
     let tty = !headless
         && options.request.is_none()
@@ -679,8 +719,14 @@ pub async fn run_with(
         descriptor: None,
         listening: true,
         helper_descriptor: None,
+        report_scope: None,
+        previous_requests: BTreeMap::new(),
+        retired_routes: BTreeMap::new(),
+        reporting_previous: false,
         level,
         persisting: None,
+        corrections: String::new(),
+        interrupt: crate::interrupt::mark(),
         level_menu: false,
         asks: VecDeque::new(),
         stopped: vec![],
@@ -711,6 +757,9 @@ pub async fn run_with(
     // The host learns who is in the pane before the first message, not with it.
     session.view.report();
     let code = session.serve().await;
+    if let Some(recorded) = &mut session.recorded {
+        let _ = recorded.release_wake(None);
+    }
     // Whatever the lead did not close, the conversation's end closes: no worktree outlives it.
     session.sweep_workspaces("still open");
     session.distill().await;
@@ -765,11 +814,26 @@ impl<'a> Session<'a> {
                 if self.quit {
                     break None;
                 }
+                if self.interrupt.interrupted() {
+                    self.stop_current_request();
+                }
+                if let Some(recorded) = &mut self.recorded
+                    && let (Some(thread), Some(previous)) =
+                        (&recorded.thread, &recorded.reserved_wake)
+                    && (self.persisting.is_none()
+                        || recorded.store().interrupt_pending(thread, previous)?)
+                    && recorded.release_wake(None)?
+                {
+                    self.stop_current_request();
+                    continue;
+                }
                 // A request held for the agents' limits resumes once the first limit lifts.
                 if self
                     .waiting
                     .as_ref()
                     .is_some_and(|pending| pending.wake <= now())
+                    && self.queue.is_empty()
+                    && !self.background.paused()
                 {
                     let Some(held) = self.resume_held() else {
                         continue;
@@ -803,11 +867,24 @@ impl<'a> Session<'a> {
                 if !stopped.is_empty() {
                     self.stopped.push(background::completion(&stopped));
                 }
+                if let Some(feed) = &self.feed {
+                    self.results.retain(|finished| {
+                        !finished
+                            .merge_receipt
+                            .as_deref()
+                            .is_some_and(|id| feed.mailbox.finish_received(id).unwrap_or(false))
+                    });
+                }
                 // One report goes back alone only once nothing else is still at work, or it has
                 // waited long enough; siblings that finish close together go back together.
+                let can_wake = |report: &&background::Finished| {
+                    !self.background.suspended.contains(&report.post.request)
+                };
+                let available_reports = self.results.iter().any(|report| can_wake(&report));
                 let held = self
                     .results
                     .iter()
+                    .filter(can_wake)
                     .map(|f| f.ended)
                     .min()
                     .is_some_and(|ended| ended.elapsed() >= background::HOLD);
@@ -816,21 +893,39 @@ impl<'a> Session<'a> {
                 // rather than a trial still waiting to be written (measured 2026-10-16: woken
                 // first, a lead asked for the apply a second time).
                 if let Some(id) = self.manager.approved.pop_front() {
-                    let env = self.env();
-                    self.manager.run_apply(env, &id);
+                    if !self
+                        .manager
+                        .approval_scopes
+                        .get(&id)
+                        .is_some_and(|scope| self.background.suspended.contains(scope))
+                    {
+                        let env = self.env();
+                        self.manager.run_apply(env, &id);
+                    }
                     continue;
                 }
                 // A trial or apply under way holds the lead back too: a wake would take the
                 // repository lock the apply needs, and the wake should carry its outcome.
+                if let Some(feed) = &self.feed {
+                    team_finish::deliver(feed, &mut self.background, self.recorded.as_ref());
+                }
                 let idle_team = self.background.is_empty() && !self.manager.is_busy();
-                let results_due = !self.results.is_empty() && (idle_team || held);
-                if self.waiting.is_none() && (results_due || self.manager.due(idle_team)) {
+                let results_due = available_reports && (idle_team || held)
+                    || self.background.outcomes.iter().any(|(scope, _, at)| {
+                        !self.background.suspended.contains(scope)
+                            && (idle_team || at.elapsed() >= background::HOLD)
+                    });
+                if self.waiting.is_none()
+                    && self.background.finishes.is_empty()
+                    && (results_due || !self.background.paused() && self.manager.due(idle_team))
+                {
                     break Some(self.completion_message());
                 }
                 // The persistent level: once the team has gone quiet with work still open, the
                 // lead is woken to carry on, until the plan is done or it stops moving.
                 if self.waiting.is_none()
                     && self.persisting.is_some()
+                    && !self.background.paused()
                     && self.queue.is_empty()
                     && self.asks.is_empty()
                     && !self.team_working()
@@ -842,12 +937,19 @@ impl<'a> Session<'a> {
                     break None;
                 }
                 let key = tokio::select! {
+                    biased;
+                    _ = self.interrupt.wait() => {
+                        self.stop_current_request();
+                        continue;
+                    }
                     key = self.keyboard.next(), if self.listening => key,
                     _ = mail.tick(), if self.feed.is_some() => {
                         self.deliver();
                         self.manager.poll_inbox();
                         self.grant_idle();
-                        self.continue_mentioned();
+                        if !self.background.paused() {
+                            self.continue_mentioned();
+                        }
                         continue
                     }
                     event = self.background.next(), if !self.background.is_empty() => {
@@ -864,7 +966,36 @@ impl<'a> Session<'a> {
                         self.check_held();
                         continue
                     }
+                    _ = tokio::task::yield_now(), if !self.background.finishes.is_empty() && !self.manager.is_busy() => {
+                        let env = self.env();
+                        team_finish::step(self.feed.as_ref().expect("mailbox"), &mut self.background, &env, self.recorded.as_ref(), &mut self.results, false);
+                        continue
+                    }
                 };
+                let key = match key {
+                    Some(Key::StopSeat { thread, seat }) => {
+                        self.background.stop_seat(&thread, &seat);
+                        continue;
+                    }
+                    // Closing the named turn already applied these. A new turn
+                    // or a pending question must never receive the delayed key.
+                    Some(Key::StopRequest(_) | Key::InterruptTurn(_)) => continue,
+                    Some(Key::InterruptIdle) => Some(Key::Interrupt),
+                    other => other,
+                };
+                if matches!(key, Some(Key::Stop(None)))
+                    && let Some(feed) = &self.feed
+                    && !self.background.finishes.is_empty()
+                {
+                    let env = self.env();
+                    team_finish::cancel_all(
+                        feed,
+                        &mut self.background,
+                        &env,
+                        self.recorded.as_ref(),
+                        &mut self.results,
+                    );
+                }
                 // Input has ended, but the team has not: helpers still at work, a trial or an
                 // apply under way or approved, or results waiting to go back to the lead.
                 let ended = matches!(key, None | Some(Key::Eof)) && !self.tty;
@@ -873,10 +1004,6 @@ impl<'a> Session<'a> {
                     continue;
                 }
                 let Some(key) = key else { break None };
-                if !self.asks.is_empty() {
-                    self.idle_ask(key);
-                    continue;
-                }
                 if let Key::Stop(name) = &key {
                     match name {
                         Some(name) => {
@@ -884,6 +1011,10 @@ impl<'a> Session<'a> {
                         }
                         None => self.background.stop_all(),
                     }
+                    continue;
+                }
+                if !self.asks.is_empty() {
+                    self.idle_ask(key);
                     continue;
                 }
                 // A click on the status row's refresh button is `/usage`.
@@ -905,6 +1036,18 @@ impl<'a> Session<'a> {
                         continue;
                     }
                     Chord::Fire => {
+                        if let Some(feed) = &self.feed
+                            && !self.background.finishes.is_empty()
+                        {
+                            let env = self.env();
+                            team_finish::cancel_all(
+                                feed,
+                                &mut self.background,
+                                &env,
+                                self.recorded.as_ref(),
+                                &mut self.results,
+                            );
+                        }
                         self.background.stop_all();
                         continue;
                     }
@@ -965,6 +1108,10 @@ impl<'a> Session<'a> {
                         if self.cancel_held() {
                             continue;
                         }
+                        if self.team_working() && !self.background.paused() {
+                            self.stop_current_request();
+                            continue;
+                        }
                         if twice.interrupt {
                             break None;
                         }
@@ -994,7 +1141,21 @@ impl<'a> Session<'a> {
             let Some(message) = message else { break };
             // A turn that could not run (no agent could start, say) has said so; at a terminal
             // or for a host the conversation goes on. Piped, it still ends the run with its error.
-            if let Err(error) = self.run_turn(message).await {
+            if let Some(recorded) = &mut self.recorded {
+                // A fresh message supersedes the old wake. Never bind its delayed
+                // stop to the new assignment, including when the role is reused.
+                if !message.from_helpers && recorded.release_wake(None)? {
+                    self.stop_current_request();
+                }
+            }
+            if let Some(recorded) = &mut self.recorded {
+                recorded.starting = message.queued.clone();
+            }
+            let completed = self.run_report_or_turn(message).await;
+            if let Some(recorded) = &mut self.recorded {
+                recorded.starting = None;
+            }
+            if let Err(error) = completed {
                 if !self.tty && !self.headless {
                     return Err(error);
                 }
@@ -1009,7 +1170,10 @@ impl<'a> Session<'a> {
         self.seen_mention();
         let Some((command, argument)) = command(&message.text) else {
             // A message that mentions a member is a note to it, not a turn for the lead.
-            if self.note_to_members(&message.text) {
+            if steerable(&message)
+                && (!running || self.queue.is_empty())
+                && self.note_to_members(&message.text)
+            {
                 if let Some(turn) = &message.queued
                     && let Some(recorded) = &self.recorded
                     && let Err(error) = recorded
@@ -1019,6 +1183,7 @@ impl<'a> Session<'a> {
                     tracing::warn!(%error, "could not close a turn delivered as a member note");
                 }
                 self.view.term.prompt.clear();
+                self.continue_mentioned();
                 return None;
             }
             if running {
@@ -1133,6 +1298,14 @@ impl<'a> Session<'a> {
                 self.asks.clear();
                 self.manager.reset();
                 self.persisting = None;
+                self.corrections.clear();
+                self.background.suspended.clear();
+                self.background.merge_revisions.clear();
+                self.background.mcp_limits.clear();
+                self.background.outcomes.clear();
+                self.background.held_results.clear();
+                self.previous_requests.clear();
+                self.retired_routes.clear();
                 self.lead_name = None;
                 sync_pane(&mut self.view, &self.background, &self.results);
                 if stopped > 0 {
@@ -1203,6 +1376,8 @@ impl<'a> Session<'a> {
                     return Some(Message {
                         checkpoint: None,
                         queued: None,
+                        steering_offer: None,
+                        prequeued: false,
                         text: argument.to_owned(),
                         attachments: message.attachments,
                         steps: if command == "solo" {
@@ -1421,7 +1596,7 @@ impl<'a> Session<'a> {
                     && let Some(thread) = &recorded.thread
                 {
                     let store = recorded.store();
-                    for item in &closed {
+                    for item in closed.iter().filter(|item| item.how != "retained") {
                         let _ = store.close_workspace(thread, item);
                     }
                 }
@@ -1712,13 +1887,17 @@ impl<'a> Session<'a> {
         let decide = Decide {
             manager: &mut self.manager,
             asks: &mut self.asks,
+            results: &mut self.results,
             tty: self.tty,
             headless: self.headless,
             lead: self.lead_name.clone().unwrap_or_default(),
             by_person: false,
             said: String::new(),
+            request: "",
+            single: false,
             unattended: false,
             lead_reads_project_mail: false,
+            merge_pending: false,
         };
         let started = grant(
             feed,
@@ -1838,44 +2017,13 @@ impl<'a> Session<'a> {
     /// A message that mentions a member and not the lead is a note to that member, written in
     /// its thread: it reaches the member wherever it is, continues it if it had finished, and
     /// the lead sees it in the channel. Whether it was one.
-    fn note_to_members(&mut self, text: &str) -> bool {
-        if !text.contains('@') {
-            return false;
-        }
-        let (Some(feed), Some(recorded)) = (self.feed.as_ref(), self.recorded.as_ref()) else {
-            return false;
-        };
-        let Some(thread) = recorded.thread.clone() else {
-            return false;
-        };
-        let lead = self.lead_name.clone().unwrap_or_default();
-        let members: Vec<String> = self
-            .member_names()
-            .into_iter()
-            .map(|(name, _)| name)
-            .filter(|name| name != "channel" && *name != lead)
-            .collect();
-        let mut known = members.clone();
-        known.push(lead.clone());
-        known.push("lead".into());
-        let aliases = recorded
-            .store()
-            .members(&thread)
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|member| Some((member.name, member.display_name?)))
-            .collect::<Vec<_>>();
-        let mentions = crate::mailbox::member_mentions(text, &known, &aliases);
-        if mentions
-            .iter()
-            .any(|m| matches!(m.as_str(), "lead" | "channel") || *m == lead)
-            || !mentions.iter().any(|m| members.contains(m))
-        {
-            return false;
-        }
-        feed.mailbox
-            .speak_in(&feed.channel, None, text, Some(&thread), None)
-            .is_ok()
+    fn note_to_members(&self, text: &str) -> bool {
+        note_to_members(
+            self.feed.as_ref(),
+            self.recorded.as_ref(),
+            self.lead_name.as_deref().unwrap_or(""),
+            text,
+        )
     }
 
     /// Which member, if any, a message the person addressed to nobody is for: asked of the
@@ -2008,13 +2156,17 @@ impl<'a> Session<'a> {
         let decide = Decide {
             manager: &mut self.manager,
             asks: &mut self.asks,
+            results: &mut self.results,
             tty: self.tty,
             headless: self.headless,
             lead: self.lead_name.clone().unwrap_or_default(),
             by_person: false,
             said: String::new(),
+            request: "",
+            single: false,
             unattended: false,
             lead_reads_project_mail: false,
+            merge_pending: false,
         };
         grant(
             feed,
@@ -2032,10 +2184,20 @@ impl<'a> Session<'a> {
     /// apply running or approved, or a report, a message or a result the lead has not heard.
     fn team_working(&self) -> bool {
         !self.background.is_empty()
+            || !self.background.finishes.is_empty()
+            || !self.background.finish_deliveries.is_empty()
+            || self
+                .background
+                .outcomes
+                .iter()
+                .any(|(scope, _, _)| !self.background.suspended.contains(scope))
             || self.manager.is_busy()
             || !self.manager.approved.is_empty()
-            || self.manager.has_pending()
-            || !self.results.is_empty()
+            || (!self.background.paused() && self.manager.has_pending())
+            || self
+                .results
+                .iter()
+                .any(|report| !self.background.suspended.contains(&report.post.request))
     }
 
     /// What a finished trial or apply means, said and acted on.
@@ -2061,6 +2223,12 @@ impl<'a> Session<'a> {
     /// `/work`: the plan, the helpers, the worktrees and the merge trials.
     fn team_rows(&self) -> Vec<String> {
         let mut rows = vec![];
+        if let Some(recorded) = &self.recorded
+            && let Some(thread) = &recorded.thread
+            && let Ok(Some(group)) = recorded.store().development_team(thread)
+        {
+            rows.extend(group.lines());
+        }
         if let Some(plan) = &self.manager.plan {
             for (index, step) in plan.plan.iter().enumerate() {
                 rows.push(format!(
@@ -2179,6 +2347,8 @@ impl<'a> Session<'a> {
                 self.conversation.remember(&user, &agent);
             }
         }
+        let _ = store.reconcile_side_seats(thread);
+        self.conversation.development_team = store.project_team_size(thread).unwrap_or_default();
         if let Ok(Some(plan)) = store.management(thread)
             && let Ok(plan) = serde_json::from_str(&plan)
         {
@@ -2189,10 +2359,29 @@ impl<'a> Session<'a> {
         }
     }
 
-    /// The results the helpers left, as one message the lead gets next.
+    /// Deliver one request's results with its own history and interruption scope.
     fn completion_message(&mut self) -> Message {
-        let finished = std::mem::take(&mut self.results);
-        let stopped = std::mem::take(&mut self.stopped);
+        let current = self.background.request;
+        let scope = self
+            .results
+            .iter()
+            .map(|report| report.post.request)
+            .chain(self.background.outcomes.iter().map(|(scope, _, _)| *scope))
+            .find(|scope| !self.background.suspended.contains(scope))
+            .unwrap_or(current);
+        self.report_scope = Some(scope);
+        let (finished, deferred): (Vec<_>, Vec<_>) = std::mem::take(&mut self.results)
+            .into_iter()
+            .partition(|report| {
+                report.post.request == scope && !self.background.suspended.contains(&scope)
+            });
+        self.results = deferred;
+        let paused = self.background.paused();
+        let stopped = if paused || scope != current {
+            Vec::new()
+        } else {
+            std::mem::take(&mut self.stopped)
+        };
         self.helper_descriptor = finished.first().map(|f| f.descriptor.clone());
         self.hired.extend(
             finished
@@ -2210,7 +2399,21 @@ impl<'a> Session<'a> {
         for note in stopped {
             text = format!("{text}\n\n{note}");
         }
-        let (parts, origin) = self.manager.take();
+        let (mut parts, origin) = if paused || scope != current {
+            (Vec::new(), "mail")
+        } else {
+            self.manager.take()
+        };
+        let mut merge_report = false;
+        self.background.outcomes.retain(|(owner, note, _)| {
+            if *owner == scope && !self.background.suspended.contains(owner) {
+                parts.push(note.clone());
+                merge_report = true;
+                false
+            } else {
+                true
+            }
+        });
         // What a routine's helpers said is still that routine's turn: read-only, nobody at the
         // keyboard, and the report the keeper tells.
         let routine = self.recorded.as_ref().is_some_and(|r| {
@@ -2227,19 +2430,72 @@ impl<'a> Session<'a> {
         }
         Message {
             checkpoint: None,
-            text,
+            text: if scope == current {
+                with_corrections(&text, &self.corrections)
+            } else {
+                let history = self
+                    .previous_requests
+                    .get(&scope)
+                    .map_or("", |context| context.0.as_str());
+                with_corrections(&text, history)
+            },
             attachments: vec![],
             queued: None,
+            steering_offer: None,
+            prequeued: false,
             steps: Steps::Solo,
             from_helpers: true,
             origin: Some(if routine {
                 "routine"
+            } else if finished.is_empty() && merge_report {
+                "merge"
             } else if finished.is_empty() {
                 origin
             } else {
                 "background"
             }),
         }
+    }
+
+    async fn run_report_or_turn(&mut self, message: Message) -> Result<()> {
+        let Some(scope) = self
+            .report_scope
+            .take()
+            .filter(|scope| *scope != self.background.request)
+        else {
+            return self.run_turn(message).await;
+        };
+        let current = std::mem::replace(&mut self.background.request, scope);
+        let (corrections, request_turn) = self.previous_requests.remove(&scope).unwrap_or_default();
+        let current_corrections = std::mem::replace(&mut self.corrections, corrections);
+        let current_turn = self
+            .recorded
+            .as_mut()
+            .and_then(|recorded| std::mem::replace(&mut recorded.request_turn, request_turn));
+        let watch = self.background.watch.take();
+        let plan = self.manager.plan.take();
+        let persisting = self.persisting.take();
+        let conversation = std::mem::take(&mut self.conversation);
+        let lead = self.lead_name.clone();
+        self.reporting_previous = true;
+        let result = self.run_turn(message).await;
+        self.reporting_previous = false;
+        self.background.request = current;
+        self.background.watch = watch;
+        self.manager.plan = plan;
+        self.persisting = persisting;
+        self.conversation = conversation;
+        self.lead_name = lead;
+        self.previous_requests.insert(
+            scope,
+            (
+                std::mem::replace(&mut self.corrections, current_corrections),
+                self.recorded.as_mut().and_then(|recorded| {
+                    std::mem::replace(&mut recorded.request_turn, current_turn)
+                }),
+            ),
+        );
+        result
     }
 
     /// The accounts line, read again at most every 30 seconds: the status row is redrawn on
@@ -2556,6 +2812,14 @@ fn press(term: &mut Term, key: Key, root: &Path) -> Action {
     let picking = !term.suggestions.is_empty();
     let navigating = picking && matches!(key, Key::Up | Key::Down);
     match key {
+        Key::PipeLine(text, _) => {
+            paste(term, &text, root);
+            let mut action = press(term, Key::Enter, root);
+            if let Action::Send(message) = &mut action {
+                message.prequeued = steerable(message);
+            }
+            return action;
+        }
         Key::Queued {
             turn,
             text,
@@ -2580,6 +2844,8 @@ fn press(term: &mut Term, key: Key, root: &Path) -> Action {
             return Action::Send(Message {
                 checkpoint: None,
                 queued: Some(turn),
+                steering_offer: None,
+                prequeued: false,
                 text,
                 attachments,
                 steps: Steps::Auto,
@@ -2614,6 +2880,8 @@ fn press(term: &mut Term, key: Key, root: &Path) -> Action {
                 return Action::Send(Message {
                     checkpoint: None,
                     queued: None,
+                    steering_offer: None,
+                    prequeued: false,
                     text,
                     attachments,
                     steps: Steps::Auto,
@@ -2638,7 +2906,14 @@ fn press(term: &mut Term, key: Key, root: &Path) -> Action {
         Key::End => term.prompt.end(),
         Key::KillLine => term.prompt.kill_line(),
         Key::KillWord => term.prompt.kill_word(),
-        Key::Clear | Key::CtrlX | Key::Stop(_) | Key::Click { .. } => {}
+        Key::Clear
+        | Key::CtrlX
+        | Key::Stop(_)
+        | Key::InterruptIdle
+        | Key::InterruptTurn(_)
+        | Key::StopSeat { .. }
+        | Key::StopRequest(_)
+        | Key::Click { .. } => {}
         Key::Tab if picking => accept(term),
         Key::Tab => complete(term, root),
         Key::ShiftTab => return Action::Cycle,
@@ -2957,6 +3232,68 @@ fn strings(value: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
+fn resume_development(task: &TaskDescriptor, request: &str) -> bool {
+    let text = request.to_lowercase();
+    let has = |words: &[&str]| words.iter().any(|word| text.contains(word));
+    if task.collaborative
+        || matches!(
+            task.task_type.as_str(),
+            "small_edit" | "discussion" | "general"
+        )
+        || crate::router::profiler::solo_request(&text)
+        || crate::router::profiler::status_only(&text)
+    {
+        return false;
+    }
+    let work = has(&[
+        "実装",
+        "改善",
+        "修正",
+        "対応して",
+        "検証して",
+        "テストして",
+        "作って",
+        "追加して",
+        "作り直",
+        "見直して",
+        "分担",
+        "直して",
+        "開発を続",
+        "作業を続",
+        "仕上げて",
+        "リファクタ",
+        "implement ",
+        "fix ",
+        "test ",
+        "develop ",
+        "refactor ",
+        "build ",
+        "add ",
+        "improve ",
+        "continue the work",
+    ]);
+    if !work
+        && (text.trim().ends_with(['?', '？'])
+            || has(&[
+                "状況",
+                "進捗",
+                "スクショ",
+                "見せて",
+                "どうやって",
+                "説明して",
+                "status",
+                "what happened",
+                "show me",
+                "screenshot",
+            ]))
+    {
+        return false;
+    }
+    work || task.long_horizon
+        || task.requires_architecture_change
+        || task.complexity >= crate::types::Complexity::Complex
+}
+
 fn is_bare_continuation(text: &str) -> bool {
     matches!(
         text.trim()
@@ -3081,6 +3418,8 @@ impl Session<'_> {
     }
 
     async fn run_turn(&mut self, mut message: Message) -> Result<()> {
+        let written = message.text.clone();
+        let mut resumed_request = None;
         // Settings edited in the window take effect for the next turn, without restarting
         // a conversation or changing the rules of helpers already running.
         // So do the MCP servers, skills and plugins every agent is given, whether the window
@@ -3099,6 +3438,7 @@ impl Session<'_> {
                 || updated.mcp != self.config.mcp
                 || updated.extensions != self.config.extensions
                 || updated.profiles != self.config.profiles
+                || updated.adaptive != self.config.adaptive
             {
                 if updated.agents != self.config.agents {
                     self.accounts = None;
@@ -3112,10 +3452,21 @@ impl Session<'_> {
                 fresh.mcp = updated.mcp;
                 fresh.extensions = updated.extensions;
                 fresh.profiles = updated.profiles;
+                fresh.adaptive = updated.adaptive;
             }
         }
         if message.origin != Some("resume") {
             self.cancel_held();
+        }
+        if let Some(checkpoint) = &message.checkpoint {
+            self.corrections
+                .clone_from(&checkpoint.progress.user_updates);
+            if let Some(recorded) = &mut self.recorded {
+                recorded.request_turn = checkpoint
+                    .request_turn
+                    .clone()
+                    .or_else(|| checkpoint.turn.clone());
+            }
         }
         // The decision model may have stopped since the session began, and the VM with it.
         if !message.from_helpers {
@@ -3142,30 +3493,43 @@ impl Session<'_> {
             && is_bare_continuation(&message.text)
             && let Some(recorded) = &self.recorded
             && let Some(thread) = &recorded.thread
-            && let Ok(requests) = recorded.store().recent_user_requests(thread)
-            && let Some(request) = requests
-                .into_iter()
-                .find(|text| !is_bare_continuation(text) && !text.trim().is_empty())
+            && let Ok(requests) = {
+                let store = recorded.store();
+                store.recent_user_requests(thread)
+            }
+            && let Some((turn, request)) = requests.into_iter().find(|(_, text)| {
+                let skip_status = self.config.adaptive.project_team
+                    && self.conversation.development_team.is_some()
+                    && crate::router::profiler::status_only(text);
+                !(is_bare_continuation(text) || text.trim().is_empty() || skip_status)
+            })
         {
             message.text = format!(
                 "{}\n\nContinue the user's earlier request:\n{}",
                 message.text,
                 bounded(&request, USER_CHARS)
             );
+            if let Ok(corrections) = recorded.store().user_corrections(&turn) {
+                message.text = with_corrections(&message.text, &corrections);
+            }
+            resumed_request = Some(turn);
         }
         // `@lead` only says who the message is for; the lead is asked what follows it.
+        let person = !message.from_helpers && message.origin.is_none();
+        let stopped = person && self.background.paused();
         let addressed = if message.from_helpers || message.origin.is_some() {
             None
         } else {
             let lead = self.lead_name.clone().unwrap_or_default();
             without_lead_mention(&message.text, &["lead", lead.as_str()])
         };
+        let routine_instruction = self.routine_instruction(&message);
         // Carrying on after reading the answer is a (small) vote for how it was routed. Carrying
         // on after stopping it is not: that is usually the user adding what they forgot to say.
         // What the helpers hand back is Orochi's doing, not the user's: it says nothing about
         // the last answer, is no part of what the user said, and is routed by the turn that
         // started them rather than classified again.
-        let task = if message.from_helpers {
+        let mut task = if message.from_helpers {
             self.awaiting = None;
             self.helper_descriptor
                 .take()
@@ -3183,14 +3547,21 @@ impl Session<'_> {
             while self.said.len() > SAID_MESSAGES {
                 self.said.pop_front();
             }
-            let asked = addressed.clone().unwrap_or_else(|| message.text.clone());
-            let Some(task) = self.profile(&asked).await else {
+            let asked = addressed
+                .as_deref()
+                .or(routine_instruction.as_deref())
+                .unwrap_or(&message.text);
+            let Some(task) = self.profile(asked).await else {
                 self.interrupt_startup(&message);
                 return Ok(());
             };
             task
         };
-        self.sign_in_where_needed(&task).await;
+        self.sign_in_where_needed(
+            &task,
+            routine_instruction.as_deref().unwrap_or(&message.text),
+        )
+        .await;
         // A level Orochi raised for the last request ends with it: a question asked afterwards
         // is not the hours-long work that was.
         if !message.from_helpers && message.origin.is_none() && self.carried {
@@ -3220,6 +3591,41 @@ impl Session<'_> {
                 Ok(Some(level)) if level != self.level => self.set_level(level),
                 Ok(_) => {}
                 Err(error) => tracing::debug!(%error, "a level nobody confirmed is not acted on"),
+            }
+        }
+        // Development membership survives intervening questions and a host restart.
+        // Do not pay for a second agent for status, a lookup, a late report or a solo turn.
+        if matches!(message.origin, Some("project_launch" | "brain_team"))
+            || (message.origin.is_none()
+                && !message.from_helpers
+                && message.steps != Steps::Solo
+                && task.collaborative
+                && task.task_type != "discussion")
+        {
+            self.conversation.development_team = Some(
+                task.seats
+                    .unwrap_or(2)
+                    .clamp(2, crate::router::roles::MAX_SEATS),
+            );
+        } else if self.config.adaptive.project_team
+            && let Some(width) = self.conversation.development_team
+            && !message.from_helpers
+            && message.origin.is_none()
+            && message.steps == Steps::Auto
+            && self.level != Level::Light
+            && self.feed.is_some()
+            && resume_development(&task, &message.text)
+        {
+            let available = self
+                .config
+                .org
+                .max_members
+                .saturating_sub(self.background.helpers.len());
+            if available >= 2 {
+                task.collaborative = true;
+                // A returning pair is a commitment to collaborate, not a fixed
+                // budget. Re-evaluate larger groups against the new work.
+                task.seats = (width == 3 && available >= 3).then_some(3);
             }
         }
         // A new project is hours of work and is carried through without being asked to be (the
@@ -3255,19 +3661,112 @@ impl Session<'_> {
         // A request the person makes at the persistent level is carried through to the end;
         // what Orochi itself sends on (a wake, the helpers' results) goes on with the same one.
         if !message.from_helpers && matches!(message.origin, None | Some("project_launch")) {
-            self.persisting = (self.level == Level::Persistent)
-                .then(|| Persisting::new(&message.text, &task, self.root));
+            let old = self.background.request;
+            if self
+                .background
+                .helpers
+                .iter()
+                .any(|helper| helper.post.request == old)
+                || self.results.iter().any(|report| report.post.request == old)
+                || self
+                    .background
+                    .waiting
+                    .iter()
+                    .any(|waiting| waiting.post.request == old)
+                || self
+                    .manager
+                    .trial_scopes
+                    .values()
+                    .any(|(scope, _)| *scope == old)
+                || self
+                    .manager
+                    .approval_scopes
+                    .values()
+                    .any(|scope| *scope == old)
+                || !self.background.finish_deliveries.is_empty()
+                || self
+                    .background
+                    .outcomes
+                    .iter()
+                    .any(|(scope, _, _)| *scope == old)
+            {
+                self.previous_requests.insert(
+                    old,
+                    (
+                        std::mem::take(&mut self.corrections),
+                        self.recorded
+                            .as_ref()
+                            .and_then(|recorded| recorded.request_turn.clone()),
+                    ),
+                );
+            }
+            if resumed_request.is_none()
+                && message.checkpoint.is_none()
+                && !is_bare_continuation(&written)
+            {
+                // A saved plan belongs to the preceding assignment, even after a restart.
+                self.manager.plan = None;
+                if let Some(recorded) = &self.recorded
+                    && let Some(thread) = &recorded.thread
+                {
+                    recorded.store().clear_management(thread)?;
+                }
+            }
+            self.retired_routes
+                .retain(|scope, _| self.previous_requests.contains_key(scope));
+            self.background.request += 1;
+            self.background.mcp_limits.insert(
+                self.background.request,
+                crate::router::mcp_intent::Restrictions::parse(&message.text),
+            );
+            self.corrections.clear();
+            self.persisting = (self.level == Level::Persistent).then(|| {
+                let mut descriptor = task.clone();
+                if message.steps == Steps::Solo {
+                    descriptor.seats = Some(1);
+                }
+                Persisting::new(&message.text, &descriptor, self.root)
+            });
             self.background.watch = None;
         }
         // One user message is one turn, whatever it takes to answer: the phases and seats
         // below are places at that turn's table, not turns of their own.
-        self.open_turn(&message, &task, &steps);
+        let as_written = Message {
+            text: written,
+            ..message.clone()
+        };
+        self.open_turn(&as_written, &task, &steps);
+        if message.from_helpers
+            && !self.reporting_previous
+            && let Some(recorded) = &mut self.recorded
+        {
+            let next = recorded.turn.clone();
+            if recorded.release_wake(next.as_deref())? && next.is_none() {
+                self.stop_current_request();
+                return Ok(());
+            }
+        }
+        if !message.from_helpers
+            && matches!(message.origin, None | Some("project_launch"))
+            && let Some(recorded) = &mut self.recorded
+        {
+            recorded.request_turn = resumed_request.or_else(|| recorded.turn.clone());
+        }
         // Recorded as written; sent without the mention.
         if let Some(text) = addressed {
             message.text = text;
         }
-        let mut turn = scheduler::Turn::default();
-        let result = if steps.is_empty() {
+        if person {
+            self.hear_suspended_work(stopped);
+        }
+        let mut turn = scheduler::Turn {
+            retired: self
+                .retired_routes
+                .remove(&self.background.request)
+                .unwrap_or_default(),
+            ..Default::default()
+        };
+        let mut result = if steps.is_empty() {
             let result = self
                 .execute(message.clone(), None, Some(task.clone()), &mut turn)
                 .await;
@@ -3290,6 +3789,24 @@ impl Session<'_> {
                 .await
                 .inspect_err(|error| self.view.result(ERR, &format!("✗ {error:#}")))
         };
+        if !turn.retired.is_empty() {
+            self.retired_routes
+                .insert(self.background.request, std::mem::take(&mut turn.retired));
+        }
+        if turn.user_interrupted || self.interrupt.interrupted() {
+            self.suspend_work();
+            result = Ok(130);
+        } else if turn.user_followup_pending
+            || turn.pause_reports
+            || turn.interruption.is_some_and(|kind| {
+                kind.stops_turn() || matches!(kind, ErrorKind::Authentication | ErrorKind::Timeout)
+            })
+        {
+            // Reports stay available, but cannot revive a stopped or exhausted
+            // lead, bypass a user decision, or overtake an unread correction.
+            self.suspend_work();
+            self.persisting = None;
+        }
         // A gateway request has an external owner. Once we return a final
         // response, only that owner can ask for another attempt.
         let external = message
@@ -3298,6 +3815,8 @@ impl Session<'_> {
             .zip(self.recorded.as_ref())
             .is_some_and(|(id, r)| r.store().acp_turn(id).unwrap_or(true));
         if !external
+            && !turn.user_followup_pending
+            && !turn.pause_reports
             && matches!(result, Ok(1))
             && turn.interruption == Some(ErrorKind::RateLimit)
             && let Some(wake) = turn.quota_reset
@@ -3351,11 +3870,19 @@ impl Session<'_> {
                 reset.as_deref(),
             );
         }
-        self.close_turn(match &result {
+        let stopped = self.close_turn(match &result {
             Ok(0) => crate::activity::TurnState::Completed,
             Ok(130) => crate::activity::TurnState::Interrupted,
             _ => crate::activity::TurnState::Failed,
         });
+        if let Some(stop) = stopped {
+            if stop == crate::activity::TurnStop::Team {
+                self.background.stop_request(self.background.request);
+            }
+            self.cancel_held();
+            self.suspend_work();
+            result = Ok(130);
+        }
         // A failed evaluation counts as a round that moved nothing.
         match &result {
             Ok(130) if self.persisting.take().is_some() => self
@@ -3370,6 +3897,83 @@ impl Session<'_> {
         }
         self.refresh_status(None);
         result.map(|_| ())
+    }
+
+    fn suspend_work(&mut self) {
+        self.interrupt = crate::interrupt::mark();
+        let request = self.background.request;
+        self.background.suspended.insert(request);
+        self.manager.invalidate_approvals(request);
+        self.background.watch = None;
+        let mut released = Vec::new();
+        self.background.waiting.retain(|waiting| {
+            if waiting.post.request != request {
+                return true;
+            }
+            for result in &waiting.results {
+                self.background.held_results.push(result.clone());
+            }
+            released.push(waiting.name.clone());
+            false
+        });
+        for name in released {
+            self.background.org.remove(&name);
+        }
+    }
+
+    fn stop_current_request(&mut self) {
+        if !self.team_working() && self.waiting.is_none() && self.persisting.is_none() {
+            self.interrupt = crate::interrupt::mark();
+            return;
+        }
+        self.cancel_held();
+        self.persisting = None;
+        self.suspend_work();
+        if let Some(feed) = &self.feed {
+            let env = self.env();
+            let scope = self.background.request;
+            team_finish::cancel_scope(
+                feed,
+                &mut self.background,
+                &env,
+                self.recorded.as_ref(),
+                &mut self.results,
+                scope,
+            );
+        }
+    }
+
+    fn hear_suspended_work(&mut self, stopped: bool) {
+        let (deferred, ready): (Vec<_>, Vec<_>) = std::mem::take(&mut self.results)
+            .into_iter()
+            .partition(|report| self.background.suspended.contains(&report.post.request));
+        self.results = ready;
+        if stopped {
+            self.background.held_results.append(&mut self.stopped);
+        }
+        self.background.outcomes.retain(|(scope, note, _)| {
+            if self.background.suspended.contains(scope) {
+                self.background.held_results.push(note.clone());
+                false
+            } else {
+                true
+            }
+        });
+        if !deferred.is_empty() {
+            self.background
+                .held_results
+                .push(background::completion(&deferred));
+        }
+        if !self.background.held_results.is_empty() {
+            let notes = std::mem::take(&mut self.background.held_results).join("\n\n");
+            let held = format!(
+                "Results held after the user stopped work. Recheck each against the current request before integrating.\n\n{notes}"
+            );
+            let pending = self.conversation.pending.take();
+            self.conversation.pending = Some(
+                pending.map_or_else(|| held.clone(), |pending| format!("{held}\n\n{pending}")),
+            );
+        }
     }
 
     fn set_level(&mut self, level: Level) {
@@ -3432,10 +4036,10 @@ impl Session<'_> {
             self.persisting = None;
             return None;
         }
-        let plan = self.manager.plan.clone();
-        let tree = crate::context::tree_fingerprint(self.root);
-        let limit = Duration::from_secs(self.config.scheduler.persist_total_secs);
         let persisting = self.persisting.as_mut()?;
+        let plan = self.manager.plan.clone();
+        let tree = crate::context::progress_fingerprint(self.root);
+        let limit = Duration::from_secs(self.config.scheduler.persist_total_secs);
         let decision = persisting.next(plan.as_ref(), tree, limit);
         let text = match decision {
             Round::Stop(reason) => {
@@ -3456,6 +4060,8 @@ impl Session<'_> {
             text,
             attachments: vec![],
             queued: None,
+            steering_offer: None,
+            prequeued: false,
             steps: Steps::Solo,
             from_helpers: true,
             origin: Some("persist"),
@@ -3465,9 +4071,13 @@ impl Session<'_> {
     /// The headless host already claimed this message, even though no agent has a seat yet.
     fn interrupt_startup(&mut self, message: &Message) {
         if let (Some(turn), Some(recorded)) = (&message.queued, &self.recorded)
-            && let Err(error) = recorded
-                .store()
-                .turn_state(turn, crate::activity::TurnState::Interrupted)
+            && let Some(thread) = &recorded.thread
+            && let Err(error) = recorded.store().finish_chat_turn(
+                thread,
+                turn,
+                crate::activity::TurnState::Interrupted,
+                false,
+            )
         {
             tracing::warn!(%error, "could not close an interrupted turn");
         }
@@ -3571,7 +4181,10 @@ impl Session<'_> {
         rows
     }
 
-    fn close_turn(&mut self, state: crate::activity::TurnState) {
+    fn close_turn(
+        &mut self,
+        state: crate::activity::TurnState,
+    ) -> Option<crate::activity::TurnStop> {
         // What this conversation is routed to, so `--continue` and a client can pick it up
         // where a process that has since exited left it.
         let current = self.conversation.current.as_ref().map(|c| {
@@ -3584,17 +4197,35 @@ impl Session<'_> {
             })
             .to_string()
         });
-        let Some(recorded) = &mut self.recorded else {
-            return;
-        };
-        if let Some(turn) = recorded.turn.take()
-            && let Err(error) = recorded.store().turn_state(&turn, state)
-        {
-            tracing::debug!(%error, "turn not closed");
+        let recorded = self.recorded.as_mut()?;
+        let mut stop = None;
+        if let (Some(thread), Some(turn)) = (&recorded.thread, recorded.turn.take()) {
+            let reserve = state == crate::activity::TurnState::Completed
+                && self.persisting.is_some()
+                && !self.reporting_previous
+                && !self.background.paused();
+            let finished = recorded
+                .store()
+                .finish_chat_turn(thread, &turn, state, reserve);
+            match finished {
+                Ok(control) => {
+                    stop = control;
+                    if reserve && control.is_none() {
+                        recorded.reserved_wake = Some(turn);
+                    }
+                }
+                Err(error) => tracing::warn!(%error, "turn not closed"),
+            }
         }
-        if let (Some(thread), Some(current)) = (recorded.thread.clone(), current) {
+        if let Some(thread) = &recorded.thread {
+            let _ = recorded.store().reconcile_side_seats(thread);
+        }
+        if let (Some(thread), Some(current)) = (recorded.thread.clone(), current)
+            && !self.reporting_previous
+        {
             let _ = recorded.store().set_continuation(&thread, Some(&current));
         }
+        stop
     }
 
     /// Lists what is remembered, with the ids `forget` takes. For looking, not for using:
@@ -3930,7 +4561,7 @@ impl Session<'_> {
     /// sign-in runs here and this turn has the token; with nobody at a keyboard the browser
     /// is opened on this machine and the turn goes on without waiting, the turn after the
     /// person finishes having it. Asked once a session for each server.
-    async fn sign_in_where_needed(&mut self, task: &TaskDescriptor) {
+    async fn sign_in_where_needed(&mut self, task: &TaskDescriptor, request: &str) {
         use crate::mcp::oauth::{self, State};
         if !self.config.mcp.sign_in {
             return;
@@ -3942,18 +4573,12 @@ impl Session<'_> {
         // Only a server the person put into Orochi or approved for this repository. One that
         // came with a plugin is not asked about: a browser opened for every plugin on the
         // machine, in runs nobody was watching (2026-12-18). `/mcp login` signs in to those.
-        let (inventory, _) = crate::mcp::inventory(&self.config.mcp, self.root, &choices);
-        let servers = inventory.into_iter().filter_map(|(server, source)| {
-            matches!(
-                source,
-                crate::mcp::Source::Configured
-                    | crate::mcp::Source::Repository {
-                        approval: crate::mcp::Approval::Approved,
-                        ..
-                    }
-            )
-            .then_some(server)
-        });
+        let mut focused = crate::mcp::Inventory::resolve(&self.config.mcp, self.root, &choices);
+        focused.focus(&self.config, task, request);
+        let servers = focused
+            .servers
+            .into_iter()
+            .filter(|server| focused.auto_sign_in.contains(&server.name));
         let vault = oauth::Vault::new(self.data, &self.config.mcp);
         let now = crate::types::now();
         for server in servers {
@@ -4179,6 +4804,21 @@ impl Session<'_> {
             .await
     }
 
+    /// The keeper adds standing instructions and retained output to the prompt.
+    /// Staffing and routing use the instruction of this firing.
+    fn routine_instruction(&self, message: &Message) -> Option<String> {
+        if message.origin != Some("routine") || message.from_helpers {
+            return None;
+        }
+        self.recorded
+            .as_ref()?
+            .store()
+            .routine_instruction(message.queued.as_deref()?)
+            .ok()
+            .flatten()
+            .filter(|instruction| message.text.contains(instruction))
+    }
+
     async fn refine_profile(
         &mut self,
         text: &str,
@@ -4215,11 +4855,38 @@ impl Session<'_> {
     async fn until_interrupted<T>(&mut self, work: impl Future<Output = T>) -> Option<T> {
         tokio::pin!(work);
         let mut listening = true;
+        let mut check = tokio::time::interval(Duration::from_millis(100));
         loop {
             tokio::select! {
                 biased;
+                _ = self.interrupt.wait() => return None,
+                _ = check.tick(), if self.recorded.is_some() => {
+                    if self.recorded.as_ref().and_then(Recorded::pending_stop).is_some() {
+                        return None;
+                    }
+                }
                 key = self.keyboard.next(), if listening => {
                     let Some(key) = key else { listening = false; continue };
+                    match &key {
+                        Key::StopSeat { thread, seat } => {
+                            self.background.stop_seat(thread, seat);
+                            continue;
+                        }
+                        Key::InterruptTurn(target) | Key::StopRequest(target) => {
+                            if let Some(recorded) = &self.recorded
+                                && recorded.turn.as_ref().or(recorded.starting.as_ref()) == Some(target)
+                                && recorded.pending_stop().is_some()
+                            {
+                                return None;
+                            }
+                            continue;
+                        }
+                        Key::Stop(None) => {
+                            self.background.stop_all();
+                            continue;
+                        }
+                        _ => {}
+                    }
                     match press(&mut self.view.term, key, self.root) {
                         Action::Escape | Action::Interrupt => return None,
                         Action::Send(message) => {
@@ -4252,7 +4919,14 @@ impl Session<'_> {
         if !self.tty || !matches!(message.steps, Steps::Auto) {
             return None;
         }
-        let plan = crate::collaboration::plan::with_parts(task, parts)?;
+        let plan = crate::collaboration::plan::with_parts_limit(
+            task,
+            parts,
+            self.config
+                .org
+                .max_members
+                .saturating_sub(self.background.occupied()),
+        )?;
         plan.validate(&self.config).ok()?;
         let waves = plan.waves()?;
         let limit = self.view.width().saturating_sub(4).max(20);
@@ -4700,9 +5374,17 @@ impl Session<'_> {
                     "\n\nPrevious deliverable to correct:\n{deliverable}"
                 ));
             }
+            text = with_corrections(&text, &self.corrections);
+            let mut checkpoint = message.checkpoint.clone();
+            if let Some(checkpoint) = &mut checkpoint {
+                // The workflow request already carries the complete ordered history.
+                checkpoint.progress.user_updates.clear();
+            }
             let step = Message {
-                checkpoint: message.checkpoint.clone(),
+                checkpoint,
                 queued: None,
+                steering_offer: None,
+                prequeued: false,
                 text,
                 attachments: if index == 0 {
                     message.attachments.clone()
@@ -4720,6 +5402,7 @@ impl Session<'_> {
             let seed = phase.profile(descriptor);
             let kind = seed.task_type.clone();
             let Some(mut profile) = self.refine_profile(&step.text, seed).await else {
+                turn.user_interrupted = true;
                 return Ok(130);
             };
             profile.task_type = kind;
@@ -4730,6 +5413,10 @@ impl Session<'_> {
             let designed = steps[index] == DESIGN;
             if code == 130 || self.quit {
                 return Ok(130);
+            }
+            if turn.user_followup_pending {
+                // A correction the agent did not take goes first as its own turn.
+                return Ok(code);
             }
             // An unfinished step cannot be reviewed as a deliverable. A
             // completed implementation with failing checks still can.
@@ -4774,6 +5461,8 @@ impl Session<'_> {
                         let team = Message {
                             checkpoint: None,
                             queued: None,
+                            steering_offer: None,
+                            prequeued: false,
                             text: format!(
                                 "{}\n\nThe design step concluded:\n{handover}",
                                 message.text
@@ -4783,6 +5472,8 @@ impl Session<'_> {
                             from_helpers: false,
                             origin: None,
                         };
+                        let mut team = team;
+                        team.text = with_corrections(&team.text, &self.corrections);
                         return self.collaborate(team, plan).await.map(|()| 0);
                     }
                     Proceed::Alone => self.view.note("carrying on as one agent"),
@@ -4975,8 +5666,25 @@ impl Session<'_> {
     ) -> Result<(u8, String)> {
         *turn = scheduler::Turn {
             step: phase.is_some(),
+            inherited_mcp: self
+                .background
+                .mcp_limits
+                .get(&self.background.request)
+                .cloned()
+                .unwrap_or_default(),
+            interrupt: Some(self.interrupt),
             ..Default::default()
         };
+        if self.interrupt.interrupted()
+            || self
+                .recorded
+                .as_ref()
+                .and_then(Recorded::pending_stop)
+                .is_some()
+        {
+            turn.user_interrupted = true;
+            return Ok((130, String::new()));
+        }
         let mut execution_config = self.config.clone();
         let directory = self.env().workspace;
         if crate::sandbox::placement(self.data, self.root, self.config.sandbox.force)?.is_some() {
@@ -4991,7 +5699,7 @@ impl Session<'_> {
                 crate::sandbox::ops::session(&sandbox, &data, &work)
             });
             let Some(result) = self.until_interrupted(&mut setup).await else {
-                self.close_turn(crate::activity::TurnState::Interrupted);
+                turn.user_interrupted = true;
                 self.view.result(WARN, "Interrupted");
                 self.refresh_status(None);
                 // Let provisioning settle before another turn can use the same sandbox.
@@ -5061,8 +5769,55 @@ impl Session<'_> {
             profile.long_horizon = true;
             profile.complexity = profile.complexity.max(crate::types::Complexity::Complex);
         }
+        let routine = message.origin == Some("routine");
+        let routine_team = routine && !message.from_helpers;
+        let routine_instruction = self.routine_instruction(&message);
+        let request = routine_instruction.as_deref().unwrap_or(&message.text);
+        // The routine's single pass can still have a read-only peer beside it.
+        let solo = phase.is_none()
+            && (self.level == Level::Light || (!routine_team && message.steps == Steps::Solo));
+        let (parent_limit, why) =
+            crate::router::staffing::capacity(&self.config, self.store, &profile, request);
+        let capacity = parent_limit
+            .saturating_sub(self.background.occupied())
+            .max(1);
+        let mut staffing = crate::router::staffing::Staffing::plan(
+            &profile,
+            request,
+            self.root,
+            self.worktrees
+                && self.feed.is_some()
+                && !guest
+                && !routine
+                && self.config.adaptive.project_team
+                && phase.is_none_or(|p| p.stage == IMPLEMENT),
+            solo,
+            capacity,
+            why,
+        );
+        staffing.organize(
+            &self.config.org,
+            self.background.org.reports(None).len(),
+            &profile,
+            request,
+        );
         let mut seats = crate::router::roles::seats(&profile);
-        if phase.is_some_and(|p| p.stage != IMPLEMENT) {
+        if self.config.adaptive.project_team
+            && !message.from_helpers
+            && message.origin.is_none()
+            && staffing.readers > 0
+            && seats.len() == 1
+            && seats[0].writes
+            && phase.is_none_or(|p| p.stage == IMPLEMENT)
+        {
+            seats.push(crate::router::roles::PARTNER);
+        }
+        if let Some(phase) = phase {
+            seats[0].name = phase.name;
+        }
+        if phase.is_some_and(|p| p.stage != IMPLEMENT)
+            || crate::router::profiler::read_only_request(&message.text)
+        {
             seats[0].writes = false;
         }
         // A routine's turn has nobody at the keyboard, so nobody in it writes: what it changed
@@ -5082,13 +5837,18 @@ impl Session<'_> {
         if self.config.manager.drive == "lead" && phase.is_none() && seats[0].writes {
             seats[0].name = "lead";
         }
+        if message.origin.is_none()
+            && (crate::router::profiler::solo_request(&message.text) || profile.seats == Some(1))
+        {
+            seats.truncate(1);
+        }
         // The light level is one agent; the thorough level always has someone reading the
         // work beside the one doing it.
-        let routine = message.origin == Some("routine");
         match self.level {
             Level::Light if !routine => seats.truncate(1),
             Level::Thorough
                 if !routine
+                    && !crate::router::profiler::solo_request(&message.text)
                     && seats.len() == 1
                     && seats[0].writes
                     && phase.is_none_or(|p| p.stage == IMPLEMENT) =>
@@ -5101,24 +5861,44 @@ impl Session<'_> {
         // A level the person chose is their word for what it is worth.
         if seats.len() > 1
             && self.level == Level::Standard
+            && self.config.org.cost_gate
+            && !crate::router::staffing::explicit_reader(&message.text)
+            && !crate::router::staffing::independent_development(&profile, &message.text)
             && !crate::router::roles::worth_seating(&self.config, self.store, &profile)
         {
             seats.truncate(1);
             self.view
                 .note("a second agent would cost more than work like this has; going with one");
         }
+        if staffing.writers > 0 && !routine && seats[0].writes && self.config.adaptive.project_team
+        {
+            seats.truncate(1 + staffing.readers);
+        }
+        seats.truncate(staffing.limit);
         let beside: Vec<Role> = if !guest
             && self.feed.is_some()
             // `/solo` asks for one agent; a step of a plan carries Solo for its own reason.
             && match phase {
                 Some(phase) => phase.stage == IMPLEMENT,
-                None => !matches!(message.steps, Steps::Solo),
+                None => routine_team || !matches!(message.steps, Steps::Solo),
             } {
             seats[1..].to_vec()
         } else {
             vec![]
         };
         let own_session = phase.is_none() && !guest;
+        // A solo chat has its own fallback contract, including one turn on
+        // each available agent when same-route retries are disabled.
+        let team_turn = !beside.is_empty()
+            || staffing.writers > 0
+            || message.from_helpers
+            || self
+                .background
+                .helpers
+                .iter()
+                .any(|h| h.post.request == self.background.request);
+        turn.lead_overrides = (own_session && seats[0].writes && team_turn && !routine)
+            .then(|| self.options.overrides.clone());
         // A phase is routed on its own merits, in its own session.
         let mut resume = own_session
             .then(|| self.conversation.resume.take())
@@ -5301,9 +6081,29 @@ impl Session<'_> {
         {
             overrides.mode = self.approval.mode.clone();
         }
+        // A resumed agent can silently keep the old stdio MCP process from a different
+        // host. Its mailbox addresses the wrong room or no longer exists. Give a returning
+        // team lead a fresh session, with the transcript and the persisted plan below.
+        if own_session
+            && !beside.is_empty()
+            && seats[0].writes
+            && resume.is_some()
+            && self.config.adaptive.project_team
+            && self.options.resume.is_none()
+        {
+            resume = None;
+            refit = false;
+            self.view
+                .note("rejoining the team with a fresh mailbox and the saved conversation");
+        }
         if resume.is_some() && !self.conversation.turns.is_empty() {
             turn.history = Some(self.conversation.transcript());
         }
+        let routing_request = self
+            .persisting
+            .as_ref()
+            .filter(|_| message.from_helpers)
+            .map_or_else(|| request.to_owned(), Persisting::request);
         let mut task = if resume.is_some() || self.conversation.turns.is_empty() {
             message.text.clone()
         } else {
@@ -5348,7 +6148,7 @@ impl Session<'_> {
         }
         // A session that cannot pick up where the last one left off is told where things
         // stand, from Orochi's rows: the plan, the team, the merges.
-        if resume.is_none() && own_session {
+        if resume.is_none() && own_session && !self.reporting_previous {
             let helpers: Vec<(String, String, String)> = self
                 .background
                 .helpers
@@ -5363,10 +6163,12 @@ impl Session<'_> {
                 .collect();
             let directory = self.env().workspace;
             if let Some(block) = self.manager.standing(&helpers, self.root, &directory) {
-                task = format!("{block}\n\n{task}");
+                task = format!(
+                    "Saved work may be stale. Reconcile the plan with the current request and checkout before acting.\n{block}\n\n{task}"
+                );
             }
         }
-        if own_session {
+        if own_session && !self.reporting_previous {
             // What other projects said before this console started is heard by the first turn.
             if let Some(feed) = self.feed.as_ref()
                 && let Ok(mail) = feed.mailbox.take_project_mail(&feed.channel)
@@ -5380,6 +6182,11 @@ impl Session<'_> {
             if !held.is_empty() {
                 task = format!("{}\n\n{task}", held.join("\n\n"));
             }
+        }
+        if !guest && self.feed.is_some() {
+            task = format!(
+                "If the user corrects the task while it is running, use the newest instruction. Identify the affected assignments and send each affected direct report only the constraints it needs, using send_message with steer=true for a running report. For a finished or unreachable report, keep the revision with your review notes. Recheck work done under the old instructions before merging and seek fresh approval for an outdated merge decision.\n\n{task}"
+            );
         }
         // Include the current roles even when resuming a session: settings can change between turns.
         if own_session && (self.config.manager.drive == "lead" || !self.config.org.roles.is_empty())
@@ -5410,6 +6217,32 @@ impl Session<'_> {
             task = format!("{}\n\n{task}", persist::BRIEF);
         }
         task = format!("{LANGUAGE}\n\n{task}");
+        if staffing.writers > 0 && !beside.is_empty() {
+            task = format!(
+                "The reading peer does one short inspection and reports promptly. Keep implementing while it reads. The lead owns integration and coordinates shared checks.\n\n{task}"
+            );
+        }
+        if seats[0].writes && !routine && self.config.adaptive.project_team {
+            task = format!("{}\n\n{task}", staffing.instructions());
+            if staffing.writers > 0
+                || staffing.requested.is_some_and(|n| n > 3)
+                || staffing.reason.starts_with("quota")
+            {
+                let line = format!(
+                    "team plan · {} suggested · {} readers · {} possible worktrees · {} direct writers ({} leads) · {} levels below the lead · limit {} ({})",
+                    staffing.suggested,
+                    staffing.readers,
+                    staffing.writers,
+                    staffing.direct_writers,
+                    staffing.direct_writing_leads,
+                    staffing.depth,
+                    staffing.limit,
+                    staffing.reason
+                );
+                self.view.note(&line);
+                self.note_in_thread(&line);
+            }
+        }
         if !beside.is_empty() {
             task = format!(
                 "{task}\n\n{}",
@@ -5442,20 +6275,24 @@ impl Session<'_> {
             },
         );
         let mut asides: Vec<(&'static str, mpsc::UnboundedReceiver<ExecutionEvent>)> = Vec::new();
-        let mut aside_slots: Vec<Option<Continuation>> = Vec::new();
         let mut aside_runs = Vec::new();
         for role in &beside {
             let (sender, receiver) = mpsc::unbounded_channel();
             asides.push((role.name, receiver));
-            aside_slots.push(None);
             aside_runs.push((
                 role.clone(),
+                crate::router::roles::beside_profile(
+                    role,
+                    &profile,
+                    staffing.writers > 0 && !routine,
+                ),
                 beside_seat(
                     lead,
                     role,
                     &seats,
                     &message.text,
                     message.origin == Some("routine"),
+                    staffing.writers > 0,
                 ),
                 sender,
             ));
@@ -5465,12 +6302,6 @@ impl Session<'_> {
         // the agent took (`Progress::Steered`) leaves the queue.
         let steering = std::sync::Arc::new(crate::acp::Steering::default());
         // What was typed while this turn was being set up is waiting already.
-        let mut offers: Vec<(u64, String)> = self
-            .queue
-            .iter()
-            .filter(|message| steerable(message))
-            .map(|message| (steering.offer(&message.text), message.text.clone()))
-            .collect();
         let mut finished: BTreeSet<&'static str> = BTreeSet::new();
         let mut reply = String::new();
         // The design's division of the work is for Orochi, which shows the order instead.
@@ -5524,7 +6355,53 @@ impl Session<'_> {
             })
             .flatten();
         let env = self.env();
-        let descriptor = profile.clone();
+        let mut descriptor = profile.clone();
+        let single_request = solo && message.origin != Some("persist")
+            || crate::router::profiler::solo_request(&message.text)
+            || descriptor.seats == Some(1);
+        if single_request {
+            descriptor.seats = Some(1);
+        }
+        let mut can_offer = true;
+        self.queue.retain_mut(|queued| {
+            can_offer &= steerable(queued);
+            if !can_offer {
+                return true;
+            }
+            if note_to_members(
+                self.feed.as_ref(),
+                self.recorded.as_ref(),
+                &lead_name,
+                &queued.text,
+            ) {
+                absorb_note(self.recorded.as_ref(), queued);
+                return false;
+            }
+            queued.steering_offer = Some(offer_message(&steering, queued));
+            true
+        });
+        steering.defer_input(
+            self.queue
+                .iter()
+                .any(|queued| merge_barrier(queued) && queued.steering_offer.is_none()),
+        );
+        if self.queue.iter().any(merge_barrier) {
+            let scope = self.background.request;
+            self.manager.invalidate_approvals(scope);
+            if let Some(feed) = &self.feed {
+                self.background
+                    .merge_revisions
+                    .insert(scope, crate::activity::millis());
+                team_finish::cancel_scope(
+                    feed,
+                    &mut self.background,
+                    &env,
+                    self.recorded.as_ref(),
+                    &mut self.results,
+                    scope,
+                );
+            }
+        }
         let lead_read_only = !seats[0].writes;
         // What the lead is at, for the look another agent takes at any turn that runs long,
         // whatever the level (`look_over`): never at `light`, which is one agent and one pass,
@@ -5534,10 +6411,25 @@ impl Session<'_> {
             && self.level != Level::Light
             && message.origin != Some("routine"))
         .then(|| match &self.persisting {
-            Some(persisting) => Some(persisting.request().to_owned()),
-            None => (!message.from_helpers).then(|| message.text.clone()),
+            Some(persisting) => Some(persisting.request()),
+            None => (!message.from_helpers).then(|| bounded(&message.text, 4_000)),
         })
         .flatten();
+        if watching.is_some()
+            && !single_request
+            && parent_limit > 1
+            && self.config.scheduler.check_secs > 0
+        {
+            let now = Instant::now();
+            self.background.watch.get_or_insert(background::Watch {
+                started: now,
+                last: now,
+                checks: 0,
+            });
+        }
+        let persisting = &mut self.persisting;
+        let corrections = &mut self.corrections;
+        let since = self.interrupt;
         let helpers = &mut self.background;
         let manager = &mut self.manager;
         let results = &mut self.results;
@@ -5558,8 +6450,17 @@ impl Session<'_> {
         // what the earlier ones took and finds them in the mailbox, however long its own
         // discovery ran.
         let order = crate::mailbox::Order::new(1 + beside.len());
+        let execution_start = Instant::now();
+        let mut inbox = LeadInbox {
+            recorded,
+            seat: recorded_seats[0].as_ref(),
+            own_session,
+            last: 0,
+            revised: false,
+        };
+        let foreground = crate::interrupt::Foreground::new();
         let result = {
-            let run = scheduler::run_tracked(
+            let run = foreground.run(scheduler::run_tracked(
                 &execution_config,
                 &policies,
                 self.store,
@@ -5567,6 +6468,7 @@ impl Session<'_> {
                 RunOptions {
                     task,
                     descriptor: Some(profile.clone()),
+                    routing_request: Some(routing_request.clone()),
                     difficulty: paced.or_else(|| {
                         phase
                             .filter(|p| p.asks_less)
@@ -5593,286 +6495,428 @@ impl Session<'_> {
                 },
                 Some(events),
                 turn,
-            );
+            ));
             let (config, store, rules, order) =
                 (execution_config.as_ref(), self.store, &policies, &order);
             // Every other seat runs beside the lead, in this same working tree, reading only.
+            let aside_permission = approval.confirm;
             let others: futures::stream::FuturesUnordered<_> = aside_runs
                 .into_iter()
-                .zip(aside_slots.iter_mut())
                 .enumerate()
-                .map(|(index, ((role, task, sender), slot))| {
+                .map(|(index, (role, descriptor, task, sender))| {
                     let aside_seat = recorded_seats.get(index + 1).cloned().flatten();
+                    let foreground = &foreground;
+                    let routing_request = routing_request.clone();
+                    let limits = helpers
+                        .mcp_limits
+                        .get(&helpers.request)
+                        .cloned()
+                        .unwrap_or_default();
                     async move {
-                        let _ = scheduler::run_turn(
-                            config,
-                            rules,
-                            store,
-                            root,
-                            RunOptions {
-                                task,
-                                descriptor: None,
-                                difficulty: None,
-                                overrides: Overrides::default(),
-                                dry_run: false,
-                                json: false,
-                                resume: None,
-                                permission: PermissionMode::Allow,
-                                interactive: true,
-                                attachments: vec![],
-                                peer: Some(role.name.to_owned()),
-                                verify: false,
-                                read_only: true,
-                                place: Some(order.place(index + 1)),
-                                seat: aside_seat,
-                                answerer: answerer(PermissionMode::Allow, headless),
-                                background: false,
-                                persist: false,
-                                steering: None,
-                                refit: false,
-                            },
-                            Some(sender),
-                            slot,
-                        )
-                        .await;
-                        role.name
+                        let mut side_turn = scheduler::Turn {
+                            inherited_mcp: limits,
+                            interrupt: Some(since),
+                            ..Default::default()
+                        };
+                        let result = foreground
+                            .run(scheduler::run_tracked(
+                                config,
+                                rules,
+                                store,
+                                root,
+                                RunOptions {
+                                    task,
+                                    descriptor: Some(descriptor),
+                                    routing_request: Some(routing_request),
+                                    difficulty: None,
+                                    overrides: Overrides::default(),
+                                    dry_run: false,
+                                    json: false,
+                                    resume: None,
+                                    permission: aside_permission,
+                                    interactive: true,
+                                    attachments: vec![],
+                                    peer: Some(role.name.to_owned()),
+                                    verify: false,
+                                    read_only: true,
+                                    place: Some(order.place(index + 1)),
+                                    seat: aside_seat,
+                                    answerer: answerer(aside_permission, headless),
+                                    background: false,
+                                    persist: false,
+                                    steering: Some(Default::default()),
+                                    refit: false,
+                                },
+                                Some(sender),
+                                &mut side_turn,
+                            ))
+                            .await;
+                        (role.name, result, side_turn.interruption)
                     }
                 })
                 .collect();
-            let interrupt = tokio::signal::ctrl_c();
+            let interrupt = foreground.run(since.wait());
             let mut ticker = tokio::time::interval(Duration::from_millis(100));
             let mut mail = mail_ticker();
             let mut resized = Resized::listen()?;
             tokio::pin!(run, interrupt, others);
+            // A peer can still be flushing its answer when the lead finishes.
+            // Keep servicing messages and stop signals, but never wait through
+            // a full mailbox timeout for an absent peer.
+            let mut closing = None;
+            let mut stop_finishes = false;
+            let mut drain_until = tokio::time::Instant::now();
+            let mut check_stop = true;
             loop {
+                if !signalled && (check_stop || !helpers.finishes.is_empty()) {
+                    check_stop = false;
+                    if let Some(stop) = recorded.and_then(Recorded::pending_stop) {
+                        if stop == crate::activity::TurnStop::Team {
+                            helpers.stop_request(helpers.request);
+                        }
+                        foreground.stop();
+                    }
+                }
+                if (others.is_empty() || signalled || stopping)
+                    && let Some(result) = closing.take()
+                {
+                    break result;
+                }
+                if std::mem::take(&mut inbox.revised) {
+                    helpers
+                        .mcp_limits
+                        .entry(helpers.request)
+                        .or_default()
+                        .extend(crate::router::mcp_intent::Restrictions::parse(corrections));
+                    revise_request(feed.as_ref(), helpers, &env, recorded, results, manager);
+                }
+                let live_beside = others.len();
                 tokio::select! {
-                                                    biased;
-                                                    Some(event) = received.recv() => {
-                                                        // The lead has asked for what it wanted and starts to answer: the
-                                                        // helpers it started are announced as one block, above its words.
-                                                        if matches!(event, ExecutionEvent::Text(..))
-                                                            && let Some(started) = helpers.announcement(true)
-                                                        {
-                                                            let line = launch_line(screen.view, started);
-                                                            screen.interject(line);
-                                                        }
-                                                        if let ExecutionEvent::Progress(Progress::Steered { offer, from, text }) = event {
-                                                            let line = match (offer, from) {
-                                                                (Some(offer), _) => {
-                                                                    if let Some(at) = offers.iter().position(|(id, _)| *id == offer) {
-                                                                        let (_, said) = offers.remove(at);
-                                                                        if let Some(at) = queue.iter().position(|m| m.text == said) {
-                                                                            // A message a client queued is a turn row; it
-                                                                            // was said in this turn instead.
-                                                                            if let Some(message) = queue.remove(at)
-                                                                                && let (Some(turn), Some(recorded)) = (message.queued, recorded)
-                                                                            {
-                                                                                let _ = recorded.activity.lock().expect("activity store").absorb_queued(&turn);
-                                                                            }
-                                                                        }
-                                                                    }
-                                                                    screen.view.handed(&text)
-                                                                }
-                                                                (None, from) => screen.view.paint(
-                                                                    MUTED,
-                                                                    &format!("⎿ handed a message from {}", from.unwrap_or_default()),
-                                                                ),
-                                                            };
-                                                            screen.interject(line);
-                                                            continue;
-                                                        }
-                                                        handle(event, &mut screen, &mut reply, &mut pending, &mut withhold);
-                                                    }
-                                                    Some((name, event)) = next_aside(&mut asides), if !asides.is_empty() => {
-                                                        announced.heard(&event);
-                                                        match event {
-                                                            ExecutionEvent::Permission(mut request, answer) => {
-                                                                announced.fill(&mut request);
-                                                                queue_ask(asks, trusted, screen.view.term.tty, name, request, answer);
-                                                                if pending.is_none() {
-                                                                    show_ask(screen.view, asks);
-                                                                }
-                                                            }
-                                                            event => aside(event, &mut screen, name),
-                                                        }
-                                                    }
-                                                    Some(name) = others.next(), if !others.is_empty() => {
-                                                        finished.insert(name);
-                                                        screen.view.pane.seat_state(name, crate::pane::SeatState::Idle);
-                                                        screen.view.report();
-                                                        let text = screen
-                                                            .view
-                                                            .paint(MUTED, &format!("finished · {}", span(screen.started.elapsed())));
-                                                        screen.aside(name, &text);
-                                                    }
-                                                    _ = &mut interrupt, if !signalled => {
-                                                        signalled = true;
-                                                        screen.phase = "Stopping".into();
-                                                    }
-                                                    key = keyboard.next(), if listening => {
-                                                        let Some(key) = key else { listening = false; continue };
-                                                        if pending.is_some() {
-                                                            answer(key, &mut pending, &mut screen);
-                                                            // The lead's question is answered; a seat's may be waiting behind it.
-                                                            if pending.is_none() {
-                                                                show_ask(screen.view, asks);
-                                                            }
-                                                        } else if let Key::Stop(name) = &key {
-                                                            match name {
-                                                                Some(name) => {
-                                                                    helpers.stop(name);
-                                                                }
-                                                                None => helpers.stop_all(),
-                                                            }
-                                                        } else if let Some(said) = match chord.feed(&key) {
-                                                            Chord::Pass => None,
-                                                            Chord::Held => Some(None),
-                                                            Chord::Arm => Some(Some(if helpers.is_empty() {
-                                                                "No background agents running"
-                                                            } else {
-                                                                "Press ctrl+x ctrl+k again to stop background agents"
-                                                            })),
-                                                            Chord::Fire => {
-                                                                helpers.stop_all();
-                                                                Some(None)
-                                                            }
-                                                        } {
-                                                            if let Some(said) = said {
-                                                                screen.result(MUTED, said);
-                                                            }
-                                                        } else if !asks.is_empty() {
-                                                            if let Some(line) = answer_ask(key, asks, trusted, screen.view) {
-                                                                screen.view.pane.report.state = crate::pane::State::Working;
-                                                                screen.view.report();
-                                                                screen.interject(line);
-                                                            }
-                                                            show_ask(screen.view, asks);
-                                                        } else if matches!(key, Key::Up) && !queue.is_empty() {
-                                                            // As in Claude Code, Up takes back what is queued, to edit or drop.
-                                                            steering.withdraw();
-                                                            offers.clear();
-                                                            take_back(queue, &mut screen);
-                                                        } else {
-                                                            let action = press(&mut screen.view.term, key, root);
-                                                            let first_exit = exiting.take();
-                                                            match action {
-                                                                Action::Send(message) => {
-                                                                    let plain = steerable(&message);
-                let said = message.text.clone();
-                                                                    enqueue(message, queue, approval, &mut screen);
-                                                                    if plain {
-                                                                        offers.push((steering.offer(&said), said));
-                                                                    }
-                                                                }
-                                                                Action::Cycle => approval.cycle(),
-                                                                // Both stop the turn and keep what is typed; what is queued is
-                                                                // sent next, as in Claude Code.
-                                                                Action::Escape | Action::Interrupt => {
-                                                                    screen.phase = "Stopping".into();
-                                                                    raise_interrupt();
-                                                                }
-                                                                Action::Exit => {
-                                                                    exiting = first_exit;
-                                                                    if Twice::again(&mut exiting) {
-                                                                        stopping = true;
-                                                                        screen.phase = "Stopping".into();
-                                                                        raise_interrupt();
-                                                                    } else {
-                                                                        screen.result(MUTED, "Press Ctrl-D again to exit");
-                                                                    }
-                                                                }
-                                                                // A closed pipe or terminal just means no more input.
-                                                                Action::Quit => {
-                                                                    if screen.view.term.tty {
-                                                                        stopping = true;
-                                                                    } else {
-                                                                        listening = false;
-                                                                    }
-                                                                }
-                                                                Action::None => {}
-                                                            }
-                                                        }
-                                                        screen.set_status(&approval.label(), queue.len());
-                                                    }
-                                                    _ = ticker.tick(), if screen.view.term.tty => {
-                                                        screen.tick();
-                                                        screen.set_status(&approval.label(), queue.len());
-                                                    }
-                                                    _ = mail.tick(), if feed.is_some() => {
-                                                        screen.mail(feed.as_mut().expect("feed"));
-                                                        let started = grant(
-                                                            feed.as_ref().expect("feed"),
-                                                            helpers,
-                                                            env.clone(),
-                                                            recorded,
-                                                            Some(&descriptor),
-                                                            beside.len(),
-                                                            lead_read_only,
-                                                            Decide { manager, asks, tty, headless: is_headless, lead: lead_name.clone(), by_person, said: said.clone(), unattended: routine_turn, lead_reads_project_mail },
-                                                        );
-                                                        if !started.is_empty() {
-                                                            helpers.launched(started);
-                                                            sync_pane(screen.view, helpers, results);
-                                                        }
-                                                        if let Some(request) = &watching
-                                                            && let Some((name, title, standing)) = look_over(
-                                                                helpers,
-                                                                env.clone(),
-                                                                recorded,
-                                                                &lead_name,
-                                                                request,
-                                                                manager.plan.as_ref(),
-                                                                &descriptor,
-                                                                beside.len(),
-                                                            )
-                                                        {
-                                                            let line = screen.view.paint(MUTED, &format!("  ⎿ {standing}"));
-                                                            screen.interject(line);
-                                                            helpers.launched(vec![(name, title)]);
-                                                            sync_pane(screen.view, helpers, results);
-                                                        }
-                                                        if let Some(started) = helpers.announcement(false) {
-                                                            let line = launch_line(screen.view, started);
-                                                            screen.interject(line);
-                                                        }
-                                                    }
-                                                    event = helpers.next(), if !helpers.is_empty() => {
-                                                        if let background::Event::Ended(name, _) = &event {
-                                                            manager.helper_ended(name, env.clone());
-                                                        }
-                                                        for line in on_helper(event, helpers, results, asks, trusted, announced, screen.view) {
-                                                            screen.interject(line);
-                                                        }
-                                                        for (name, answer) in std::mem::take(&mut helpers.answered) {
-                                                            manager.later_note(answered_note(&name, &answer));
-                                                        }
-                                                        if pending.is_none() {
-                                                            show_ask(screen.view, asks);
-                                                        }
-                                                    }
-                                                    done = manager.next(), if manager.is_busy() => {
-                                                        for line in settle(done, manager, helpers, env.clone(), recorded, &lead_name, Some(descriptor.clone()), screen.view) {
-                                                            screen.interject(line);
-                                                        }
-                                                        if pending.is_none() {
-                                                            show_ask(screen.view, asks);
-                                                        }
-                                                    }
-                                                    _ = resized.recv() => screen.view.term.resized(),
-                                                    result = &mut run => {
-                                                        // The one leading has stopped. The prompts ask it to say so itself,
-                                                        // and one that was refused, failed or simply forgot never does — and
-                                                        // everyone else waits out a read for a voice that has gone.
-                                                        if !finished.is_empty() || !asides.is_empty() {
-                                                            let _ = crate::mailbox::closing_note(lead, None);
-                                                        }
-                                                        break result;
-                                                    }
-                                                }
+                    biased;
+                    _ = tokio::time::sleep_until(drain_until), if closing.is_some() => {
+                        break closing.take().expect("closing result");
+                    }
+                    _ = &mut interrupt, if !signalled => {
+                        signalled = true;
+                        helpers.suspended.insert(helpers.request);
+                        manager.invalidate_approvals(helpers.request);
+                        if let Some(feed) = feed.as_ref() {
+                            team_finish::cancel_scope(feed, helpers, &env, recorded, results, helpers.request);
+                        }
+                        screen.phase = "Stopping".into();
+                    }
+                    Some(event) = received.recv() => {
+                        // The lead has asked for what it wanted and starts to answer: the
+                        // helpers it started are announced as one block, above its words.
+                        if matches!(event, ExecutionEvent::Text(..))
+                            && let Some(started) = helpers.announcement(true)
+                        {
+                            let line = launch_line(screen.view, started);
+                            screen.interject(line);
+                        }
+                        if let Some(event) = inbox.receive(event, feed.as_ref(), queue, corrections, persisting, &mut screen) {
+                            handle(event, &mut screen, &mut reply, &mut pending, &mut withhold);
+                        }
+                    }
+                    Some((name, event)) = next_aside(&mut asides), if !asides.is_empty() => {
+                        announced.heard(&event);
+                        match event {
+                            ExecutionEvent::Permission(mut request, answer) => {
+                                announced.fill(&mut request);
+                                queue_ask(asks, trusted, screen.view.term.tty, name, request, answer);
+                                if pending.is_none() {
+                                    show_ask(screen.view, asks);
+                                }
+                            }
+                            event => aside(event, &mut screen, name),
+                        }
+                    }
+                    Some((name, result, interruption)) = others.next(), if !others.is_empty() => {
+                        finished.insert(name);
+                        let (state, status, color) = match result {
+                            Ok(0) => (crate::activity::SeatState::Done, "finished", MUTED),
+                            Ok(130) if interruption.is_none_or(|kind| kind == ErrorKind::Cancelled) => {
+                                (crate::activity::SeatState::Cancelled, "stopped", MUTED)
+                            }
+                            _ => (crate::activity::SeatState::Failed, "failed", WARN),
+                        };
+                        if let Some(index) = beside.iter().position(|role| role.name == name)
+                            && let Some(Some(seat)) = recorded_seats.get(index + 1)
+                        {
+                            let _ = seat.store.lock().expect("activity store").seat_state(&seat.seat, state);
+                        }
+                        screen.view.pane.seat_state(name, crate::pane::SeatState::Idle);
+                        screen.view.report();
+                        let text = screen
+                            .view
+                            .paint(color, &format!("{status} · {}", span(screen.started.elapsed())));
+                        screen.aside(name, &text);
+                    }
+                    key = keyboard.next(), if listening => {
+                        let Some(key) = key else { listening = false; continue };
+                        match &key {
+                            Key::StopSeat { thread, seat } => {
+                                helpers.stop_seat(thread, seat);
+                                continue;
+                            }
+                            Key::StopRequest(target) | Key::InterruptTurn(target) => {
+                                if recorded.and_then(|r| r.turn.as_ref()) == Some(target) {
+                                    check_stop = true;
+                                }
+                                continue;
+                            }
+                            Key::InterruptIdle => continue,
+                            Key::Stop(Some(name)) => {
+                                helpers.stop(name);
+                                continue;
+                            }
+                            Key::Stop(None) => {
+                                stop_finishes = true;
+                                if let Some(feed) = &feed {
+                                    team_finish::cancel_all(feed, helpers, &env, recorded, results);
+                                }
+                                helpers.stop_all();
+                                continue;
+                            }
+                            _ => {}
+                        }
+                        if pending.is_some() && !matches!(key, Key::Queued { .. } | Key::PipeLine(..)) {
+                            answer(key, &mut pending, &mut screen);
+                            // The lead's question is answered; a seat's may be waiting behind it.
+                            if pending.is_none() {
+                                show_ask(screen.view, asks);
+                            }
+                        } else if let Some(said) = match chord.feed(&key) {
+                            Chord::Pass => None,
+                            Chord::Held => Some(None),
+                            Chord::Arm => Some(Some(if helpers.is_empty() {
+                                "No background agents running"
+                            } else {
+                                "Press ctrl+x ctrl+k again to stop background agents"
+                            })),
+                            Chord::Fire => {
+                                stop_finishes = true;
+                                if let Some(feed) = &feed {
+                                    team_finish::cancel_all(feed, helpers, &env, recorded, results);
+                                }
+                                helpers.stop_all();
+                                Some(None)
+                            }
+                        } {
+                            if let Some(said) = said {
+                                screen.result(MUTED, said);
+                            }
+                        } else if !asks.is_empty() && !matches!(key, Key::Queued { .. } | Key::PipeLine(..)) {
+                            if let Some(line) = answer_ask(key, asks, trusted, screen.view) {
+                                screen.view.pane.report.state = crate::pane::State::Working;
+                                screen.view.report();
+                                screen.interject(line);
+                            }
+                            show_ask(screen.view, asks);
+                        } else if matches!(key, Key::Up) && !queue.is_empty() {
+                            // As in Claude Code, Up takes back what is queued, to edit or drop.
+                            let withdrawn = steering.withdraw();
+                            take_back(queue, &withdrawn, &mut screen);
+                            steering.defer_input(queue.iter().any(|queued| {
+                                merge_barrier(queued) && queued.steering_offer.is_none()
+                            }));
+                        } else {
+                            let already_waiting = matches!(key, Key::PipeLine(_, at) if at <= execution_start);
+                            let action = press(&mut screen.view.term, key, root);
+                            let first_exit = exiting.take();
+                            match action {
+                                Action::Send(mut message) => {
+                                    message.prequeued &= already_waiting;
+                                    let can_offer = !signalled && !stopping && steerable(&message)
+                                        && queue.iter().all(|queued| queued.steering_offer.is_some());
+                                    if can_offer
+                                        && note_to_members(feed.as_ref(), recorded, &lead_name, &message.text)
+                                    {
+                                        absorb_note(recorded, &message);
+                                        screen.interject(screen.view.handed(&message.text));
+                                        continue;
+                                    }
+                                    if merge_barrier(&message) {
+                                        manager.invalidate_approvals(helpers.request);
+                                        if let Some(feed) = &feed {
+                                            let scope = helpers.request;
+                                            helpers.merge_revisions.insert(scope, crate::activity::millis());
+                                            team_finish::cancel_scope(feed, helpers, &env, recorded, results, scope);
+                                        }
+                                        if !can_offer {
+                                            steering.defer_input(true);
+                                        }
+                                    }
+                                    if can_offer {
+                                        message.steering_offer = Some(offer_message(&steering, &message));
+                                    }
+                                    enqueue(message, queue, approval, &mut screen);
+                                }
+                                Action::Cycle => approval.cycle(),
+                                // Both stop the turn and keep what is typed; what is queued is
+                                // sent next, as in Claude Code.
+                                Action::Escape | Action::Interrupt => {
+                                    screen.phase = "Stopping".into();
+                                    foreground.stop();
+                                }
+                                Action::Exit => {
+                                    exiting = first_exit;
+                                    if Twice::again(&mut exiting) {
+                                        stopping = true;
+                                        screen.phase = "Stopping".into();
+                                        foreground.stop();
+                                    } else {
+                                        screen.result(MUTED, "Press Ctrl-D again to exit");
+                                    }
+                                }
+                                // A closed pipe or terminal just means no more input.
+                                Action::Quit => {
+                                    if screen.view.term.tty {
+                                        stopping = true;
+                                    } else {
+                                        listening = false;
+                                    }
+                                }
+                                Action::None => {}
+                            }
+                        }
+                        screen.set_status(&approval.label(), queue.len());
+                    }
+                    _ = ticker.tick(), if !signalled && (screen.view.term.tty || recorded.is_some()) => {
+                        check_stop = true;
+                        if screen.view.term.tty {
+                            screen.tick();
+                            screen.set_status(&approval.label(), queue.len());
+                        }
+                    }
+                    _ = mail.tick(), if feed.is_some() && !signalled && !stopping && closing.is_none() => {
+                        if recorded.and_then(Recorded::pending_stop).is_some() {
+                            check_stop = true;
+                            continue;
+                        }
+                        let pending_correction = inbox.pending(feed.as_ref());
+                        if pending_correction {
+                            revise_request(feed.as_ref(), helpers, &env, recorded, results, manager);
+                        }
+                        screen.mail(feed.as_mut().expect("feed"));
+                        let started = grant(
+                            feed.as_ref().expect("feed"),
+                            helpers,
+                            env.clone(),
+                            recorded,
+                            Some(&descriptor),
+                            live_beside,
+                            lead_read_only,
+                            Decide { manager, asks, results, tty, headless: is_headless, lead: lead_name.clone(), by_person, said: said.clone(), request: &message.text, single: solo || staffing.reason == "single", unattended: routine_turn, lead_reads_project_mail, merge_pending: stop_finishes || pending_correction || queue.iter().any(merge_barrier) },
+                        );
+                        if !started.is_empty() {
+                            helpers.launched(started);
+                            sync_pane(screen.view, helpers, results);
+                        }
+                        if let Some(request) = &watching
+                            && !single_request && parent_limit > 1
+                            && (staffing.writers == 0 || staffing.limit > 2)
+                            && live_beside == 0
+                            && !pending_correction && !queue.iter().any(merge_barrier)
+                            && let Some((name, title, standing)) = look_over(
+                                helpers,
+                                env.clone(),
+                                recorded,
+                                &lead_name,
+                                persisting.as_ref().map_or_else(
+                                    || with_corrections(request, corrections),
+                                    Persisting::request,
+                                ).as_str(),
+                                manager.plan.as_ref(),
+                                &descriptor,
+                                parent_limit,
+                            )
+                        {
+                            let line = screen.view.paint(MUTED, &format!("  ⎿ {standing}"));
+                            screen.interject(line);
+                            helpers.launched(vec![(name, title)]);
+                            sync_pane(screen.view, helpers, results);
+                        }
+                        if let Some(started) = helpers.announcement(false) {
+                            let line = launch_line(screen.view, started);
+                            screen.interject(line);
+                        }
+                    }
+                    event = helpers.next(), if !helpers.is_empty() => {
+                        if let background::Event::Ended(name, _) = &event {
+                            manager.helper_ended(name, env.clone());
+                        }
+                        for line in on_helper(event, helpers, results, asks, trusted, announced, screen.view) {
+                            screen.interject(line);
+                        }
+                        for (name, answer) in std::mem::take(&mut helpers.answered) {
+                            manager.later_note(answered_note(&name, &answer));
+                        }
+                        if pending.is_none() {
+                            show_ask(screen.view, asks);
+                        }
+                    }
+                    done = manager.next(), if manager.is_busy() => {
+                        for line in settle(done, manager, helpers, env.clone(), recorded, &lead_name, Some(descriptor.clone()), screen.view) {
+                            screen.interject(line);
+                        }
+                        if pending.is_none() {
+                            show_ask(screen.view, asks);
+                        }
+                    }
+                    _ = resized.recv() => screen.view.term.resized(),
+                    result = &mut run, if closing.is_none() => {
+                        // The one leading has stopped. The prompts ask it to say so itself,
+                        // and one that was refused, failed or simply forgot never does — and
+                        // everyone else waits out a read for a voice that has gone.
+                        if !finished.is_empty() || !asides.is_empty() {
+                            let _ = crate::mailbox::closing_note(lead, None);
+                        }
+                        if others.is_empty() || !matches!(result, Ok(0)) || signalled || stopping {
+                            break result;
+                        }
+                        drain_until = tokio::time::Instant::now() + Duration::from_secs(3);
+                        closing = Some(result);
+                    }
+                    _ = tokio::task::yield_now(), if !helpers.finishes.is_empty() && !signalled && !stopping && (!manager.is_busy() || stop_finishes) => {
+                        if inbox.pending(feed.as_ref()) {
+                            revise_request(feed.as_ref(), helpers, &env, recorded, results, manager);
+                        }
+                        team_finish::step(feed.as_ref().expect("mailbox"), helpers, &env, recorded, results, stop_finishes || closing.is_some());
+                    }
+                }
             }
         };
+        signalled |= since.interrupted();
+        if let Some(feed) = &feed {
+            let scope = helpers.request;
+            team_finish::cancel_scope(feed, helpers, &env, recorded, results, scope);
+        }
         while let Ok(event) = received.try_recv() {
-            handle(event, &mut screen, &mut reply, &mut pending, &mut withhold);
+            if let Some(event) = inbox.receive(
+                event,
+                feed.as_ref(),
+                queue,
+                corrections,
+                persisting,
+                &mut screen,
+            ) {
+                handle(event, &mut screen, &mut reply, &mut pending, &mut withhold);
+            }
+        }
+        let pending_correction = inbox.pending(feed.as_ref());
+        if inbox.revised || pending_correction {
+            helpers
+                .mcp_limits
+                .entry(helpers.request)
+                .or_default()
+                .extend(crate::router::mcp_intent::Restrictions::parse(corrections));
+            revise_request(feed.as_ref(), helpers, &env, recorded, results, manager);
+        }
+        turn.user_followup_pending =
+            pending_correction || steering.has_pending() || queue.iter().any(merge_barrier);
+        for message in queue {
+            message.steering_offer = None;
         }
         let held = withhold.finish();
         if !held.is_empty() {
@@ -5897,6 +6941,19 @@ impl Session<'_> {
             .map(|role| role.name)
             .filter(|name| !finished.contains(name))
         {
+            screen
+                .view
+                .pane
+                .seat_state(name, crate::pane::SeatState::Idle);
+            if let Some(index) = beside.iter().position(|role| role.name == name)
+                && let Some(Some(seat)) = recorded_seats.get(index + 1)
+            {
+                let _ = seat
+                    .store
+                    .lock()
+                    .expect("activity store")
+                    .seat_state(&seat.seat, crate::activity::SeatState::Cancelled);
+            }
             let text = screen.view.paint(
                 MUTED,
                 &format!(
@@ -5909,7 +6966,8 @@ impl Session<'_> {
         if let Some(feed) = feed.as_mut() {
             screen.mail(feed);
         }
-        screen.view.pane.report.interrupted = signalled;
+        screen.view.pane.report.interrupted =
+            signalled || turn.interruption == Some(ErrorKind::Cancelled);
         if let Some(started) = helpers.announcement(true) {
             let line = launch_line(screen.view, started);
             screen.interject(line);
@@ -5930,7 +6988,12 @@ impl Session<'_> {
         // Stopping a turn says only that something was wrong, not what: the user may have
         // forgotten to say something as easily as the agent may have gone astray. What they
         // do next tells which, so it waits for that too.
-        let continuation = turn.continuation.take();
+        let continuation = turn.continuation.take().filter(|c| {
+            !turn
+                .retired
+                .contains(&(c.session.agent.clone(), c.session.model.clone()))
+        });
+        turn.user_interrupted = signalled || stopping;
         let stopped = signalled || turn.interruption == Some(ErrorKind::Cancelled);
         if let Some(run) = continuation
             .as_ref()
@@ -5963,6 +7026,22 @@ impl Session<'_> {
             }
             self.approval.route = Some(route);
             self.conversation.current = Some(continuation);
+        } else if continues
+            && self
+                .conversation
+                .current
+                .take_if(|c| {
+                    turn.retired
+                        .contains(&(c.session.agent.clone(), c.session.model.clone()))
+                })
+                .is_some()
+            && !self.reporting_previous
+            && let Some(recorded) = &self.recorded
+            && let Some(thread) = &recorded.thread
+        {
+            // A previous successful session must survive an unrelated failure.
+            // Only forget a route that this request explicitly retired.
+            let _ = recorded.store().set_continuation(thread, None);
         }
         let answered =
             matches!(result, Ok(0 | 1)) && turn.interruption.is_none() && !reply.is_empty();
@@ -6009,18 +7088,190 @@ impl Session<'_> {
             self.queue.clear();
             self.quit = true;
         }
-        let code = result?;
-        let code = if signalled && !self.view.term.tty {
-            130
-        } else {
-            code
-        };
+        let code = if turn.user_interrupted { 130 } else { result? };
+        let code = if signalled || stopped { 130 } else { code };
         Ok((code, reply))
     }
 }
 
-/// Whether a waiting message may be said into the turn that is running: words only. A command
-/// is Orochi's, files go with a turn of their own, and Orochi's own reports wait for theirs.
+fn note_to_members(
+    feed: Option<&Feed>,
+    recorded: Option<&Recorded>,
+    lead: &str,
+    text: &str,
+) -> bool {
+    let (Some(feed), Some(recorded), true) = (feed, recorded, text.contains('@')) else {
+        return false;
+    };
+    let Some(thread) = &recorded.thread else {
+        return false;
+    };
+    let members = recorded.store().members(thread).unwrap_or_default();
+    let names: Vec<String> = members.iter().map(|member| member.name.clone()).collect();
+    let mut known = names.clone();
+    known.extend([lead.to_owned(), "lead".to_owned()]);
+    let aliases = members
+        .into_iter()
+        .filter_map(|member| Some((member.name, member.display_name?)))
+        .collect::<Vec<_>>();
+    let mentions = crate::mailbox::member_mentions(text, &known, &aliases);
+    if mentions
+        .iter()
+        .any(|name| name == "channel" || name == "lead" || name == lead)
+        || !mentions.iter().any(|name| names.contains(name))
+    {
+        return false;
+    }
+    feed.mailbox
+        .speak_in(&feed.channel, None, text, Some(thread), None)
+        .is_ok()
+}
+
+fn absorb_note(recorded: Option<&Recorded>, message: &Message) {
+    if let (Some(recorded), Some(turn)) = (recorded, &message.queued) {
+        let _ = recorded.store().absorb_queued(turn);
+    }
+}
+
+fn append_correction(corrections: &mut String, text: &str) {
+    if !corrections.is_empty() {
+        corrections.push('\n');
+    }
+    corrections.push_str(text);
+    let start = corrections.ceil_char_boundary(corrections.len().saturating_sub(16_384));
+    corrections.drain(..start);
+}
+
+fn with_corrections(request: &str, corrections: &str) -> String {
+    if corrections.is_empty() {
+        request.to_owned()
+    } else {
+        format!(
+            "{request}\n\nUser corrections, oldest first. Follow the latest correction where instructions conflict:\n{corrections}"
+        )
+    }
+}
+
+fn revise_request(
+    feed: Option<&Feed>,
+    helpers: &mut background::Background<'_>,
+    env: &background::Env<'_>,
+    recorded: Option<&Recorded>,
+    results: &mut [background::Finished],
+    manager: &mut manager::Manager<'_>,
+) {
+    let scope = helpers.request;
+    manager.invalidate_approvals(scope);
+    if let Some(feed) = feed {
+        helpers
+            .merge_revisions
+            .insert(scope, crate::activity::millis());
+        team_finish::cancel_scope(feed, helpers, env, recorded, results, scope);
+    }
+}
+
+/// This receiver belongs to one foreground execution. Neither the names of other
+/// seats nor the display text of a notification establish who sent a correction.
+struct LeadInbox<'a> {
+    recorded: Option<&'a Recorded>,
+    seat: Option<&'a crate::activity::SeatRef>,
+    own_session: bool,
+    last: i64,
+    revised: bool,
+}
+
+impl LeadInbox<'_> {
+    fn pending(&self, feed: Option<&Feed>) -> bool {
+        self.own_session
+            && self.seat.zip(feed).is_some_and(|(seat, feed)| {
+                feed.mailbox.user_correction_pending(seat).unwrap_or(false)
+            })
+    }
+
+    fn receive(
+        &mut self,
+        event: ExecutionEvent,
+        feed: Option<&Feed>,
+        queue: &mut VecDeque<Message>,
+        corrections: &mut String,
+        persisting: &mut Option<Persisting>,
+        screen: &mut Screen<'_>,
+    ) -> Option<ExecutionEvent> {
+        let ExecutionEvent::Progress(Progress::Steered {
+            offer,
+            from,
+            text,
+            correction,
+        }) = event
+        else {
+            return Some(event);
+        };
+        let accepted = if let Some(offer) = offer {
+            let at = queue
+                .iter()
+                .position(|message| message.steering_offer == Some(offer))?;
+            let message = queue.remove(at).expect("offered message");
+            absorb_note(self.recorded, &message);
+            Some(text)
+        } else if let Some((peer, id)) = correction
+            && self.own_session
+            && id > self.last
+            && let Some(feed) = feed
+            && let Ok(Some(text)) = feed.mailbox.injected_user_correction(&peer, id, self.seat)
+        {
+            self.last = id;
+            Some(text)
+        } else {
+            None
+        };
+        let line = if let Some(text) = accepted {
+            self.revised = true;
+            if let Some(recorded) = self.recorded
+                && let (Some(thread), Some(request)) = (&recorded.thread, &recorded.request_turn)
+            {
+                let _ = recorded.store().item(
+                    thread,
+                    request,
+                    None,
+                    crate::activity::ItemKind::Note,
+                    Some("accepted"),
+                    Some("user_correction"),
+                    &text,
+                    None,
+                );
+            }
+            append_correction(corrections, &text);
+            if let Some(persisting) = persisting {
+                persisting.steered(&text);
+            }
+            screen.view.handed(&text)
+        } else {
+            screen.view.paint(
+                MUTED,
+                &format!("⎿ handed a message from {}", from.unwrap_or_default()),
+            )
+        };
+        screen.interject(line);
+        None
+    }
+}
+
+fn offer_message(steering: &crate::acp::Steering, message: &Message) -> u64 {
+    if message.prequeued {
+        steering.offer_prequeued(&message.text)
+    } else {
+        steering.offer(&message.text)
+    }
+}
+
+fn merge_barrier(message: &Message) -> bool {
+    !message.prequeued
+        && !message.from_helpers
+        && message.origin.is_none()
+        && matches!(command(&message.text), None | Some(("new" | "clear", _)))
+}
+
+/// A command belongs to Orochi, files go with a turn of their own, and reports wait for theirs.
 fn steerable(message: &Message) -> bool {
     command(&message.text).is_none()
         && message.attachments.is_empty()
@@ -6030,8 +7281,22 @@ fn steerable(message: &Message) -> bool {
 
 /// A message typed while the agent works waits its turn; `/confirm` still applies at once.
 /// Moves every queued message back into the input, one per line, ahead of what is typed.
-fn take_back(queue: &mut VecDeque<Message>, screen: &mut Screen<'_>) {
-    let taken: Vec<Message> = queue.drain(..).collect();
+fn take_back(queue: &mut VecDeque<Message>, withdrawn: &[u64], screen: &mut Screen<'_>) {
+    let mut taken = Vec::new();
+    queue.retain(|message| {
+        if message
+            .steering_offer
+            .is_none_or(|offer| withdrawn.contains(&offer))
+        {
+            taken.push(message.clone());
+            false
+        } else {
+            true
+        }
+    });
+    if taken.is_empty() {
+        return;
+    }
     let text = taken
         .iter()
         .map(|message| message.text.as_str())
@@ -6577,6 +7842,7 @@ fn answer_ask(
 struct Decide<'d, 'a> {
     manager: &'d mut manager::Manager<'a>,
     asks: &'d mut VecDeque<Ask>,
+    results: &'d mut Vec<background::Finished>,
     tty: bool,
     headless: bool,
     /// The name the lead's session has in the room, for its helpers' prompts.
@@ -6586,11 +7852,15 @@ struct Decide<'d, 'a> {
     /// What the person wrote in that message, read when an agent asks to change what Orochi
     /// gives every agent; empty when the turn is not theirs.
     said: String,
+    request: &'d str,
+    single: bool,
     /// The running turn is a routine's: nobody is at the keyboard, so a helper it starts only
     /// reads, and the turn's report waits for what the helper says.
     unattended: bool,
     /// While the lead can check project mail during this turn, keep it in its inbox.
     lead_reads_project_mail: bool,
+    /// A user instruction still waiting to be processed invalidates approval for this scope.
+    merge_pending: bool,
 }
 
 /// A seat row for a helper under the turn that is running, if one is recorded.
@@ -6652,16 +7922,20 @@ fn grant<'a>(
     let Decide {
         manager,
         asks,
+        results,
         tty,
         headless,
         lead,
         by_person,
         said,
+        request: parent_request,
+        single,
         unattended,
         lead_reads_project_mail,
+        merge_pending,
     } = decide;
     let lead = lead.as_str();
-    deliver_reports(feed, background, &env, recorded, lead);
+    deliver_reports(feed, background, &env, recorded, lead, results);
     // What other projects' leads said to this one is heard like a helper's message.
     if !lead_reads_project_mail && let Ok(mail) = feed.mailbox.take_project_mail(&feed.channel) {
         for (from, body) in mail {
@@ -6673,15 +7947,52 @@ fn grant<'a>(
         }
     }
     let mut started = vec![];
+    let mut shared_bases: BTreeMap<String, String> = BTreeMap::new();
     for request in requests {
         let refuse = |reason: &str| {
             let _ = feed
                 .mailbox
                 .answer_request(&request.id, "refused", Some(reason), None, None);
         };
+        let scope = background
+            .helpers
+            .iter()
+            .find(|helper| helper.name == request.requester_name)
+            .map_or(background.request, |helper| helper.post.request);
+        if background.suspended.contains(&scope)
+            && !request.payload["user"].as_bool().unwrap_or(false)
+        {
+            refuse("this request was stopped by the user; wait for the user's next instructions");
+            continue;
+        }
+        let merges = matches!(request.kind.as_str(), "finish_team" | "apply")
+            || request.finish && {
+                let how = if request.task.trim().is_empty() {
+                    &env.config.workspaces.finish
+                } else {
+                    &request.task
+                };
+                !matches!(how.trim(), "discard" | "pr")
+            };
+        if merges
+            && (scope == background.request && merge_pending
+                || background
+                    .merge_revisions
+                    .get(&scope)
+                    .is_some_and(|revision| request.created_at <= *revision))
+        {
+            refuse(
+                "the user changed the request; review against the latest instructions before integrating",
+            );
+            continue;
+        }
+        if request.kind == "finish_team" {
+            team_finish::accept(feed, background, request, scope, lead, read_only);
+            continue;
+        }
         // Closing a worktree is not seating anyone: none of the gates below apply.
         if request.finish {
-            finish(feed, background, &env, recorded, &request);
+            finish(feed, background, &env, recorded, &request, lead, results);
             continue;
         }
         let answer = |value: Value| {
@@ -6694,9 +8005,11 @@ fn grant<'a>(
             );
         };
         if request.kind != "start" {
+            let root_lead =
+                request.requester_name == lead && !background.occupies_name(lead) && !read_only;
             decide_request(
-                &request, refuse, answer, manager, background, &env, recorded, feed, asks, tty,
-                headless, by_person, &said,
+                &request, scope, root_lead, refuse, answer, manager, background, &env, recorded,
+                feed, asks, tty, headless, by_person, &said,
             );
             continue;
         }
@@ -6711,6 +8024,9 @@ fn grant<'a>(
                     h.name.clone(),
                     h.descriptor.clone(),
                     h.workspace.clone(),
+                    h.post.assignment.clone(),
+                    h.post.team_limit,
+                    h.post.team_depth,
                     h.seat.as_ref().map(|s| s.seat.clone()),
                 )
             });
@@ -6726,19 +8042,52 @@ fn grant<'a>(
             refuse("this conversation changes nothing, so it has no helpers");
             continue;
         }
-        let live = 1 + beside + background.len();
-        if !env.config.org.enabled && live >= crate::router::roles::MAX_SEATS {
-            refuse(&format!("already {live} agents on this conversation"));
-            continue;
-        }
+        let live = 1 + beside + background.occupied();
         // A role may have been created earlier in this very turn.
-        let current_org = env
+        let mut current_org = env
             .config_path
             .as_ref()
             .filter(|path| path.is_file())
             .and_then(|path| Config::load(path).ok())
             .map(|config| config.org)
             .unwrap_or_else(|| env.config.org.clone());
+        current_org.max_depth = sub
+            .as_ref()
+            .and_then(|(_, _, _, _, _, depth, _)| *depth)
+            .map_or_else(
+                || crate::router::staffing::request_depth(current_org.max_depth, parent_request),
+                |depth| current_org.max_depth.min(depth),
+            );
+        let by_user = request.payload["user"].as_bool().unwrap_or(false);
+        let assignment_request = sub
+            .as_ref()
+            .and_then(|(_, _, _, assignment, ..)| assignment.as_deref());
+        let (cap, reason) = if let Some((_, _, _, _, inherited, ..)) = &sub {
+            let ceiling = inherited.unwrap_or(current_org.max_members);
+            match crate::router::staffing::account_limit(&env.config, env.store) {
+                Some((accounts, reason)) => (ceiling.min(accounts), reason),
+                None => (ceiling, "parent_capacity"),
+            }
+        } else {
+            crate::router::staffing::capacity(&env.config, env.store, descriptor, parent_request)
+        };
+        let cap = (if by_user && !reason.starts_with("quota") {
+            current_org.max_members
+        } else {
+            cap.min(current_org.max_members)
+        })
+        .min(crate::router::roles::MAX_TEAM)
+        .min(
+            sub.as_ref()
+                .and_then(|(_, _, _, _, cap, ..)| *cap)
+                .unwrap_or(usize::MAX),
+        );
+        if live >= cap || (!by_user && (single || descriptor.seats == Some(1))) {
+            refuse(&format!(
+                "already {live} agents on this conversation (limit {cap}, org.max_members, {reason}). Defer this assignment or do it yourself"
+            ));
+            continue;
+        }
         let hired = match background.org.hire(
             &current_org,
             sub.as_ref().map(|(name, ..)| name.as_str()),
@@ -6754,14 +8103,25 @@ fn grant<'a>(
         // A role says whether its holder writes; without one the lead says.
         let write = (!unattended || !read_only && routine_reach(recorded, &env.config) != "read")
             && if named { hired.writes } else { request.write };
-        // What the person asked for outright is never held back for being small.
-        let by_user = request.payload["user"].as_bool().unwrap_or(false);
+        let batch = request.payload["batch"].as_str();
+        let paths: Vec<String> =
+            serde_json::from_value(request.payload["paths"].clone()).unwrap_or_default();
+        if batch.is_some() && (unattended || by_user || !write || paths.is_empty()) {
+            refuse(
+                "start_team requires a writing role, isolated worktrees and an interactive development request",
+            );
+            continue;
+        }
         // What the person said to a member is answered by that member, to them, where they
         // wrote it; the lead is not a relay, and is not woken by it.
         let reply_to_user = by_user;
         let in_channel = request.payload["reply_in_channel"].as_bool() == Some(true);
         if !by_user
             && env.config.org.cost_gate
+            && !crate::router::staffing::independent_development(
+                descriptor,
+                assignment_request.unwrap_or(parent_request),
+            )
             && !crate::router::roles::worth_seating(&env.config, env.store, descriptor)
         {
             refuse("work like this has cost less than a helper session costs here; do it yourself");
@@ -6775,7 +8135,7 @@ fn grant<'a>(
         }
         // A name the conversation has already had is that member asked again: its thread
         // goes on and its session is picked up, not a stranger under another name.
-        if background.helpers.iter().any(|h| h.name == request.name) {
+        if background.occupies_name(&request.name) {
             refuse(&format!(
                 "{} is still running; mention it with @{} or post in its thread",
                 request.name, request.name
@@ -6803,6 +8163,8 @@ fn grant<'a>(
         };
         let continued = previous.as_ref().and_then(|(_, c)| c.as_ref());
         let resume = continued
+            // A previous assignment may point at another worktree and mailbox.
+            .filter(|_| batch.is_none())
             .filter(|c| c["loadable"].as_bool().unwrap_or(false))
             .and_then(|c| c["session_id"].as_str().map(str::to_owned));
         // An agent that cannot load its session is told its own thread instead.
@@ -6847,13 +8209,16 @@ fn grant<'a>(
                 refuse(&format!("cannot hold the session directory: {error:#}"));
                 continue;
             }
-            let from = sub.as_ref().and_then(|(_, _, root, _)| root.clone());
+            let from = sub.as_ref().and_then(|(_, _, root, ..)| root.clone());
             match crate::workspaces::Workspaces::open(env.root, &env.workspace).and_then(
                 |mut work| {
                     // A worktree the member still has open is where it goes on.
-                    if previous.is_some()
-                        && let Some(open) = work.workspaces.iter().find(|w| w.name == name)
-                    {
+                    if let Some(open) = work.workspaces.iter().find(|w| w.name == name) {
+                        anyhow::ensure!(
+                            batch.is_none() && previous.is_some(),
+                            "workspace {} is already open. Integrate it first",
+                            name
+                        );
                         return Ok((open.root.clone(), None));
                     }
                     // A lead's report is cut from that lead's worktree, not the user's tree.
@@ -6870,7 +8235,31 @@ fn grant<'a>(
                         (Some(_), None) => anyhow::bail!("the lead has no worktree of its own"),
                         _ => None,
                     };
-                    let root = work.create_under(&name, &request.title, parent.as_deref())?;
+                    if let Some(owner) = parent.as_deref().and_then(|name| work.find(name))
+                        && !owner.paths.is_empty()
+                    {
+                        anyhow::ensure!(
+                            batch.is_some(),
+                            "a scoped writing lead uses start_team with paths inside its assignment"
+                        );
+                    }
+                    let common = batch
+                        .and_then(|id| shared_bases.get(id))
+                        .map(String::as_str);
+                    let root = work.create_scoped(
+                        &name,
+                        &request.title,
+                        parent.as_deref(),
+                        common,
+                        &paths,
+                    )?;
+                    if let Some(group) = batch
+                        && let Some(opened) = work.workspaces.last()
+                    {
+                        shared_bases
+                            .entry(group.to_owned())
+                            .or_insert_with(|| opened.base.clone());
+                    }
                     Ok((root, work.workspaces.last().cloned()))
                 },
             ) {
@@ -6890,6 +8279,13 @@ fn grant<'a>(
             && let Err(error) = feed.mailbox.set_request_workspace(&request.id, root)
         {
             refuse(&format!("cannot record workspace: {error:#}"));
+            continue;
+        }
+        if batch.is_some()
+            && let Some(id) = opened.as_ref().and_then(|entry| entry.id)
+            && let Err(error) = feed.mailbox.set_request_workspace_id(&request.id, id)
+        {
+            refuse(&format!("cannot record workspace identity: {error:#}"));
             continue;
         }
         let ordinal = 100 + started.len() + background.len();
@@ -6999,7 +8395,7 @@ fn grant<'a>(
                 "The user calls you `{label}` in this conversation. A message addressed to `@{label}` is for you."
             ));
         }
-        let post = background::Post {
+        let mut post = background::Post {
             lead: role.as_ref().is_some_and(|r| r.lead),
             // The merge tools are the lead in the user's tree's: a lead below it integrates
             // with `finish_workspace`, and lists and stops only its own team.
@@ -7012,8 +8408,36 @@ fn grant<'a>(
             role,
             brief,
             check: false,
+            assignment: None,
+            team_limit: Some(cap),
+            team_depth: Some(current_org.max_depth),
+            request: scope,
         };
-        let descriptor = descriptor.clone();
+        let mut descriptor =
+            crate::router::profiler::profile_assignment(&request.task, &paths, descriptor);
+        if let Some(role) = post.role.as_ref() {
+            crate::router::roles::fit_helper(role, &request.task, &mut descriptor);
+        }
+        if batch.is_some() {
+            post.brief.push_str(&format!(
+                "\n\nOnly change the assigned paths {}. Other agents own the rest. Read your mailbox before editing and before reporting. Coordinate dependencies directly with the responsible teammates and tell your lead about changes that affect integration. Follow the lead's relevant corrections within this assignment. Report checks and their results.",
+                serde_json::json!(paths),
+            ));
+            if let Some(constraints) = request.payload["constraints"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+            {
+                post.brief.push_str(&format!(
+                    "\n\nShared constraints for this assignment from your lead:\n{constraints}"
+                ));
+            }
+            let mut assignment = request.task.clone();
+            if let Some(constraints) = request.payload["constraints"].as_str() {
+                assignment.push('\n');
+                assignment.push_str(constraints);
+            }
+            post.assignment = Some(assignment);
+        }
         // A member taken up again is told something by someone: the person, the lead or
         // another agent. Whether it asks for more thought or more speed is read before it starts.
         let paced = continued.map(|previous| background::Paced {
@@ -7055,9 +8479,14 @@ fn deliver_reports<'a>(
     env: &background::Env<'a>,
     recorded: Option<&Recorded>,
     lead: &str,
+    results: &mut Vec<background::Finished>,
 ) {
     let thread = recorded.and_then(|r| r.thread.clone());
     for finished in std::mem::take(&mut background.reports) {
+        if background.suspended.contains(&finished.post.request) {
+            results.push(finished);
+            continue;
+        }
         let Some(manager) = finished.post.parent.clone() else {
             continue;
         };
@@ -7084,7 +8513,7 @@ fn deliver_reports<'a>(
                 .org
                 .below(Some(&w.name))
                 .iter()
-                .any(|m| background.helpers.iter().any(|h| h.name == m.name))
+                .any(|m| background.occupies_name(&m.name))
         })
         .map(|(index, _)| index)
         .collect();
@@ -7226,9 +8655,97 @@ impl Extending {
     }
 }
 
+/// A new ACP session cannot see the previous lead's start_team responses.
+/// Expose the current review on demand, without consuming the report. Only
+/// receipt of the finish result suppresses its normal background wake.
+fn list_reviews(
+    listing: &mut Value,
+    background: &background::Background<'_>,
+    env: &background::Env<'_>,
+    scope: u64,
+    parent: Option<&str>,
+) {
+    if background.finished_workspaces.is_empty() || background.suspended.contains(&scope) {
+        return;
+    }
+    let Ok(work) = crate::workspaces::Workspaces::open(env.root, &env.workspace) else {
+        return;
+    };
+    let parent_id = if let Some(name) = parent {
+        let Some(owner) = background.helpers.iter().find(|h| {
+            h.name == name
+                && h.post.lead
+                && h.post.request == scope
+                && h.workspace_id.is_some()
+                && work.find(name).is_some_and(|w| {
+                    w.id == h.workspace_id && Some(&w.root) == h.workspace.as_ref()
+                })
+        }) else {
+            return;
+        };
+        owner.workspace_id
+    } else {
+        None
+    };
+    let Some(rows) = listing["workspaces"].as_array_mut() else {
+        return;
+    };
+    for workspace in &work.workspaces {
+        if workspace.parent.as_deref() != parent
+            || workspace.parent_id != parent_id
+            || background.occupies_name(&workspace.name)
+        {
+            continue;
+        }
+        let Some(finished) = workspace
+            .id
+            .and_then(|id| background.finished_workspaces.get(&id))
+            .filter(|f| {
+                f.post.request == scope
+                    && f.post.parent.as_deref() == parent
+                    && f.workspace_id == workspace.id
+                    && f.name == workspace.name
+                    && f.workspace.as_ref() == Some(&workspace.root)
+                    && !f.post.check
+                    && !f.post.reply_to_user
+                    && !matches!(f.ending, background::Ending::Stopped)
+            })
+        else {
+            continue;
+        };
+        let row = if parent.is_some() {
+            rows.push(json!({"name": workspace.name, "root": workspace.root}));
+            rows.last_mut().expect("just inserted")
+        } else if let Some(row) = rows
+            .iter_mut()
+            .find(|row| row["name"] == workspace.name && row["root"] == json!(workspace.root))
+        {
+            row
+        } else {
+            continue;
+        };
+        row["report"] = json!(finished.result);
+        row["state"] = match &finished.ending {
+            background::Ending::Finished => {
+                // A second review of the same checkout gets a new token.
+                row["workspace_id"] = json!(finished.review_id);
+                json!("finished")
+            }
+            background::Ending::Incomplete => json!("incomplete"),
+            background::Ending::Failed(why) => {
+                row["error"] = json!(why);
+                json!("failed")
+            }
+            background::Ending::Stopped => unreachable!(),
+        };
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn decide_request<'a>(
     request: &crate::mailbox::AgentRequest,
+    scope: u64,
+    root_lead: bool,
     refuse: impl Fn(&str),
     answer: impl Fn(Value),
     manager: &mut manager::Manager<'a>,
@@ -7768,7 +9285,9 @@ fn decide_request<'a>(
                     })
                 })
                 .collect();
-            answer(json!({"team": team}));
+            let mut listing = json!({"team": team, "workspaces": []});
+            list_reviews(&mut listing, background, env, scope, Some(me));
+            answer(listing);
         }
         "stop" if sub.is_some() => {
             let name = text("name");
@@ -7802,7 +9321,11 @@ fn decide_request<'a>(
                            "route": p.route, "status": p.status})
                 })
                 .collect();
-            answer(manager.listing(helpers, env.root, &env.workspace, siblings));
+            let mut listing = manager.listing(helpers, env.root, &env.workspace, siblings);
+            if root_lead {
+                list_reviews(&mut listing, background, env, scope, None);
+            }
+            answer(listing);
         }
         "stop" => {
             let name = text("name");
@@ -7823,6 +9346,9 @@ fn decide_request<'a>(
             }
             match manager.start_trial(env.clone(), &workspace, resolve) {
                 Ok(id) => {
+                    manager
+                        .trial_scopes
+                        .insert(id.clone(), (scope, request.created_at));
                     // Dated from its start, so a client draws the trial where it began.
                     if let (Some(recorded), Some(thread)) = (recorded, &thread) {
                         let n = id
@@ -7844,6 +9370,7 @@ fn decide_request<'a>(
             match manager.gate(&trial, auto) {
                 Err(error) => refuse(&format!("{error:#}")),
                 Ok((trial, manager::Gate::Auto)) => {
+                    manager.approval_scopes.insert(trial.id.clone(), scope);
                     manager.approved.push_back(trial.id.clone());
                     answer(json!({"requested": trial.id, "approved": "auto",
                         "note": "written once your turn ends; the outcome reaches you as a message of its own"}));
@@ -7882,6 +9409,7 @@ fn decide_request<'a>(
                         queue_apply(asks, tty, &trial.workspace, lines, sender);
                         manager.await_decision(&trial.id, receiver);
                     }
+                    manager.approval_scopes.insert(trial.id.clone(), scope);
                     answer(json!({"requested": trial.id, "approved": "asking the user",
                         "note": "the outcome reaches you as a message of its own; answer the user now"}));
                 }
@@ -7904,6 +9432,39 @@ fn settle<'a>(
     descriptor: Option<TaskDescriptor>,
     view: &View,
 ) -> Vec<String> {
+    let (scope, trial_revision) = match &done {
+        manager::Done::Trial { trial, .. } => manager
+            .trial_scopes
+            .get(&trial.id)
+            .copied()
+            .unwrap_or((background.request, 0)),
+        manager::Done::Applied { trial, stale, .. } => (
+            manager
+                .approval_scopes
+                .get(stale.as_ref().map_or(&trial.id, |stale| &stale.id))
+                .copied()
+                .unwrap_or(background.request),
+            0,
+        ),
+        manager::Done::Decision { trial, .. } => (
+            manager
+                .approval_scopes
+                .get(trial)
+                .copied()
+                .unwrap_or(background.request),
+            0,
+        ),
+    };
+    let suspended = background.suspended.contains(&scope);
+    let outcome = |manager: &mut manager::Manager<'_>,
+                   background: &mut background::Background<'_>| {
+        background.outcomes.extend(
+            manager
+                .reports
+                .drain(..)
+                .map(|(note, at)| (scope, note, at)),
+        );
+    };
     let record = |trial: &crate::merge::Trial| {
         if let Some(recorded) = recorded
             && let Some(thread) = &recorded.thread
@@ -7917,12 +9478,23 @@ fn settle<'a>(
             record(&trial);
             let summary = manager::summary(&trial);
             lines.push(view.paint(MUTED, &format!("  ⎿ merge trial · {summary}")));
-            if let Some(trial) = manager.finished(trial, resolve) {
-                if 1 + background.len() >= crate::router::roles::MAX_SEATS {
+            let fresh = background
+                .merge_revisions
+                .get(&scope)
+                .is_none_or(|revision| trial_revision > *revision);
+            if let Some(trial) = manager.finished(trial, resolve && !suspended && fresh) {
+                if 1 + background.occupied()
+                    >= env
+                        .config
+                        .org
+                        .max_members
+                        .min(crate::router::roles::MAX_TEAM)
+                {
                     lines.push(view.paint(
                         WARN,
                         "  ⎿ no seat free to resolve the conflicts; stop a helper first",
                     ));
+                    outcome(manager, background);
                     return lines;
                 }
                 let taken = crate::mailbox::our_names();
@@ -7953,7 +9525,10 @@ fn settle<'a>(
                     seat,
                     Some(trial.root.clone()),
                     None,
-                    background::Post::default(),
+                    background::Post {
+                        request: scope,
+                        ..Default::default()
+                    },
                     None,
                 );
                 manager.resolving(&name, &trial.id);
@@ -8009,16 +9584,20 @@ fn settle<'a>(
             });
         }
         manager::Done::Decision { trial, yes } => {
-            if yes {
-                manager.approve(&trial);
-            } else {
-                manager.declined(&trial);
-                if let Some(t) = manager.trials.iter().find(|t| t.id == trial) {
-                    record(t);
+            manager.finish_decision(&trial);
+            match yes {
+                Some(true) if !suspended => manager.approve(&trial),
+                Some(false) => {
+                    manager.declined(&trial);
+                    if let Some(t) = manager.trials.iter().find(|t| t.id == trial) {
+                        record(t);
+                    }
                 }
+                _ => {}
             }
         }
     }
+    outcome(manager, background);
     lines
 }
 
@@ -8050,13 +9629,15 @@ fn finish(
     env: &background::Env<'_>,
     recorded: Option<&Recorded>,
     request: &crate::mailbox::AgentRequest,
+    lead: &str,
+    results: &mut [background::Finished],
 ) {
     let answer = |state: &str, reason: &str| {
-        let _ = feed
-            .mailbox
-            .answer_request(&request.id, state, Some(reason), None, None);
+        feed.mailbox
+            .answer_request(&request.id, state, Some(reason), None, None)
+            .unwrap_or(false)
     };
-    if background.helpers.iter().any(|h| h.name == request.name) {
+    if background.occupies_name(&request.name) {
         answer(
             "refused",
             &format!(
@@ -8078,9 +9659,13 @@ fn finish(
         .iter()
         .find(|h| h.name == request.requester_name && h.post.lead)
         .and_then(|h| h.workspace.clone());
+    let mut closed_root = None;
+    let mut closed_id = None;
     let closed =
         crate::workspaces::Workspaces::open(env.root, &env.workspace).and_then(|mut work| {
             if let Some(target) = work.find(&request.name) {
+                closed_root = Some(target.root.clone());
+                closed_id = target.id;
                 let mine = owner
                     .as_ref()
                     .and_then(|root| work.workspaces.iter().find(|w| &w.root == root))
@@ -8088,7 +9673,7 @@ fn finish(
                 let orphaned = target
                     .parent
                     .as_deref()
-                    .is_some_and(|p| !background.helpers.iter().any(|h| h.name == p));
+                    .is_some_and(|p| !background.occupies_name(p));
                 if target.parent.as_deref() != mine && !(owner.is_none() && orphaned) {
                     anyhow::bail!("`{}` is not one of your reports' worktrees", request.name);
                 }
@@ -8106,12 +9691,48 @@ fn finish(
             if let Some(object) = result.as_object_mut() {
                 object.insert("summary".into(), closed.describe().into());
             }
+            // An explicitly reviewed empty workspace can have an incomplete report.
+            // Only a response carrying that exact report can discharge its wake.
+            let empty_close =
+                closed.changed.is_empty() && matches!(request.task.trim(), "merge" | "discard");
+            let delivered = if (empty_close
+                || request.task.trim() == "merge" && !closed.merged.is_empty())
+                && request.requester_name == lead
+                && closed_id.is_some()
+                && closed.error.is_none()
+                && closed.patch.is_none()
+                && closed.conflicts.is_empty()
+            {
+                results
+                    .iter_mut()
+                    .rev()
+                    .find(|f| {
+                        f.name == request.name
+                            && f.workspace_id == closed_id
+                            && f.post.parent.is_none()
+                            && closed_root
+                                .as_ref()
+                                .is_some_and(|root| f.workspace.as_ref() == Some(root))
+                    })
+                    .filter(|f| empty_close || matches!(f.ending, background::Ending::Finished))
+            } else {
+                None
+            };
+            if let Some(finished) = delivered.as_deref() {
+                result["report"] = json!(background::completion(std::slice::from_ref(finished)));
+            }
             // `started` is the one positive state the request table allows (its CHECK
             // predates closing); for a finish it reads as closed, and the result rides in
             // `reason`.
-            answer("started", &result.to_string());
+            if answer("started", &result.to_string())
+                && let Some(finished) = delivered
+            {
+                finished.merge_receipt = Some(request.id.clone());
+            }
         }
-        Err(error) => answer("refused", &format!("{error:#}")),
+        Err(error) => {
+            answer("refused", &format!("{error:#}"));
+        }
     }
 }
 
@@ -8122,7 +9743,7 @@ fn finish(
 /// it has taken, so a turn that ends sooner is never looked at). Every `scheduler.check_secs` a
 /// read-only seat is given the request, the plan and what has changed; it tells the lead
 /// only where something is going wrong, and that message reaches the turn the lead is in
-/// (`acp::Client::deliver`). One at a time, and never past `roles::MAX_SEATS`.
+/// (`acp::Client::deliver`). One at a time, and within the conversation budget.
 #[allow(clippy::too_many_arguments)]
 fn look_over<'a>(
     background: &mut background::Background<'a>,
@@ -8132,7 +9753,7 @@ fn look_over<'a>(
     request: &str,
     plan: Option<&manager::Plan>,
     descriptor: &TaskDescriptor,
-    beside: usize,
+    parent_limit: usize,
 ) -> Option<(String, String, String)> {
     let every = env.config.scheduler.check_secs;
     if every == 0 {
@@ -8147,8 +9768,10 @@ fn look_over<'a>(
     if watch.last.elapsed() < Duration::from_secs(every) {
         return None;
     }
+    let (limit, _) = crate::router::staffing::capacity(&env.config, env.store, descriptor, request);
     if background.helpers.iter().any(|h| h.post.check)
-        || 1 + beside + background.len() >= crate::router::roles::MAX_SEATS
+        || 1 + background.occupied() >= limit.min(parent_limit)
+        || background.org.reports(None).len() >= env.config.org.max_reports
     {
         return None;
     }
@@ -8194,7 +9817,7 @@ fn look_over<'a>(
             None,
         );
     }
-    let mut task = format!("The request:\n{}\n\n", bounded(request, 4_000));
+    let mut task = format!("The request:\n{request}\n\n");
     match planned {
         Some(plan) => task.push_str(&format!(
             "The plan `{lead}` keeps, as it stands now:\n{}\n",
@@ -8238,6 +9861,7 @@ fn look_over<'a>(
         None,
         background::Post {
             check: true,
+            request: background.request,
             ..Default::default()
         },
         None,
@@ -8295,6 +9919,9 @@ fn on_helper(
                 let how = match &finished.ending {
                     background::Ending::Finished => "finished".to_owned(),
                     background::Ending::Stopped => "stopped by the user".to_owned(),
+                    background::Ending::Incomplete => {
+                        "incomplete work; workspace preserved".to_owned()
+                    }
                     background::Ending::Failed(why) => format!("failed: {why}"),
                 };
                 let mut parts = vec![how];
@@ -8303,7 +9930,7 @@ fn on_helper(
                 }
                 parts.push(span(finished.elapsed));
                 let code = match finished.ending {
-                    background::Ending::Failed(_) => WARN,
+                    background::Ending::Incomplete | background::Ending::Failed(_) => WARN,
                     _ => MUTED,
                 };
                 lines.push(format!(
@@ -8324,11 +9951,12 @@ fn on_helper(
                     .org
                     .below(Some(&name))
                     .iter()
-                    .any(|m| background.helpers.iter().any(|h| h.name == m.name));
+                    .any(|m| background.occupies_name(&m.name));
                 let resumed = background.resumes.get(&name).copied().unwrap_or(0);
                 if finished.post.lead
                     && matches!(finished.ending, background::Ending::Finished)
                     && reports_running
+                    && !background.suspended.contains(&finished.post.request)
                     && resumed < background::MAX_RESUMES
                 {
                     lines.push(view.paint(
@@ -8344,6 +9972,9 @@ fn on_helper(
                         results: vec![],
                     });
                 } else {
+                    if let Some(id) = finished.workspace_id {
+                        background.finished_workspaces.insert(id, finished.clone());
+                    }
                     background.org.remove(&name);
                     let orphans: Vec<String> = background
                         .org
@@ -8561,23 +10192,27 @@ fn alongside(lead: &str, beside: &[Role], unattended: bool) -> String {
     }
     format!(
         "{count} other agent{plural} {} working beside you on this, right now, in this same \
-         working tree:\n{}\n\nThey read everything and change nothing — every write tool is \
-         refused for them — so they cannot collide with your work, and they are already \
-         running: start helpers only with start_agent, never another agent or another Orochi \
-         yourself. Reach them with the \
-         mailbox tools: send_message (to one name, or to \"all\") and read_messages, which \
-         waits for a reply only if you pass wait_seconds. They are waiting on you, so tell them \
-         what you are doing early rather than at the end. You are `{lead}` to them and you own \
-         every change; send_message to \"all\" when the work is done, or they will wait for \
-         nothing. Report back to the user yourself: what was said, what you concluded, and what \
-         you did.\n\n{LANGUAGE}",
+         working tree:\n{}\n\nThese peers are already running and read-only. As `{lead}` you own every change. \
+         Give each seat one concrete assignment immediately via send_message. Keep implementing \
+         while they inspect. Use read_messages(wait_seconds=30) if their reports have not already \
+         arrived. Integrate the findings and run the checks. Tell all when done. Report changes, \
+         checks and any gaps. If you cannot continue implementation before any edits and a new \
+         lead could finish it, end with a line OROCHI_HANDOFF. Never use that signal for requests \
+         needing permission, sign-in, a user decision or a safety refusal.\n\n{LANGUAGE}",
         if count == 1 { "is" } else { "are" },
         who.join("\n")
     )
 }
 
 /// The prompt for a seat beside the lead: same task, same tree, no way to change it.
-fn beside_seat(lead: &str, role: &Role, seats: &[Role], text: &str, unattended: bool) -> String {
+fn beside_seat(
+    lead: &str,
+    role: &Role,
+    seats: &[Role],
+    text: &str,
+    unattended: bool,
+    short_review: bool,
+) -> String {
     let others: Vec<String> = seats
         .iter()
         .filter(|seat| seat.name != role.name)
@@ -8589,6 +10224,11 @@ fn beside_seat(lead: &str, role: &Role, seats: &[Role], text: &str, unattended: 
         "`{lead}` is the only one that may change anything"
     }
     .replace("{lead}", lead);
+    let follow_up = if short_review {
+        "Do one brief inspection, report any concrete risks or constraints to the lead, then end your turn. Leave integration and shared checks to the lead."
+    } else {
+        "If the lead asked for one report or asked you to finish after sending it, end immediately after delivery. Otherwise call read_messages with wait_seconds 30. An empty read is not the end. End when the lead says it is done or two full waits pass without a message. Never repeat a report just because it has not been acknowledged."
+    };
     format!(
         "You are `{name}`, one of {total} agents working on this at the same time, in one \
          repository. {brief}\n\nThe others are running right now: {others}. `{lead}` leads. \
@@ -8597,12 +10237,7 @@ fn beside_seat(lead: &str, role: &Role, seats: &[Role], text: &str, unattended: 
          others are already there.\n\nWhat the user asked:\n{text}\n\nRead what you need, then \
          send_message with what you have — to `{lead}`, to another seat by name, or to \"all\" \
          when everyone should hear it. Short and concrete, no preamble, and answer what others \
-         send you rather than repeating yourself.\n\nThen call read_messages with \
-         wait_seconds 120: it returns at once unless you ask it to wait, and the others are \
-         usually still reading when you finish. Answer whatever arrives, then read again. An \
-         empty read is not the end — it means they are still working. End your turn when \
-         `{lead}` says the work is done, or after two full waits in a row that brought \
-         nothing.\n\n{LANGUAGE}",
+         send you rather than repeating yourself. {follow_up}\n\n{LANGUAGE}",
         name = role.name,
         total = seats.len(),
         brief = role.brief,
@@ -8973,6 +10608,7 @@ struct Conversation {
     /// How many seats the last turn had, and whether they were only talking. The seats end
     /// with the turn, so a follow-up has to seat them again or it is talking to nobody.
     panel: Option<(usize, bool)>,
+    development_team: Option<usize>,
     /// Something the next turn should know, such as what another agent just did.
     pending: Option<String>,
     /// Kept in memory only, for agents without `session/load` and for `/reroute`.

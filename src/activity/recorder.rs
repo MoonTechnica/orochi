@@ -58,6 +58,8 @@ pub struct Recorder {
     place: Seat,
     current: Current,
     thinking: bool,
+    /// The scheduler closes a managed seat after all checks and handoffs.
+    managed: bool,
     message: Stream,
     thought: Stream,
     /// The tail of what the agent said this stretch, read for the pictures and recordings it
@@ -73,6 +75,7 @@ impl Recorder {
             place,
             current,
             thinking,
+            managed: false,
             message: Stream::default(),
             thought: Stream::default(),
             reply: String::new(),
@@ -119,7 +122,9 @@ impl Recorder {
             }
             ExecutionEvent::Finished => {
                 self.finish_streams(db);
-                self.seat_state(db, SeatState::Done)?;
+                if !self.managed {
+                    self.seat_state(db, SeatState::Done)?;
+                }
             }
             ExecutionEvent::Permission(..) => self.seat_state(db, SeatState::Asking)?,
             ExecutionEvent::Progress(progress) => self.progress(db, progress)?,
@@ -634,6 +639,7 @@ impl Tee {
             answerer,
         };
         let mut recorder = Recorder::new(store, place, thinking);
+        recorder.managed = true;
         let current = recorder.current.clone();
         let (close, mut closed) = tokio::sync::oneshot::channel();
         let task = tokio::spawn(async move {

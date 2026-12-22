@@ -181,6 +181,20 @@ const WORDS = {
     "New file…": "新しいファイル…",
     "New folder…": "新しいフォルダ…",
     "Rename…": "名前を変更…",
+    "Development team": "開発チーム",
+    "Latest team turn": "直近のチーム作業",
+    "Lead seat": "主担当",
+    "reads only": "読み取り専用",
+    "Handed over": "引き継ぎ済み",
+    "Checks passed": "検査合格",
+    "Sent messages": "送信",
+    "Checks unavailable": "検査なし",
+    verified: "検証済み",
+    "Team finished": "終了",
+    "Team stopped": "中断",
+    "Stop everyone on this request": "この依頼の全員を停止",
+    "This request is no longer running or has already been stopped.": "この依頼は既に終了したか、停止が依頼されています。",
+    "Checking work": "検査中",
     "This conversation was not divided into parts.": "この会話は分割されていません。",
     "Who may do the work": "作業を任せる相手",
     "Propose a roster": "AIで候補を提案",
@@ -594,6 +608,15 @@ const WORDS = {
     "Team leads can hire members only when organization teams are enabled and the team depth is at least 2.": "役割のリードがメンバーを起動するには、組織チームの有効化とチーム階層の上限を2以上にする必要があります。",
     "Enable organization teams": "組織チームを有効にする",
     "Maximum team depth": "チーム階層の上限",
+    "Concurrent sessions including the lead": "同時に動く人数の上限（責任者を含む）",
+    "Direct reports per lead": "リード1人あたりの直属人数の上限",
+    "Choose a limit from 1 to 64.": "人数の上限は1〜64の整数で入力してください。",
+    "Orochi sizes each team to the work and available quota. Independent writers use separate Git worktrees.": "作業範囲と残りの利用枠に応じて人数が決まります。並行して実装するメンバーには個別のGit作業ツリーが割り当てられます。",
+    "Team seats": "参加枠",
+    "Implementation": "実装",
+    "Saved patch": "パッチに保管",
+    "Merged changes": "統合済み",
+    "Workspace open": "統合待ち",
     "Save team settings": "チーム設定を保存",
     "Enter a positive team depth.": "チーム階層の上限は1以上で入力してください。",
     "Team settings saved.": "チーム設定を保存しました。",
@@ -2565,7 +2588,7 @@ function checks(item) {
   // are listed below, and the store keeps the outcome (`partial_success`, and `owed`) for
   // learning and for `orochi runs`.
   const verdict = { success: "verified", failure: "failed", cancelled: "stopped" }[d.outcome];
-  if (verdict) node.append(text("div", d.outcome === "success" ? "pass" : "fail", verdict));
+  if (verdict) node.append(text("div", d.outcome === "success" ? "pass" : "fail", t(verdict)));
   for (const check of d.checks || []) {
     const row = text("div", check.passed ? "pass" : "fail");
     row.append(drawn(check.passed ? "check" : "x"));
@@ -3616,7 +3639,7 @@ function drawTimeline(thread, said = []) {
     const begun = own.find((i) => i.kind !== "user_message")?.at ?? first;
     const waited = begun - first >= 60000 ? begun - first : 0;
     const waitedFor = waited ? ` · ${t("waited")} ${span(waited)}` : "";
-    const finish = logins.turns.has(id) ? hhmm(last) : `done ${hhmm(last)}`;
+    const finish = logins.turns.has(id) ? hhmm(last) : `${t("done")} ${hhmm(last)}`;
     foot.append(text("span", null, `${t("Worked for")} ${span(last - first - waited)}${waitedFor} · ${finish}`));
     const files = thread.files.filter((f) => f.turn === id).length;
     if (files) {
@@ -3690,6 +3713,18 @@ function drawTimeline(thread, said = []) {
   const mine = state.live.filter((live) => live.thread_id === thread.thread.id);
   for (const live of mine.filter((l) => direct.get(l.seat_id)?.origin === "user-channel")) {
     host.append(replying(direct.get(live.seat_id), live, thread));
+  }
+  // Capture the displayed turn, so an old button cannot stop a later request.
+  const requestTurn = thread.running_turn;
+  const requestThread = thread.thread.id;
+  if (requestTurn && mine.some((seat) => !seat.lead && seat.turn === requestTurn)) {
+    const stopRequest = text("button", null, t("Stop everyone on this request"));
+    stopRequest.type = "button";
+    stopRequest.addEventListener("click", async () => {
+      const stopped = await call("stop_request", { thread: requestThread, turn: requestTurn });
+      if (stopped === false) report(t("This request is no longer running or has already been stopped."));
+    });
+    host.append(stopRequest);
   }
   // Helpers still working for this conversation, each with a way to stop it.
   const helpers = mine.filter((live) => live.background && !direct.has(live.seat_id));
@@ -6630,18 +6665,82 @@ el("activity").addEventListener("click", (event) => {
 });
 
 // Side pane -----------------------------------------------------------------
-function drawTeam(thread) {
+const integratedWorkspaceStates = new Set(["applied", "merged"]);
+
+function developmentState(route) {
+  if (route.prior) return [t("Handed over"), route.error_kind].filter(Boolean).join(" · ");
+  if (route.workspace === "patch") return t("Saved patch");
+  if (integratedWorkspaceStates.has(route.workspace)) return t("Merged changes");
+  if (route.workspace === "open" && route.state === "done") return t("Workspace open");
+  if (route.outcome === "success") return t("verified");
+  if (route.outcome === "failure") return [t("failed"), route.error_kind].filter(Boolean).join(" · ");
+  if (route.state === "cancelled") return t("Team stopped");
+  if (route.state === "checking") return t("Checking work");
+  if (route.outcome === "partial_success" && route.read_only && route.state === "done") return t("done");
+  if (route.outcome === "partial_success") return t("Checks unavailable");
+  return t(route.state);
+}
+
+function developmentRow(host, group, seatsById) {
+  const heading = text("div", "development-head");
+  const stateLabel = { completed: "Team finished", interrupted: "Team stopped" }[group.state] || group.state;
+  heading.append(text("b", null, t(seatsById ? "Development team" : "Latest team turn")),
+    text("span", null, `#${group.ordinal} · ${t(stateLabel)}`));
+  host.append(heading);
+  const active = group.routes.filter((r) => !r.prior);
+  const writers = active.filter((r) => r.background && !r.read_only);
+  if (writers.length) {
+    const integrated = writers.filter((r) => integratedWorkspaceStates.has(r.workspace));
+    host.append(text("div", "development-summary", [
+      `${t("Team seats")} ${active.length}`, `${t("Implementation")} ${writers.length}`,
+      `${t("Merged changes")} ${integrated.length}/${writers.length}`,
+    ].join(" · ")));
+  }
+  for (const route of group.routes) {
+    const seat = !route.prior && seatsById?.get(route.seat_id);
+    const row = text("div", "seat development-route");
+    row.dataset.state = route.prior ? "handed-over" : route.state;
+    row.dataset.who = route.role;
+    row.dataset.tone = tone(route.role);
+    const who = text("div", "who");
+    who.append(mark(route.role), text("span", "name", route.role));
+    if (route.lead || route.read_only) who.append(text("span", "ro", t(route.lead ? "Lead seat" : "reads only")));
+    who.append(text("span", "live", developmentState(route)));
+    row.append(who);
+    const model = [route.manager, route.org_role, route.agent, route.model, route.reasoning].filter(Boolean).join(" · ");
+    if (model) row.append(text("div", "what", model));
+    const proof = [`${t("Sent messages")} ${route.messages}`];
+    if (route.checks) proof.push(`${t("Checks passed")} ${route.passed}/${route.checks}`);
+    row.append(text("div", "what development-proof", proof.join("   ·   ")));
+    if (seat && !integratedWorkspaceStates.has(route.workspace) && !["done", "failed", "cancelled"].includes(route.state)) {
+      const doing = seat.peer_status || seat.doing?.split("\n")[0];
+      if (doing) row.append(text("div", "what doing", doing));
+    }
+    host.append(row);
+  }
+}
+
+function drawTeam(thread, development) {
   const host = el("roster");
   host.replaceChildren();
-  if (!thread.seats.length) {
+  if (!thread.seats.length && !development?.routes?.length) {
     host.append(text("p", "empty", t("No one is seated yet.")));
     return;
   }
   // Who is in the room now: the seats of the turn in hand. Every earlier turn's seats are in
   // the store too, and listing them all showed one agent three times for having sat three
   // times.
-  const latest = thread.seats[thread.seats.length - 1].turn;
-  for (const seat of thread.seats.filter((s) => s.turn === latest)) {
+  const latest = thread.seats[thread.seats.length - 1]?.turn;
+  const group = development?.routes?.length ? development : null;
+  const current = group && group.turn === latest;
+  const seats = thread.seats.filter((s) => s.turn === latest);
+  const represented = new Set(current ? group.routes.filter((r) => !r.prior).map((r) => r.seat_id) : []);
+  if (current) {
+    const seatsById = new Map(seats.filter((seat) => seat.seat_id).map((seat) => [seat.seat_id, seat]));
+    developmentRow(host, group, seatsById);
+  }
+  for (const seat of seats) {
+    if (seat.seat_id && represented.has(seat.seat_id)) continue;
     const node = text("div", "seat");
     node.dataset.state = seat.state;
     node.dataset.who = seat.role;
@@ -6649,13 +6748,14 @@ function drawTeam(thread) {
     const who = text("div", "who");
     who.append(mark(seat.role));
     who.append(text("span", "name", seat.role));
-    if (seat.read_only) who.append(text("span", "ro", "reads only"));
+    if (seat.read_only) who.append(text("span", "ro", t("reads only")));
     node.append(who);
     node.append(text("div", "what", [seat.agent, seat.model, seat.reasoning].filter(Boolean).join(" · ")));
     if (seat.peer_status) node.append(text("div", "what doing", seat.peer_status));
     else if (seat.doing) node.append(text("div", "what doing", seat.doing.split("\n")[0]));
     host.append(node);
   }
+  if (group && !current) developmentRow(host, group);
   drawOrg(host);
 }
 
@@ -7155,7 +7255,7 @@ function closeMember() {
 }
 el("member-close").addEventListener("click", closeMember);
 
-async function drawMember(thread) {
+async function drawMember(thread, snapshot) {
   const name = state.member;
   const selected = state.thread;
   if (!name) return;
@@ -7190,7 +7290,7 @@ async function drawMember(thread) {
   head.append(pill);
 
   const said = (state.said || []).filter((l) => l.kind === "message");
-  const team = (await call("team", { thread: thread.thread.id })) || {};
+  const team = snapshot || (await call("team", { thread: thread.thread.id })) || {};
   // Another thread may have been opened, or this one closed, while the team was read.
   if (state.member !== name || state.thread !== selected) return;
   const host = el("member-body");
@@ -7563,7 +7663,7 @@ async function drawRoom(thread) {
   host.replaceChildren();
   const events = (state.said || []).filter((line) => line.kind !== "message");
   if (!events.length) {
-    host.append(text("p", "empty", t("Nobody has come or gone yet.")));
+    if (!thread.seats?.length && !state.said?.length) host.append(text("p", "empty", t("Nobody has come or gone yet.")));
     return;
   }
   for (const line of events.slice(-12)) {
@@ -7856,10 +7956,9 @@ function drawEvents(graph, thread, events, running, worktrees) {
   });
 }
 
-async function drawWork(thread) {
+function drawWork(thread, team) {
   const host = el("work");
   host.replaceChildren();
-  const team = (await call("team", { thread: thread.thread.id })) || {};
   const worktrees = team.workspaces || [];
   const trials = team.merges || [];
   // The conversation's own worktree is the root of the tree: its branch is the base the helpers'
@@ -7913,12 +8012,11 @@ async function drawWork(thread) {
 }
 
 // The work graph of a turn, when it has one.
-async function drawPlan(thread) {
+async function drawPlan(thread, team) {
   const host = el("pane-plan");
   host.replaceChildren();
   // The lead's own plan, as it saved it: the steps it means to take and the one it is on. It is
   // here, with the parts the work was divided into, and not in the pane of worktrees and merges.
-  const team = (await call("team", { thread: thread.thread.id })) || {};
   const steps = team.plan?.plan || [];
   if (steps.length) {
     const plan = text("div", "work-plan");
@@ -7927,6 +8025,7 @@ async function drawPlan(thread) {
     host.append(plan);
   }
   const parts = await call("board", { thread: thread.thread.id });
+  if (state.view !== thread) return;
   if (!parts || !parts.length) {
     if (!steps.length) host.append(text("p", "empty", t("This conversation was not divided into parts.")));
     return;
@@ -8041,7 +8140,11 @@ function drawRoster(host, roster) {
     who.append(on, text("strong", null, agent.id));
     if (agent.provider && agent.provider !== agent.id) who.append(text("span", "where", agent.provider));
     const account = text("div", "roster-account");
-    const sign = text("button", null, t("Sign in…"));
+    const setupAgent = state.setup.view?.agents?.find((a) => a.id === agent.id);
+    const signedIn = agent.signed_in ?? setupAgent?.signed_in;
+    const isSignedIn = signedIn === true && !loginNames.includes(agent.id);
+    if (isSignedIn) who.append(text("span", "where roster-signed-in", t("signed in")));
+    const sign = text("button", null, t(isSignedIn ? "Sign in again…" : "Sign in…"));
     sign.type = "button";
     sign.dataset.login = agent.id;
     sign.setAttribute("aria-label", t("Sign in to {name}…").replace("{name}", agent.id));
@@ -10071,6 +10174,19 @@ async function drawAgentRoles(host) {
   depth.value = String(config.org?.max_depth ?? 1);
   const depthLabel = document.createElement("label");
   depthLabel.append(text("div", "where", t("Maximum team depth")), depth);
+  const limitInput = (key, caption, fallback) => {
+    const input = document.createElement("input");
+    input.type = "number";
+    input.min = "1";
+    input.max = "64";
+    input.dataset.field = key;
+    input.value = String(config.org?.[key] ?? fallback);
+    const label = document.createElement("label");
+    label.append(text("div", "where", t(caption)), input);
+    return { label, input };
+  };
+  const members = limitInput("max_members", "Concurrent sessions including the lead", 10);
+  const reports = limitInput("max_reports", "Direct reports per lead", 9);
   const saveTeam = document.createElement("button");
   saveTeam.type = "button";
   saveTeam.textContent = t("Save team settings");
@@ -10079,12 +10195,20 @@ async function drawAgentRoles(host) {
       report(t("Enter a positive team depth."));
       return;
     }
+    if ([members.input, reports.input].some((input) =>
+      !/^\d+$/.test(input.value) || Number(input.value) < 1 || Number(input.value) > 64)) {
+      report(t("Choose a limit from 1 to 64."));
+      return;
+    }
     try {
-      await invoke("save_org_team", { enabled: enabled.checked, maxDepth: Number(depth.value) });
+      await invoke("save_org_team", { enabled: enabled.checked, maxDepth: Number(depth.value),
+        maxMembers: Number(members.input.value), maxReports: Number(reports.input.value) });
       report(t("Team settings saved."));
     } catch (error) { report(String(error)); }
   });
-  team.append(enabledLabel, depthLabel, saveTeam);
+  const limits = text("div", "team-limits");
+  limits.append(members.label, reports.label, depthLabel);
+  team.append(text("p", "caveat", t("Orochi sizes each team to the work and available quota. Independent writers use separate Git worktrees.")), limits, enabledLabel, saveTeam);
   host.append(team);
 
   const refreshRoles = async () => {
@@ -14880,6 +15004,8 @@ let loginRead = 0;
 let loginDismissed = "";
 let messageLogin = null;
 let loginReadAt = 0;
+let activeLoginAgents = new Set();
+let loginReturnBusy = false;
 
 // A notice belongs to a particular seat, not everyone who has ever used
 // the same agent. Shared profiles have one button per account in each view.
@@ -15074,6 +15200,12 @@ async function startLogin(agent = null) {
       }
     }
     await invoke("setup_login", { agent });
+    const targets = agent === "--all"
+      ? []
+      : agent
+        ? agent.split(/[ \t]+/).filter(Boolean)
+        : loginNames.slice();
+    for (const id of targets) activeLoginAgents.add(id);
     report(t("Finish signing in in Terminal, then continue here."));
   } catch (error) {
     report(String(error));
@@ -15204,20 +15336,29 @@ async function refresh(full) {
   if (watch?.queued) await call("ensure_host", { thread: thread.thread.id });
   // The room is read first: what the agents said to each other is part of the conversation,
   // so the conversation cannot be drawn without it.
-  const said = (await call("room", { thread: thread.thread.id })) || [];
+  // One snapshot for the member, team, work and plan panes. Avoid multiple
+  // complete team queries on each streamed change, especially on a remote host.
+  const [room, snapshot] = await Promise.all([
+    call("room", { thread: thread.thread.id }), call("team", { thread: thread.thread.id }),
+  ]);
+  const team = snapshot || {};
+  const members = team.members || (await call("members", { thread: thread.thread.id })) || [];
+  if (state.thread !== requestedThread) return;
+  const said = room || [];
   state.said = said;
-  state.members = (await call("members", { thread: thread.thread.id })) || [];
+  state.members = members;
   state.view = thread;
   state.workViewAt = workViewAt;
   drawTimeline(thread, said);
   drawResident(thread);
   drawThreadsControl();
-  if (state.member) await drawMember(thread);
-  drawTeam(thread);
-  drawWork(thread);
+  if (state.member) await drawMember(thread, team);
+  if (state.view !== thread) return;
+  drawTeam(thread, team.development);
+  drawWork(thread, team);
   drawChanges(thread);
   drawRoom(thread);
-  drawPlan(thread);
+  drawPlan(thread, team);
   // The tree is read again when a turn in this thread ends, the moment it may have moved; a
   // streaming reply re-reads the conversation many times a second and must not re-read it.
   if (state.tree.thread !== thread.thread.id) state.tree = freshTree(thread.thread.id);
@@ -15551,10 +15692,36 @@ el("update-go").addEventListener("click", async () => {
 setInterval(checkUpdate, 60 * 60 * 1000);
 window.addEventListener("focus", () => {
   if (Date.now() - update.looked > UPDATE_RETRY_MS) checkUpdate();
-  void refreshLogins(true).then(() => {
-    if (state.setup.open) void drawSetup(true);
-  });
+  void refreshAfterLoginReturn();
 });
+
+async function refreshAfterLoginReturn() {
+  const affected = new Set(activeLoginAgents);
+  if (messageLogin?.agent) affected.add(messageLogin.agent);
+  await refreshLogins(true);
+  const ready = [...affected].filter((id) => !loginNames.includes(id));
+  if (ready.length && !loginReturnBusy) {
+    loginReturnBusy = true;
+    try {
+      for (const agent of ready) {
+        try {
+          const answered = await invoke("check_agent", { agent });
+          if (answered && !answered.failed) {
+            activeLoginAgents.delete(agent);
+          } else if (answered?.failed === "authentication") {
+            await refreshLogins();
+          }
+        } catch (error) {
+          report(String(error));
+        }
+      }
+    } finally {
+      loginReturnBusy = false;
+    }
+  }
+  if (state.setup.open) void drawSetup(true);
+  if (state.settings === "roster" || state.settings === "accounts") void drawScreen();
+}
 
 // A quiet tick costs one query over the change feed; the conversation is re-read only when
 // the feed says this thread moved.

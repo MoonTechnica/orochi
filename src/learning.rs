@@ -4,6 +4,7 @@ use crate::{
     types::*,
 };
 use serde::Serialize;
+pub(crate) mod quality;
 
 /// What `Prediction::prior_tokens` is made of. Bump this whenever the prior changes shape:
 /// the EWMA learns `measured / predicted`, so ratios from a differently made prior are not
@@ -48,12 +49,7 @@ pub fn label(run: &RunRecord) -> Option<(bool, f64)> {
     }
     match run.outcome {
         Outcome::Success | Outcome::Failure
-            if !matches!(
-                run.error_kind.as_deref(),
-                Some(
-                    "rate_limit" | "authentication" | "unavailable" | "configuration" | "cancelled"
-                )
-            ) =>
+            if run.error_kind.is_none() && !run.checks.iter().any(quality::unavailable) =>
         {
             Some((run.outcome == Outcome::Success, 1.0))
         }
@@ -105,7 +101,7 @@ fn pool(config: &LearningConfig, weight: f64, runs: &[RunRecord]) -> Pool {
         prior_mass *= decay;
         mass = mass * decay + weight;
         residual = residual * decay + weight * (f64::from(success) - prediction.prior_success);
-        if let Some(tokens) = run.usage.weighted()
+        if let Some(tokens) = run.usage.weighted_turn(&run.candidate.agent)
             && prediction.prior_tokens.is_finite()
             && prediction.prior_tokens > 0.0
         {
@@ -194,7 +190,10 @@ pub fn estimate_evidence(
         positive = positive * decay + weight * f64::from(success);
         mass = mass * decay + weight;
         latency = latency * decay + weight * run.duration_ms as f64;
-        if let Some((tokens, prediction)) = run.usage.weighted().zip(run.prediction.as_ref())
+        if let Some((tokens, prediction)) = run
+            .usage
+            .weighted_turn(&run.candidate.agent)
+            .zip(run.prediction.as_ref())
             && prediction.prior_basis.as_deref() == Some(PRIOR_BASIS)
             && prediction.prior_tokens.is_finite()
             && prediction.prior_tokens > 0.0
@@ -333,7 +332,7 @@ pub fn calibrate(runs: &[RunRecord]) -> CalibrationReport {
         bin.count += 1;
         bin.predicted = Some(bin.predicted.unwrap_or(0.0) + p.success);
         bin.observed = Some(bin.observed.unwrap_or(0.0) + y);
-        if let Some(actual) = run.usage.weighted() {
+        if let Some(actual) = run.usage.weighted_turn(&run.candidate.agent) {
             tn += 1;
             tokens += actual;
             error += (p.tokens - actual).abs();

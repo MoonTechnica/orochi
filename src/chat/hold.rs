@@ -9,6 +9,7 @@ use std::sync::atomic::Ordering;
 #[serde(default)]
 pub(super) struct Checkpoint {
     pub turn: Option<String>,
+    pub request_turn: Option<String>,
     pub origin: Option<String>,
     pub read_only: bool,
     pub solo: bool,
@@ -50,6 +51,8 @@ pub(super) fn restore(raw: &str, store: &Activity, thread: &str) -> Result<Messa
         text,
         attachments,
         queued: checkpoint.turn.clone(),
+        steering_offer: None,
+        prequeued: false,
         steps: if checkpoint.solo {
             Steps::Solo
         } else {
@@ -85,6 +88,13 @@ impl Session<'_> {
         checkpoint.origin = message.origin.map(str::to_owned);
         checkpoint.read_only |= message.origin == Some("routine") && self.routine_reach() == "read";
         checkpoint.turn = self.recorded.as_ref().and_then(|r| r.turn.clone());
+        checkpoint.request_turn = self.recorded.as_ref().and_then(|r| r.request_turn.clone());
+        if !self.corrections.is_empty() {
+            checkpoint
+                .progress
+                .user_updates
+                .clone_from(&self.corrections);
+        }
         message.queued = checkpoint.turn.clone();
         let mut since = None;
         if checkpoint.turn.is_some()

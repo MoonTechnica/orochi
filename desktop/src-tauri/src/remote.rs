@@ -94,6 +94,7 @@ const WRITES: &[&str] = &[
     "cancel_wait",
     "set_level",
     "stop_seat",
+    "stop_request",
     "seen",
     "see_mentions",
     "new_thread",
@@ -1357,6 +1358,7 @@ fn call(
         "interrupt" => value(client.interrupt(&thread()?)),
         "cancel_wait" => value(client.cancel_wait(&thread()?, number(args, "since")?)),
         "set_level" => value(client.set_level(&thread()?, &text(args, "level")?)),
+        "stop_request" => value(client.stop_request(&thread()?, &text(args, "turn")?)),
         "stop_seat" => value(client.stop_seat(&thread()?, maybe(args, "seat").as_deref())),
         "seen" => value(
             client.seen(

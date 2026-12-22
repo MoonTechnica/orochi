@@ -1324,12 +1324,29 @@ fn stopping_a_helper_is_a_control_naming_the_seat_or_all_of_them() {
     let dir = tempfile::tempdir().unwrap();
     let (thread, _) = fixture(dir.path());
     let client = Client::open(dir.path()).unwrap();
-    client.stop_seat(&thread, Some("seat-1")).unwrap();
-    client.stop_seat(&thread, None).unwrap();
     let activity = Activity::open(dir.path(), 30).unwrap();
+    let turn: String = activity
+        .connection()
+        .query_row(
+            "SELECT id FROM turns WHERE thread_id=?1 AND state='running'",
+            [&thread],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let helper = activity
+        .create_seat(&turn, 2, "helper", false, false, None, None)
+        .unwrap();
+    activity.seat_details(&helper, None, true, "user").unwrap();
+    client.stop_seat(&thread, Some("deleted-seat")).unwrap();
+    assert!(activity.take_control(&thread).unwrap().is_none());
+    client.stop_seat(&thread, Some(&helper)).unwrap();
+    client.stop_seat(&thread, None).unwrap();
     let first = activity.take_control(&thread).unwrap().unwrap();
     assert_eq!(first.0, "stop");
-    assert_eq!(first.1.as_deref(), Some(r#"{"seat":"seat-1"}"#));
+    assert_eq!(
+        first.1,
+        Some(serde_json::json!({"seat": helper}).to_string())
+    );
     let second = activity.take_control(&thread).unwrap().unwrap();
     assert_eq!(second.1.as_deref(), Some(r#"{"background":"all"}"#));
 }
@@ -1990,11 +2007,14 @@ fn the_work_pane_reads_worktrees_trials_and_the_apply_question_from_the_views_al
         db.open_workspace(
             &thread,
             &orochi::workspaces::Workspace {
+                id: None,
+                parent_id: None,
                 name: "backend".into(),
                 root: "/tmp/orochi/.orochi/sessions/k/backend".into(),
                 base: "abc".into(),
                 title: "Implement validation".into(),
                 parent: None,
+                paths: vec![],
             },
             Some(&seat),
         )
@@ -2680,4 +2700,27 @@ fn local_acp_registration_passes_an_argument_vector_and_requires_a_matching_side
         !saved.exists(),
         "reject credentials before starting the sidecar"
     );
+}
+
+#[test]
+fn org_limits_are_validated_and_leave_other_settings_and_roles_untouched() {
+    let dir = tempfile::tempdir().unwrap();
+    fixture(dir.path());
+    let config = dir.path().join("limits.toml");
+    let client = Client::open(dir.path()).unwrap().with_config(&config);
+    let mut settings = client.settings().unwrap();
+    settings["activity"]["retention_days"] = serde_json::json!(14);
+    settings["org"]["roles"] =
+        serde_json::json!([{"name":"map-builder","instruction":"Build one stage","writes":true}]);
+    client.save_settings(&settings).unwrap();
+    client.save_org_team(true, 2, Some(32), Some(6)).unwrap();
+    let saved = client.settings().unwrap();
+    assert_eq!(saved["org"]["max_members"], 32);
+    assert_eq!(saved["org"]["max_reports"], 6);
+    assert_eq!(saved["org"]["roles"][0]["name"], "map-builder");
+    assert_eq!(saved["activity"]["retention_days"], 14);
+    assert!(client.save_org_team(false, 1, Some(65), Some(0)).is_err());
+    assert_eq!(client.settings().unwrap(), saved);
+    client.save_org_team(false, 1, None, None).unwrap();
+    assert_eq!(client.settings().unwrap()["org"]["max_members"], 32);
 }

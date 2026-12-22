@@ -163,6 +163,11 @@ impl Invocation<'_> {
     /// failure rate or send the same request to a different agent.
     pub async fn before(&self, plan: &Plan<'_>) -> Result<String> {
         let mut context = String::new();
+        let local = plan.preflight(self.root, self.sandboxed, self.read_only);
+        if !local.is_empty() {
+            context.push_str("\n\n");
+            context.push_str(&local);
+        }
         for (profile, hook) in plan.hooks().filter(|(_, h)| h.event == Event::BeforePrompt) {
             let output = self
                 .run(profile, hook, None)

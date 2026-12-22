@@ -366,7 +366,7 @@ pub fn status_with(config: &Config, config_path: &Path, data: &Path, keychain: b
         .map(|agent| {
             let availability = discovery::inspect(agent, &config.discovery, data);
             let package = package(agent);
-            let signed_in = signed_in(agent, keychain);
+            let signed_in = signed_in(agent, keychain, &path);
             let installed = matches!(availability.status, "ready" | "adapter_required");
             AgentState {
                 id: agent.id.clone(),
@@ -456,9 +456,11 @@ fn major(version: &str) -> Option<u64> {
 
 /// Whether what the agent's own sign-in leaves behind is there: the files and variables its
 /// documentation names (`sandbox::auth::recipe`), and for Claude Code the credentials file or
-/// the keychain item it keeps a login in. An agent whose sign-in leaves nothing Orochi knows
+/// the keychain item it keeps a login in. For Antigravity, when `keychain` is allowed, a
+/// zero exit status from `agy login --status` confirms a keychain-backed Google sign-in
+/// without reading stdout or any secret. An agent whose sign-in leaves nothing Orochi knows
 /// of is `None`, not `false`.
-fn signed_in(agent: &AgentConfig, keychain: bool) -> Option<bool> {
+fn signed_in(agent: &AgentConfig, keychain: bool, path: &OsString) -> Option<bool> {
     let recipe = crate::sandbox::auth::recipe(agent);
     let harness = crate::harness::of(agent);
     let home = std::env::var_os("HOME").map(PathBuf::from);
@@ -486,10 +488,11 @@ fn signed_in(agent: &AgentConfig, keychain: bool) -> Option<bool> {
             || std::env::var_os(k).is_some_and(|v| !v.is_empty())
     });
     let item = keychain
-        && harness
+        && (harness
             .as_ref()
             .and_then(|h| h.signin.keychain.as_deref())
-            .is_some_and(keychain_item);
+            .is_some_and(keychain_item)
+            || antigravity_login_status(agent, path));
     // An OAuth-capable CLI may keep all its state in an opaque, vendor-owned
     // store. Absence of its optional API key says nothing about a local login.
     if !variable
@@ -499,6 +502,130 @@ fn signed_in(agent: &AgentConfig, keychain: bool) -> Option<bool> {
         return None;
     }
     Some(file || variable || item)
+}
+
+const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+
+fn wait_bounded(
+    child: &mut std::process::Child,
+    timeout: std::time::Duration,
+) -> Option<std::process::ExitStatus> {
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Some(status),
+            Ok(None) => {
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return None;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+}
+
+/// Whether `exe --help` advertises an `acp` subcommand. Runs no server and reads no credentials.
+pub fn antigravity_supports_acp(exe: &Path) -> bool {
+    let Ok(mut child) = std::process::Command::new(exe)
+        .arg("--help")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return false;
+    };
+    let stdout = child.stdout.take();
+    let reader = stdout.map(|mut out| {
+        std::thread::spawn(move || {
+            use std::io::Read;
+            let mut buf = Vec::new();
+            let _ = out.by_ref().take(64 * 1024).read_to_end(&mut buf);
+            buf
+        })
+    });
+    let Some(status) = wait_bounded(&mut child, PROBE_TIMEOUT) else {
+        drop(reader);
+        return false;
+    };
+    if !status.success() {
+        return false;
+    }
+    let Some(out) = reader.and_then(|h| h.join().ok()) else {
+        return false;
+    };
+    String::from_utf8_lossy(&out)
+        .lines()
+        .any(|line| line.split_whitespace().next() == Some("acp"))
+}
+
+/// Switch default enabled Antigravity entries from the legacy standalone `agy_acp_server.par`
+/// command to `agy acp` when the installed `agy` CLI advertises the `acp` subcommand.
+/// Manually configured commands, arguments, providers, or harnesses are left untouched, and
+/// older CLIs lacking `acp` fall back to the existing command.
+pub fn upgrade_antigravity_acp(config: &mut Config, data: Option<&Path>) -> bool {
+    let default_path = search_path(data);
+    let mut changed = false;
+    for agent in &mut config.agents {
+        if !agent.enabled
+            || agent.routing_only
+            || agent.id != "antigravity"
+            || agent.provider != crate::types::Provider::GOOGLE
+            || agent.harness.is_some()
+            || agent.command != "agy_acp_server.par"
+            || !agent.args.is_empty()
+        {
+            continue;
+        }
+        let path = agent
+            .env
+            .get("PATH")
+            .map(OsString::from)
+            .unwrap_or_else(|| default_path.clone());
+        if let Some(agy) = discovery::find_in("agy", &path)
+            && antigravity_supports_acp(&agy)
+        {
+            agent.command = agy.display().to_string();
+            agent.args = vec!["acp".into()];
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// Check `agy login --status` exit code only when Antigravity OAuth lives in the OS keyring.
+/// Never reads or logs stdout/stderr.
+fn antigravity_login_status(agent: &AgentConfig, path: &OsString) -> bool {
+    if agent.id != "antigravity" {
+        return false;
+    }
+    let search = agent
+        .env
+        .get("PATH")
+        .map(OsString::from)
+        .unwrap_or_else(|| path.clone());
+    let Some(agy) = discovery::find_in("agy", &search) else {
+        return false;
+    };
+    let mut cmd = std::process::Command::new(agy);
+    cmd.args(["login", "--status"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    for (k, v) in &agent.env {
+        cmd.env(k, v);
+    }
+    let Ok(mut child) = cmd.spawn() else {
+        return false;
+    };
+    wait_bounded(&mut child, PROBE_TIMEOUT).is_some_and(|s| s.success())
 }
 /// Whether opencode's own config names a provider of its own -- a local server (LM Studio,
 /// Ollama, llama.cpp) or an endpoint with its key written in -- which is a model to run with

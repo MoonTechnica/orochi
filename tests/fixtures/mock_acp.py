@@ -81,13 +81,18 @@ def mailbox_tools():
     # tools only beside it.
     assert names[:4] == ["list_peers", "send_message", "read_messages", "set_status"] or names == ["orochi_workspace", "orochi_conversation"], names
     manager = ["set_plan", "list_work", "stop_agent", "merge_trial", "apply_merge"]
-    lead = ["start_agent", "finish_workspace", "list_roles", "save_role"]
-    sublead = ["start_agent", "finish_workspace"]
+    lead = ["start_agent", "finish_workspace", "start_team", "list_roles", "save_role"]
+    sublead = ["start_agent", "finish_workspace", "start_team"]
     if names[:1] == ["list_peers"]:
         assert names[4:9] == ["post", "read_channel", "read_thread", "share_file", "show"], names
     team = ["list_work", "stop_agent"]
     link = ["list_projects", "message_project"]
     schedule = ["schedule", "list_schedules", "cancel_schedule", "pause_schedule", "resume_schedule"]
+    if "finish_team" in names:
+        assert names[names.index("finish_team") - 1] == "start_team", names
+        names.remove("finish_team")
+    if os.environ.get("MOCK_BATCH_FINISH") == "1" and "start_team" in names:
+        assert "finish_team" in offered, offered
     ranks = [[], lead, [*lead, *manager], [*sublead, *team]]
     ranks += [[*r, *schedule] for r in ranks]
     workspace = ["orochi_workspace", "orochi_conversation"]
@@ -95,9 +100,11 @@ def mailbox_tools():
               for writes in ([], ["orochi_action", "find_project_templates", "start_project"])]
     assert names[9:] in [*ranks, *[[*r, *link] for r in ranks]], names
 
-    def tool(tool_name, **arguments):
+    def tool(tool_name, *, expect_error=False, **arguments):
         reply = rpc("tools/call", {"name": tool_name, "arguments": arguments})["result"]
-        assert not reply["isError"], reply
+        assert reply["isError"] == expect_error, reply
+        if expect_error:
+            return reply["content"][0]["text"]
         return json.loads(reply["content"][0]["text"])
     return proc, tool
 
@@ -191,6 +198,11 @@ def seats(request):
     leads = "you own every change" in text.lower() or "you own the report" in text.lower()
     if not leads and "every write tool is refused" not in text:
         return  # A step that runs on its own (design, review): nothing to coordinate.
+    handoff = os.environ.get("MOCK_TEAM_HANDOFF")
+    if handoff and leads and "previous attempt: incomplete" in text:
+        assert "watch the error path, it is unhandled" in text, "missing read-only report"
+        assert "The file is game.lua" in text, "missing public draft"
+        return
     proc, tool = mailbox_tools()
     me = next(p["name"] for p in tool("list_peers")["peers"] if p["you"])
     if leads:
@@ -206,12 +218,23 @@ def seats(request):
             for got in tool("read_messages", wait_seconds=20)["messages"]:
                 answers[got["from"]] = got["body"]
         assert len(answers) >= wanted, f"only {list(answers)} answered"
+        if handoff:
+            # Set no files, even mock receipt files. The successful replacement
+            # must be the sole writer and the only one charged for verification.
+            os.environ["MOCK_READ_ONLY"] = "1"
+            os.environ["MOCK_REPLY"] = "The file is game.lua\nOROCHI_HANDOFF"
+            proc.terminate()
+            return
         (root / "advice.txt").write_text(
             "\n".join(f"{name}: {body}" for name, body in sorted(answers.items())))
     else:
         got = tool("read_messages", wait_seconds=30)["messages"]
         assert got, "the lead never asked anything"
         tool("send_message", to=got[0]["from"], body="watch the error path, it is unhandled")
+        if handoff:
+            os.environ["MOCK_READ_ONLY"] = "1"
+            proc.terminate()
+            return
         (root / "asked.txt").write_text(me)
         # A read-only seat's write tools are refused before the user is ever asked.
         send({"id": "permission-1", "method": "session/request_permission", "params": {
@@ -253,10 +276,366 @@ def persist_lead(request):
     proc.terminate()
 
 
+def close_mailbox(proc):
+    proc.stdin.close()
+    try:
+        proc.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait(timeout=5)
+        raise
+
+
+def silent_lead(request):
+    """A real quiet timeout. Only the first process ever sees start_team's response."""
+    import fcntl
+    import select
+
+    text = request["params"]["prompt"][0]["text"]
+    proof = Path(os.environ["MOCK_BATCH_OUT"])
+    case = os.environ["MOCK_LEAD_TIMEOUT"]
+    deadline = time.monotonic() + 27
+    children = {"early", "late"}
+
+    def chunk(body):
+        send({"method": "session/update", "params": {"sessionId": session, "update": {
+            "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": body}}}})
+
+    def complete(body):
+        chunk(body)
+        result(request, {"stopReason": "end_turn"})
+
+    def working():
+        assert time.monotonic() < deadline, "handoff barrier failed"
+        chunk(".")
+        time.sleep(0.15)
+
+    def correction(needle):
+        while True:
+            if not select.select([sys.stdin], [], [], 0.15)[0]:
+                working()
+                continue
+            message = json.loads(sys.stdin.readline())
+            assert message["method"] == "_session/steering", message
+            body = message["params"]["prompt"][0]["text"]
+            result(message, {"outcome": "injected"})
+            if needle in body:
+                return body
+
+    if "The others are running right now" in text:
+        complete("Review complete.")
+        return
+    if "working in the background for" in text:
+        name = re.search(r"You are `([a-z0-9-]+)`", text)[1]
+        assert name in children and "Only change the assigned paths" in text
+        assert "TRANSFER_ROOT" not in text
+        (proof / ("running-" + name)).touch()
+        if case in ("single", "pinned", "budget") or (case == "early" and name == "early"):
+            while not (proof / "accepted").exists():
+                working()
+            content = "prior"
+        else:
+            body = correction("BETA-29")
+            (proof / ("steered-" + name)).write_text(body)
+            content = "BETA-29"
+        (root / (name + ".txt")).write_text(content)
+        complete("REPORT-" + name + " " + content)
+        return
+
+    # The lock can only be acquired after the silent leader is gone.
+    with (proof / "writer.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with (proof / "leaders.jsonl").open("a") as log:
+            log.write(json.dumps({"session": session, "model": model, "text": text}) + "\n")
+        if "TRANSFER_ROOT" not in text:
+            complete("Unexpected report wake.")
+            return
+        if "previous attempt: timeout" not in text:
+            if (root / "already-done.txt").exists():
+                complete("Unexpected replay.")
+                return
+            proc, tool = mailbox_tools()
+            started = tool("start_team", assignments=[
+                {"name": name, "title": "Implement " + name, "role": "engineer",
+                 "task": "Write " + name + ".txt", "paths": [name + ".txt"]}
+                for name in sorted(children)])
+            assert {row["name"] for row in started["started"]} == children, started
+            while not all((proof / ("running-" + name)).exists() for name in children):
+                working()
+            (root / "already-done.txt").write_text("preserve me")
+            (proof / "leader-ready").touch()
+            correction("BETA-29")
+            (proof / "accepted").touch()
+            if case == "early":
+                while any(h["name"] == "early" for h in tool("list_work")["helpers"]):
+                    working()
+            close_mailbox(proc)
+            chunk("PROGRESS_UNDERSTOOD")
+            # No more activity until the scheduler cancels and stops this process.
+            time.sleep(40)
+            raise AssertionError("quiet lead was not stopped")
+
+        # No fixture state or prior tool response supplies a name, report or ID.
+        assert text.count("BETA-29") == 1 and "PROGRESS_UNDERSTOOD" in text
+        assert (root / "already-done.txt").read_text() == "preserve me"
+        proc, tool = mailbox_tools()
+        active = tool("list_work")["helpers"]
+        for helper in active:
+            tool("send_message", to=helper["name"], steer=True, body="Apply BETA-29")
+        while True:
+            listing = tool("list_work")
+            if not listing["helpers"]:
+                break
+            working()
+        rows = listing["workspaces"]
+        assert len(rows) == 2 and {row["name"] for row in rows} == children, rows
+        reviewed = []
+        for row in rows:
+            name = row["name"]
+            assert row["state"] == "finished" and row["report"].count("REPORT-" + name) == 1
+            actual = (Path(row["root"]) / (name + ".txt")).read_text()
+            assert actual in row["report"] and name + ".txt" in row["new"]
+            reviewed.append({"name": name, "workspace_id": row["workspace_id"]})
+        (proof / "reviews.json").write_text(json.dumps(rows))
+        outcome = tool("finish_team", workspaces=reviewed)
+        (proof / "integrated.json").write_text(json.dumps(outcome))
+        if case == "early":
+            # Reconcile a completed assignment that predates the correction.
+            assert (root / "early.txt").read_text() == "prior"
+            (root / "early.txt").write_text("BETA-29")
+        assert not tool("list_work")["workspaces"]
+        close_mailbox(proc)
+        complete("Reviewed and integrated both reports.")
+
+
+def parallel_implementation(text, count):
+    evidence = Path(os.environ["MOCK_BATCH_OUT"])
+    deadline = time.monotonic() + 35
+    if "working in the background for" in text:
+        name = re.search(r"You are `([a-z0-9-]+)`", text)[1]
+        assert "Only change the assigned paths" in text
+        assert "Cargo checks are centralized." in text
+        assert "PRIVATE_ROOT_MESSAGE" not in text
+        assert f"helper-{name}.txt" in text
+        base = subprocess.check_output(["git","rev-parse","HEAD"], cwd=root).decode().strip()
+        assert (root / "staged").read_text() == "staged user data"
+        assert (root / "baseline").read_text() == "uncommitted update"
+        assert (root / "new.txt").read_text() == "not yet tracked"
+        if os.environ.get("MOCK_HOLD_TEAM"):
+            (root / f"helper-{name}.txt").write_text("work before stop")
+        (evidence / ("writer-" + name)).write_text(base)
+        while not (evidence / "release").is_file():
+            assert time.monotonic() < deadline, "writers were not concurrent"
+            time.sleep(0.05)
+        if os.environ.get("MOCK_DIRECT_CORRECTIONS") and name == "unit-0":
+            import select
+            direct = []
+            while len(direct) < 2:
+                assert select.select([sys.stdin], [], [], 8)[0], direct
+                message = json.loads(sys.stdin.readline())
+                assert message["method"] == "_session/steering", message
+                text = message["params"]["prompt"][0]["text"]
+                if text.startswith("Task correction from user."):
+                    direct.append(text)
+                    (evidence / f"direct-{len(direct)}").write_text(text)
+                result(message, {"outcome": "injected"})
+        (root / f"helper-{name}.txt").write_text("verified " + name)
+        if os.environ.get("MOCK_STRAY") == name:
+            (root / "baseline").write_text("out of scope")
+        send({"method":"session/update","params":{"sessionId":session,"update":{
+            "sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Wrote " + name}}}})
+        return
+    if "one of " in text and "The others are running right now" in text:
+        (evidence / "review").touch()
+        while not (evidence / "release").is_file():
+            assert time.monotonic() < deadline
+            time.sleep(0.05)
+        return
+    if "Undelivered finish_team results:" in text:
+        (evidence / "undelivered-prompt.txt").write_text(text)
+        return
+    if "Background agent `" in text:
+        return
+    if (evidence / "started.json").exists():
+        return
+    proc, tool = mailbox_tools()
+    started_team = tool("start_team", constraints="Cargo checks are centralized.", assignments=[
+        {"name":f"unit-{i}", "title":f"Implement module {i}", "task":f"Implement the independent part {i} in helper-unit-{i}.txt",
+         "role":"engineer", "paths":[f"helper-unit-{i}.txt"]} for i in range(count)])
+    (evidence / "started.json").write_text(json.dumps(started_team))
+    expected = len(started_team["started"])
+    while len(list(evidence.glob("writer-*"))) < expected or not (evidence / "review").exists():
+        assert time.monotonic() < deadline, "workers did not reach the barrier"
+        time.sleep(0.05)
+    if os.environ.get("MOCK_HOLD_TEAM"):
+        # Writers are on their start barrier and the lead is still executing.
+        import select
+        close_mailbox(proc)
+        (evidence / "team-ready").touch()
+        assert select.select([sys.stdin], [], [], 15)[0], "team stop never reached the lead"
+        cancellation = json.loads(sys.stdin.readline())
+        assert cancellation["method"] == "session/cancel", cancellation
+        (evidence / "lead-cancelled").touch()
+        return
+    if os.environ.get("MOCK_BATCH_FINISH") == "1" and os.environ.get("MOCK_INVALID_FINISH") == "1":
+        row = started_team["started"][0]
+        working = tool("finish_team", workspaces=[
+            {"name": row["name"], "workspace_id": row["workspace_id"]},
+        ])["results"][0]
+        assert working["status"] == "refused" and "still running" in working["error"], working
+    (evidence / "release").touch()
+    while tool("list_work")["helpers"]:
+        assert time.monotonic() < deadline
+        time.sleep(0.1)
+    if os.environ.get("MOCK_STOP_AFTER_REPORTS"):
+        close_mailbox(proc)
+        (evidence / "reports-ready").touch()
+        # The host knows both workers ended. Keep the lead in this prompt until stopped.
+        import select
+        if select.select([sys.stdin], [], [], 20)[0]:
+            message = json.loads(sys.stdin.readline())
+            assert message["method"] == "session/cancel", message
+        else:
+            raise AssertionError("lead did not receive a cancellation")
+        return
+    try:
+        if conflict := os.environ.get("MOCK_FINISH_CONFLICT"):
+            (root / f"helper-{conflict}.txt").write_text("concurrent user edit")
+        if os.environ.get("MOCK_BATCH_FINISH") == "1":
+            # Reverse launch order so the response must follow the request.
+            workspaces = [
+                {"name": row["name"], "workspace_id": row["workspace_id"]}
+                for row in reversed(started_team["started"])
+            ]
+            if os.environ.get("MOCK_INVALID_FINISH") == "1":
+                invalid = tool("finish_team", expect_error=True,
+                               workspaces=[*workspaces, workspaces[0]])
+                (evidence / "invalid-finish.txt").write_text(invalid)
+                stale = tool("finish_team", workspaces=[
+                    {"name": workspaces[0]["name"], "workspace_id": "00000000-0000-0000-0000-000000000001"},
+                ])["results"][0]
+                assert stale["status"] == "refused" and "report" not in stale, stale
+                for row in started_team["started"]:
+                    workspace = Path(row["workspace"])
+                    assert workspace.is_dir(), row
+                    assert not (root / f"helper-{row['name']}.txt").exists(), row
+            if os.environ.get("MOCK_DROP_FINISH_REPLY") == "1":
+                # The MCP server can process the request but cannot deliver its stdout.
+                proc.stdout.close()
+                proc.stdin.write(json.dumps({
+                    "jsonrpc": "2.0", "id": 999, "method": "tools/call",
+                    "params": {"name": "finish_team", "arguments": {"workspaces": workspaces}},
+                }) + "\n")
+                proc.stdin.flush()
+                return
+            extras = []
+            if os.environ.get("MOCK_INVALID_FINISH") == "1":
+                extras = [
+                    {"name": "missing", "workspace_id": "00000000-0000-0000-0000-000000000001"},
+                ]
+            started_finish = time.monotonic()
+            results = tool("finish_team", workspaces=workspaces + extras)["results"]
+            finish_seconds = time.monotonic() - started_finish
+            assert [{"name": row["name"], "workspace_id": row["workspace_id"]}
+                    for row in results] == workspaces + extras, results
+            if extras:
+                assert results[-1]["status"] == "refused" and "report" not in results[-1], results
+            answers = {row["name"]: row for row in results[:len(workspaces)]}
+        else:
+            started_finish = time.monotonic()
+            answers = {
+                row["name"]: tool("finish_workspace", name=row["name"], how="merge")
+                for row in started_team["started"]
+            }
+            finish_seconds = time.monotonic() - started_finish
+        (evidence / "finish-seconds.txt").write_text(f"{finish_seconds:.3f}")
+        (evidence / "answers.json").write_text(json.dumps(answers))
+    finally:
+        close_mailbox(proc)
+
+
+def isolated_handoff(request):
+    """A lead starts one scoped Git assignment, then receives its actual report."""
+    text = request["params"]["prompt"][0]["text"]
+    evidence = Path(os.environ["MOCK_HANDOFF_EVIDENCE"])
+    member = "handoff-worker"
+    agent = os.environ["MOCK_HANDOFF_AGENT"]
+    reply = "Assignment started."
+    if f"Background agent `{member}`" in text:
+        (evidence / "report.txt").write_text(text, encoding="utf-8")
+        if "Implementation delivered." in text:
+            proc, tool = mailbox_tools()
+            try:
+                merged = tool("finish_workspace", name=member, how="merge")
+                publish_answer(evidence / "merged.json", merged)
+            finally:
+                close_mailbox(proc)
+        reply = "Assignment report received."
+    elif f"You are `{member}`, working in the background" in text:
+        answer = os.environ.get("MOCK_HANDOFF_ANSWER")
+        surrenders = answer is not None and model == os.environ.get("MOCK_HANDOFF_MODEL", model)
+        if surrenders and os.environ.get("MOCK_HANDOFF_CORRECTION"):
+            import select
+            (evidence / "ready").touch()
+            deadline = time.monotonic() + 15
+            while True:
+                assert select.select([sys.stdin], [], [], max(0, deadline - time.monotonic()))[0], "missing correction"
+                update = json.loads(sys.stdin.readline())
+                assert update["method"] == "_session/steering", update
+                result(update, {"outcome": "injected"})
+                correction = update["params"]["prompt"][0]["text"]
+                if correction.startswith("Task correction from user."):
+                    (evidence / "accepted.txt").write_text(correction, encoding="utf-8")
+                    break
+        if not surrenders or os.environ.get("MOCK_HANDOFF_EDIT"):
+            implementation = "// implementation delivered\n"
+            if "Use BETA for the error result." in text:
+                implementation = "// BETA\n"
+            (root / "implementation.rs").write_text(implementation, encoding="utf-8")
+        dirty = subprocess.check_output(["git", "status", "--porcelain"], cwd=root, text=True)
+        with (evidence / "worker.jsonl").open("a", encoding="utf-8") as log:
+            log.write(json.dumps({"agent": agent, "model": model, "cwd": str(root),
+                                  "session": session, "prompt": text, "dirty": dirty,
+                                  "baseline": (root / "tracked").read_text(encoding="utf-8")}) + "\n")
+        if surrenders:
+            reply = answer
+        else:
+            reply = "Implementation delivered."
+    elif agent == "fixture-lead" and not (evidence / "started.json").exists():
+        proc, tool = mailbox_tools()
+        try:
+            if os.environ.get("MOCK_HANDOFF_READ_ONLY"):
+                started = tool("start_agent", name=member, title="Inspect error handling",
+                               task="Inspect the error path in implementation.rs")
+            else:
+                started = tool("start_team", constraints="Keep the public interface stable.",
+                               assignments=[{"name": member, "title": "Implement error handling",
+                                             "task": "Implement the error path in implementation.rs",
+                                             "role": "engineer", "paths": ["implementation.rs"]}])
+            publish_answer(evidence / "started.json", started)
+            if how := os.environ.get("MOCK_CLOSE_EMPTY"):
+                deadline = time.monotonic() + 15
+                while tool("list_work")["helpers"]:
+                    assert time.monotonic() < deadline
+                    time.sleep(0.05)
+                closed = tool("finish_workspace", name=member, how=how)
+                publish_answer(evidence / "closed.json", closed)
+        finally:
+            close_mailbox(proc)
+    else:
+        reply = "Fixture review complete."
+    send({"method": "session/update", "params": {"sessionId": session, "update": {
+        "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": reply}}}})
+    result(request, {"stopReason": "end_turn",
+                     "usage": {"totalTokens": 20, "inputTokens": 15, "outputTokens": 5}})
+
+
 def delegate(request):
     """A lead that hands two investigations to helpers and answers at once; helpers that report
     back after a while; and the turn that hands their reports back."""
     text = request["params"]["prompt"][0]["text"]
+    if os.environ.get("MOCK_BATCH_COUNT"):
+        return parallel_implementation(text, int(os.environ["MOCK_BATCH_COUNT"]))
     direct = "wrote this to you directly" in text
     if "working in the background for" in text or direct:
         name = re.search(r"You are `([a-z0-9-]+)`", text)[1]
@@ -341,6 +720,21 @@ def delegate(request):
             reply = tool("apply_merge", trial=trial)
             with open(root / "merge.txt", "a") as out:
                 out.write(json.dumps(reply) + "\n")
+        if os.environ.get("MOCK_BATCH_FINISH") == "1":
+            reviewed = [
+                {"name": name, "workspace_id": workspace_id}
+                for workspace_id, name in re.findall(
+                    r"^workspace_id: ([0-9a-f-]+)\n\nIts worktree `([a-z0-9-]+)`", text, re.M
+                )
+            ]
+            if reviewed:
+                proc, tool = mailbox_tools()
+                try:
+                    reply = tool("finish_team", workspaces=reviewed)
+                    (root / "finished.txt").write_text(json.dumps(reply))
+                finally:
+                    close_mailbox(proc)
+            return
         # A lead told how to close the worktrees named in the report: MOCK_FINISH is
         # `name:how,...`; a name not listed is left open, for Orochi's own sweep.
         plan = dict(pair.split(":") for pair in os.environ.get("MOCK_FINISH", "").split(",") if pair)
@@ -802,6 +1196,13 @@ for line in sys.stdin:
     method = request.get("method")
     params = request.get("params", {})
     if method == "initialize":
+        if gate := os.environ.get("MOCK_PERSIST_SETUP_GATE"):
+            if Path(gate + "-first-answer").exists():
+                Path(gate + "-setup").touch()
+                deadline = time.monotonic() + 10
+                while not Path(gate + "-release").exists():
+                    assert time.monotonic() < deadline, "next-round setup was not stopped"
+                    time.sleep(0.01)
         asks = (params.get("clientCapabilities", {}).get("elicitation") or {}).get("form") is not None
         if os.environ.get("MOCK_INIT_ERROR"):
             send({"id": request["id"], "error": json.loads(os.environ["MOCK_INIT_ERROR"])})
@@ -822,6 +1223,8 @@ for line in sys.stdin:
             answer = {"protocolVersion": 1, "agentCapabilities": capabilities,
                 "agentInfo": {"name": "fixture", "version": "1"},
                 "authMethods": json.loads(os.environ.get("MOCK_AUTH_METHODS", "[]"))}
+            if os.environ.get("MOCK_CODEX_APPROVAL"):
+                answer["agentInfo"] = {"name": "@agentclientprotocol/codex-acp", "version": "1.10.0"}
             if os.environ.get("MOCK_STEERING"):
                 # The adapters' extension: a message taken into the turn that is running.
                 answer["_meta"] = {"steering": {"supported": True}}
@@ -840,6 +1243,11 @@ for line in sys.stdin:
             result(request, {})
     elif method in ("session/new", "session/load"):
         if method == "session/new" and os.environ.get("MOCK_NEW_ERROR"):
+            if barrier := os.environ.get("MOCK_NEW_BARRIER"):
+                deadline = time.monotonic() + 4
+                while not Path(barrier).exists():
+                    assert time.monotonic() < deadline
+                    time.sleep(0.01)
             send({"id": request["id"], "error": json.loads(os.environ["MOCK_NEW_ERROR"])})
             continue
         if method == "session/load" and os.environ.get("MOCK_LOAD_ERROR"):
@@ -863,12 +1271,16 @@ for line in sys.stdin:
         elif behavior != "default_only":
             response["configOptions"] = options()
         result(request, response)
+        if method == "session/new" and (ready := os.environ.get("MOCK_NEW_READY")):
+            Path(ready).touch()
     elif method == "session/set_config_option":
         if params["configId"] == "engine":
             if behavior == "blocked_unselected" and "astra" in params["value"]:
                 send({"id":request["id"],"error":{"code":-32603,"message":"Internal error","data":{"details":"rate_limit_error", "scope":os.environ.get("MOCK_DISCOVERY_SCOPE", "agent")}}})
                 continue
             model = params["value"]
+            if behavior == "withdraw_default" and model != models[0]:
+                models = models[1:]
             reasoning = default_effort()
         elif params["configId"] == "effort-control":
             if params["value"] not in available_efforts():
@@ -1062,12 +1474,39 @@ for line in sys.stdin:
                 record_failure()
                 raise
             finish(request)
+        elif behavior == "silent_lead":
+            try:
+                silent_lead(request)
+            except BaseException:
+                import traceback
+                (Path(os.environ["MOCK_BATCH_OUT"]) / ("failure-" + session)).write_text(traceback.format_exc())
+                raise
+        elif behavior == "isolated_handoff":
+            try:
+                isolated_handoff(request)
+            except BaseException:
+                record_failure()
+                raise
         elif behavior == "delegate":
             try:
                 delegate(request)
             except BaseException:
                 record_failure()
                 raise
+            finish(request)
+        elif behavior == "supervision":
+            text = request["params"]["prompt"][0]["text"]
+            proof = Path(os.environ["MOCK_WATCH_PROOF"])
+            if "The others are running right now" in text:
+                result(request, {"stopReason": "refusal"})
+                continue
+            if "looking over work that" in text:
+                with proof.open("a") as log:
+                    log.write("check\n")
+            else:
+                deadline = time.monotonic() + (2 if os.environ.get("MOCK_NO_CHECK") else 7)
+                while not proof.is_file() and time.monotonic() < deadline:
+                    time.sleep(0.02)
             finish(request)
         elif behavior == "seats":
             try:
@@ -1229,6 +1668,51 @@ for line in sys.stdin:
             answer = json.loads(sys.stdin.readline())
             publish_answer(root / "answered.txt", answer.get("result", answer), sort_keys=True)
             finish(request)
+        elif proof := os.environ.get("MOCK_CODEX_APPROVAL"):
+            import select
+            text = request["params"]["prompt"][0]["text"]
+            if "The others are running right now" in text:
+                assert os.environ.get("DISABLE_MCP_CONFIG_FILTERING") == "true"
+                assert any(server["name"] == "orochi-mailbox" for server in mcp_servers)
+                decisions = []
+                for i, (server, tool) in enumerate([
+                    ("orochi-mailbox", "read_messages"),
+                    ("orochi-mailbox", "set_status"),
+                    ("orochi-mailbox", "list_peers"),
+                    ("orochi-mailbox", "finish_team"),
+                    ("third-party", "read_messages"),
+                    ("third-party", "execute"),
+                ]):
+                    call = f"side-{i}"
+                    send({"method": "session/update", "params": {"sessionId": session, "update": {
+                        "sessionUpdate": "tool_call", "toolCallId": call,
+                        "_meta": {"is_mcp_tool_call": True}, "title": f"mcp.{server}.{tool}",
+                        "rawInput": {"server": server, "tool": tool,
+                                     "arguments": {"body": "PRIVATE_MAILBOX_BODY"} if i == 1 else {}}}}})
+                    send({"id": call, "method": "session/request_permission", "params": {
+                        "sessionId": session, "_meta": {"is_mcp_tool_approval": True},
+                        "toolCall": {"toolCallId": call, "kind": "execute", "status": "pending"},
+                        "options": [{"optionId": "always", "name": "Always", "kind": "allow_always"},
+                                    {"optionId": "deny", "name": "Deny", "kind": "reject_once"},
+                                    {"optionId": "once", "name": "Allow", "kind": "allow_once"}]}})
+                    assert select.select([sys.stdin], [], [], 5)[0], "missing permission response"
+                    response = json.loads(sys.stdin.readline())
+                    assert response.get("id") == call, response
+                    decisions.append(response["result"]["outcome"].get("optionId"))
+                    send({"method": "session/update", "params": {"sessionId": session, "update": {
+                        "sessionUpdate": "tool_call_update", "toolCallId": call, "status": "completed"}}})
+                publish_answer(Path(proof), decisions)
+            else:
+                deadline = time.monotonic() + 7
+                while not Path(proof).exists() and time.monotonic() < deadline:
+                    time.sleep(0.02)
+            finish(request)
+        elif os.environ.get("MOCK_PROGRESS_DIGITS"):
+            path = root / "progress.txt"
+            n = int(path.read_text()) + 1 if path.exists() else 1
+            path.write_text(f"{n:05}")
+            os.environ["MOCK_REPLY"] = "STATUS: done" if n >= 8 else "More work remains."
+            finish(request)
         elif behavior == "permission":
             pending = request
             send({"id": "permission-1", "method": "session/request_permission", "params": {
@@ -1261,9 +1745,34 @@ for line in sys.stdin:
                 result(request, {"stopReason": "end_turn", "usage": {"totalTokens": 20, "inputTokens": 15, "outputTokens": 5}})
             else:
                 finish(request)
-        elif os.environ.get("MOCK_STEERING") and (root / "steered-limit.txt").exists():
+        elif gate := os.environ.get("MOCK_PERSIST_SETUP_GATE"):
+            Path(gate + "-first-answer").touch()
             finish(request)
+        elif os.environ.get("MOCK_STEERING_READY") and "Orochi (persistent level)" in request["params"]["prompt"][0]["text"]:
+            wake = os.environ.get("MOCK_STEERING_WAKE_READY")
+            if wake and not Path(wake).exists():
+                import select
+                Path(wake).touch()
+                assert select.select([sys.stdin], [], [], 10)[0], "persistent wake did not stop"
+                message = json.loads(sys.stdin.readline())
+                assert message["method"] == "session/cancel", message
+                result(request, {"stopReason": "cancelled"})
+                Path(wake + "-cancelled").touch()
+            else:
+                os.environ["MOCK_REPLY"] = "STATUS: done"
+                finish(request)
+        elif os.environ.get("MOCK_STEERING") and (root / "steered-limit.txt").exists():
+            if wake := os.environ.get("MOCK_WORKFLOW_LIMIT"):
+                if "Resume after a quota interruption" in request["params"]["prompt"][0]["text"]:
+                    Path(wake).touch()
+            finish(request)
+        elif os.environ.get("MOCK_WORKFLOW_LIMIT") and "Carry out the task, following the plan above." in request["params"]["prompt"][0]["text"]:
+            (root / "steered-limit.txt").write_text("limited\n")
+            send({"id": request["id"], "error": {"code": 429, "message": "usage limit",
+                "data": {"resetAt": int(time.time()) + 4, "scope": "agent"}}})
         elif os.environ.get("MOCK_STEERING") and "You are a task classifier" not in request["params"]["prompt"][0]["text"]:
+            if marker := os.environ.get("MOCK_STEERING_READY"):
+                Path(marker).touch()
             # A turn that stays open MOCK_STEERING seconds for `_session/steering`: each
             # message is taken into it and said back, and the first ends the turn.
             import select as wait
@@ -1289,9 +1798,10 @@ for line in sys.stdin:
                             break
                         send({"id": request["id"], "error": {"code": 503, "message": "service unavailable"}})
                         break
-                    send({"method": "session/update", "params": {"sessionId": session, "update": {
-                        "sessionUpdate": "agent_message_chunk", "content": {"type": "text",
-                            "text": "steered: " + heard["params"]["prompt"][0]["text"] + "\n"}}}})
+                    if not os.environ.get("MOCK_WORKFLOW_LIMIT"):
+                        send({"method": "session/update", "params": {"sessionId": session, "update": {
+                            "sessionUpdate": "agent_message_chunk", "content": {"type": "text",
+                                "text": "steered: " + heard["params"]["prompt"][0]["text"] + "\n"}}}})
                     break
                 if heard.get("method") == "session/cancel":
                     result(request, {"stopReason": "cancelled"})

@@ -3,6 +3,7 @@ import { Pressable, ScrollView, View } from 'react-native';
 import { Text } from '../../../../../src/ui/Text';
 import { useRouter } from 'expo-router';
 import { useConversationId } from '../../../../../src/state/conversationId';
+import { developmentRow, developmentSummary } from '@orochi/core';
 import type { BoardPart, Team } from '@orochi/protocol';
 import { usePrefs } from '../../../../../src/state/prefs';
 import { useSession } from '../../../../../src/state/session';
@@ -74,7 +75,11 @@ export default function Work() {
     </View>
   );
   const empty =
-    !team || (team.workspaces.length === 0 && team.merges.length === 0 && board.length === 0);
+    !team ||
+    (!team.development?.routes.length &&
+      team.workspaces.length === 0 &&
+      team.merges.length === 0 &&
+      board.length === 0);
   return (
     <View style={{ flex: 1, backgroundColor: colors.bg }}>
       <Header title={t('Work')} />
@@ -110,6 +115,27 @@ export default function Work() {
             )}
           </>
         ) : null}
+        {team?.development?.routes.length
+          ? head(`${t('Latest team turn')} #${team.development.ordinal}`)
+          : null}
+        {team?.development?.routes.length ? (
+          <Text style={{ color: colors.sub, fontSize: 13 }}>
+            {developmentSummary(team.development.routes, t)}
+          </Text>
+        ) : null}
+        {team?.development?.routes.map((route, index) => {
+          const row = developmentRow(route, t);
+          return card(
+            `${team.development?.turn}-${index}`,
+            <>
+              <Text style={{ color: colors.text, fontWeight: '700' }}>{row.label}</Text>
+              {row.detail ? (
+                <Text style={{ color: colors.sub, fontSize: 13 }}>{row.detail}</Text>
+              ) : null}
+              <Text style={{ color: colors.sub, fontSize: 12 }}>{row.proof}</Text>
+            </>,
+          );
+        })}
         {team && team.workspaces.length > 0 ? head(t('Worktrees')) : null}
         {team?.workspaces.map((w) =>
           card(

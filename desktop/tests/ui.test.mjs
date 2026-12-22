@@ -1189,6 +1189,55 @@ test("agents shows readiness and what is left of a quota", async () => {
   assert.match(drawn, /300s/);
 });
 
+test("a working team stays visible after a solo answer without presenting a report as a check", async () => {
+  const thread = structuredClone(recorded.thread);
+  thread.seats = [{ ...thread.seats[0], role: "solo", turn: "new" }];
+  const base = { lead: true, role: "fixer", read_only: false, agent: "one", model: "model-a",
+    reasoning: "medium", messages: 2, state: "done", checks: 0, passed: 0 };
+  const development = { turn: "previous", ordinal: 12, state: "completed", routes: [
+    { ...base, prior: true, outcome: "failure", error_kind: "incomplete" },
+    { ...base, agent: "next", model: "model-b", outcome: "success", checks: 2, passed: 2 },
+    { ...base, lead: false, role: "partner", read_only: true, messages: 1, outcome: "partial_success" },
+    { ...base, lead: false, role: "stage", background: true, workspace: "merged", org_role: "engineer", manager: "maps" },
+    { ...base, lead: false, role: "test", background: true, workspace: "patch" },
+  ] };
+  const { el, calls } = await open({ thread, team: { development, members: [] } }, { language: "ja" });
+  const roster = el("roster").render();
+  for (const evidence of ["solo", "直近のチーム作業", "#12", "引き継ぎ済み", "incomplete",
+    "model-b", "検査合格 2/2", "読み取り専用", "送信 1", "参加枠 4", "統合済み 1/2", "パッチに保管", "maps · engineer"]) assert.ok(roster.includes(evidence), evidence);
+  assert.equal(roster.split("検証済み").length, 2);
+  assert.equal(calls.filter(([name]) => name === "team").length, calls.filter(([name]) => name === "board").length);
+});
+
+test("the team pane matches live seats by ID and keeps handovers and unrecorded seats", async () => {
+  const thread = structuredClone(recorded.thread);
+  const turn = thread.seats.at(-1).turn;
+  const base = { turn, role: "engineer", background: true, state: "working" };
+  const applied = { ...base, seat_id: "applied-seat", peer_status: "統合待ち" };
+  const working = { ...base, seat_id: "working-seat", peer_status: "current status" };
+  const unrecorded = { ...base, seat_id: "unrecorded-seat", background: false, peer_status: "other seat" };
+  const awaiting = { ...base, seat_id: "awaiting-seat", state: "done" };
+  thread.seats = [applied, working, unrecorded, awaiting];
+  const proof = { messages: 0, checks: 0 };
+  const development = { turn, ordinal: 2, state: "running", routes: [
+    { ...proof, ...working, prior: true, model: "previous model" },
+    { ...proof, ...applied, workspace: "applied" },
+    { ...proof, ...working },
+    { ...proof, ...awaiting, workspace: "open" },
+  ] };
+  const { el } = await open({ thread, team: { development, members: [] } }, { language: "ja" });
+  const rows = el("roster").querySelectorAll(".seat");
+  assert.equal(rows.length, 5);
+  assert.match(rows[0].render(), /引き継ぎ済み/);
+  assert.match(rows[0].render(), /previous model/);
+  assert.doesNotMatch(rows[0].render(), /current status/);
+  assert.match(rows[1].render(), /統合済み/);
+  assert.doesNotMatch(rows[1].render(), /統合待ち/);
+  assert.match(rows[2].render(), /current status/);
+  assert.match(rows[3].render(), /統合待ち/);
+  assert.match(rows[4].render(), /other seat/);
+});
+
 test("the plan pane draws the waves a divided turn runs in", async () => {
   const board = [
     { id: "alpha", brief: "build alpha", paths: ["alpha"], after: [], wave: 0, state: "merged", strays: 0, seat: null },
@@ -1975,6 +2024,23 @@ test("a conversation's helpers are listed where it is read, each with a way to s
   await new Promise((resolve) => setTimeout(resolve, 20));
   const stops = calls.filter(([name]) => name === "stop_seat").map(([, args]) => args.seat);
   assert.deepEqual(stops, ["s1", null], "one by its seat, then all of them");
+});
+
+test("stop everyone targets the displayed request without falling back", async () => {
+  const thread = structuredClone(recorded.thread);
+  thread.running_turn = "turn-old";
+  const live_seats = [{ seat_id: "s1", thread_id: thread.thread.id, project_id: "p", turn: "turn-old",
+    role: "helper", lead: false, background: true, state: "working", started_at: Date.now() }];
+  const { el, calls } = await open({ thread, live_seats, stop_request: false });
+  const button = el("timeline").querySelectorAll("button").find((b) => b.textContent === "Stop everyone on this request");
+  assert.ok(button);
+  thread.running_turn = "turn-new";
+  button.dispatch("click");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual(calls.filter(([name]) => name === "stop_request").map(([, args]) => args),
+    [{ thread: thread.thread.id, turn: "turn-old" }]);
+  assert.ok(!calls.some(([name]) => name === "stop_seat" || name === "interrupt"));
+  assert.match(el("notice").render(), /no longer running/);
 });
 
 test("a question from a seat that is not the lead names it and says why it is asking", async () => {
@@ -6439,7 +6505,9 @@ test("agent roles can be added, edited and removed without overwriting other set
       config.org.roles = config.org.roles.filter((r) => r.name !== expected.name);
       return null;
     },
-    save_org_team: ({ enabled, maxDepth }) => {
+    save_org_team: ({ enabled, maxDepth, maxMembers, maxReports }) => {
+      config.org.max_members = maxMembers;
+      config.org.max_reports = maxReports;
       config.org.enabled = enabled;
       config.org.max_depth = maxDepth;
       return null;
@@ -6448,13 +6516,23 @@ test("agent roles can be added, edited and removed without overwriting other set
   await openSettingsPage(el, "roles");
   const host = el("settings-body");
   const teamCheckbox = host.querySelectorAll("input").find((input) => input.type === "checkbox");
-  const teamDepth = host.querySelectorAll("input").find((input) => input.type === "number");
+  const teamDepth = host.querySelectorAll("input").find((input) => input.type === "number" && !input.dataset.field);
+  const total = host.querySelectorAll("input").find((input) => input.dataset.field === "max_members");
+  const direct = host.querySelectorAll("input").find((input) => input.dataset.field === "max_reports");
+  total.value = "65";
+  host.querySelectorAll("button").find((b) => b.textContent === "Save team settings").dispatch("click");
+  await settle();
+  assert.equal(config.org.max_members, undefined);
+  total.value = "32";
+  direct.value = "6";
   teamCheckbox.checked = true;
   teamDepth.value = "2";
   host.querySelectorAll("button").find((b) => b.textContent === "Save team settings").dispatch("click");
   await settle();
   assert.equal(config.org.enabled, true);
   assert.equal(config.org.max_depth, 2);
+  assert.equal(config.org.max_members, 32);
+  assert.equal(config.org.max_reports, 6);
   host.querySelectorAll("button").find((b) => b.textContent === "New role").dispatch("click");
   const newCard = host.querySelectorAll("div").find((d) => d.dataset.role === "new");
   const field = (card, key) => [...card.querySelectorAll("input"), ...card.querySelectorAll("textarea")]
@@ -7997,4 +8075,99 @@ test("Setup offers one batch for the installed accounts still needing sign-in", 
   together.dispatch("click");
   await settle();
   assert.deepEqual(calls.filter(([n]) => n === "setup_login"), [["setup_login", { agent: "cursor grok-build" }]]);
+});
+
+test("returning after Terminal sign-in refreshes only the affected agent and its models", async () => {
+  let signedIn = false;
+  let pending = [{ agents: ["cursor"], observed_at: 42, observations: { cursor: 42 } }];
+  let models = [];
+  const { el, calls, window } = await open({
+    setup_status: () => ({
+      ...SETUP,
+      agents: [
+        { id: "cursor", status: "ready", signed_in: signedIn, login: "cursor-agent login" },
+        { id: "claude", status: "ready", signed_in: true, login: "claude login" },
+      ],
+    }),
+    roster: () => ({
+      agents: [
+        { id: "cursor", provider: "cursor", installed: true, enabled: true, signed_in: signedIn, models, known: models.map((id) => ({ id, chosen: true, about: id })) },
+        { id: "claude", provider: "anthropic", installed: true, enabled: true, signed_in: true, models: ["opus"], known: [{ id: "opus", chosen: true, about: "Opus" }] },
+      ],
+    }),
+    pending_logins: () => pending,
+    setup_login: null,
+    check_agent: ({ agent }) => {
+      if (agent === "cursor") {
+        models = ["auto", "sonnet"];
+        return { agent: "cursor", name: "Cursor", models };
+      }
+      throw new Error(`unexpected check_agent for ${agent}`);
+    },
+  });
+  await openSettingsPage(el, "roster");
+  const cursorCard = () => el("settings-body").querySelectorAll(".roster-agent").find((c) => c.dataset.agent === "cursor");
+  const claudeCard = () => el("settings-body").querySelectorAll(".roster-agent").find((c) => c.dataset.agent === "claude");
+  assert.equal(cursorCard().querySelectorAll("button").find((b) => b.dataset.login === "cursor").textContent, "Sign in…");
+  assert.equal(claudeCard().querySelectorAll("button").find((b) => b.dataset.login === "claude").textContent, "Sign in again…");
+
+  cursorCard().querySelectorAll("button").find((b) => b.dataset.login === "cursor").dispatch("click");
+  await settle();
+  assert.deepEqual(calls.filter(([n]) => n === "setup_login"), [["setup_login", { agent: "cursor" }]]);
+
+  // Simulate Terminal login succeeding: pending request cleared, CLI signed in.
+  signedIn = true;
+  pending = [];
+  const before = calls.length;
+  window.listeners.get("focus")();
+  await new Promise((resolve) => setTimeout(resolve, 40));
+
+  const after = calls.slice(before);
+  assert.deepEqual(after.filter(([n]) => n === "check_agent"), [["check_agent", { agent: "cursor" }]]);
+  assert.equal(after.some(([n]) => ["refresh_models", "suggest_roster", "send"].includes(n)), false);
+  assert.equal(cursorCard().querySelectorAll("button").find((b) => b.dataset.login === "cursor").textContent, "Sign in again…");
+  assert.match(cursorCard().render(), /auto/);
+  assert.match(cursorCard().render(), /sonnet/);
+});
+
+test("returning after a failed or cancelled login leaves the pending request and does not probe models", async () => {
+  const data = blockedMember();
+  const { el, calls, window } = await open({
+    ...data,
+    pending_logins: () => data.pending_logins,
+    check_agent: () => ({ agent: "codex", name: "Codex", models: ["gpt-5"] }),
+  });
+  assert.ok(el("timeline").querySelectorAll(".login-post").length > 0);
+  const before = calls.length;
+  window.listeners.get("focus")();
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  const after = calls.slice(before);
+  assert.equal(after.some(([n]) => ["check_agent", "refresh_models", "suggest_roster"].includes(n)), false);
+  assert.ok(el("timeline").querySelectorAll(".login-post").length > 0);
+});
+
+test("returning with a signed-in CLI but an ACP authentication error keeps the error actionable", async () => {
+  let pending = [{ agents: ["cursor"], observed_at: 42, observations: { cursor: 42 } }];
+  const { el, calls, window } = await open({
+    roster: () => ({
+      agents: [
+        { id: "cursor", provider: "cursor", installed: true, enabled: true, signed_in: true, models: [], known: [] },
+      ],
+    }),
+    pending_logins: () => pending,
+    setup_login: null,
+    check_agent: ({ agent }) => ({ agent, failed: "authentication" }),
+  });
+  await openSettingsPage(el, "roster");
+  el("settings-body").querySelectorAll("button").find((b) => b.dataset.login === "cursor").dispatch("click");
+  await settle();
+  pending = [];
+  const before = calls.length;
+  window.listeners.get("focus")();
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  const after = calls.slice(before);
+  assert.deepEqual(after.filter(([n]) => n === "check_agent"), [["check_agent", { agent: "cursor" }]]);
+  assert.equal(after.some(([n]) => n === "refresh_models"), false);
+  assert.equal(after.filter(([n]) => n === "pending_logins").length >= 2, true);
+  assert.equal(el("settings-body").querySelectorAll("button").find((b) => b.dataset.login === "cursor").textContent, "Sign in again…");
 });

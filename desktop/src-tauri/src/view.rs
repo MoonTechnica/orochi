@@ -1221,10 +1221,30 @@ impl Client {
         orochi::org::remove_role(&self.config, expected)
     }
 
-    pub fn save_org_team(&self, enabled: bool, max_depth: usize) -> Result<()> {
+    pub fn save_org_team(
+        &self,
+        enabled: bool,
+        max_depth: usize,
+        max_members: Option<usize>,
+        max_reports: Option<usize>,
+    ) -> Result<()> {
         orochi::config::Config::edit(&self.config, &orochi::config::Config::default(), |config| {
             config.org.enabled = enabled;
             config.org.max_depth = max_depth;
+            if let Some(n) = max_members {
+                ensure!(
+                    (1..=orochi::router::roles::MAX_TEAM).contains(&n),
+                    "invalid live team limit"
+                );
+                config.org.max_members = n;
+            }
+            if let Some(n) = max_reports {
+                ensure!(
+                    (1..=orochi::router::roles::MAX_TEAM).contains(&n),
+                    "invalid direct report limit"
+                );
+                config.org.max_reports = n;
+            }
             Ok(())
         })
     }
@@ -2624,6 +2644,10 @@ impl Client {
 
     pub fn stop(&self, thread: &str) -> Result<()> {
         self.activity.control(thread, "stop", None)
+    }
+
+    pub fn stop_request(&self, thread: &str, turn: &str) -> Result<bool> {
+        self.activity.stop_request(thread, turn)
     }
 
     /// Stops one background seat, or with `None` every one the thread has. The lead's turn,

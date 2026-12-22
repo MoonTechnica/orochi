@@ -1,7 +1,7 @@
 //! Only the ACP process that owns this turn can decide its fate.
 use super::{Workspace, appending_check, chat_with, fixture, success};
 use serde_json::{Value, json};
-use std::process::Command;
+use std::{path::Path, process::Command};
 
 fn pair() -> Workspace {
     let mut w = Workspace::new();
@@ -35,6 +35,375 @@ fn calls(w: &Workspace, file: &str, method: &str) -> Vec<Value> {
 
 fn spare(w: &Workspace) -> Vec<Value> {
     calls(w, "spare.jsonl", "session/prompt")
+}
+
+const UNEDITED_JAPANESE: &str = "まだ編集は完了していません。\nこのターンでは指定ファイルを変更できていません。変更差分も機能試験の結果もありません。";
+const UNEDITED_ENGLISH: &str = "I could not implement this. I made no changes.";
+const HANDOFF_DRAFT: &str = "The error path is in parse_input.\nOROCHI_HANDOFF";
+const ISOLATED_REQUEST: &str = "Implement the error handling feature.\n";
+
+fn isolated_handoff(models: &str, spare: bool, answer: &str) -> Workspace {
+    let mut w = Workspace::new();
+    let root = super::committed_repository(&w);
+    std::fs::write(root.join("tracked"), "unrelated existing edit\n").unwrap();
+    let proof = w.dir.path().join("handoff-proof");
+    std::fs::create_dir(&proof).unwrap();
+    w.config.mailbox.enabled = true;
+    w.config.org.cost_gate = false;
+    w.config.org.max_members = 3;
+    w.config.scheduler.max_attempts = 5;
+    w.config.scheduler.prompt_timeout_secs = 25;
+    w.config.scheduler.retry_wait_secs = 0;
+    w.config.learning.strategy = orochi::config::LearningStrategy::Static;
+    let agent = |name, models, file| {
+        let mut config = fixture(name, "isolated_handoff", models, &w.dir.path().join(file));
+        config.env.extend([
+            ("MOCK_HANDOFF_AGENT".into(), name.into()),
+            ("MOCK_HANDOFF_EVIDENCE".into(), proof.display().to_string()),
+        ]);
+        config
+    };
+    let mut worker = agent("codex", models, "worker.jsonl");
+    worker.env.extend([
+        ("MOCK_HANDOFF_ANSWER".into(), answer.into()),
+        ("MOCK_HANDOFF_MODEL".into(), "sol-test".into()),
+    ]);
+    let mut agents = vec![agent("fixture-lead", "lead-test", "lead.jsonl"), worker];
+    if spare {
+        agents.push(agent("zz-spare", "sol-test", "spare.jsonl"));
+    }
+    w.config.agents = agents;
+    w.config.profiles = vec![
+        // The assignment's Rust scope excludes the lead's own route. A real
+        // alternate can therefore be distinguished from the fixture driving it.
+        super::profile_from(
+            r#"name = "lead lacks required Rust tools"
+            agents = ["fixture-lead"]
+            languages = ["rust"]
+            require_mcp = ["fixture-missing-rust-tool"]"#,
+        ),
+        super::profile_from(
+            r#"name = "first worker route"
+            agents = ["codex"]
+            models = ["sol-test"]
+            prefer = true"#,
+        ),
+    ];
+    w
+}
+
+fn isolated_turn(w: &Workspace) -> std::process::Output {
+    chat_with(w, &["--agent", "fixture-lead"], ISOLATED_REQUEST)
+}
+
+fn handoff_proof(w: &Workspace, file: &str) -> String {
+    std::fs::read_to_string(w.dir.path().join("handoff-proof").join(file)).unwrap()
+}
+
+fn isolated_prompts(w: &Workspace, out: &std::process::Output) -> Vec<Value> {
+    success(out);
+    for agent in ["lead", "worker", "spare"] {
+        let failure = std::fs::read_to_string(w.dir.path().join(format!("{agent}.jsonl.err")))
+            .unwrap_or_default();
+        assert!(failure.is_empty(), "{agent}: {failure}");
+    }
+    handoff_proof(w, "worker.jsonl")
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+type WorkerAttempt = (String, String, String, String);
+
+fn isolated_attempts(w: &Workspace) -> (Vec<WorkerAttempt>, String, String) {
+    let activity = orochi::activity::Activity::open(&w.dir.path().join("data"), 30).unwrap();
+    let db = activity.connection();
+    let (seat, state): (String, String) = db
+        .query_row(
+            "SELECT id, state FROM seats WHERE role='handoff-worker' AND background=1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    let count: i64 = db
+        .query_row(
+            "SELECT count(*) FROM seats WHERE role='handoff-worker'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(count, 1, "handoff must keep the seat");
+    let attempts = db
+        .prepare(
+            "SELECT agent, model, outcome, coalesce(error_kind,'')
+             FROM attempts WHERE seat_id=?1 ORDER BY n",
+        )
+        .unwrap()
+        .query_map([&seat], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap();
+    (attempts, seat, state)
+}
+
+fn assert_incomplete(w: &Workspace, attempt: &WorkerAttempt) {
+    let (agent, model, outcome, kind) = attempt;
+    assert_eq!((outcome.as_str(), kind.as_str()), ("failure", "incomplete"));
+    let store = w.store();
+    let runs = store.recent_runs(25).unwrap();
+    let run = runs
+        .iter()
+        .find(|r| {
+            &r.candidate.agent == agent
+                && &r.candidate.model == model
+                && r.error_kind.as_deref() == Some("incomplete")
+        })
+        .unwrap();
+    assert_eq!(run.outcome, orochi::types::Outcome::Failure);
+    assert!(run.checks.is_empty());
+    assert_eq!(orochi::learning::label(run), None);
+    let runtime = store.runtime().unwrap();
+    assert!(
+        runtime
+            .values()
+            .filter(|state| &state.agent == agent)
+            .all(|state| state.last_failure_at.is_none() && state.consecutive_failures == 0)
+    );
+}
+
+fn assert_replaced(
+    w: &Workspace,
+    prompts: &[Value],
+    replacement: (&str, &str),
+    draft: &str,
+) -> Value {
+    assert_eq!(prompts.len(), 2, "{prompts:#?}");
+    let (attempts, seat, state) = isolated_attempts(w);
+    assert_eq!(attempts.len(), 2, "{attempts:?}");
+    assert_eq!(state, "done");
+    assert_eq!(
+        (attempts[0].0.as_str(), attempts[0].1.as_str()),
+        ("codex", "sol-test")
+    );
+    assert_incomplete(w, &attempts[0]);
+    assert_eq!(
+        (attempts[1].0.as_str(), attempts[1].1.as_str()),
+        replacement
+    );
+    assert_eq!(attempts[1].2, "partial_success");
+    assert_eq!(prompts[0]["dirty"], "");
+    assert_eq!(prompts[1]["dirty"], "?? implementation.rs\n");
+    assert_eq!(prompts[0]["cwd"], prompts[1]["cwd"]);
+    assert_ne!(prompts[0]["session"], prompts[1]["session"]);
+    assert!(
+        prompts
+            .iter()
+            .all(|p| p["baseline"] == "unrelated existing edit\n")
+    );
+    let started: Value = serde_json::from_str(&handoff_proof(w, "started.json")).unwrap();
+    let workspace = &started["started"][0];
+    assert_eq!(workspace["name"], "handoff-worker");
+    let cwd = Path::new(prompts[0]["cwd"].as_str().unwrap());
+    assert_eq!(Path::new(workspace["workspace"].as_str().unwrap()), cwd);
+    assert_ne!(cwd, w.dir.path().join("repo").as_path());
+    let db = orochi::activity::Activity::open(&w.dir.path().join("data"), 30).unwrap();
+    let recorded: (String, String) = db
+        .connection()
+        .query_row(
+            "SELECT id, root FROM workspaces WHERE seat_id=?1 AND name='handoff-worker'",
+            [&seat],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(workspace["workspace_id"], recorded.0);
+    assert_eq!(Path::new(&recorded.1), cwd);
+    let report = handoff_proof(w, "report.txt");
+    assert!(report.contains("Implementation delivered."), "{report}");
+    assert!(!report.contains(draft), "{report}");
+    let merged: Value = serde_json::from_str(&handoff_proof(w, "merged.json")).unwrap();
+    assert_eq!(merged["result"]["merged"], json!(["implementation.rs"]));
+    let root = w.dir.path().join("repo");
+    assert_eq!(
+        std::fs::read_to_string(root.join("tracked")).unwrap(),
+        "unrelated existing edit\n"
+    );
+    let prompt = prompts[1]["prompt"].as_str().unwrap();
+    let envelope: Value = serde_json::from_str(
+        prompt
+            .lines()
+            .find(|line| line.starts_with("{\"original_task\""))
+            .unwrap(),
+    )
+    .unwrap();
+    let task = envelope["original_task"].as_str().unwrap();
+    for expected in [
+        "Only change the assigned paths [\"implementation.rs\"]",
+        "Keep the public interface stable.",
+        "Implement the error path in implementation.rs",
+        cwd.to_str().unwrap(),
+    ] {
+        assert!(task.contains(expected), "missing {expected:?}: {task}");
+    }
+    assert_eq!(envelope["current_status"], "previous attempt: incomplete");
+    assert_eq!(envelope["changed_files"], json!([]));
+    assert_eq!(envelope["tests"], json!([]));
+    let previous = envelope["partial_reply"].as_str().unwrap();
+    assert_eq!(previous.matches(draft).count(), 1, "{previous}");
+    envelope
+}
+
+#[test]
+fn scheduler_reassigns_unedited_incomplete_git_worker_to_another_agent() {
+    let w = isolated_handoff("sol-test,astra-test", true, UNEDITED_JAPANESE);
+    let out = isolated_turn(&w);
+    let prompts = isolated_prompts(&w, &out);
+    assert_replaced(&w, &prompts, ("zz-spare", "sol-test"), UNEDITED_JAPANESE);
+    assert_eq!(
+        std::fs::read_to_string(w.dir.path().join("repo/implementation.rs")).unwrap(),
+        "// implementation delivered\n"
+    );
+}
+
+#[test]
+fn scheduler_reassigns_unedited_incomplete_git_worker_to_another_model() {
+    let w = isolated_handoff("sol-test,astra-test", false, UNEDITED_ENGLISH);
+    let out = isolated_turn(&w);
+    let prompts = isolated_prompts(&w, &out);
+    assert_replaced(&w, &prompts, ("codex", "astra-test"), UNEDITED_ENGLISH);
+}
+
+#[test]
+fn scheduler_reassigns_unedited_incomplete_git_worker_with_its_accepted_correction() {
+    use std::io::Write;
+    let mut w = isolated_handoff("sol-test", true, HANDOFF_DRAFT);
+    w.config.agents[1].env.extend([
+        ("MOCK_STEERING".into(), "1".into()),
+        ("MOCK_HANDOFF_CORRECTION".into(), "1".into()),
+    ]);
+    let correction = "Use BETA for the error result.";
+    let proof = w.dir.path().join("handoff-proof");
+    let out = run_steering_regression(&w, &["--agent", "fixture-lead"], |child, input| {
+        input.write_all(ISOLATED_REQUEST.as_bytes()).unwrap();
+        wait_for_steering_file(&proof.join("ready"), child);
+        success(&w.run(&["peers", "--to", "handoff-worker", "--say", correction]));
+        wait_for_steering_file(&proof.join("accepted.txt"), child);
+    });
+    let prompts = isolated_prompts(&w, &out);
+    let envelope = assert_replaced(
+        &w,
+        &prompts,
+        ("zz-spare", "sol-test"),
+        "The error path is in parse_input.",
+    );
+    assert!(handoff_proof(&w, "accepted.txt").ends_with(correction));
+    let updates = envelope["user_updates"].as_str().unwrap();
+    assert_eq!(updates.matches(correction).count(), 1, "{updates}");
+    assert_eq!(
+        prompts[1]["prompt"]
+            .as_str()
+            .unwrap()
+            .matches(correction)
+            .count(),
+        1
+    );
+    assert_eq!(
+        std::fs::read_to_string(w.dir.path().join("repo/implementation.rs")).unwrap(),
+        "// BETA\n"
+    );
+}
+
+#[test]
+fn scheduler_reports_incomplete_git_work_when_no_different_route_can_finish() {
+    for models in ["sol-test", "sol-test,astra-test"] {
+        let mut w = isolated_handoff(models, models.contains(','), UNEDITED_ENGLISH);
+        let expected = w.config.agents.len() - 1;
+        if let Some(spare) = w.config.agents.get_mut(2) {
+            spare
+                .env
+                .insert("MOCK_HANDOFF_ANSWER".into(), HANDOFF_DRAFT.into());
+        }
+        let out = isolated_turn(&w);
+        let prompts = isolated_prompts(&w, &out);
+        assert_eq!(prompts.len(), expected, "{models}: {prompts:#?}");
+        let (attempts, _, state) = isolated_attempts(&w);
+        assert_eq!(attempts.len(), expected, "{attempts:?}");
+        assert_eq!(state, "failed");
+        for attempt in &attempts {
+            assert_incomplete(&w, attempt);
+        }
+        // Both advertised effort selectors of sol-test are still the same route.
+        // Once the replacement also ends unfinished, stop instead of cycling.
+        assert_eq!(prompts[0]["model"], "sol-test");
+        if expected == 2 {
+            assert_eq!(prompts[1]["agent"], "zz-spare");
+            assert_eq!(prompts[1]["cwd"], prompts[0]["cwd"]);
+        }
+        assert!(prompts.iter().all(|p| p["dirty"] == ""), "{prompts:#?}");
+        let report = handoff_proof(&w, "report.txt");
+        assert!(
+            report.contains("incomplete work; workspace preserved"),
+            "{report}"
+        );
+        assert!(
+            report.contains(prompts[0]["cwd"].as_str().unwrap()),
+            "{report}"
+        );
+        assert!(!w.dir.path().join("repo/implementation.rs").exists());
+        assert_eq!(
+            std::fs::read_to_string(w.dir.path().join("repo/tracked")).unwrap(),
+            "unrelated existing edit\n"
+        );
+    }
+}
+
+#[test]
+fn scheduler_leaves_edited_blocked_and_read_only_git_work_on_its_route() {
+    for (answer, edit, read_only) in [
+        (UNEDITED_JAPANESE, true, false),
+        ("Permission denied.\nOROCHI_HANDOFF", false, false),
+        (
+            "Approval is still needed before I can edit.\nOROCHI_HANDOFF",
+            false,
+            false,
+        ),
+        (
+            "The protocol documentation says \"OROCHI_HANDOFF\".",
+            false,
+            false,
+        ),
+        (UNEDITED_ENGLISH, false, true),
+    ] {
+        let mut w = isolated_handoff("sol-test", true, answer);
+        if edit {
+            w.config.agents[1]
+                .env
+                .insert("MOCK_HANDOFF_EDIT".into(), "1".into());
+        }
+        if read_only {
+            w.config.agents[0]
+                .env
+                .insert("MOCK_HANDOFF_READ_ONLY".into(), "1".into());
+        }
+        let out = isolated_turn(&w);
+        let prompts = isolated_prompts(&w, &out);
+        assert_eq!(prompts.len(), 1, "{answer}: {prompts:#?}");
+        let (attempts, _, state) = isolated_attempts(&w);
+        assert_eq!(attempts.len(), 1, "{answer}: {attempts:?}");
+        assert_eq!(state, "done", "{answer}: {attempts:?}");
+        assert_eq!(attempts[0].3, "", "{answer}: {attempts:?}");
+        if edit {
+            assert_eq!(prompts[0]["dirty"], "?? implementation.rs\n");
+        }
+        if read_only {
+            let cwd = Path::new(prompts[0]["cwd"].as_str().unwrap());
+            assert_eq!(
+                cwd.canonicalize().unwrap(),
+                w.dir.path().join("repo").canonicalize().unwrap()
+            );
+        }
+    }
 }
 
 #[test]
@@ -904,8 +1273,144 @@ fn persistent_work_does_not_relaunch_after_an_unrecoverable_outage() {
 }
 
 #[test]
+fn initial_parallel_discovery_stops_the_whole_turn_on_cancel_or_refusal() {
+    for error in [
+        json!({"code":-32800,"message":"Request cancelled"}),
+        json!({"code":-32603,"message":"Internal error","data":{"reason":"user_cancelled"}}),
+        json!({"code":-32603,"message":"Internal error","data":{"reason":"blocked_by_policy"}}),
+        json!({"code":-32603,"message":"Internal error","data":{"reason":"content_policy_violation"}}),
+        json!({"code":-32603,"data":{"type":"policy_denied"}}),
+    ] {
+        let mut w = pair();
+        w.config.agents[0]
+            .env
+            .insert("MOCK_NEW_ERROR".into(), error.to_string());
+        // Return the stop after the other adapter has completed session/new.
+        w.config.agents[0].env.insert(
+            "MOCK_NEW_BARRIER".into(),
+            w.dir.path().join("ready").display().to_string(),
+        );
+        w.config.agents[1].env.insert(
+            "MOCK_NEW_READY".into(),
+            w.dir.path().join("ready").display().to_string(),
+        );
+        let out = chat_with(&w, &[], "Write a greeting\n");
+        let log = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !calls(&w, "agent.jsonl", "session/new").is_empty(),
+            "{error}: {log}"
+        );
+        assert!(
+            !calls(&w, "spare.jsonl", "session/new").is_empty(),
+            "{error}: {log}"
+        );
+        assert!(
+            calls(&w, "agent.jsonl", "session/prompt").is_empty(),
+            "{error}: {log}"
+        );
+        assert!(spare(&w).is_empty(), "{error}: {log}");
+        assert!(
+            w.store().login_requests().unwrap().is_empty(),
+            "{error}: {log}"
+        );
+        assert!(
+            w.store().recent_runs(5).unwrap().is_empty(),
+            "{error}: {log}"
+        );
+        let db = orochi::activity::Activity::attach(&w.dir.path().join("data"), 30).unwrap();
+        let state: String = db
+            .connection()
+            .query_row(
+                "SELECT state FROM turns ORDER BY rowid DESC LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(state, "interrupted", "{error}: {log}");
+    }
+}
+
+#[test]
+fn initial_discovery_allows_a_healthy_peer_after_unselected_login_or_connection_errors() {
+    for error in [
+        json!({"code":-32000,"message":"authentication required"}),
+        json!({"code":-32603,"message":"connection refused"}),
+    ] {
+        let mut w = pair();
+        w.config.agents[0]
+            .env
+            .insert("MOCK_NEW_ERROR".into(), error.to_string());
+        let out = chat_with(&w, &[], "Write a greeting\n");
+        success(&out);
+        assert!(calls(&w, "agent.jsonl", "session/prompt").is_empty());
+        assert_eq!(
+            spare(&w).len(),
+            1,
+            "{error}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
+
+#[test]
+fn prompt_rpc_errors_keep_their_cause_even_without_a_message() {
+    for (data, kind, transfer) in [
+        (
+            json!({"error":{"status":403,"code":"model_not_found"}}),
+            "configuration",
+            true,
+        ),
+        (json!({"status":503}), "unavailable", true),
+        (json!({"status":504}), "timeout", true),
+        (json!({"status":401}), "authentication", false),
+        (json!({"reason":"user_cancelled"}), "cancelled", false),
+        (
+            json!({"type":"policy_denied","message":"prohibited by policy"}),
+            "refusal",
+            false,
+        ),
+        (json!({"error":{"type":"policy_denied"}}), "refusal", false),
+        (
+            json!({"message":"This operation is prohibited by the repository policy."}),
+            "refusal",
+            false,
+        ),
+    ] {
+        for message in [None, Some("Internal error")] {
+            let mut w = pair();
+            w.config.scheduler.max_attempts = 1;
+            w.config.scheduler.prompt_timeout_secs = 4;
+            let mut error = json!({"code":-32603,"data":data});
+            if let Some(message) = message {
+                error["message"] = json!(message);
+            }
+            w.config.agents[0]
+                .env
+                .insert("MOCK_ERROR".into(), error.to_string());
+            let out = chat_with(&w, &["--agent", "codex"], "Write a greeting\n");
+            success(&out);
+            let log = String::from_utf8_lossy(&out.stderr);
+            let runs = w.store().recent_runs(5).unwrap();
+            let failed = runs.iter().find(|r| r.candidate.agent == "codex").unwrap();
+            assert_eq!(failed.error_kind.as_deref(), Some(kind), "{error}: {log}");
+            assert!(
+                failed.duration_ms < 4_000,
+                "RPC waited for the idle timer: {error}: {log}"
+            );
+            assert_eq!(
+                calls(&w, "agent.jsonl", "session/prompt").len(),
+                1,
+                "{error}: {log}"
+            );
+            assert_eq!(spare(&w).len(), usize::from(transfer), "{error}: {log}");
+        }
+    }
+}
+
+#[test]
 fn rpc_cancellation_or_policy_refusal_cannot_route_around_the_stop() {
     for (error, expected) in [
+        (json!({"code":-32800}), "cancelled"),
         (
             json!({"code":-32800,"message":"Request cancelled"}),
             "cancelled",
@@ -1015,50 +1520,68 @@ fn a_selected_agent_needing_login_stops_automatic_cli_failover_too() {
 }
 
 #[test]
-fn a_rejected_steering_rpc_cannot_replace_a_disconnected_prompts_error() {
+fn a_rejected_steering_rpc_cannot_run_the_superseded_prompt_on_a_replacement() {
     let mut w = pair();
+    let ready = w.dir.path().join("steering-ready");
+    for agent in &mut w.config.agents {
+        agent.env.insert("MOCK_REPLY".into(), "STATUS: done".into());
+    }
     w.config.agents[0].env.extend([
-        ("MOCK_STEERING".into(), "3".into()),
+        ("MOCK_STEERING".into(), "2.8".into()),
+        ("MOCK_STEERING_READY".into(), ready.display().to_string()),
         ("MOCK_LOSE_PROMPT_DURING_STEER".into(), "1".into()),
     ]);
-    let out = chat_with(
+    let out = run_steering_regression(
         &w,
-        &["--agent", "codex"],
-        "Write a greeting\nUse two lines\n",
+        &["--agent", "codex", "--level", "persistent"],
+        |child, input| {
+            use std::io::Write;
+            writeln!(input, "Write the ALPHA greeting").unwrap();
+            wait_for_steering_file(&ready, child);
+            writeln!(input, "Correction: cancel ALPHA and use BETA").unwrap();
+        },
     );
     let log = String::from_utf8_lossy(&out.stderr);
     assert!(w.store().login_requests().unwrap().is_empty(), "{log}");
-    assert_eq!(calls(&w, "agent.jsonl", "session/prompt").len(), 1, "{log}");
-    let prompts = spare(&w);
-    assert_eq!(prompts.len(), 2, "{log}");
+    assert_eq!(calls(&w, "agent.jsonl", "_session/steering").len(), 1);
     assert!(
-        !prompts[0]["prompt"][0]["text"]
+        spare(&w).iter().all(|prompt| prompt["prompt"][0]["text"]
             .as_str()
             .unwrap()
-            .contains("Use two lines")
+            .contains("use BETA")),
+        "{log}"
     );
-    assert_eq!(
-        prompts[1]["prompt"][0]["text"]
-            .as_str()
-            .unwrap()
-            .matches("Use two lines")
-            .count(),
-        1
+    let prompts = calls(&w, "agent.jsonl", "session/prompt");
+    assert!(
+        prompts
+            .iter()
+            .skip(1)
+            .chain(spare(&w).iter())
+            .any(|prompt| {
+                prompt["prompt"][0]["text"]
+                    .as_str()
+                    .unwrap()
+                    .contains("use BETA")
+            }),
+        "{log}"
     );
 }
 
 #[test]
 fn accepted_mid_turn_instructions_reach_the_replacement_once() {
     let mut w = pair();
+    let ready = w.dir.path().join("steering-ready");
     w.config.agents[0].env.extend([
+        ("MOCK_STEERING_READY".into(), ready.display().to_string()),
         ("MOCK_STEERING".into(), "3".into()),
         ("MOCK_FAIL_AFTER_STEER".into(), "1".into()),
     ]);
-    let output = chat_with(
-        &w,
-        &["--agent", "codex"],
-        "Write a greeting\nuse exactly two lines\n",
-    );
+    let output = run_steering_regression(&w, &["--agent", "codex"], |child, input| {
+        use std::io::Write;
+        writeln!(input, "Write a greeting").unwrap();
+        wait_for_steering_file(&ready, child);
+        writeln!(input, "use exactly two lines").unwrap();
+    });
     success(&output);
     let messages = spare(&w);
     assert_eq!(
@@ -1191,5 +1714,348 @@ fn acp_v2_failures_pass_the_task_to_a_different_agent_once_and_auth_waits_for_th
             );
             assert!(pending.is_empty());
         }
+    }
+}
+
+#[test]
+fn team_handoff_replaces_a_surrendering_lead_with_its_already_read_peer_report() {
+    let mut w = pair();
+    w.config.mailbox.enabled = true;
+    w.config.scheduler.prompt_timeout_secs = 15;
+    let checks = w.dir.path().join("checks.log");
+    w.config.evaluator.checks = vec![appending_check(&checks, false)];
+    for agent in &mut w.config.agents {
+        agent.env.insert("MOCK_BEHAVIOR".into(), "seats".into());
+        agent.env.insert("MOCK_TEAM_HANDOFF".into(), "1".into());
+    }
+    let new = w.run(&["threads", "new", "--json"]);
+    success(&new);
+    let thread = serde_json::from_slice::<Value>(&new.stdout).unwrap()["thread"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    success(&w.run(&[
+        "threads",
+        "send",
+        "--no-host",
+        &thread,
+        "開発チームで入力を実装してください",
+    ]));
+    let data = w.dir.path().join("data");
+    let db = orochi::activity::Activity::attach(&data, 30).unwrap();
+    let mut host = w
+        .command()
+        .args(["host", "--thread", &thread])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let start = std::time::Instant::now();
+    while start.elapsed().as_secs() < 25 && host.try_wait().unwrap().is_none() {
+        if db.connection().query_row(
+            "SELECT count(*) FROM turns WHERE thread_id=?1 AND state IN ('completed','failed','cancelled')",
+            [&thread], |r|r.get::<_,i64>(0)).unwrap() > 0 { break; }
+        std::thread::sleep(std::time::Duration::from_millis(70));
+    }
+    success(&w.run(&["threads", "stop", &thread]));
+    let log = host.wait_with_output().unwrap();
+    success(&log);
+    let attempts = db.connection().prepare(
+        "SELECT a.agent, a.outcome, coalesce(a.error_kind,'') FROM attempts a JOIN seats s ON s.id=a.seat_id WHERE s.lead=1 ORDER BY a.rowid"
+    ).unwrap().query_map([], |r|Ok((r.get::<_, String>(0)?,r.get::<_, Option<String>>(1)?,r.get::<_,String>(2)?))).unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap();
+    assert_eq!(
+        attempts.len(),
+        2,
+        "{attempts:?} {}",
+        String::from_utf8_lossy(&log.stderr)
+    );
+    assert_ne!(attempts[0].0, attempts[1].0);
+    assert_eq!(attempts[0].2, "incomplete");
+    let group = db.development_team(&thread).unwrap().unwrap();
+    let leads: Vec<_> = group.routes.iter().filter(|r| r.lead).collect();
+    assert_eq!(leads.len(), 2);
+    assert!(leads[0].prior && !leads[1].prior);
+    assert_eq!(leads[1].state, "done");
+    assert_eq!((leads[1].passed, leads[1].checks), (1, 1));
+    assert!(group.routes.iter().any(|r| !r.lead && r.messages == 1));
+    let report = serde_json::to_string(&group).unwrap();
+    for private in ["game.lua", "watch the error", "OROCHI_HANDOFF"] {
+        assert!(!report.contains(private), "{report}");
+    }
+    // A legacy writer could mark this same seat as checking after its
+    // answer ended. Repair only a finished turn, from its last attempt.
+    db.connection()
+        .execute("UPDATE seats SET state='checking' WHERE lead=1", [])
+        .unwrap();
+    let reopened = orochi::activity::Activity::open(&data, 30).unwrap();
+    let repaired = reopened.development_team(&thread).unwrap().unwrap();
+    assert!(
+        repaired
+            .routes
+            .iter()
+            .filter(|r| r.lead)
+            .all(|r| r.state == "done")
+    );
+    assert_eq!(attempts[1].1.as_deref(), Some("success"), "{attempts:?}");
+    assert_eq!(std::fs::read_to_string(checks).unwrap(), "x");
+    assert!(w.dir.path().join("repo/completed.txt").exists());
+}
+
+#[test]
+fn persistent_wake_uses_the_accepted_user_correction_once() {
+    let mut w = Workspace::new();
+    let ready = w.dir.path().join("steering-ready");
+    w.config.agents[0].env.extend([
+        ("MOCK_STEERING".into(), "1.75".into()),
+        ("MOCK_STEERING_READY".into(), ready.display().to_string()),
+    ]);
+    let out = run_steering_regression(&w, &["--level", "persistent"], |child, input| {
+        use std::io::Write;
+        writeln!(input, "ALPHAを実装してください。").unwrap();
+        wait_for_steering_file(&ready, child);
+        writeln!(input, "訂正です。ALPHAは取り消し、BETAを採用してください。").unwrap();
+    });
+    success(&out);
+    let calls = calls(&w, "agent.jsonl", "session/prompt");
+    let next = calls.get(1).expect("persistent wake");
+    let text = next["prompt"][0]["text"].as_str().unwrap();
+    assert!(text.contains("Orochi (persistent level)"), "{text}");
+    assert_eq!(text.matches("BETAを採用").count(), 1, "{text}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_queued_new_conversation_keeps_its_first_message() {
+    use std::io::Write;
+    let mut w = Workspace::new();
+    let ready = w.dir.path().join("steering-ready");
+    w.config.agents[0].env.extend([
+        ("MOCK_STEERING".into(), "1.75".into()),
+        ("MOCK_STEERING_READY".into(), ready.display().to_string()),
+    ]);
+    let out = run_steering_regression(&w, &[], |child, input| {
+        writeln!(input, "Implement ALPHA").unwrap();
+        wait_for_steering_file(&ready, child);
+        writeln!(input, "/new\nImplement BETA").unwrap();
+    });
+    success(&out);
+    assert!(calls(&w, "agent.jsonl", "_session/steering").is_empty());
+    let prompts = calls(&w, "agent.jsonl", "session/prompt");
+    assert_eq!(prompts.len(), 2);
+    assert!(
+        prompts[1]["prompt"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Implement BETA")
+    );
+    assert_ne!(prompts[0]["sessionId"], prompts[1]["sessionId"]);
+}
+
+#[test]
+fn quota_wake_keeps_a_correction_accepted_in_an_earlier_phase() {
+    use std::io::Write;
+    let mut w = Workspace::new();
+    let ready = w.dir.path().join("steering-ready");
+    let wake = w.dir.path().join("workflow-wake");
+    w.config.agents[0].env.extend([
+        ("MOCK_STEERING".into(), "1.75".into()),
+        ("MOCK_STEERING_READY".into(), ready.display().to_string()),
+        ("MOCK_WORKFLOW_LIMIT".into(), wake.display().to_string()),
+    ]);
+    let out = run_steering_regression(&w, &[], |child, input| {
+        writeln!(input, "/team Implement the ALPHA greeting").unwrap();
+        wait_for_steering_file(&ready, child);
+        writeln!(input, "Use BETA instead").unwrap();
+        wait_for_steering_file(&wake, child);
+    });
+    success(&out);
+    assert_eq!(calls(&w, "agent.jsonl", "_session/steering").len(), 1);
+    let prompts = calls(&w, "agent.jsonl", "session/prompt");
+    let resumed = prompts
+        .iter()
+        .filter_map(|prompt| prompt["prompt"][0]["text"].as_str())
+        .find(|text| text.contains("Resume after a quota interruption"))
+        .expect("quota hold resumed the implementation");
+    assert_eq!(resumed.matches("Use BETA instead").count(), 1, "{resumed}");
+}
+
+#[cfg(unix)]
+#[test]
+fn stopping_during_the_next_round_setup_sends_no_new_prompt() {
+    use std::io::Write;
+    let mut w = Workspace::new();
+    let gate = w.dir.path().join("round");
+    w.config.scheduler.discovery_timeout_secs = 12;
+    w.config.agents[0]
+        .env
+        .insert("MOCK_PERSIST_SETUP_GATE".into(), gate.display().to_string());
+    let out = run_steering_regression(&w, &["--level", "persistent"], |child, input| {
+        writeln!(input, "Implement the greeting").unwrap();
+        wait_for_steering_file(&w.dir.path().join("round-setup"), child);
+        assert_eq!(unsafe { libc::kill(child.id() as i32, libc::SIGINT) }, 0);
+    });
+    success(&out);
+    let prompts = calls(&w, "agent.jsonl", "session/prompt");
+    assert_eq!(prompts.len(), 1, "{}", String::from_utf8_lossy(&out.stderr));
+    let activity = orochi::activity::Activity::open(&w.dir.path().join("data"), 30).unwrap();
+    let interrupted: i64 = activity
+        .connection()
+        .query_row(
+            "SELECT count(*) FROM turns WHERE origin='persist' AND state='interrupted'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(interrupted, 1, "the next round recorded the cancellation");
+}
+
+#[cfg(unix)]
+#[test]
+fn continuing_an_interrupted_persistent_wake_keeps_the_correction_once() {
+    let mut w = Workspace::new();
+    let ready = w.dir.path().join("steering-ready");
+    let wake = w.dir.path().join("wake-ready");
+    w.config.agents[0].env.extend([
+        ("MOCK_STEERING".into(), "1.75".into()),
+        ("MOCK_STEERING_READY".into(), ready.display().to_string()),
+        (
+            "MOCK_STEERING_WAKE_READY".into(),
+            wake.display().to_string(),
+        ),
+    ]);
+    let out = run_steering_regression(&w, &["--level", "persistent"], |child, input| {
+        use std::io::Write;
+        writeln!(input, "ALPHAを実装してください。").unwrap();
+        wait_for_steering_file(&ready, child);
+        writeln!(input, "訂正です。ALPHAは取り消し、BETAを採用してください。").unwrap();
+        wait_for_steering_file(&wake, child);
+        assert_eq!(unsafe { libc::kill(child.id() as i32, libc::SIGINT) }, 0);
+        assert!(
+            super::wait_until(10, || {
+                orochi::activity::Activity::open(&w.dir.path().join("data"), 30)
+                    .and_then(|activity| {
+                        Ok(activity.connection().query_row(
+                    "SELECT count(*) FROM turns WHERE origin='persist' AND state='interrupted'",
+                    [], |row| row.get::<_, i64>(0),
+                )? == 1)
+                    })
+                    .unwrap_or(false)
+            }),
+            "persistent turn did not record the interruption"
+        );
+        writeln!(input, "続けて").unwrap();
+    });
+    success(&out);
+    let calls = calls(&w, "agent.jsonl", "session/prompt");
+    let resumed = calls.get(2).expect("explicit continuation")["prompt"][0]["text"]
+        .as_str()
+        .unwrap();
+    assert!(
+        resumed.contains("Continue the user's earlier request"),
+        "{resumed}"
+    );
+    assert_eq!(resumed.matches("BETAを採用").count(), 1, "{resumed}");
+}
+
+pub(super) fn wait_for_steering_file(path: &std::path::Path, child: &mut std::process::Child) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !path.exists() {
+        assert!(
+            child.try_wait().unwrap().is_none(),
+            "exited before {path:?}"
+        );
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for {path:?}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+pub(super) fn run_steering_regression(
+    w: &Workspace,
+    args: &[&str],
+    interact: impl FnOnce(&mut std::process::Child, &mut std::process::ChildStdin),
+) -> std::process::Output {
+    use std::process::Stdio;
+    let original = w.command();
+    let mut command = if let Some(binary) = std::env::var_os("OROCHI_STEERING_BASELINE") {
+        let mut command = Command::new(binary);
+        command.args(original.get_args());
+        command
+    } else {
+        original
+    };
+    use std::io::{Read, Seek};
+    let mut stdout = tempfile::tempfile().unwrap();
+    let mut stderr = tempfile::tempfile().unwrap();
+    let mut child = command
+        .args(args)
+        .arg("chat")
+        .stdin(Stdio::piped())
+        .stdout(stdout.try_clone().unwrap())
+        .stderr(stderr.try_clone().unwrap())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        interact(&mut child, &mut input);
+    }));
+    drop(input);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(35);
+    if result.is_ok() {
+        while child.try_wait().unwrap().is_none() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+    let completed = result.is_ok() && child.try_wait().unwrap().is_some();
+    if !completed {
+        let _ = child.kill();
+    }
+    let status = child.wait().unwrap();
+    let read = |file: &mut std::fs::File| {
+        let mut buffer = Vec::new();
+        file.rewind().unwrap();
+        file.read_to_end(&mut buffer).unwrap();
+        buffer
+    };
+    let output = std::process::Output {
+        status,
+        stdout: read(&mut stdout),
+        stderr: read(&mut stderr),
+    };
+    assert!(completed, "{}", String::from_utf8_lossy(&output.stderr));
+    output
+}
+
+#[test]
+fn closing_a_reviewed_empty_assignment_receives_the_incomplete_report_once() {
+    for how in ["discard", "merge"] {
+        let mut w = isolated_handoff("sol-test", false, UNEDITED_JAPANESE);
+        w.config.agents[0]
+            .env
+            .insert("MOCK_CLOSE_EMPTY".into(), how.into());
+        let out = isolated_turn(&w);
+        let prompts = isolated_prompts(&w, &out);
+        assert_eq!(prompts.len(), 1);
+        let closed: Value = serde_json::from_str(&handoff_proof(&w, "closed.json")).unwrap();
+        assert_eq!(closed["result"]["changed"], json!([]), "{closed}");
+        let report = closed["result"]["report"].as_str().unwrap();
+        assert!(
+            report.contains("incomplete work; workspace preserved"),
+            "{report}"
+        );
+        assert!(report.contains("まだ編集は完了していません"), "{report}");
+        assert!(!w.dir.path().join("handoff-proof/report.txt").exists());
+        let db = orochi::activity::Activity::open(&w.dir.path().join("data"), 30).unwrap();
+        let wakes: i64 = db
+            .connection()
+            .query_row(
+                "SELECT count(*) FROM turns WHERE origin='background'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(wakes, 0, "{how}");
     }
 }

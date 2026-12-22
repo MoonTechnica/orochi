@@ -339,7 +339,34 @@ export interface MergeRow {
   error: string | null;
 }
 
+export interface DevelopmentRoute {
+  role: string;
+  background?: boolean;
+  manager?: string | null;
+  org_role?: string | null;
+  workspace?: string | null;
+  lead: boolean;
+  read_only: boolean;
+  state: string;
+  agent: string | null;
+  model: string | null;
+  reasoning: string | null;
+  outcome: string | null;
+  error_kind: string | null;
+  messages: number;
+  checks: number;
+  passed: number;
+  prior: boolean;
+}
+
 export interface Team {
+  /** Optional when attached to older CLI hosts or before a team has worked here. */
+  development?: {
+    turn: string;
+    ordinal: number;
+    state: string;
+    routes: DevelopmentRoute[];
+  };
   plan: unknown;
   workspaces: WorkspaceRow[];
   merges: MergeRow[];

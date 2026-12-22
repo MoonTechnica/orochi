@@ -21,8 +21,13 @@ pub enum Key {
     ShiftTab,
     Escape,
     Interrupt,
+    /// An Esc requested for a particular running turn, or at an idle prompt.
+    InterruptTurn(String),
+    InterruptIdle,
     /// Ctrl-D typed at a terminal: deletes forward, or asks to leave on an empty line.
     CtrlD,
+    /// When the reader received the complete line, independently of keyboard polling.
+    PipeLine(String, std::time::Instant),
     /// A turn a client queued, read from the store instead of a keyboard. It carries the row
     /// it came from, so the turn is claimed rather than written again.
     Queued {
@@ -42,6 +47,13 @@ pub enum Key {
     CtrlX,
     /// A client asked to stop one background agent by name, or all of them.
     Stop(Option<String>),
+    /// A client asked to stop this exact background seat.
+    StopSeat {
+        thread: String,
+        seat: String,
+    },
+    /// A client asked to stop all work on this turn.
+    StopRequest(String),
     /// A left-button press at a screen cell (1-based column and row), as the terminal reports a
     /// click once mouse reporting is on.
     Click {
@@ -116,7 +128,10 @@ fn read_lines(keys: &mpsc::UnboundedSender<Key>) {
             }
             Ok(_) => {
                 let line = line.trim_end_matches(['\n', '\r']).to_owned();
-                if keys.send(Key::Paste(line)).is_err() || keys.send(Key::Enter).is_err() {
+                if keys
+                    .send(Key::PipeLine(line, std::time::Instant::now()))
+                    .is_err()
+                {
                     return;
                 }
             }

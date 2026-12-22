@@ -41,14 +41,41 @@
       "favicon": "./assets/icon/favicon.png"
     },
     "extra": {
-      "oneSignalAppId": "241c3c10-6d61-4894-80b0-89621970c2b5"
+      "oneSignalAppId": "241c3c10-6d61-4894-80b0-89621970c2b5",
+      "eas": {
+        "build": {
+          "experimental": {
+            "ios": {
+              "appExtensions": [
+                {
+                  "targetName": "OneSignalNotificationServiceExtension",
+                  "bundleIdentifier": "dev.orochi.mobile.OneSignalNotificationServiceExtension",
+                  "entitlements": {
+                    "com.apple.security.application-groups": [
+                      "group.dev.orochi.mobile.onesignal"
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        },
+        "projectId": "774fa856-bc2c-4ef9-be1c-b818e85d31ee"
+      },
+      "router": {
+        "asyncRoutes": {
+          "web": true
+        }
+      }
     },
     "plugins": [
       [
         "onesignal-expo-plugin",
         {
           "mode": "development",
-          "smallIcons": ["./assets/icon/notification.png"],
+          "smallIcons": [
+            "./assets/icon/notification.png"
+          ],
           "smallIconAccentColor": "#e0160e"
         }
       ],
@@ -132,6 +159,7 @@
       "requestHeaders": {
         "expo-channel-name": "production"
       }
-    }
+    },
+    "owner": "moon-technica"
   }
 }

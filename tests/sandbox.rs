@@ -1372,6 +1372,15 @@ fn chat_turns_share_their_session_sandbox_and_a_new_chat_gets_another() {
 
 #[test]
 fn sandboxed_leads_can_start_writable_helpers_through_the_portable_mailbox_relay() {
+    sandboxed_worktrees(false);
+}
+
+#[test]
+fn sandboxed_leads_can_finish_a_batch_through_the_portable_mailbox_relay() {
+    sandboxed_worktrees(true);
+}
+
+fn sandboxed_worktrees(finish_team: bool) {
     use std::io::Write;
     let mut w = Workspace::new();
     let root = w.repo();
@@ -1415,6 +1424,9 @@ fn sandboxed_leads_can_start_writable_helpers_through_the_portable_mailbox_relay
     );
     env.insert("MOCK_WRITERS".into(), "alice,bob".into());
     env.insert("MOCK_LEAD_DELAY".into(), "4".into());
+    if finish_team {
+        env.insert("MOCK_BATCH_FINISH".into(), "1".into());
+    }
     w.config.scheduler.prompt_timeout_secs = 40;
     w.config.scheduler.discovery_timeout_secs = 20;
     create(&w);
@@ -1444,7 +1456,12 @@ fn sandboxed_leads_can_start_writable_helpers_through_the_portable_mailbox_relay
             "{} outlived the conversation",
             worker.display()
         );
-        assert!(!root.join(format!("helper-{name}.txt")).exists());
+        let output = root.join(format!("helper-{name}.txt"));
+        if finish_team {
+            assert!(output.is_file(), "missing {}", output.display());
+            continue;
+        }
+        assert!(!output.exists());
         let patch = worker.parent().unwrap().join(format!("{name}.patch"));
         assert!(
             std::fs::read_to_string(&patch)
@@ -1466,6 +1483,25 @@ fn sandboxed_leads_can_start_writable_helpers_through_the_portable_mailbox_relay
     }
     // Peer metadata reports each worker's own directory, rather than the host's cwd.
     let activity = orochi::activity::Activity::open(&w.data(), 30).unwrap();
+    if finish_team {
+        let reply: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(root.join("finished.txt")).unwrap()).unwrap();
+        assert_eq!(reply["results"].as_array().unwrap().len(), 2, "{reply}");
+        assert!(
+            reply["results"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|r| r["status"] == "merged"),
+            "{reply}"
+        );
+        let received: i64 = activity.connection().query_row(
+            "SELECT count(*) FROM agent_requests WHERE kind='finish_team' AND json_extract(payload, '$.received')=1",
+            [],
+            |row| row.get(0),
+        ).unwrap();
+        assert_eq!(received, 1);
+    }
     let paths: Vec<String> = activity
         .connection()
         .prepare("SELECT worktree FROM peers WHERE name IN ('alice','bob') ORDER BY name")

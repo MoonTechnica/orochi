@@ -1,6 +1,12 @@
 use crate::types::CheckResult;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::ffi::{CString, OsStr};
+use std::fs::File;
+use std::os::fd::{AsRawFd, FromRawFd, RawFd};
+use std::os::unix::{ffi::OsStrExt, fs::FileExt};
+use std::path::PathBuf;
+use std::process::Stdio;
 use std::{io::Read, path::Path, process::Command};
 
 pub fn hash(parts: &[&[u8]]) -> String {
@@ -119,6 +125,197 @@ pub fn tree_fingerprint(root: &Path) -> Option<String> {
         }
     }
     Some(format!("{:x}", digest.finalize()))
+}
+
+const PROGRESS_ENTRIES: usize = 50_000;
+const PROGRESS_PATH_BYTES: u64 = 8 * 1024 * 1024;
+const PROGRESS_CONTENT_BYTES: usize = 8 * 1024 * 1024;
+const PROGRESS_FILE_BYTES: usize = 64 * 1024;
+
+/// Workspace state for the persistent wake loop. Never uses write times as progress.
+/// Read small files in full and sample large files within a fixed per-round I/O budget.
+/// An oversized listing leaves workspace progress unknown, so the plan can still advance.
+pub(crate) fn progress_fingerprint(root: &Path) -> Option<String> {
+    let mut paths = progress_paths(root)?;
+    paths.sort_unstable();
+    paths.dedup();
+    let quota = (PROGRESS_CONTENT_BYTES / paths.len().max(1)).min(PROGRESS_FILE_BYTES);
+    let mut buffer = vec![0; quota];
+    let root = File::open(root).ok()?;
+    let mut digest = Sha256::new();
+    let mut current_parent = None;
+    let mut directory = None;
+    for path in &paths {
+        let name = CString::new(path.file_name()?.as_bytes()).ok()?;
+        let parent = path.parent()?;
+        if current_parent != Some(parent) {
+            current_parent = Some(parent);
+            directory = progress_directory(&root, parent);
+        }
+        let path_bytes = path.as_os_str().as_bytes();
+        digest.update(path_bytes.len().to_le_bytes());
+        digest.update(path_bytes);
+        match &directory {
+            Some(directory) => {
+                digest.update(progress_entry(directory.as_raw_fd(), &name, &mut buffer)?);
+            }
+            None => digest.update(b"missing parent"),
+        }
+    }
+    Some(format!("{:x}", digest.finalize()))
+}
+
+fn progress_paths(root: &Path) -> Option<Vec<PathBuf>> {
+    if let Ok(mut git) = Command::new("git")
+        .args([
+            "--no-optional-locks",
+            "ls-files",
+            "-z",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+        ])
+        .current_dir(root)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+    {
+        let mut output = Vec::new();
+        let read = git
+            .stdout
+            .take()
+            .expect("piped stdout")
+            .take(PROGRESS_PATH_BYTES + 1)
+            .read_to_end(&mut output);
+        if read.is_err() || output.len() as u64 > PROGRESS_PATH_BYTES {
+            let _ = git.kill();
+            let _ = git.wait();
+            return None;
+        }
+        if git.wait().ok()?.success() {
+            let paths: Vec<_> = output
+                .split(|byte| *byte == 0)
+                .filter(|path| !path.is_empty())
+                .take(PROGRESS_ENTRIES + 1)
+                .map(|path| PathBuf::from(OsStr::from_bytes(path)))
+                .collect();
+            return (paths.len() <= PROGRESS_ENTRIES).then_some(paths);
+        }
+    }
+    let mut paths = Vec::new();
+    let mut path_bytes = 0;
+    let walk = walkdir::WalkDir::new(root)
+        .into_iter()
+        .filter_entry(|entry| {
+            entry.depth() == 0
+                || !matches!(
+                    entry.file_name().to_str(),
+                    Some(".git" | "node_modules" | "target")
+                )
+        });
+    for (index, entry) in walk.enumerate() {
+        if index > PROGRESS_ENTRIES {
+            return None;
+        }
+        let entry = entry.ok()?;
+        if !entry.file_type().is_dir() {
+            let path = entry.path().strip_prefix(root).ok()?;
+            path_bytes += path.as_os_str().as_bytes().len() as u64;
+            if path_bytes > PROGRESS_PATH_BYTES {
+                return None;
+            }
+            paths.push(path.to_path_buf());
+        }
+    }
+    Some(paths)
+}
+
+fn progress_directory(root: &File, path: &Path) -> Option<File> {
+    let mut directory = root.try_clone().ok()?;
+    for component in path.components() {
+        let std::path::Component::Normal(name) = component else {
+            return None;
+        };
+        let name = CString::new(name.as_bytes()).ok()?;
+        directory = progress_open_at(directory.as_raw_fd(), &name, libc::O_DIRECTORY)?;
+    }
+    Some(directory)
+}
+
+fn progress_open_at(directory: RawFd, name: &CString, flags: libc::c_int) -> Option<File> {
+    // Relative to an already open directory. Never follow replaced directory entries.
+    let fd = unsafe {
+        libc::openat(
+            directory,
+            name.as_ptr(),
+            flags | libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK,
+        )
+    };
+    (fd >= 0).then(|| unsafe { File::from_raw_fd(fd) })
+}
+
+fn progress_entry(directory: RawFd, name: &CString, buffer: &mut [u8]) -> Option<[u8; 32]> {
+    let mut metadata = std::mem::MaybeUninit::<libc::stat>::uninit();
+    let result = unsafe {
+        libc::fstatat(
+            directory,
+            name.as_ptr(),
+            metadata.as_mut_ptr(),
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    };
+    let mut digest = Sha256::new();
+    if result != 0 {
+        digest.update(b"missing or unreadable");
+        return Some(digest.finalize().into());
+    }
+    let metadata = unsafe { metadata.assume_init() };
+    let kind = metadata.st_mode & libc::S_IFMT;
+    digest.update(kind.to_le_bytes());
+    match kind {
+        libc::S_IFLNK => {
+            let size = unsafe {
+                libc::readlinkat(
+                    directory,
+                    name.as_ptr(),
+                    buffer.as_mut_ptr().cast(),
+                    buffer.len(),
+                )
+            };
+            if size < 0 {
+                return None;
+            }
+            digest.update(metadata.st_size.to_le_bytes());
+            digest.update(&buffer[..size as usize]);
+        }
+        libc::S_IFREG => {
+            let Some(file) = progress_open_at(directory, name, 0) else {
+                digest.update(b"unreadable");
+                return Some(digest.finalize().into());
+            };
+            let info = file.metadata().ok()?;
+            if !info.is_file() {
+                return None;
+            }
+            digest.update((metadata.st_mode & 0o111).to_le_bytes());
+            let len = info.len();
+            digest.update(len.to_le_bytes());
+            if len <= buffer.len() as u64 {
+                file.read_exact_at(&mut buffer[..len as usize], 0).ok()?;
+                digest.update(&buffer[..len as usize]);
+            } else {
+                let width = buffer.len() / 3;
+                let sample = &mut buffer[..width];
+                let last = len - width as u64;
+                for offset in [0, last / 2, last] {
+                    file.read_exact_at(sample, offset).ok()?;
+                    digest.update(&*sample);
+                }
+            }
+        }
+        _ => {}
+    }
+    Some(digest.finalize().into())
 }
 
 pub fn cache_key(root: &Path, salt: &str, scope: &str) -> String {
@@ -284,5 +481,51 @@ impl TaskEnvelope {
         } else {
             format!("{prefix}{}", self.original_task)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs::{self, OpenOptions};
+    use std::os::unix::fs::{FileExt, symlink};
+
+    #[test]
+    fn persistent_fingerprint_tracks_symlinks_without_reading_their_targets() {
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let path = outside.path().join("item");
+        fs::write(&path, "A").unwrap();
+        fs::create_dir(root.path().join("dir")).unwrap();
+        fs::write(root.path().join("dir/item"), "tracked").unwrap();
+        assert!(git(root.path(), &["init", "-q"]).is_some());
+        assert!(git(root.path(), &["add", "--", "dir/item"]).is_some());
+        fs::remove_dir_all(root.path().join("dir")).unwrap();
+        symlink(outside.path(), root.path().join("dir")).unwrap();
+        let link = root.path().join("link");
+        symlink(&path, &link).unwrap();
+
+        let before = progress_fingerprint(root.path()).unwrap();
+        fs::write(&path, "B").unwrap();
+        assert_eq!(progress_fingerprint(root.path()).as_ref(), Some(&before));
+        fs::remove_file(&link).unwrap();
+        symlink(outside.path().join("other"), &link).unwrap();
+        assert_ne!(progress_fingerprint(root.path()).as_ref(), Some(&before));
+    }
+
+    #[test]
+    fn persistent_fingerprint_samples_large_files() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("large");
+        let file = OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(path)
+            .unwrap();
+        let len = 128 * 1024 * 1024;
+        file.set_len(len).unwrap();
+        let before = progress_fingerprint(root.path()).unwrap();
+        file.write_all_at(b"x", len - 1).unwrap();
+        assert_ne!(progress_fingerprint(root.path()).as_ref(), Some(&before));
     }
 }

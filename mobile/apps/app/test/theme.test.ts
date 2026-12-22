@@ -135,6 +135,8 @@ describe('one meaning for red', () => {
     'app/(workspace)/thread/[id]/(tabs)/files.tsx',
     'app/(workspace)/thread/[id]/(tabs)/work.tsx',
     'src/ui/Composer.tsx',
+    // Stops everyone on the displayed request, including the lead.
+    'src/ui/Conversation.tsx',
     'src/ui/Drawer.tsx',
     'src/ui/Entries.tsx',
     'src/ui/Machines.tsx',

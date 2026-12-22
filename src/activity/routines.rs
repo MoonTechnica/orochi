@@ -367,6 +367,18 @@ impl Activity {
         Ok(())
     }
 
+    pub(crate) fn routine_instruction(&self, turn: &str) -> Result<Option<String>> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT r.instruction FROM firings f JOIN routines r ON r.id=f.routine_id
+             WHERE f.turn_id=?1 ORDER BY f.id DESC LIMIT 1",
+                [turn],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
     pub fn firing_failed(&self, firing: i64) -> Result<()> {
         self.connection
             .execute("UPDATE firings SET skipped='failed' WHERE id=?1", [firing])?;

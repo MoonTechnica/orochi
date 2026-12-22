@@ -1647,21 +1647,27 @@ fn a_worktree_is_a_row_from_open_to_closed_and_the_team_view_joins_its_seat_and_
         )
         .unwrap();
     let workspace = orochi::workspaces::Workspace {
+        id: None,
+        parent_id: None,
         name: "backend".into(),
         root: "/tmp/repo/.orochi/sessions/k/backend".into(),
         base: "abc123".into(),
         title: "Implement validation".into(),
         parent: None,
+        paths: vec![],
     };
     activity
         .open_workspace(&thread, &workspace, Some(&seat))
         .unwrap();
     let docs = orochi::workspaces::Workspace {
+        id: None,
+        parent_id: None,
         name: "docs".into(),
         root: "/tmp/repo/.orochi/sessions/k/docs".into(),
         base: "abc123".into(),
         title: "Document the rules".into(),
         parent: None,
+        paths: vec![],
     };
     activity.open_workspace(&thread, &docs, None).unwrap();
 
@@ -1744,11 +1750,14 @@ fn a_worktree_is_a_row_from_open_to_closed_and_the_team_view_joins_its_seat_and_
 
     // A prune in another process knows only the worktree's path.
     let later = orochi::workspaces::Workspace {
+        id: None,
+        parent_id: None,
         name: "cleanup".into(),
         root: "/tmp/repo/.orochi/sessions/k/cleanup/sub".into(),
         base: "abc123".into(),
         title: String::new(),
         parent: None,
+        paths: vec![],
     };
     activity.open_workspace(&thread, &later, None).unwrap();
     let pruned = orochi::workspaces::Closed {
@@ -2229,6 +2238,125 @@ fn interrupting_a_quota_hold_without_a_host_does_not_target_the_next_turn() {
     );
 }
 
+#[test]
+fn stopping_a_request_requires_the_current_running_turn_in_its_own_thread() {
+    use orochi::activity::TurnState;
+
+    let dir = tempfile::tempdir().unwrap();
+    let db = Activity::open(dir.path(), 30).unwrap();
+    let client = Activity::open(dir.path(), 30).unwrap();
+    let (thread, turn, _) = thread_with_a_turn(&db);
+    let (other, unrelated, _) = thread_with_a_turn(&db);
+    assert!(!client.stop_request(&thread, &turn).unwrap());
+    let host = db.register_host(Some(&thread), "headless").unwrap();
+    assert!(db.claim_turn(&turn, &host).unwrap());
+    let next = db
+        .queue_turn(&thread, "Next request", &[], "auto", "terminal")
+        .unwrap();
+    assert!(db.claim_turn(&next, &host).unwrap());
+
+    for invalid in [&unrelated, &next] {
+        assert!(!client.stop_request(&thread, invalid).unwrap());
+    }
+    assert!(!client.stop_request(&other, &turn).unwrap());
+    assert!(client.stop_request(&thread, &turn).unwrap());
+    assert!(!client.stop_request(&thread, &turn).unwrap());
+    assert!(db.request_stop_pending(&thread, &turn).unwrap());
+    assert!(!db.request_stop_pending(&other, &turn).unwrap());
+    assert!(!db.request_stop_pending(&thread, &next).unwrap());
+
+    db.turn_state(&turn, TurnState::Interrupted).unwrap();
+    assert!(!client.stop_request(&thread, &turn).unwrap());
+    assert!(!db.request_stop_pending(&thread, &next).unwrap());
+    db.delete_thread(&thread).unwrap();
+    assert!(!client.stop_request(&thread, &turn).unwrap());
+    assert!(!client.request_stop_pending(&thread, &turn).unwrap());
+}
+
+#[test]
+fn a_turn_bound_interrupt_is_visible_after_control_delivery_until_applied() {
+    use orochi::activity::TurnState;
+
+    let dir = tempfile::tempdir().unwrap();
+    let db = Activity::open(dir.path(), 30).unwrap();
+    let (thread, turn, _) = thread_with_a_turn(&db);
+    let host = db.register_host(Some(&thread), "headless").unwrap();
+    assert!(db.claim_turn(&turn, &host).unwrap());
+    db.control(&thread, "interrupt", None).unwrap();
+    assert!(db.interrupt_pending(&thread, &turn).unwrap());
+    assert_eq!(
+        db.take_control(&thread).unwrap(),
+        Some(("interrupt".into(), None))
+    );
+    assert!(db.interrupt_pending(&thread, &turn).unwrap());
+    assert!(db.apply_interrupt(&thread, &turn).unwrap());
+    assert!(!db.interrupt_pending(&thread, &turn).unwrap());
+    assert!(!db.apply_interrupt(&thread, &turn).unwrap());
+
+    db.turn_state(&turn, TurnState::Interrupted).unwrap();
+    let next = db
+        .queue_turn(&thread, "Later", &[], "auto", "terminal")
+        .unwrap();
+    assert!(db.claim_turn(&next, &host).unwrap());
+    assert!(!db.interrupt_pending(&thread, &next).unwrap());
+}
+
+#[test]
+fn a_seat_stop_is_queued_only_for_a_live_background_seat_in_the_thread() {
+    use orochi::activity::TurnState;
+
+    let dir = tempfile::tempdir().unwrap();
+    let db = Activity::open(dir.path(), 30).unwrap();
+    let (thread, turn, _) = thread_with_a_turn(&db);
+    let (other, _, _) = thread_with_a_turn(&db);
+    let host = db.register_host(Some(&thread), "headless").unwrap();
+    assert!(db.claim_turn(&turn, &host).unwrap());
+    let lead = db
+        .create_seat(&turn, 0, "lead", true, false, None, None)
+        .unwrap();
+    let helper = db
+        .create_seat(&turn, 1, "helper", false, false, None, None)
+        .unwrap();
+    db.seat_details(&helper, None, true, "user").unwrap();
+    db.turn_state(&turn, TurnState::Completed).unwrap();
+    let stop = |thread: &str, id: &str| {
+        let payload = serde_json::json!({ "seat": id }).to_string();
+        db.control(thread, "stop", Some(&payload)).unwrap();
+        db.take_control(thread).unwrap()
+    };
+    assert_eq!(stop(&thread, &lead), None);
+    assert_eq!(stop(&other, &helper), None);
+    let control = stop(&thread, &helper).unwrap();
+    assert_eq!(
+        control,
+        (
+            "stop".into(),
+            Some(serde_json::json!({"seat": helper}).to_string())
+        )
+    );
+
+    db.seat_state(&helper, SeatState::Done).unwrap();
+    assert_eq!(stop(&thread, &helper), None);
+    db.connection()
+        .execute("DELETE FROM seats WHERE id=?1", [&helper])
+        .unwrap();
+    assert_eq!(stop(&thread, &helper), None);
+    db.control(&thread, "stop", Some("broken")).unwrap();
+    assert_eq!(db.take_control(&thread).unwrap(), None);
+
+    let all = r#"{"background":"all"}"#;
+    db.control(&thread, "stop", Some(all)).unwrap();
+    db.control(&thread, "stop", None).unwrap();
+    assert_eq!(
+        db.take_control(&thread).unwrap(),
+        Some(("stop".into(), Some(all.into())))
+    );
+    assert_eq!(
+        db.take_control(&thread).unwrap(),
+        Some(("stop".into(), None))
+    );
+}
+
 /// A request held for an agent's limit shows in the sidebar as held until it is given up.
 #[test]
 fn a_held_request_is_a_held_thread_in_the_sidebar_until_it_resumes() {
@@ -2429,4 +2557,65 @@ fn work_notifications_follow_committed_prompts_and_terminal_turns_once() {
     let noticed = activity.work_notices().unwrap();
     assert_eq!(noticed.len(), 3);
     assert!(noticed.iter().all(|notice| notice.created_at > 0));
+}
+
+#[test]
+fn project_team_recovery_distinguishes_a_pair_from_unrelated_or_background_work() {
+    use orochi::activity::TurnState;
+    let dir = tempfile::tempdir().unwrap();
+    let db = Activity::open(dir.path(), 30).unwrap();
+    let (thread, turn, _) = thread_with_a_turn(&db);
+    assert_eq!(db.project_team_size(&thread).unwrap(), None);
+    let lead = db
+        .create_seat(&turn, 0, "fixer", true, false, None, None)
+        .unwrap();
+    let side = db
+        .create_seat(&turn, 1, "partner", false, true, None, None)
+        .unwrap();
+    let helper = db
+        .create_seat(&turn, 2, "researcher", false, true, None, None)
+        .unwrap();
+    db.seat_details(&helper, None, true, "background").unwrap();
+    for id in [&lead, &side, &helper] {
+        db.seat_state(id, SeatState::Working).unwrap();
+    }
+    db.turn_shape(
+        &turn,
+        Some("seats"),
+        Some(r#"{"collaborative":true,"task_type":"implementation"}"#),
+    )
+    .unwrap();
+    assert_eq!(db.project_team_size(&thread).unwrap(), Some(2));
+    let group = db.development_team(&thread).unwrap().unwrap();
+    assert_eq!(group.routes.len(), 2);
+    assert!(group.routes[0].lead && group.routes[1].read_only);
+    assert_eq!(group.routes[1].role, "partner");
+    assert_eq!(db.reconcile_side_seats(&thread).unwrap(), 0);
+    db.seat_state(&lead, SeatState::Done).unwrap();
+    db.turn_state(&turn, TurnState::Completed).unwrap();
+    assert_eq!(db.reconcile_side_seats("another-thread").unwrap(), 0);
+    assert_eq!(db.reconcile_side_seats(&thread).unwrap(), 1);
+    assert_eq!(db.reconcile_side_seats(&thread).unwrap(), 0);
+    let state = |id: &str| {
+        db.connection()
+            .query_row("select state from seats where id=?1", [id], |r| {
+                r.get::<_, String>(0)
+            })
+            .unwrap()
+    };
+    assert_eq!(state(&lead), "done");
+    assert_eq!(state(&side), "cancelled");
+    assert_eq!(state(&helper), "working");
+    let (other, discussion, _) = thread_with_a_turn(&db);
+    db.turn_shape(
+        &discussion,
+        Some("seats"),
+        Some(r#"{"collaborative":true,"task_type":"discussion"}"#),
+    )
+    .unwrap();
+    db.create_seat(&discussion, 0, "facilitator", true, true, None, None)
+        .unwrap();
+    assert_eq!(db.project_team_size(&other).unwrap(), None);
+    db.turn_origin(&discussion, "project_launch").unwrap();
+    assert_eq!(db.project_team_size(&other).unwrap(), Some(2));
 }

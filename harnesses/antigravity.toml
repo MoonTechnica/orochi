@@ -27,6 +27,7 @@ command = "agy"
 # GEMINI_API_KEY needs no sign-in.
 [signin]
 files = [".gemini/antigravity-cli/settings.json", ".config/gcloud/application_default_credentials.json"]
+carried = [".gemini/antigravity-cli/settings.json"]
 env = ["GEMINI_API_KEY", "GOOGLE_GEMINI_BASE_URL"]
 hint = "a Google sign-in stays in this machine's keychain; set `modelProvider: \"gemini\"` in ~/.gemini/antigravity-cli/settings.json and `orochi sandbox secret set GEMINI_API_KEY`"
 login = "agy login"

@@ -107,8 +107,9 @@ fn relative(path: &str) -> bool {
 impl Plan {
     pub fn validate(&self, config: &Config) -> Result<()> {
         ensure!(
-            (3..=10).contains(&self.participants.len()),
-            "collaboration needs 3..=10 participants"
+            (3..=crate::router::roles::MAX_TEAM).contains(&self.participants.len()),
+            "collaboration needs 3..={} participants",
+            crate::router::roles::MAX_TEAM
         );
         let mut ids = BTreeSet::new();
         for p in &self.participants {
@@ -167,14 +168,32 @@ impl Plan {
             .count();
         let rest = &workers[implementers..];
         ensure!(
-            (1..=4).contains(&implementers)
+            implementers >= 1
                 && (2..=5).contains(&rest.len())
                 && rest.last().unwrap().role == Role::Integrator
                 && rest[..rest.len() - 1]
                     .iter()
                     .all(|p| p.role == Role::Reviewer),
-            "optional coordinator, then 1..=4 implementers, 1..=4 reviewers and one integrator required"
+            "optional coordinator, then implementers, 1..=4 reviewers and one integrator required"
         );
+        // A hand-authored plan may have more roles than run concurrently. Bound
+        // the widest simultaneous group rather than the successive handoffs.
+        ensure!(
+            implementers.max(rest.len() - 1) <= config.org.max_members,
+            "parallel assignments exceed org.max_members ({})",
+            config.org.max_members
+        );
+        if implementers > 4 && self.parts.is_empty() {
+            let mut assigned = Vec::new();
+            for worker in &workers[..implementers] {
+                let keys: Vec<_> = worker.paths.iter().map(|s| s.to_lowercase()).collect();
+                ensure!(
+                    !keys.is_empty() && (assigned.is_empty() || !graph::overlap(&assigned, &keys)),
+                    "large teams must declare disjoint paths for each implementer or use parts with dependencies"
+                );
+                assigned.extend(keys);
+            }
+        }
         if let Some(discussion) = &self.discussion {
             ensure!(
                 (1..=6).contains(&discussion.max_rounds),
@@ -640,7 +659,7 @@ pub async fn run(
         output: &output,
         task: crate::router::profiler::profile(&report.task, &output.join("baseline")),
         inventory: crate::mcp::Inventory::for_repository(&config.mcp, &report.root, store)?,
-        skills: Default::default(),
+        skills: crate::profiles::Catalog::new(&report.root),
         events,
         since: crate::interrupt::mark(),
         record,
@@ -723,7 +742,7 @@ pub async fn resume(
         output: &output,
         task: crate::router::profiler::profile(&report.task, &output.join("baseline")),
         inventory: crate::mcp::Inventory::for_repository(&config.mcp, &report.root, store)?,
-        skills: Default::default(),
+        skills: crate::profiles::Catalog::new(&report.root),
         events: None,
         since: crate::interrupt::mark(),
         // A resumed collaboration carries on in `report.json`, which is what a resume reads;

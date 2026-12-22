@@ -10,7 +10,7 @@ use crate::{
     acp::ExecutionEvent,
     config::{Config, PermissionMode},
     policy::Registry,
-    scheduler::{self, Continuation, RunOptions},
+    scheduler::{self, RunOptions},
     storage::Store,
     types::{Overrides, TaskDescriptor},
 };
@@ -75,6 +75,13 @@ pub struct Post {
     /// It looks over the lead's work while that goes on (the persistent level's check): it
     /// speaks to the lead only where something is going wrong, and its end wakes nobody.
     pub check: bool,
+    /// Original assignment, before the host adds team instructions.
+    pub assignment: Option<String>,
+    /// The team-wide ceiling when this manager was hired.
+    pub team_limit: Option<usize>,
+    pub team_depth: Option<usize>,
+    /// The originating request, shared by its delegated seats.
+    pub request: u64,
 }
 
 /// The persistent level's look at the lead's work by another agent: when the request began,
@@ -101,7 +108,9 @@ pub struct Helper {
     pub tasks: Vec<Task>,
     pub seat: Option<crate::activity::SeatRef>,
     pub workspace: Option<std::path::PathBuf>,
-    /// The descriptor of the turn that asked for it, which the completion turn is routed by.
+    pub workspace_id: Option<uuid::Uuid>,
+    pub review_id: Option<uuid::Uuid>,
+    /// The descriptor used to route this helper and any continuation of its assignment.
     pub descriptor: TaskDescriptor,
     /// What members of its role have learned, and where it can write what it learns.
     learn: Option<Learn>,
@@ -141,13 +150,16 @@ struct Learn {
 }
 
 /// How a helper ended.
+#[derive(Clone)]
 pub enum Ending {
     Finished,
+    Incomplete,
     Failed(String),
     Stopped,
 }
 
 /// A helper that has ended, with what it said.
+#[derive(Clone)]
 pub struct Finished {
     pub name: String,
     pub post: Post,
@@ -159,9 +171,13 @@ pub struct Finished {
     pub ending: Ending,
     pub result: String,
     pub workspace: Option<std::path::PathBuf>,
+    pub workspace_id: Option<uuid::Uuid>,
+    pub review_id: Option<uuid::Uuid>,
     pub descriptor: TaskDescriptor,
     /// When it ended, for how long its report has been held.
     pub ended: Instant,
+    /// Successful explicit merge that included this report in its tool response.
+    pub merge_receipt: Option<String>,
 }
 
 pub enum Event {
@@ -209,6 +225,10 @@ pub struct Background<'a> {
     pub org: crate::org::Org,
     /// Results of members whose manager is another member, waiting to be posted to it.
     pub reports: Vec<Finished>,
+    /// Completion proofs survive the first delivery of a report.
+    pub finished_workspaces: std::collections::BTreeMap<uuid::Uuid, Finished>,
+    pub finishes: std::collections::VecDeque<super::team_finish::Batch>,
+    pub finish_deliveries: Vec<super::team_finish::Delivery>,
     /// Leads that ended before their reports did, and are resumed when those have reported.
     pub waiting: Vec<Waiting>,
     /// Times each lead has been resumed, so one that never settles is let go.
@@ -218,9 +238,20 @@ pub struct Background<'a> {
     pub answered: Vec<(String, String)>,
     /// Set while a request is carried through at the persistent level.
     pub watch: Option<Watch>,
+    pub request: u64,
+    /// Inherit exclusions across assignments without forwarding the person's message.
+    pub mcp_limits: std::collections::BTreeMap<u64, crate::router::mcp_intent::Restrictions>,
+    pub suspended: std::collections::BTreeSet<u64>,
+    /// Latest user revision before which merge decisions must be reviewed again.
+    pub merge_revisions: std::collections::BTreeMap<u64, i64>,
+    pub outcomes: Vec<(u64, String, Instant)>,
+    pub held_results: Vec<String>,
 }
 
 impl<'a> Background<'a> {
+    pub fn paused(&self) -> bool {
+        self.suspended.contains(&self.request)
+    }
     /// Nothing is running and nothing is owed: no helper, no report on its way to a lead, and
     /// no lead waiting for its reports.
     pub fn is_empty(&self) -> bool {
@@ -229,13 +260,28 @@ impl<'a> Background<'a> {
     pub fn len(&self) -> usize {
         self.helpers.len()
     }
+    /// Waiting leads keep their seats so they can resume when their reports end.
+    pub fn occupied(&self) -> usize {
+        self.helpers.len() + self.waiting.len()
+    }
+
+    pub fn occupies_name(&self, name: &str) -> bool {
+        self.helpers
+            .iter()
+            .any(|h| h.name.eq_ignore_ascii_case(name))
+            || self
+                .waiting
+                .iter()
+                .any(|w| w.name.eq_ignore_ascii_case(name))
+    }
+
     /// How many agents the helpers' own CLIs are running inside Tasks right now.
     pub fn tasks(&self) -> usize {
         self.helpers.iter().map(|h| h.tasks.len()).sum()
     }
     /// A name no live helper has, from the one asked for.
     pub fn free_name(&self, wanted: &str, taken: &dyn Fn(&str) -> bool) -> String {
-        let clash = |name: &str| taken(name) || self.helpers.iter().any(|h| h.name == name);
+        let clash = |name: &str| taken(name) || self.occupies_name(name);
         if !clash(wanted) {
             return wanted.to_owned();
         }
@@ -301,8 +347,10 @@ impl<'a> Background<'a> {
                 )
             ),
             descriptor: Some(descriptor.clone()),
-            // A helper is asked for a part of the task, not the whole of it.
-            difficulty: Some(descriptor.complexity.eased()),
+            // The descriptor is already for the helper's work. Easing it again
+            // would also ease an independently difficult review or integration.
+            difficulty: None,
+            routing_request: Some(post.assignment.clone().unwrap_or_else(|| task.to_owned())),
             overrides: Overrides::default(),
             dry_run: false,
             json: false,
@@ -319,10 +367,27 @@ impl<'a> Background<'a> {
             answerer: answerer(env.permission, env.headless),
             background: true,
             persist: false,
-            steering: None,
+            steering: Some(Default::default()),
             refit: true,
         };
+        let workspace_id = workspace.as_ref().and_then(|root| {
+            let work = crate::workspaces::Workspaces::open(env.root, &env.workspace).ok()?;
+            let target = work.find(&name)?;
+            (&target.root == root).then_some(target.id).flatten()
+        });
+        let review_id = workspace_id.map(|id| {
+            if self.finished_workspaces.contains_key(&id) {
+                uuid::Uuid::new_v4()
+            } else {
+                id
+            }
+        });
         let run_root = workspace.clone().unwrap_or_else(|| env.root.to_path_buf());
+        let inherited_mcp = self
+            .mcp_limits
+            .get(&post.request)
+            .cloned()
+            .unwrap_or_default();
         let left = seat.clone();
         let offered = post.clone();
         let hint = name.clone();
@@ -367,17 +432,25 @@ impl<'a> Background<'a> {
                 )
                 .await;
             }
-            let mut slot: Option<Continuation> = None;
-            let result = scheduler::run_turn(
+            let mut turn = scheduler::Turn {
+                inherited_mcp,
+                isolated_worktree: workspace_id.is_some()
+                    && !options.read_only
+                    && !offered.in_place
+                    && !offered.check,
+                ..Default::default()
+            };
+            let result = scheduler::run_tracked(
                 &config,
                 &policies,
                 env.store,
                 &run_root,
                 options,
                 Some(sender),
-                &mut slot,
+                &mut turn,
             )
             .await;
+            let slot = turn.continuation;
             // What a later request to this member needs to pick the session up again.
             if let (Some(left), Some(session)) = (&left, &slot)
                 && let Ok(db) = left.store.lock()
@@ -408,6 +481,8 @@ impl<'a> Background<'a> {
             tasks: vec![],
             seat,
             workspace,
+            workspace_id,
+            review_id,
             descriptor,
             learn,
             untrusted: false,
@@ -434,6 +509,7 @@ impl<'a> Background<'a> {
                         Err(Aborted) => Ending::Stopped,
                         Ok(Ok(0)) => Ending::Finished,
                         Ok(Ok(130)) => Ending::Stopped,
+                        Ok(Ok(scheduler::INCOMPLETE_EXIT)) => Ending::Incomplete,
                         Ok(Ok(code)) => Ending::Failed(format!("exit {code}")),
                         Ok(Err(error)) => Ending::Failed(first_line(&format!("{error:#}"))),
                     };
@@ -579,7 +655,9 @@ impl<'a> Background<'a> {
         while let Ok(event) = helper.receiver.try_recv() {
             Self::observe(&mut helper, &event);
         }
-        if let Some(learn) = &helper.learn {
+        if let Some(learn) = &helper.learn
+            && !matches!(ending, Ending::Incomplete)
+        {
             if matches!(ending, Ending::Finished) {
                 let (kept, lessons) = crate::memory::split_lessons(&helper.reply);
                 helper.reply = kept;
@@ -590,7 +668,7 @@ impl<'a> Background<'a> {
                 "helper": helper.name, "route": helper.route, "used": learn.used, "saw": learn.saw, "untrusted": helper.untrusted,
                 "ended": match &ending {
                     Ending::Finished => "finished",
-                    Ending::Failed(_) => "failed",
+                    Ending::Failed(_) | Ending::Incomplete => "failed",
                     Ending::Stopped => "stopped",
                 },
             }));
@@ -604,13 +682,17 @@ impl<'a> Background<'a> {
             if !result.is_empty() {
                 let _ = store.seat_result(&seat.seat, &result);
             }
-            if matches!(ending, Ending::Stopped) {
+            if matches!(ending, Ending::Incomplete) {
+                let _ = store.seat_state(&seat.seat, crate::activity::SeatState::Failed);
+            } else if matches!(ending, Ending::Stopped) {
                 let _ = store.seat_state(&seat.seat, crate::activity::SeatState::Cancelled);
             }
         }
         Some(Finished {
             post: helper.post,
             workspace: helper.workspace,
+            workspace_id: helper.workspace_id,
+            review_id: helper.review_id,
             result: bounded_result(&helper.reply),
             name: helper.name,
             title: helper.title,
@@ -620,6 +702,7 @@ impl<'a> Background<'a> {
             ending,
             descriptor: helper.descriptor,
             ended: Instant::now(),
+            merge_receipt: None,
         })
     }
 
@@ -631,6 +714,41 @@ impl<'a> Background<'a> {
                 true
             }
             None => false,
+        }
+    }
+
+    /// A client control carries the seat it saw, even if its role has since been reused.
+    pub fn stop_seat(&mut self, thread: &str, seat: &str) -> bool {
+        let Some(helper) = self.helpers.iter().find(|helper| {
+            helper
+                .seat
+                .as_ref()
+                .is_some_and(|handle| handle.thread == thread && handle.seat == seat)
+        }) else {
+            return false;
+        };
+        let handle = helper.seat.as_ref().expect("matched seat");
+        let activity = handle.store.lock().expect("activity store");
+        if helper.abort.is_aborted()
+            || !activity
+                .background_seat_running(thread, seat)
+                .unwrap_or_else(|error| {
+                    tracing::warn!(%error, "could not check the background seat to stop");
+                    false
+                })
+        {
+            return false;
+        }
+        helper.abort.abort();
+        true
+    }
+
+    /// Cancel the background helpers belonging to the interrupted request.
+    pub fn stop_request(&mut self, request: u64) {
+        for helper in &self.helpers {
+            if helper.post.request == request {
+                helper.abort.abort();
+            }
         }
     }
 
@@ -693,10 +811,16 @@ pub fn completion(finished: &[Finished]) -> String {
                     format!("{head} finished after {elapsed} without reporting anything.")
                 }
                 Ending::Finished => format!("{head} finished after {elapsed}:\n{}", f.result),
+                Ending::Incomplete => format!("{head} reported incomplete work; workspace preserved.\n{}", f.result),
                 Ending::Stopped => format!("{head} was stopped by the user after {elapsed}."),
                 Ending::Failed(why) => format!("{head} failed after {elapsed}: {why}."),
             };
-            if let Some(root) = &f.workspace {
+            if let Some(root) = f.workspace.as_deref().filter(|root| root.is_dir()) {
+                if matches!(f.ending, Ending::Finished)
+                    && let Some(id) = f.review_id
+                {
+                    text.push_str(&format!("\n\nworkspace_id: {id}"));
+                }
                 text.push_str(&format!(
                     "\n\nIts worktree `{}` at {} ({}) is still open: review the changes there, then close it with finish_workspace (merge, pr or discard). Left open, it is closed when the conversation ends and its changes kept as a patch.",
                     f.name,
@@ -931,6 +1055,96 @@ mod tests {
     use crate::acp::{Progress, ToolUpdate};
 
     #[test]
+    fn delayed_stop_does_not_abort_a_same_name_replacement() {
+        use crate::activity::{Activity, Origin, SeatRef, share};
+
+        let root = tempfile::tempdir().unwrap();
+        let store = share(Activity::open(root.path(), 30).unwrap());
+        let (thread, turn, _) = store
+            .lock()
+            .unwrap()
+            .start_thread(
+                root.path(),
+                "salt",
+                "repo",
+                Origin::Console,
+                "check",
+                &[],
+                &Overrides::default(),
+                "ask",
+                "solo",
+            )
+            .unwrap();
+        let add_seat = || {
+            let db = store.lock().unwrap();
+            let seat = db
+                .create_seat(&turn, 1, "helper", false, true, None, None)
+                .unwrap();
+            db.seat_details(&seat, None, true, "user").unwrap();
+            seat
+        };
+        let original = add_seat();
+        let replacement = add_seat();
+        let helper = |seat: String, request| {
+            let (_, receiver) = mpsc::unbounded_channel();
+            let (abort, _) = AbortHandle::new_pair();
+            Helper {
+                name: "helper".into(),
+                post: Post {
+                    request,
+                    ..Post::default()
+                },
+                title: "check".into(),
+                started: Instant::now(),
+                started_at: 0,
+                route: None,
+                doing: None,
+                tasks: vec![],
+                seat: Some(SeatRef {
+                    thread: thread.clone(),
+                    turn: turn.clone(),
+                    seat,
+                    store: store.clone(),
+                }),
+                workspace: None,
+                workspace_id: None,
+                review_id: None,
+                descriptor: crate::router::profiler::profile("check", root.path()),
+                learn: None,
+                untrusted: false,
+                reply: String::new(),
+                receiver,
+                abort,
+            }
+        };
+        let mut background = Background::default();
+        background.helpers.push(helper(original.clone(), 1));
+        background.helpers.push(helper(replacement.clone(), 2));
+        store
+            .lock()
+            .unwrap()
+            .connection()
+            .execute("DELETE FROM seats WHERE id=?1", [&original])
+            .unwrap();
+
+        assert!(!background.stop_seat(&thread, &original));
+        assert!(!background.stop_seat("other", &replacement));
+        assert!(
+            background
+                .helpers
+                .iter()
+                .all(|helper| !helper.abort.is_aborted())
+        );
+        background.helpers.remove(0);
+        assert!(!background.stop_seat(&thread, &original));
+        background.stop_request(1);
+        assert!(!background.helpers[0].abort.is_aborted());
+        assert!(background.stop_seat(&thread, &replacement));
+        assert!(background.helpers[0].abort.is_aborted());
+        assert!(!background.stop_seat(&thread, &replacement));
+    }
+
+    #[test]
     fn helper_handoff_keeps_only_the_last_report_even_if_the_queue_is_drained_at_exit() {
         let root = tempfile::tempdir().unwrap();
         for queued in [true, false] {
@@ -948,6 +1162,8 @@ mod tests {
                 tasks: vec![],
                 seat: None,
                 workspace: None,
+                workspace_id: None,
+                review_id: None,
                 descriptor: crate::router::profiler::profile("check", root.path()),
                 learn: None,
                 untrusted: false,

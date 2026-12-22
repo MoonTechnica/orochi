@@ -15,6 +15,88 @@ use orochi::{
 use serde_json::json;
 
 #[test]
+fn routing_recognizes_the_main_deliverable_in_an_existing_rojo_project() {
+    let root = tempfile::tempdir().unwrap();
+    let constraints = profiler::profile(
+        "ブラウザは使わず、単体テスト。Do not use a simulator.",
+        root.path(),
+    );
+    assert!(!constraints.requires_browser && !constraints.requires_simulator);
+    for name in [
+        "src/game.luau",
+        "default.project.json",
+        "tests/game.luau",
+        ".agents/skills/x/build.py",
+        ".agents/skills/x/other.py",
+        ".claude/skills/x/build.py",
+        "vendor/package/index.js",
+    ] {
+        let file = root.path().join(name);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, "").unwrap();
+    }
+    for (task, expected) in [
+        (
+            "README.md にある誤字を1か所だけ修正してください。",
+            "small_edit",
+        ),
+        ("Fix a typo in the documentation", "small_edit"),
+        (
+            "色鬼で隠れる側の入力と捕まえるボタンを実装し Studio でテストしてください",
+            "implementation",
+        ),
+        (
+            "スケジューラーに候補を表示するコマンドを追加し、単体テストを書いてください。",
+            "implementation",
+        ),
+        ("アプリのテストを作成してください", "test"),
+        (
+            "機能を実装せずに設計書を作成し、テストを検討する",
+            "documentation",
+        ),
+        ("アプリのREADMEを修正してください", "documentation"),
+        ("READMEを修正", "documentation"),
+        ("開発ガイドの誤記を直してください。", "documentation"),
+        ("結合テストを修正してください。", "test"),
+        (
+            "統合を高速化する機能を4人の開発チームで実装してください。試験を追加。",
+            "implementation",
+        ),
+        (
+            "ワークツリーの一括統合を4人で実装してください。最後にREADMEも更新。",
+            "implementation",
+        ),
+        (
+            "失敗しているテストを直す。本体は変更しないでください。",
+            "test",
+        ),
+        ("失敗しているテストを直して。本体の変更は禁止です。", "test"),
+        ("レビューで移行のリスクを指摘してください", "review"),
+        (
+            "不具合の原因を調査してください。修正は不要です。",
+            "investigation",
+        ),
+        (
+            "Implement command prefix parsing and tests",
+            "implementation",
+        ),
+        ("テストの失敗を修正してください", "bug_fix"),
+    ] {
+        let d = profiler::profile(task, root.path());
+        assert_eq!(d.language, "lua");
+        assert_eq!(d.framework.as_deref(), Some("roblox"));
+        assert!(d.tests_available);
+        assert_eq!(d.task_type, expected, "{task}");
+    }
+    let task = profiler::profile(
+        "大規模な機能を実装し、試験を追加してREADMEを更新してください。",
+        root.path(),
+    );
+    assert_eq!(task.task_type, "implementation");
+    assert_eq!(task.complexity, Complexity::Complex);
+}
+
+#[test]
 fn supporting_readme_and_tests_do_not_downgrade_application_work() {
     let dir = tempfile::tempdir().unwrap();
     for task in [
@@ -241,6 +323,7 @@ fn a_cache_read_is_not_weighed_as_if_it_cost_what_fresh_input_costs() {
         cached_tokens: Some(1_069_457),
         cache_creation_tokens: Some(69_484),
         requests: None,
+        final_request_only: false,
     };
     let weighted = measured.weighted().unwrap();
     assert_eq!(measured.total(), Some(1_153_490));
@@ -257,6 +340,7 @@ fn a_cache_read_is_not_weighed_as_if_it_cost_what_fresh_input_costs() {
         cached_tokens: Some(0),
         cache_creation_tokens: None,
         requests: None,
+        final_request_only: false,
     };
     assert!(chatty.weighted().unwrap() > 1_000.0);
     // A record written before the breakdown existed reads exactly as it always did, rather
@@ -3294,6 +3378,67 @@ fn a_new_model_starts_from_what_its_agent_s_sessions_have_cost() {
     );
     // Another agent's sessions say nothing about this one, whatever the policy prices them at.
     assert_eq!(store.session_floor("gemini", "pro", 64).unwrap(), None);
+
+    // Historical Codex records identified by name and newer records from a configured
+    // wrapper both keep their reported usage but do not seed full-turn cost estimates.
+    let partial = Store::open(&dir.path().join("partial")).unwrap();
+    for at in 0..8 {
+        let agent = if at < 4 { "codex" } else { "custom-wrapper" };
+        let mut run = spent(at, agent, "luna", 500);
+        run.usage.requests = Some(5);
+        run.usage.final_request_only = at >= 4;
+        partial.record(&run).unwrap();
+        assert_eq!(run.usage.total(), Some(500));
+    }
+    assert!(
+        partial
+            .typical("implementation", Complexity::Normal)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(partial.session_floor("codex", "luna", 64).unwrap(), None);
+    assert_eq!(
+        partial.session_floor("custom-wrapper", "luna", 64).unwrap(),
+        None
+    );
+    let candidate = spent(0, "codex", "luna", 500).candidate;
+    let task = profiler::profile("Implement a feature", dir.path());
+    let history = partial.history(&candidate, &task).unwrap();
+    assert_eq!((history.successes, history.token_samples), (4, 0));
+
+    // A cumulative adapter still contributes a multi-request total.
+    for at in 8..12 {
+        let mut run = spent(at, "claude", "haiku", 6000);
+        run.usage.requests = Some(5);
+        partial.record(&run).unwrap();
+    }
+    assert_eq!(
+        partial
+            .typical("implementation", Complexity::Normal)
+            .unwrap()
+            .unwrap()
+            .tokens,
+        6000.0
+    );
+    assert_eq!(
+        partial.session_floor("claude", "haiku", 64).unwrap(),
+        Some(6000.0)
+    );
+
+    let config = Config::default();
+    let narrow = "Implement one feature";
+    let wide = "Implement the frontend, backend, database and localization";
+    let capacity = |request| {
+        orochi::router::staffing::capacity(
+            &config,
+            &partial,
+            &profiler::profile(request, dir.path()),
+            request,
+        )
+        .0
+    };
+    assert_eq!(capacity(narrow), 1);
+    assert!(capacity(wide) >= 4);
 }
 
 /// `expected_tokens` is what a run is expected to cost, and everything that budgets against it
@@ -3505,7 +3650,8 @@ fn leaving_a_mode_is_not_a_change_and_is_not_refused() {
     )));
     // What the agent shows the user is the name Orochi sees; Claude calls it this.
     assert!(orochi::acp::coordination_tool(&request("Approve Plan", "")));
-    assert!(orochi::acp::coordination_tool(&request(
+    // A label alone provides no proof of the active built-in mailbox call.
+    assert!(!orochi::acp::coordination_tool(&request(
         "mcp__orochi-mailbox__read_messages",
         ""
     )));
@@ -5978,4 +6124,45 @@ fn the_persistent_level_carries_a_request_on_until_its_plan_is_done_and_stops_by
         panic!("the budget is spent")
     };
     assert!(why.contains("persist_total_secs"), "{why}");
+}
+
+#[test]
+fn project_crew_size_comes_from_people_assigned_not_players_or_files() {
+    let root = tempfile::tempdir().unwrap();
+    let task = |s: &str| profiler::profile(s, root.path());
+    for text in [
+        "開発チームで8人用のゲームを実装。3つのファイルを編集。",
+        "開発チームで1人で遊べる色鬼を作って",
+    ] {
+        let t = task(text);
+        assert!(t.collaborative);
+        assert_eq!(t.seats, None);
+        assert_eq!(roles::seats(&t).len(), 2);
+    }
+    for text in [
+        "３人の開発チームで8人用のゲームを実装",
+        "3人で分担して実装",
+        "3人のエージェントで実装して",
+        "with 3 agents, implement a game for 10 players",
+    ] {
+        let t = task(text);
+        assert_eq!(t.seats, Some(3), "{text}");
+        assert!(t.collaborative, "{text}");
+    }
+    for text in [
+        "開発チーム蘇生できてますか？",
+        "開発チームでの実装の進捗は？",
+        "チームは不要。単独で修正して",
+    ] {
+        assert!(!task(text).collaborative, "{text}");
+    }
+    assert_eq!(
+        task("入力を修正して全体検査を実行").complexity,
+        Complexity::Normal
+    );
+    assert_eq!(
+        task("Fix this parser, run the entire test suite").complexity,
+        Complexity::Normal
+    );
+    assert_eq!(task("設計全体を修正して").complexity, Complexity::Complex);
 }

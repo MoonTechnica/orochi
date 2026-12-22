@@ -55,6 +55,28 @@ async fn count(ready: tokio::sync::oneshot::Sender<()>) {
     }
 }
 
+// A control from a window belongs to one foreground execution. Only the lead
+// and its side seats enter this scope. Other requests keep their own cancellation.
+tokio::task_local! {
+    static FOREGROUND: watch::Sender<bool>;
+}
+
+pub(crate) struct Foreground(watch::Sender<bool>);
+
+impl Foreground {
+    pub(crate) fn new() -> Self {
+        Self(watch::Sender::new(false))
+    }
+
+    pub(crate) fn stop(&self) {
+        self.0.send_replace(true);
+    }
+
+    pub(crate) async fn run<F: std::future::Future>(&self, work: F) -> F::Output {
+        FOREGROUND.scope(self.0.clone(), work).await
+    }
+}
+
 /// Where a run starts counting from.
 #[derive(Debug, Clone, Copy)]
 pub struct Since(u64);
@@ -72,12 +94,22 @@ pub fn never() -> Since {
 impl Since {
     pub fn interrupted(self) -> bool {
         *latch().count.borrow() > self.0
+            || (self.0 != u64::MAX && FOREGROUND.try_with(|stop| *stop.borrow()).unwrap_or(false))
     }
     /// Completes at once if the user interrupted since the mark, otherwise when they do.
     pub async fn wait(self) {
         // A library caller that never listened still gets a handler before it waits.
         listen().await;
         let mut count = latch().count.subscribe();
-        let _ = count.wait_for(|count| *count > self.0).await;
+        if self.0 != u64::MAX
+            && let Ok(mut local) = FOREGROUND.try_with(watch::Sender::subscribe)
+        {
+            tokio::select! {
+                _ = count.wait_for(|count| *count > self.0) => {},
+                _ = local.wait_for(|stopped| *stopped) => {},
+            }
+        } else {
+            let _ = count.wait_for(|count| *count > self.0).await;
+        }
     }
 }

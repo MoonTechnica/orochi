@@ -1202,27 +1202,43 @@ esac
 
 #[tokio::test]
 async fn a_phone_clones_a_repository_into_the_chosen_folder_and_nothing_else() {
+    // Set up the local "hosting site" in a child process. Mutating the parent
+    // environment exposed half-written Git settings to unrelated parallel tests.
+    const CHILD: &str = "OROCHI_TEST_LOCAL_CLONE";
+    if std::env::var_os(CHILD).is_none() {
+        let site = tempfile::tempdir().unwrap();
+        let origin = site.path().join("origin");
+        std::fs::create_dir_all(&origin).unwrap();
+        git(&origin, &["init", "--quiet"]);
+        git(
+            &origin,
+            &["commit", "--quiet", "--allow-empty", "-m", "first"],
+        );
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "a_phone_clones_a_repository_into_the_chosen_folder_and_nothing_else",
+            ])
+            .env(CHILD, "1")
+            .env("GIT_CONFIG_COUNT", "1")
+            .env(
+                "GIT_CONFIG_KEY_0",
+                format!("url.{}/.insteadOf", site.path().display()),
+            )
+            .env("GIT_CONFIG_VALUE_0", "https://example.test/")
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stdout)
+        );
+        return;
+    }
     let door = door().await;
     let token = paired(&door).await;
     let clones = door._dir.path().join("clones");
     std::fs::create_dir_all(&clones).unwrap();
-
-    // Standing in for a hosting site: an address under example.test is a local repository.
-    let origin = door._dir.path().join("origin");
-    std::fs::create_dir_all(&origin).unwrap();
-    git(&origin, &["init", "--quiet"]);
-    git(
-        &origin,
-        &["commit", "--quiet", "--allow-empty", "-m", "first"],
-    );
-    unsafe {
-        std::env::set_var("GIT_CONFIG_COUNT", "1");
-        std::env::set_var(
-            "GIT_CONFIG_KEY_0",
-            format!("url.{}/.insteadOf", origin.display()),
-        );
-        std::env::set_var("GIT_CONFIG_VALUE_0", "https://example.test/origin");
-    }
 
     let url = "https://example.test/origin";
     let none = rpc(&door, &token, "clone_project", json!({"url": url})).await;

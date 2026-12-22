@@ -9,6 +9,8 @@ cd "$(dirname "$0")/.."
 
 host=$(rustc -vV | sed -n 's/^host: //p')
 profile=debug
+# Match Cargo when builds use another disk or an isolated CI target directory.
+build_root=${CARGO_TARGET_DIR:-target}
 target=$host
 
 while [ $# -gt 0 ]; do
@@ -37,11 +39,11 @@ build() {
 	if [ "$1" = "$host" ]; then
 		# shellcheck disable=SC2086
 		cargo build $flags
-		echo "target/$profile/orochi"
+		echo "$build_root/$profile/orochi"
 	else
 		# shellcheck disable=SC2086
 		cargo build $flags --target "$1"
-		echo "target/$1/$profile/orochi"
+		echo "$build_root/$1/$profile/orochi"
 	fi
 }
 

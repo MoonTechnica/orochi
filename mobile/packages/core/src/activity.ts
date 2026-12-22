@@ -44,3 +44,54 @@ export function activityTree(
 }
 
 export const taskTitle = (title: string | null) => (title ?? '').replace(/^Task:\s*/, '');
+
+/** Show a read-only report as done, never as an independently verified change. */
+export function developmentRow(
+  route: import('@orochi/protocol').DevelopmentRoute,
+  t: (s: string) => string,
+) {
+  const parts = (values: (string | null)[]) => values.filter(Boolean).join(' · ');
+  const result = () => {
+    if (route.prior) return parts([t('Handed over'), route.error_kind]);
+    if (route.workspace === 'patch') return t('Saved patch');
+    if (route.workspace === 'merged' || route.workspace === 'applied') return t('Merged changes');
+    if (route.workspace === 'open' && route.state === 'done') return t('Workspace open');
+    if (route.outcome === 'failure') return parts([t('failed'), route.error_kind]);
+    if (route.outcome === 'success') return t('verified');
+    if (route.state === 'cancelled') return t('stopped');
+    if (route.state === 'checking') return t('Checking work');
+    if (route.outcome === 'partial_success' && !route.read_only) return t('Checks unavailable');
+    return t(route.state);
+  };
+  return {
+    label: parts([
+      route.role,
+      route.lead ? t('Lead seat') : route.read_only ? t('Read only') : null,
+      result(),
+    ]),
+    detail: parts([
+      route.manager ?? null,
+      route.org_role ?? null,
+      route.agent,
+      route.model,
+      route.reasoning,
+    ]),
+    proof: parts([
+      `${t('Sent messages')} ${route.messages}`,
+      route.checks ? `${t('Checks passed')} ${route.passed}/${route.checks}` : null,
+    ]),
+  };
+}
+
+export function developmentSummary(
+  routes: import('@orochi/protocol').DevelopmentRoute[],
+  t: (s: string) => string,
+) {
+  const seats = routes.filter((r) => !r.prior);
+  const writers = seats.filter((r) => r.background && !r.read_only);
+  const merged = writers.filter((r) => r.workspace === 'merged' || r.workspace === 'applied');
+  return [
+    `${t('Team seats')} ${seats.length}`,
+    ...(writers.length ? [`${t('Merged changes')} ${merged.length}/${writers.length}`] : []),
+  ].join(' · ');
+}

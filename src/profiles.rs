@@ -1,5 +1,6 @@
 //! Execution profiles are local policy. ACP discovery, classifiers and advisers never run
 //! commands or receive instructions from a profile.
+mod adaptive;
 mod hooks;
 pub(crate) use hooks::Invocation;
 pub use hooks::{Event, Hook};
@@ -171,7 +172,7 @@ impl<'a> Prefix<'a> {
         servers: &'a [McpServerConfig],
         read_only: bool,
     ) -> Result<Self> {
-        let scope = serde_json::to_string(&(&config.extensions, read_only))?;
+        let scope = serde_json::to_string(&(&config.extensions, &config.adaptive, read_only))?;
         Ok(Self {
             project: crate::context::cache_key(root, salt, &scope),
             config,
@@ -213,27 +214,39 @@ impl<'a> Prefix<'a> {
     }
 }
 
-#[derive(Default)]
 pub(crate) struct Plan<'a> {
     matches: Vec<&'a Profile>,
+    task: &'a TaskDescriptor,
+    adaptive: &'a crate::config::AdaptiveConfig,
+    guidance: Option<&'static str>,
     pub meta: Option<crate::discovery::Meta>,
 }
 
 impl<'a> Plan<'a> {
     pub fn matching(
         config: &'a Config,
-        task: &TaskDescriptor,
+        task: &'a TaskDescriptor,
         agent: &str,
         model: &str,
         read_only: bool,
     ) -> Self {
-        let matches = config
+        let matches: Vec<_> = config
             .profiles
             .iter()
             .filter(|p| p.applies(task, agent, read_only) && matches_selector(&p.models, model))
             .collect();
+        let guidance = if config.adaptive.instructions
+            && matches.iter().all(|p| p.system_prompt.trim().is_empty())
+        {
+            adaptive::guidance(task, read_only)
+        } else {
+            None
+        };
         Self {
             matches,
+            task,
+            adaptive: &config.adaptive,
+            guidance,
             meta: None,
         }
     }
@@ -241,7 +254,7 @@ impl<'a> Plan<'a> {
     /// Only the selected route needs to construct adapter-specific session metadata.
     pub fn resolve(
         config: &'a Config,
-        task: &TaskDescriptor,
+        task: &'a TaskDescriptor,
         agent: &str,
         model: &str,
         read_only: bool,
@@ -337,6 +350,7 @@ impl<'a> Plan<'a> {
             .iter()
             .map(|p| p.system_prompt.trim())
             .filter(|s| !s.is_empty())
+            .chain(self.guidance)
     }
 
     /// ACP v1 has no portable system role. Use an adapter's append template where
@@ -370,14 +384,19 @@ impl<'a> Plan<'a> {
     pub fn preview(
         &self,
         note: Option<skills::Note>,
-        servers: &[McpServerConfig],
+        inventory: &crate::mcp::Inventory,
         support: crate::mcp::Support,
         sandboxed: bool,
         read_only: bool,
+        root: &Path,
     ) -> Preview {
         let mut names = Vec::new();
         let mut skipped_mcp = Vec::new();
-        for server in servers.iter().filter(|s| self.allows_server(&s.name)) {
+        for server in inventory
+            .servers
+            .iter()
+            .filter(|s| self.allows_server(&s.name))
+        {
             if crate::mcp::destination(server, support, sandboxed).is_ok() {
                 names.push(server.name.clone());
             } else {
@@ -389,6 +408,9 @@ impl<'a> Plan<'a> {
             read_only,
             profiles: self.matches.iter().map(|p| p.name.clone()).collect(),
             native_system_prompt: self.meta.is_some(),
+            automatic_instructions: self.guidance.is_some(),
+            automatic_hooks: self.automatic_hooks(root, sandboxed, read_only),
+            deferred_mcp: inventory.deferred.clone(),
             system_prompt_chars: self.instructions().map(|s| s.chars().count()).sum(),
             skills: note.as_ref().map(|n| n.names.clone()).unwrap_or_default(),
             skill_chars: note.as_ref().map_or(0, |n| n.text.chars().count()),
@@ -401,10 +423,19 @@ impl<'a> Plan<'a> {
 
 /// One lazy catalog per request, shared by retries and parallel seats. Avoid visiting
 /// any skill folder if this turn cannot offer a skill.
-#[derive(Default)]
-pub(crate) struct Catalog(std::sync::OnceLock<Vec<Skill>>);
+pub(crate) struct Catalog {
+    root: std::path::PathBuf,
+    skills: std::sync::OnceLock<Vec<Skill>>,
+}
 
 impl Catalog {
+    pub fn new(root: &Path) -> Self {
+        Self {
+            root: root.into(),
+            skills: Default::default(),
+        }
+    }
+
     pub fn note(
         &self,
         plan: &Plan<'_>,
@@ -424,13 +455,22 @@ impl Catalog {
         {
             return None;
         }
-        let catalog = self.0.get_or_init(|| skills::active(data, config));
-        skills::for_task(
-            catalog.iter().filter(|s| plan.allows_skill(s)),
-            config.note_chars,
-            task,
-            fresh,
-        )
+        let catalog = self.skills.get_or_init(|| {
+            let mut catalog = skills::all(data, config);
+            if plan.adaptive.project_skills {
+                skills::add_project(&mut catalog, &self.root, config);
+            }
+            catalog.retain(|s| s.enabled);
+            catalog
+        });
+        let mut offered: Vec<_> = catalog.iter().filter(|s| plan.allows_skill(s)).collect();
+        let rank = fresh
+            && plan.adaptive.skill_limit > 0
+            && plan.matches.iter().all(|p| p.skills.is_none());
+        if rank {
+            skills::focus(&mut offered, task, plan.task, plan.adaptive.skill_limit);
+        }
+        skills::for_task(offered.into_iter(), config.note_chars, task, fresh, rank)
     }
 }
 
@@ -441,6 +481,9 @@ pub struct Preview {
     pub read_only: bool,
     pub profiles: Vec<String>,
     pub native_system_prompt: bool,
+    pub automatic_instructions: bool,
+    pub automatic_hooks: Vec<&'static str>,
+    pub deferred_mcp: Vec<String>,
     pub system_prompt_chars: usize,
     pub skills: Vec<String>,
     pub skill_chars: usize,

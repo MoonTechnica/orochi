@@ -118,7 +118,7 @@ the vendors' current interfaces. Local versions and supported account types can 
 | [Claude Code](https://code.claude.com/docs/en/authentication) | `claude auth login` |
 | [Grok Build](https://docs.grok.com/build/cli/reference) | `grok login` |
 | [Cursor](https://cursor.com/docs/cli/acp) | `cursor-agent login` |
-| [Antigravity](https://antigravity.google/docs/cli/reference/) | `agy login`. [Current CLIs](https://antigravity.google/docs/ide/extensions/acp/) can use `agy acp` when the standalone ACP server is absent. |
+| [Antigravity](https://antigravity.google/docs/cli/reference/) | `agy login`. [Current CLIs](https://antigravity.google/docs/ide/extensions/acp/) switch default `agy_acp_server.par` installs to `agy acp` when `agy --help` advertises `acp`; older CLIs and custom commands are preserved. Setup checks only the exit status of `agy login --status` for keychain-backed Google sign-in. |
 | [OpenCode](https://opencode.ai/docs/cli/) | `opencode auth login` |
 | [GitHub Copilot](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-command-reference) | `copilot login` |
 | [GitLab Duo](https://docs.gitlab.com/user/gitlab_duo_cli/use/) | `glab auth login` |

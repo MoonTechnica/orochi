@@ -80,6 +80,7 @@ fn lines(text: &str) -> Vec<String> {
 pub fn trial(source: &Path, workspace: &Workspace, directory: &Path, n: usize) -> Result<Trial> {
     let ours = snapshot(source).context("cannot snapshot the working tree")?;
     let theirs = snapshot(&workspace.root).context("cannot snapshot the workspace")?;
+    workspace.check_trial(&theirs)?;
     let base = workspace.base.clone();
     let merge_base = format!("--merge-base={base}");
     let output = Command::new("git")

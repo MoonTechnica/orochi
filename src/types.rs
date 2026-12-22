@@ -420,6 +420,9 @@ pub struct Usage {
     /// this was. Now it does.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub requests: Option<u32>,
+    /// The adapter only reported the last request of a turn whose total is unknown.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub final_request_only: bool,
 }
 /// What a token of each kind costs, against one fresh input token. Cache reads are the cheap
 /// ones, a cache write costs more than the input it stores, and output is the dear one. The
@@ -435,6 +438,19 @@ impl Usage {
         self.total_tokens
             .or_else(|| Some(self.input_tokens?.saturating_add(self.output_tokens?)))
     }
+    /// Full-turn cost evidence. Older Codex records may only show the request count.
+    pub(crate) fn weighted_turn(&self, agent: &str) -> Option<f64> {
+        if self.final_request_only
+            || (self.requests.is_some_and(|count| count > 1)
+                && agent
+                    .split(['-', '_'])
+                    .any(|word| word.eq_ignore_ascii_case("codex")))
+        {
+            return None;
+        }
+        self.weighted()
+    }
+
     /// The same run counted by what it costs rather than by how many tokens passed. This is
     /// what ranks one seat against another; `total()` stays what a run is *reported* as, so
     /// `orochi runs` and the views keep showing what was actually spent.
@@ -481,7 +497,21 @@ pub struct RuntimeState {
     pub last_failure_at: Option<i64>,
     pub consecutive_failures: u32,
     pub rate_limit_count: u32,
+    /// The durable state before a quota snapshot was overlaid for routing.
+    #[doc(hidden)]
+    #[serde(skip)]
+    pub before_quota_snapshot: Option<QuotaRuntime>,
 }
+
+#[derive(Debug, Clone)]
+pub struct QuotaRuntime {
+    pub(crate) status: RuntimeStatus,
+    pub(crate) remaining: Option<f64>,
+    pub(crate) reset_at: Option<i64>,
+    pub(crate) cooldown_until: Option<i64>,
+    pub(crate) cooldown_reason: Option<crate::agents::ErrorKind>,
+}
+
 impl RuntimeState {
     pub fn new(agent: &str, model: &str) -> Self {
         Self {
@@ -496,8 +526,20 @@ impl RuntimeState {
             last_failure_at: None,
             consecutive_failures: 0,
             rate_limit_count: 0,
+            before_quota_snapshot: None,
         }
     }
+
+    pub(crate) fn clear_quota_snapshot(&mut self) {
+        if let Some(previous) = self.before_quota_snapshot.take() {
+            self.status = previous.status;
+            self.quota_estimate = previous.remaining;
+            self.reset_at = previous.reset_at;
+            self.cooldown_until = previous.cooldown_until;
+            self.cooldown_reason = previous.cooldown_reason;
+        }
+    }
+
     pub fn effective_status(&self, time: i64) -> RuntimeStatus {
         if self.status == RuntimeStatus::Cooldown && self.cooldown_until.is_some_and(|t| t <= time)
         {

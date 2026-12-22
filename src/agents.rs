@@ -422,6 +422,45 @@ impl ProviderAdapter {
     }
 }
 
+/// Match the restriction and its source in one sentence. A provider may
+/// qualify a policy with a repository, organization or product name.
+pub(crate) fn policy_denial(answer: &str) -> bool {
+    answer.split(['。', '.', '!', '！', '\n']).any(|sentence| {
+        let has = |words: &[&str]| words.iter().any(|word| sentence.contains(word));
+        (has(&[
+            "policy",
+            "policies",
+            "terms of service",
+            "rules",
+            "guidelines",
+        ]) && has(&[
+            "prohibit",
+            "forbid",
+            "disallow",
+            "not allowed",
+            "not permitted",
+            "does not allow",
+            "doesn't allow",
+            "does not permit",
+            "violat",
+            "prevents me",
+            "conflict",
+            "incompatible with",
+            "contraven",
+        ])) || (has(&["規約", "ポリシー", "規則", "規程", "ルール", "安全基準"])
+            && has(&[
+                "禁止",
+                "禁じ",
+                "違反",
+                "抵触",
+                "反し",
+                "認められ",
+                "許され",
+                "許可され",
+            ]))
+    })
+}
+
 impl AgentAdapter for ProviderAdapter {
     fn classify_error(&self, error: &Value, fallback: &str, time: i64) -> AgentError {
         let message = error["message"].as_str().unwrap_or(fallback);
@@ -448,7 +487,9 @@ impl AgentAdapter for ProviderAdapter {
             raw.extend(info.to_string().chars().take(4000));
         }
         let text = raw.to_lowercase();
-        let code = error["code"].as_i64();
+        let code = error["code"]
+            .as_i64()
+            .or_else(|| error["code"].as_str()?.parse().ok());
         let status = causes
             .into_iter()
             .flat_map(|cause| {
@@ -519,7 +560,11 @@ impl AgentAdapter for ProviderAdapter {
             "content_policy_violation",
             "safety",
             "blocked_by_policy",
-        ]) {
+            "policy_denied",
+            "denied_by_policy",
+            "policy_violation",
+        ]) || policy_denial(&text)
+        {
             ErrorKind::Refusal
         } else if signal(&["max_turn_requests"]) {
             ErrorKind::TurnLimit
@@ -663,6 +708,7 @@ impl AgentAdapter for ProviderAdapter {
             // Counted by the session, which is what sees the turn; a payload knows nothing
             // about how many of it there were.
             requests: None,
+            final_request_only: false,
         })
     }
     fn get_quota(&self, payload: &Value) -> Option<QuotaObservation> {

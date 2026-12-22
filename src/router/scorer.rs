@@ -26,9 +26,6 @@ const SUITED: f64 = 0.35;
 /// tier up to half as dear and the frontier tier up to half again as dear; plenty of headroom
 /// does the reverse, by less. An Orochi heuristic, not measured.
 const SCARCE_TILT: f64 = 0.5;
-/// Fragments of the model IDs kept for work that needs the most capable model. Orochi's own list,
-/// not measured; a model added here is set aside for simple and normal work alike.
-const RESERVED: [&str; 2] = ["astra", "fable"];
 const PLENTY_TILT: f64 = 0.15;
 
 /// Cost multiplier from what the account has left (`quota::headroom`) and the model's tier. With
@@ -67,8 +64,7 @@ pub struct ScoringContext<'a> {
     pub time: i64,
     /// Agents other Orochi runs in this repository are using right now.
     pub busy: &'a [String],
-    /// The (agent, model) every other seat is running: a seat of its own is worth more than
-    /// the same model twice, so these are dropped whenever anything else is left.
+    /// Routes other seats are running. Consider diversity among routes fit for the assignment.
     pub taken: &'a [(String, String)],
     /// What to ask of the model for this seat's part of the work, where that is not the whole
     /// task's complexity: carrying out a settled plan asks less than arriving at one. It picks
@@ -140,6 +136,11 @@ pub(crate) fn for_execution(
     let mut candidates = Vec::new();
     let learn = cx.config.learning.strategy != crate::config::LearningStrategy::Static;
     let task = cx.task;
+    let quality = if learn && cx.config.adaptive.outcomes {
+        cx.store.recent_quality(task, cx.time)?
+    } else {
+        Vec::new()
+    };
     let difficulty = cx.difficulty.unwrap_or(task.complexity);
     // The reasoning rung: a phase's or a pace's difficulty where one is given, else the work's
     // size, raised where the decision model read it as needing deep thought. The price is read
@@ -253,7 +254,7 @@ pub(crate) fn for_execution(
                 .filter(|_| cx.persist)
                 .and_then(|s| crate::effort::persistent(&s.values))
                 .filter(|level| policy.permits(&model.model, Some(level)));
-            let reasoning = if let Some(explicit) = &overrides.reasoning {
+            let mut reasoning = if let Some(explicit) = &overrides.reasoning {
                 if model
                     .reasoning
                     .as_ref()
@@ -318,6 +319,52 @@ pub(crate) fn for_execution(
                 {
                     mode = Some(value.clone());
                     mode_reason = Some("YOLO uses the agent's advertised full-access mode");
+                }
+            }
+            let evidence = |level: Option<&str>| {
+                crate::learning::quality::Evidence::collect(quality.iter().filter(|r| {
+                    r.candidate.agent == agent.id
+                        && r.candidate.provider == agent.provider
+                        && r.candidate.model == model.model
+                        && r.candidate.mode == mode
+                        && r.candidate.reasoning_level.as_deref() == level
+                }))
+            };
+            let mut recent_quality = evidence(reasoning.as_deref());
+            let mut adaptation = None;
+            if overrides.reasoning.is_none()
+                && effort_rule.is_none()
+                && !cx.persist
+                && cx.difficulty.is_none()
+                && task.effort.is_none()
+                && task.pace.is_none()
+                && let Some(selector) = &model.reasoning
+                && let Some(current) = reasoning.as_deref()
+                && let Some(pace) = recent_quality.effort(
+                    || {
+                        crate::effort::step(&selector.values, Some(current), Pace::Faster)
+                            .map(|r| evidence(Some(&r)))
+                            .unwrap_or_default()
+                    },
+                    difficulty,
+                )
+                && let Some(next) = crate::effort::step(&selector.values, Some(current), pace)
+                && !crate::effort::persists(&next)
+                && policy.permits(&model.model, Some(&next))
+            {
+                let target = evidence(Some(&next));
+                if !target.struggling() {
+                    adaptation = Some(format!(
+                        "reasoning {current} → {next}: {}",
+                        match pace {
+                            Pace::Deeper =>
+                                "repeated verified check failures at the original level",
+                            Pace::Faster =>
+                                "verified first-pass results at both levels, lower measured usage",
+                        }
+                    ));
+                    reasoning = Some(next);
+                    recent_quality = target;
                 }
             }
             let rule = policy.model_rule(&model.model);
@@ -389,6 +436,9 @@ pub(crate) fn for_execution(
             if let Some(reason) = mode_reason {
                 c.reasons.push(reason.to_owned());
             }
+            if let Some(reason) = adaptation {
+                c.reasons.push(reason);
+            }
             if c.reasoning_level
                 .as_deref()
                 .is_some_and(crate::effort::persists)
@@ -401,6 +451,9 @@ pub(crate) fn for_execution(
             if plan.preferred() {
                 c.spoken_for = true;
                 c.reasons.push("preferred by an execution profile".into());
+            }
+            if overrides.model.is_some() || overrides.agent.is_some() {
+                c.spoken_for = true;
             }
             if let Some((profile, level)) = exact
                 && overrides.reasoning.is_none()
@@ -521,6 +574,7 @@ pub(crate) fn for_execution(
                 &features,
                 estimate.latency_ms,
             );
+            recent_quality.apply(&mut c);
             // What the user said they want for this kind of work tips the balance and no more:
             // it cannot bring back a candidate that failed a gate, and a much cheaper or much
             // likelier one still wins.
@@ -591,7 +645,7 @@ pub(crate) fn for_execution(
                 c.reasons
                     .push("another model than the one this session has been on".into());
             }
-            if cx.busy.contains(&c.agent) {
+            if difficulty != Complexity::Simple && cx.busy.contains(&c.agent) {
                 // Another run holds this account; leave it room instead of racing for quota.
                 c.expected_cost *= 1.4;
                 c.reasons
@@ -645,21 +699,13 @@ pub(crate) fn for_execution(
             candidates.push(c);
         }
     }
-    // A table of agents is only worth having if they are not all the same model.
-    if candidates
-        .iter()
-        .any(|c| !cx.taken.contains(&(c.agent.clone(), c.model.clone())))
-    {
-        candidates.retain(|c| !cx.taken.contains(&(c.agent.clone(), c.model.clone())));
-    }
     // The most capable models are for the work that needs them. For simple and normal work they
     // are set aside while another capable candidate is there, and kept when nothing else is.
     // A seat at a level that keeps working is not: the person chose the persistent level, and
     // the model that offers one is what it asks for.
-    if matches!(difficulty, Complexity::Simple | Complexity::Normal) {
+    if matches!(task.complexity, Complexity::Simple | Complexity::Normal) {
         let reserved = |c: &ExecutionCandidate| {
-            let model = c.model.to_lowercase();
-            RESERVED.iter().any(|name| model.contains(name))
+            cx.policies.get(c.provider).model_rule(&c.model).tier == "frontier"
                 // Nor one the person wrote a note for, where the work was read as that: their
                 // word for the route is what the reserve would otherwise overrule (measured
                 // 2026-12-18: "polish the lobby's graphics" named Astra and ran on Luna).
@@ -672,6 +718,12 @@ pub(crate) fn for_execution(
         if candidates.iter().any(|c| !reserved(c)) {
             candidates.retain(|c| !reserved(c));
         }
+    }
+    // Sharing a capable route is cheaper than upgrading a brief task for variety.
+    // For other seats, keep explicitly preferred routes even when already in use.
+    let unused = |c: &ExecutionCandidate| !cx.taken.contains(&(c.agent.clone(), c.model.clone()));
+    if difficulty != Complexity::Simple && candidates.iter().any(unused) {
+        candidates.retain(|c| c.spoken_for || unused(c));
     }
     candidates.sort_by(|a, b| {
         b.spoken_for

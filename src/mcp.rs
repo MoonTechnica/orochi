@@ -284,8 +284,11 @@ pub fn servers(
 
 /// Freeze approved definitions before discovery. Notify and authorize only the servers
 /// selected for the execution. Retries cannot pick up a changed repository file.
+#[derive(Clone)]
 pub(crate) struct Inventory {
     pub servers: Vec<McpServerConfig>,
+    pub deferred: Vec<String>,
+    pub auto_sign_in: std::collections::BTreeSet<String>,
     pending: Vec<String>,
     notes: Vec<String>,
 }
@@ -303,6 +306,7 @@ impl Inventory {
     pub fn resolve(config: &McpConfig, root: &Path, choices: &Choices) -> Self {
         let (inventory, notes) = inventory(config, root, choices);
         let mut pending = Vec::new();
+        let mut auto_sign_in = std::collections::BTreeSet::new();
         let mut servers = Vec::new();
         for (server, source) in inventory {
             match source {
@@ -314,7 +318,14 @@ impl Inventory {
                     approval: Approval::Pending,
                     ..
                 } => pending.push(server.name.clone()),
-                _ => {}
+                Source::Configured
+                | Source::Repository {
+                    approval: Approval::Approved,
+                    ..
+                } => {
+                    auto_sign_in.insert(server.name.clone());
+                }
+                Source::Plugin(_) => {}
             }
             servers.push(server);
         }
@@ -322,7 +333,102 @@ impl Inventory {
             servers,
             pending,
             notes,
+            auto_sign_in,
+            deferred: Vec::new(),
         }
+    }
+
+    /// Apply turn restrictions before OAuth or session setup, including to configured
+    /// and forwarded servers. Then focus optional tools when adaptation is enabled.
+    pub fn focus(
+        &mut self,
+        config: &crate::config::Config,
+        task: &crate::types::TaskDescriptor,
+        request: &str,
+    ) {
+        let limits = crate::router::mcp_intent::Restrictions::parse(request);
+        self.focus_with_limits(config, task, request, &limits);
+    }
+
+    pub(crate) fn focus_with_limits(
+        &mut self,
+        config: &crate::config::Config,
+        task: &crate::types::TaskDescriptor,
+        request: &str,
+        restrictions: &crate::router::mcp_intent::Restrictions,
+    ) {
+        let prose = crate::router::profiler::request_prose(request);
+        let before = self.deferred.len();
+        self.servers.retain(|server| {
+            let allowed = restrictions.allows(&server.name);
+            if !allowed {
+                self.deferred.push(server.name.clone());
+            }
+            allowed
+        });
+        if restrictions.has_allowlist() || !config.adaptive.mcp || self.servers.is_empty() {
+            return;
+        }
+        let lower = crate::router::profiler::tool_request(&prose);
+        let mut terms: std::collections::BTreeSet<_> = lower
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|w| w.len() >= 3)
+            .collect();
+        if let Some(framework) = &task.framework
+            && task.task_type != "small_edit"
+        {
+            terms.insert(framework);
+        }
+        if task.requires_browser {
+            terms.extend(["browser", "playwright"]);
+        }
+        let relevant = |name: &str| {
+            let name = name.to_ascii_lowercase();
+            let mut parts = name
+                .split(['_', '.', '-'])
+                .filter(|s| !s.is_empty() && *s != "mcp");
+            let Some(service) = parts.next() else {
+                return false;
+            };
+            terms.contains(service) || (service.len() >= 3 && lower.contains(&name))
+        };
+        let target = self.servers.iter().any(|s| relevant(&s.name));
+        // Small, self-contained edits need no unrelated plugin sessions. Do
+        // not guess for ambiguous tasks or remove a generic repository tool.
+        let local_edit = (task.task_type == "small_edit" || task.language != "unknown")
+            && !task.requires_web
+            && !task.requires_image
+            && !task.requires_browser
+            && !task.requires_simulator;
+        let excluded = self.deferred.len() != before;
+        if !target && !local_edit && !excluded {
+            return;
+        }
+        let keep_unmatched =
+            !(target || (excluded && local_edit) || task.task_type == "small_edit");
+        self.servers.retain(|server| {
+            let name = &server.name;
+            let keep = relevant(name)
+                || config.mcp.servers.iter().any(|s| s.name == *name)
+                || matches!(name.as_str(), "filesystem" | "memory" | "git" | "workspace")
+                || config.profiles.iter().filter(|p| !p.disabled).any(|p| {
+                    p.require_mcp.contains(name)
+                        || p.mcp.as_ref().is_some_and(|list| {
+                            list.iter().any(|pat| crate::config::names(pat, name))
+                        })
+                })
+                || (keep_unmatched
+                    && !config.mcp.plugins.iter().any(|(plugin, s)| {
+                        let family = plugin.split(['-', '@', ':']).next().unwrap_or_default();
+                        s.name == *name
+                            && s.name.eq_ignore_ascii_case(family)
+                            && !terms.contains(family)
+                    }));
+            if !keep {
+                self.deferred.push(name.clone());
+            }
+            keep
+        });
     }
 
     pub async fn authorize(

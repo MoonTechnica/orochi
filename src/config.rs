@@ -54,6 +54,8 @@ pub struct Config {
     pub residents: ResidentsConfig,
     pub notify: NotifyConfig,
     pub extensions: ExtensionsConfig,
+    /// Local, deterministic choices when a profile has not specified the behavior.
+    pub adaptive: AdaptiveConfig,
     /// Execution policy, in declaration order. Only the user's configuration supplies these.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub profiles: Vec<crate::profiles::Profile>,
@@ -93,7 +95,35 @@ impl Default for Config {
             residents: ResidentsConfig::default(),
             notify: NotifyConfig::default(),
             extensions: ExtensionsConfig::default(),
+            adaptive: AdaptiveConfig::default(),
             profiles: vec![],
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AdaptiveConfig {
+    /// Zero restores the unranked list up to extensions.note_chars.
+    pub skill_limit: usize,
+    pub project_skills: bool,
+    /// Rebuild a development team for each substantive project request.
+    pub project_team: bool,
+    pub mcp: bool,
+    pub instructions: bool,
+    pub hooks: bool,
+    pub outcomes: bool,
+}
+impl Default for AdaptiveConfig {
+    fn default() -> Self {
+        Self {
+            skill_limit: 6,
+            project_skills: true,
+            project_team: true,
+            mcp: true,
+            instructions: true,
+            hooks: true,
+            outcomes: true,
         }
     }
 }
@@ -1339,7 +1369,7 @@ pub struct OrgConfig {
     pub enabled: bool,
     /// Levels below that lead: 1 is its own reports, 2 lets a report lead reports of its own.
     pub max_depth: usize,
-    /// Live members of one conversation, at every level together.
+    /// Total live sessions, counting the root lead, its peers and all nested teams.
     pub max_members: usize,
     /// Live direct reports of one lead, unless its role says fewer.
     pub max_reports: usize,
@@ -1359,8 +1389,8 @@ impl Default for OrgConfig {
         Self {
             enabled: false,
             max_depth: 1,
-            max_members: 5,
-            max_reports: 5,
+            max_members: 10,
+            max_reports: 9,
             link_wakes: 3,
             cost_gate: true,
             roles: vec![],
@@ -1528,6 +1558,7 @@ impl Config {
                 config.agents.push(harness.agent());
             }
         }
+        crate::setup::upgrade_antigravity_acp(&mut config, None);
         config.validate()?;
         Ok(config)
     }

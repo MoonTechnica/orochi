@@ -1,0 +1,270 @@
+//! A single MCP call declares independent work. The whole proposal is validated
+//! before any row becomes visible. Each decision still goes through the normal host.
+use super::*;
+use crate::{collaboration::graph::overlap, router::roles::MAX_TEAM};
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Team {
+    assignments: Vec<Assignment>,
+    constraints: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Assignment {
+    name: String,
+    title: String,
+    task: String,
+    paths: Vec<String>,
+    role: Option<String>,
+}
+
+pub(super) fn tool() -> Value {
+    json!({"name":"start_team","description":"Delegate independent implementation as one batch. Each accepted writer starts from the same Git snapshot in its own worktree. Give each a unique name, a self-contained task, and disjoint project-relative files or folders. Omit shared files and dependent work. Put only short, relevant, non-secret constraints shared by all assignments in constraints. Relay later corrections directly to affected teammates with send_message, without expanding their assigned paths. Check the started and deferred lists. Integrate only after each report arrives.",
+        "inputSchema":{"type":"object","required":["assignments"],"additionalProperties":false,
+            "properties":{"constraints":{"type":"string","maxLength":1000,"description":"Optional shared requirements or user corrections relevant to every assignment. Summarize them without secrets or conversation history."},"assignments":{"type":"array","minItems":1,"maxItems":MAX_TEAM-1,"items":{
+                "type":"object","additionalProperties":false,"required":["name","title","task","paths"],
+                "properties":{
+                    "name":{"type":"string","pattern":"^[a-z0-9-]{1,24}$"},
+                    "title":{"type":"string","minLength":1,"maxLength":MAX_TITLE},
+                    "task":{"type":"string","minLength":1,"maxLength":MAX_TASK},
+                    "role":{"type":"string","pattern":"^[a-z0-9-]{1,24}$","description":"Optional writing role, for example engineer or a subteam lead."},
+                    "paths":{"type":"array","minItems":1,"maxItems":32,"items":{"type":"string","maxLength":512}}
+                }
+            }}}
+        }
+    })
+}
+
+fn valid_name(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 24
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+fn portable(path: &str) -> bool {
+    !path.is_empty()
+        && path.len() <= 512
+        && !path.contains(['\\', ':', '*', '?', '[', ']'])
+        && !path.chars().any(char::is_control)
+        && path.split('/').all(|part| {
+            !part.is_empty()
+                && part.trim() == part
+                && !part.ends_with('.')
+                && !matches!(
+                    part.to_ascii_lowercase().as_str(),
+                    "." | ".." | ".git" | ".orochi"
+                )
+        })
+}
+
+fn proposal(arguments: &Value) -> Result<Team> {
+    ensure!(
+        arguments.to_string().len() <= 128 * 1024,
+        "split this proposal into smaller batches"
+    );
+    let team: Team = serde_json::from_value(arguments.clone())?;
+    ensure!(
+        (1..MAX_TEAM).contains(&team.assignments.len()),
+        "invalid team size"
+    );
+    ensure!(
+        team.constraints
+            .as_ref()
+            .is_none_or(|text| text.chars().count() <= 1000),
+        "shared constraints must fit within 1000 characters"
+    );
+    let mut names = std::collections::BTreeSet::new();
+    let mut claimed = Vec::new();
+    for (index, a) in team.assignments.iter().enumerate() {
+        ensure!(
+            valid_name(&a.name),
+            "assignment {} name must be 1-24 characters of a-z, 0-9 and -",
+            index + 1
+        );
+        ensure!(
+            names.insert(a.name.as_str()),
+            "duplicate assignment name: {}",
+            a.name
+        );
+        ensure!(
+            a.role.as_deref().is_none_or(valid_name),
+            "assignment {} role must be 1-24 characters of a-z, 0-9 and -",
+            a.name
+        );
+        ensure!(
+            !a.title.trim().is_empty()
+                && a.title.chars().count() <= MAX_TITLE
+                && !a.task.trim().is_empty()
+                && a.task.len() <= MAX_TASK,
+            "assignment {} needs a title and bounded task",
+            a.name
+        );
+        ensure!(
+            (1..=32).contains(&a.paths.len()) && a.paths.iter().all(|p| portable(p)),
+            "assignment {} needs 1-32 literal project-relative paths",
+            a.name
+        );
+        let keys: Vec<_> = a.paths.iter().map(|p| p.to_lowercase()).collect();
+        ensure!(
+            claimed.is_empty() || !overlap(&claimed, &keys),
+            "overlapping assignments at {}. Keep shared files with one owner and schedule dependent work later",
+            a.name
+        );
+        claimed.extend(keys);
+    }
+    Ok(team)
+}
+
+impl Mailbox {
+    pub fn request_team(&self, peer: &str, arguments: &Value) -> Result<Vec<(String, String)>> {
+        let team = proposal(arguments)?;
+        let batch = uuid::Uuid::new_v4().to_string();
+        let mut pending = Vec::new();
+        // Register the whole batch under one writer lock. A deferred read of
+        // the requester can otherwise lose its snapshot to concurrent seat updates.
+        let transaction = rusqlite::Transaction::new_unchecked(
+            &self.connection,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        for a in team.assignments {
+            let id = self.request_agent_workspace(peer, &a.name, &a.title, &a.task, true)?;
+            let payload =
+                json!({"batch":batch,"paths":a.paths,"role":a.role,"constraints":team.constraints});
+            transaction.execute(
+                "UPDATE agent_requests SET payload=?2 WHERE id=?1",
+                params![id, payload.to_string()],
+            )?;
+            pending.push((a.name, id));
+        }
+        transaction.commit()?;
+        Ok(pending)
+    }
+}
+
+pub(super) fn launch(mailbox: &Mailbox, peer: &str, arguments: &Value) -> Result<Value> {
+    let pending = mailbox.request_team(peer, arguments)?;
+    let deadline = Instant::now() + FINISH_WAIT;
+    let mut started = vec![];
+    let mut deferred = vec![];
+    for (requested, id) in pending {
+        loop {
+            if let Some((state, reason, name)) = mailbox.agent_request(&id)?
+                && state != "open"
+            {
+                if state == "started" {
+                    started.push(json!({"requested":requested,"name":name,"workspace":mailbox.request_workspace(&id)?,"workspace_id":mailbox.request_workspace_id(&id)?}));
+                } else {
+                    deferred.push(json!({"name":requested,"reason":reason}));
+                }
+                break;
+            }
+            if Instant::now() >= deadline {
+                // Re-read the winner. A grant and an expiry can race.
+                if mailbox.answer_request(
+                    &id,
+                    "expired",
+                    Some("team request expired"),
+                    None,
+                    None,
+                )? {
+                    deferred.push(json!({"name":requested,"reason":"team request expired"}));
+                    break;
+                }
+                ensure!(
+                    mailbox.agent_request(&id)?.is_some(),
+                    "missing team request"
+                );
+                continue;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+    Ok(json!({"started":started,"deferred":deferred}))
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FinishTeam {
+    workspaces: Vec<FinishItem>,
+}
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FinishItem {
+    name: String,
+    workspace_id: String,
+}
+
+pub(super) fn finish_tool() -> Value {
+    json!({"name":"finish_team", "description":"Merge explicit reviewed worktrees of your completed direct reports in order. Use the name and workspace_id from each report. Returns an outcome for every item.",
+        "inputSchema":{"type":"object","additionalProperties":false,"required":["workspaces"],"properties":{
+            "workspaces":{"type":"array","minItems":1,"maxItems":MAX_TEAM-1,"items":{"type":"object","additionalProperties":false,"required":["name","workspace_id"],"properties":{
+                "name":{"type":"string","pattern":"^[a-z0-9-]{1,32}$"},"workspace_id":{"type":"string","format":"uuid"}}}}}}})
+}
+
+pub(super) fn finish(
+    mailbox: &Mailbox,
+    peer: &str,
+    arguments: &Value,
+    receipt: &mut Option<String>,
+) -> Result<Value> {
+    let team: FinishTeam = serde_json::from_value(arguments.clone())?;
+    ensure!(
+        (1..MAX_TEAM).contains(&team.workspaces.len()),
+        "invalid team size"
+    );
+    let mut names = std::collections::BTreeSet::new();
+    let mut ids = std::collections::BTreeSet::new();
+    for item in &team.workspaces {
+        ensure!(
+            !item.name.is_empty()
+                && item.name.len() <= 32
+                && item
+                    .name
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'),
+            "invalid workspace name: {}",
+            item.name
+        );
+        let id = uuid::Uuid::parse_str(&item.workspace_id).context("invalid workspace_id")?;
+        ensure!(
+            names.insert(&item.name),
+            "duplicate workspace name: {}",
+            item.name
+        );
+        ensure!(
+            ids.insert(id),
+            "duplicate workspace_id: {}",
+            item.workspace_id
+        );
+    }
+    let id = mailbox.request_finish_team(peer, arguments)?;
+    let deadline = Instant::now() + FINISH_WAIT;
+    loop {
+        let (state, reason, _) = mailbox
+            .agent_request(&id)?
+            .context("missing finish_team request")?;
+        if state != "open" {
+            if state == "started" {
+                let result: Value =
+                    serde_json::from_str(reason.as_deref().context("missing finish_team result")?)?;
+                *receipt = Some(id);
+                return Ok(result);
+            }
+            return Ok(
+                json!({"results": team.workspaces.iter().map(|item| json!({"name":item.name,"workspace_id":item.workspace_id,"status":"refused","error":reason})).collect::<Vec<_>>() }),
+            );
+        }
+        if Instant::now() >= deadline {
+            if !mailbox.cancel_finish_team(&id)? {
+                continue;
+            }
+            return Ok(
+                json!({"results": team.workspaces.iter().map(|item| json!({"name":item.name,"workspace_id":item.workspace_id,"status":"failed","error":"Orochi did not answer before the deadline; check the workspaces before retrying"})).collect::<Vec<_>>() }),
+            );
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}

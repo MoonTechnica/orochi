@@ -556,7 +556,8 @@ async fn select(
     let preference = has_preference && history.is_empty();
     let mut failures = vec![];
     let read_only = matches!(participant.role, Role::Coordinator | Role::Reviewer);
-    let inventory = &cx.inventory;
+    let mut inventory = cx.inventory.clone();
+    inventory.focus(config, &cx.task, &report.task);
     for preferred in [true, false] {
         if preferred && !preference || !preferred && !participant.fallback {
             continue;
@@ -597,7 +598,7 @@ async fn select(
         });
         let sink = tee.as_ref().map_or(tx, |tee| tee.sink());
         let (mut clients, discovered) = tokio::select! {
-            result = scheduler::discover_as(&scoped, root, store, overrides.agent.as_deref(), config.scheduler.permission, Some(sink), overrides.model.as_deref(), Some(&participant.id), read_only, &[]) => result?,
+            result = scheduler::discover_as(&scoped, root, store, overrides.agent.as_deref(), config.scheduler.permission, Some(sink), overrides.model.as_deref(), Some(&participant.id), read_only, &[], &report.task) => result?,
             _ = cx.since.wait() => return Err(AgentError::new(ErrorKind::Cancelled, "interrupted during discovery").into()),
         };
         if let Some(failure) = discovered.iter().find(|f| {

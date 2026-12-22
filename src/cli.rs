@@ -710,7 +710,12 @@ pub enum ThreadCommand {
         save: Option<std::path::PathBuf>,
     },
     /// Stop the turn a host is running, as Esc does in the console.
-    Interrupt { id: String },
+    Interrupt {
+        id: String,
+        /// Stop all work on this exact running turn, including its background seats.
+        #[arg(long, value_name = "RUNNING_TURN")]
+        team: Option<String>,
+    },
     /// How far the thread takes each request, as `/level` sets it in the console.
     Level {
         id: String,
@@ -2076,6 +2081,11 @@ pub async fn execute(mut cli: Cli) -> Result<u8> {
                                 println!("next · {next}");
                             }
                         }
+                        if let Some(group) = &team.development {
+                            for row in group.lines() {
+                                println!("{row}");
+                            }
+                        }
                         let chart = team.chart();
                         if team
                             .members
@@ -2236,9 +2246,21 @@ pub async fn execute(mut cli: Cli) -> Result<u8> {
                         }
                     }
                 }
-                Some(ThreadCommand::Interrupt { id }) => {
-                    let id = named(&activity, &id)?;
-                    activity.control(&id, "interrupt", None)?;
+                Some(ThreadCommand::Interrupt { id, team }) => {
+                    if let Some(turn) = team {
+                        let stopped = match activity.resolve_thread(&id)? {
+                            Some(thread) => activity.stop_request(&thread, &turn)?,
+                            None => false,
+                        };
+                        if cli.json {
+                            println!("{}", json!({ "stopped": stopped }));
+                        } else if !stopped {
+                            println!("That turn is no longer running in this thread.");
+                        }
+                    } else {
+                        let id = named(&activity, &id)?;
+                        activity.control(&id, "interrupt", None)?;
+                    }
                 }
                 Some(ThreadCommand::Level { id, level }) => {
                     let id = named(&activity, &id)?;
@@ -2290,8 +2312,8 @@ pub async fn execute(mut cli: Cli) -> Result<u8> {
             let plan = match plan {
                 Some(path) => {
                     ensure!(
-                        path.metadata()?.len() <= 65536,
-                        "collaboration plan exceeds 64 KiB"
+                        path.metadata()?.len() <= 1024 * 1024,
+                        "collaboration plan exceeds 1 MiB"
                     );
                     serde_json::from_slice(&std::fs::read(path)?)?
                 }
@@ -2315,7 +2337,11 @@ pub async fn execute(mut cli: Cli) -> Result<u8> {
                         )
                         .await;
                     }
-                    let plan = crate::collaboration::plan::derive(&descriptor, &root);
+                    let plan = crate::collaboration::plan::derive_limit(
+                        &descriptor,
+                        &root,
+                        config.org.max_members,
+                    );
                     let plan = match crate::memory::Memory::open(store.data_dir(), &config.memory)
                         .filter(|_| config.memory.adjust_teams)
                         .and_then(|m| m.place(&store, &root).ok().map(|p| m.team_rates(&p)))
@@ -2819,6 +2845,7 @@ pub async fn execute(mut cli: Cli) -> Result<u8> {
                 RunOptions {
                     task,
                     descriptor: None,
+                    routing_request: None,
                     difficulty: None,
                     overrides,
                     dry_run: cli.dry_run,

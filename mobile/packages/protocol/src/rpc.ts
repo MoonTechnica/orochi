@@ -125,6 +125,8 @@ export const api = (c: RemoteClient) => ({
     return saved;
   },
   interrupt: (thread: string) => c.rpc<null>('interrupt', { thread }),
+  /** Stops everyone working on the displayed request. A stale or repeated request returns false. */
+  stopRequest: (thread: string, turn: string) => c.rpc<boolean>('stop_request', { thread, turn }),
   /** A stale cancellation returns false. Never turn that into a thread-wide interrupt. */
   cancelWait: (thread: string, since: number) => c.rpc<boolean>('cancel_wait', { thread, since }),
   /** How far the thread takes each request; its host moves there before the next one. */

@@ -14,6 +14,37 @@ pub struct Role {
     pub writes: bool,
 }
 
+/// Describe a seat's own work, retaining the parent context and explicit preferences.
+pub fn beside_profile(role: &Role, parent: &TaskDescriptor, short_review: bool) -> TaskDescriptor {
+    let mut task = parent.clone();
+    if short_review {
+        task.task_type = "review".into();
+        task.complexity = Complexity::Simple;
+        task.effort = None;
+        task.suited = None;
+        task.handover = None;
+        task.long_horizon = false;
+        task.requires_architecture_change = false;
+        task.estimated_scope = 1;
+        task.estimated_context = 2_000;
+        task.pace = None;
+        task.level = None;
+    } else if role.name == "reviewer" {
+        task.task_type = "review".into();
+    }
+    task.seats = None;
+    task.collaborative = false;
+    task
+}
+
+/// A scoped lead needs to reason about both the implementation and its integration.
+/// A role by itself does not make a simple report or edit larger.
+pub(crate) fn fit_helper(role: &crate::org::Role, request: &str, task: &mut TaskDescriptor) {
+    if role.lead && task.is_coding() && super::staffing::independent_development(task, request) {
+        task.complexity = task.complexity.max(Complexity::Complex);
+    }
+}
+
 const ARCHITECT: Role = Role {
     name: "architect",
     brief: "Work out the structure of the requested result: what has to happen, how the pieces fit, dependencies, risks and how the result can be checked.",
@@ -66,8 +97,10 @@ const PANEL: [Role; 5] = [
     },
 ];
 
-/// The most agents one turn ever seats, however many are asked for.
+/// A panel in a single checkout has six distinct perspectives. Development
+/// teams scale through isolated worktrees, never by multiplying these readers.
 pub const MAX_SEATS: usize = PANEL.len() + 1;
+pub const MAX_TEAM: usize = 64;
 
 /// Names the seats a task deserves, from the task itself rather than from a fixed pairing.
 /// Most work is one agent; a second, read-only seat joins when the task is big, structural
@@ -112,7 +145,12 @@ pub fn seats(task: &TaskDescriptor) -> Vec<Role> {
     };
     // Asked for outright: seat as many agents as were asked for, each a different view.
     if task.collaborative {
-        let wanted = task.seats.unwrap_or(2).clamp(2, MAX_SEATS);
+        let wanted = if task.task_type == "discussion" {
+            task.seats.unwrap_or(2).clamp(2, MAX_SEATS)
+        } else {
+            // Reserve the remaining places for engineers when a group needs to write.
+            task.seats.filter(|n| *n <= 3).unwrap_or(2).clamp(2, 3)
+        };
         let lead = if task.task_type == "discussion" {
             // Nobody is building anything, so nobody needs to write.
             Role {
@@ -124,7 +162,14 @@ pub fn seats(task: &TaskDescriptor) -> Vec<Role> {
             lead
         };
         let mut seats = vec![lead];
-        seats.extend(PANEL.iter().take(wanted - 1).cloned());
+        seats.extend(
+            PANEL
+                .iter()
+                .filter(|r| r.name != seats[0].name)
+                .take(wanted - 1)
+                .cloned()
+                .collect::<Vec<_>>(),
+        );
         if seats.len() == 2 {
             seats[1] = PARTNER;
         }

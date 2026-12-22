@@ -2608,3 +2608,16 @@ button.branch-line:hover { background: var(--raised); color: var(--text); }
 #panel-toggle:hover { color: var(--text); background: var(--raised); }
 #panel-toggle[aria-pressed="true"] { color: var(--text); border-color: var(--line); background: var(--raised); }
 #app[data-brain="true"] #group-1 { border-left: 1px solid var(--line); }
+
+/* Foreground seats and their handoffs, including the last group after a solo follow-up. */
+.development-head { display:flex; gap:6px; align-items:baseline; justify-content:space-between; color:var(--muted); font-size:11px; padding:10px 0 6px; flex-wrap:wrap; }
+.development-head b { color:var(--text); font-size:13px; }
+.development-route { overflow-wrap:anywhere; }
+.development-route .who { flex-wrap:wrap; }
+.development-route .live { margin-left:auto; font-size:11px; }
+.development-route .development-proof { color:var(--text); font-variant-numeric:tabular-nums; font-size:11px; }
+.development-route[data-state="handed-over"] .live { color:var(--muted); }
+.team-limits { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(165px,100%),1fr)); gap:12px; margin:12px 0; }
+.team-limits label { display:flex; justify-content:space-between; flex-direction:column; gap:6px; }
+.team-limits input { width:100%; min-width:0; font-variant-numeric:tabular-nums; }
+.development-summary { font-size:11px; font-variant-numeric:tabular-nums; color:var(--muted); margin-bottom:6px; }

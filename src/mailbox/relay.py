@@ -22,5 +22,14 @@ for line in sys.stdin:
         if not root.is_dir() or time.monotonic() >= deadline:
             raise SystemExit("Orochi mailbox relay closed or timed out")
         time.sleep(0.02)
-    print(reply.read_text(), flush=True)
+    delivered = json.loads(reply.read_text())
+    print(json.dumps(delivered["reply"], ensure_ascii=False), flush=True)
     reply.unlink()
+    if delivered["ack"]:
+        marker = root / (key + ".received")
+        marker.touch(exist_ok=False)
+        deadline = time.monotonic() + 5
+        while marker.exists():
+            if time.monotonic() >= deadline:
+                raise SystemExit("Orochi mailbox relay could not record delivery")
+            time.sleep(0.02)

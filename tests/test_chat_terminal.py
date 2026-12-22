@@ -1537,7 +1537,10 @@ class BackgroundAgents(unittest.TestCase):
             c.wait("allowed once")
             # spec reports right after; explorer keeps it waiting, so its report is held for
             # the lead and its seat reads idle until it goes back, rather than vanishing.
-            c.pump(TURN, until=lambda s: c.seats().get("spec", {}).get("state") == "idle")
+            # Under load explorer may still be discovering its route when spec's report lands.
+            c.pump(TURN, until=lambda s:
+                c.seats().get("spec", {}).get("state") == "idle"
+                and c.seats().get("explorer", {}).get("agentType") is not None)
             seats = c.seats()
             self.assertEqual(seats["spec"]["state"], "idle", c.reports()[-3:])
             self.assertEqual(seats["spec"]["description"], "Research the API")

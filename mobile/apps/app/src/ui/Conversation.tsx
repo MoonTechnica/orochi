@@ -114,7 +114,7 @@ function ConversationBody({
   switchable?: { residents: ResidentRow[]; onSwitch: (thread: string) => void };
 }) {
   const { api, client, active, titleOf } = useSession();
-  const { prompts: openPrompts, projects, refresh, connection } = useData();
+  const { prompts: openPrompts, projects, seats, refresh, connection } = useData();
   // A conversation drawn from the phone's own record is the past: a request read then may be
   // answered or gone, so none is drawn, and nothing is sent until its desktop answers again.
   const cached = data.cachedAt !== null;
@@ -305,6 +305,33 @@ function ConversationBody({
     [thread, id],
   );
   const working = thread?.thread.status === 'working';
+  // Use the desktop's turn identity only. Older timeline items may belong to another request.
+  const requestTurn = thread?.running_turn;
+  const canStopRequest =
+    !cached &&
+    !data.error &&
+    connection === 'open' &&
+    thread?.thread.id === id &&
+    !!requestTurn &&
+    seats.some((seat) => seat.thread_id === id && seat.turn === requestTurn && !seat.lead);
+  const [stoppingRequest, setStoppingRequest] = useState(false);
+  const stopRequest = async (turn: string) => {
+    if (!api || stoppingRequest) return;
+    setStoppingRequest(true);
+    try {
+      const stopped = await api.stopRequest(id, turn);
+      if (stopped === false) {
+        Alert.alert(t('This request is no longer running or has already been stopped.'));
+      } else if (stopped !== true) {
+        Alert.alert(t('Could not stop everyone on this request.'));
+      }
+    } catch {
+      Alert.alert(t('Could not stop everyone on this request.'));
+    } finally {
+      await Promise.allSettled([data.reload(), refresh()]);
+      setStoppingRequest(false);
+    }
+  };
   const wait = cached ? null : quotaWait(thread?.thread, id);
   const [cancelling, setCancelling] = useState(false);
   const cancelWait = async () => {
@@ -710,7 +737,20 @@ function ConversationBody({
         </View>
       ) : null}
       {readOnly ? null : (
-        <View style={[wide, { flexDirection: 'row', paddingHorizontal: 12, paddingTop: 4 }]}>
+        <View
+          style={[
+            wide,
+            {
+              flexDirection: 'row',
+              flexWrap: 'wrap',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              columnGap: 12,
+              paddingHorizontal: 12,
+              paddingTop: 4,
+            },
+          ]}
+        >
           <Pressable
             onPress={() => setLevels(true)}
             accessibilityRole="button"
@@ -740,6 +780,22 @@ function ConversationBody({
               {levelOf(chosenLevel ?? thread?.level).name[lang]} ▾
             </Text>
           </Pressable>
+          {canStopRequest && requestTurn && api ? (
+            <Pressable
+              key={JSON.stringify([active?.key, id, requestTurn])}
+              onPress={() => stopRequest(requestTurn)}
+              disabled={stoppingRequest}
+              accessibilityRole="button"
+              accessibilityLabel={t('Stop everyone on this request')}
+              accessibilityState={{ busy: stoppingRequest, disabled: stoppingRequest }}
+              testID="stop-request"
+              style={{ minHeight: 44, justifyContent: 'center', opacity: stoppingRequest ? 0.5 : 1 }}
+            >
+              <Text style={{ color: colors.danger, fontSize: 13, fontWeight: '600' }}>
+                {t('Stop everyone on this request')}
+              </Text>
+            </Pressable>
+          ) : null}
         </View>
       )}
       <Sheet

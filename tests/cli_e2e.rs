@@ -14,6 +14,8 @@ use std::{
 mod dispatch;
 #[path = "cli_e2e/handoff.rs"]
 mod handoff;
+#[path = "cli_e2e/interruptions.rs"]
+mod interruptions;
 #[cfg(unix)]
 #[path = "cli_e2e/login.rs"]
 mod login;
@@ -21,6 +23,8 @@ mod login;
 mod profiles;
 #[path = "cli_e2e/quota.rs"]
 mod quota;
+#[path = "cli_e2e/staffing.rs"]
+mod staffing;
 
 fn fixture(agent: &str, behavior: &str, models: &str, log: &Path) -> AgentConfig {
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mock_acp.py");
@@ -944,13 +948,13 @@ fn with_the_lead_driving_the_whole_request_goes_to_the_lead_instead_of_orochis_p
     assert_eq!(prompts.len(), 1, "{prompts:?}");
     assert!(!prompts[0].contains("Plan the work first"));
     assert!(
-        prompts[0].contains("how it divides is your decision"),
+        prompts[0].contains("decide how to divide the work"),
         "{}",
         prompts[0]
     );
     assert!(prompts[0].contains("`engineer` (writes"), "{}", prompts[0]);
     let (brief, request) = (
-        prompts[0].find("how it divides").unwrap(),
+        prompts[0].find("decide how to divide").unwrap(),
         prompts[0].find("The user's request:").unwrap(),
     );
     assert!(brief < request);
@@ -974,7 +978,7 @@ fn with_the_lead_driving_the_whole_request_goes_to_the_lead_instead_of_orochis_p
         "{}",
         prompts[0]
     );
-    assert!(prompts[0].contains("up to level 3"), "{}", prompts[0]);
+    assert!(prompts[0].contains("3 levels below you"), "{}", prompts[0]);
 }
 
 #[test]

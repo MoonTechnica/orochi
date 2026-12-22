@@ -12,9 +12,13 @@
 //! Every write names its columns, and additive changes do not move `user_version`, so an
 //! older Orochi sharing the data directory keeps working (`storage::minor_migrations` makes
 //! the same promise for telemetry).
+mod development;
+pub use development::{DevelopmentTeam, TeamRoute};
 pub mod recorder;
 pub mod residents;
 pub mod routines;
+mod stop;
+pub(crate) use stop::{StopSeats, TurnStop};
 pub mod work_notices;
 
 use anyhow::{Context, Result, ensure};
@@ -672,6 +676,8 @@ pub struct MergeRow {
 /// the merge trials of each.
 #[derive(Debug, Clone, Serialize)]
 pub struct Team {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub development: Option<DevelopmentTeam>,
     pub plan: Option<serde_json::Value>,
     pub workspaces: Vec<WorkspaceRow>,
     pub merges: Vec<MergeRow>,
@@ -993,6 +999,9 @@ impl Activity {
         // the schema above runs only when the version is behind, and a store without this table
         // makes the sidebar fail to read.
         connection.execute_batch(HOLDS)?;
+        connection
+            .execute_batch("CREATE INDEX IF NOT EXISTS messages_sender ON messages(sender,id);")?;
+        repair_checked_seats(&connection)?;
         repair_merges(&connection)?;
         // Threads an agent named after Orochi's own preamble before that was refused: named
         // again from the message that opened them.
@@ -1797,6 +1806,26 @@ impl Activity {
         )?;
         Ok(())
     }
+    pub(crate) fn clear_management(&self, thread: &str) -> Result<()> {
+        self.connection.execute(
+            "UPDATE threads SET management=NULL WHERE id=?1 AND management IS NOT NULL",
+            [thread],
+        )?;
+        Ok(())
+    }
+    /// A side seat is a future owned by the foreground turn. A dropped future cannot
+    /// emit its final event. Do not touch background helpers, which can outlive the turn.
+    pub fn reconcile_side_seats(&self, thread: &str) -> Result<usize> {
+        Ok(self.connection.execute(
+            "UPDATE seats SET state='cancelled', ended_at=(SELECT ended_at FROM turns WHERE id=seats.turn_id)
+             WHERE lead=0 AND background=0 AND ended_at IS NULL
+               AND state IN ('choosing','starting','working','asking','checking')
+               AND turn_id IN (SELECT id FROM turns WHERE thread_id=?1 AND ended_at IS NOT NULL
+                   AND state IN ('completed','interrupted','failed'))",
+            [thread],
+        )?)
+    }
+
     pub fn management(&self, thread: &str) -> Result<Option<String>> {
         Ok(self
             .connection
@@ -1860,7 +1889,8 @@ impl Activity {
         workspace: &crate::workspaces::Workspace,
         seat: Option<&str>,
     ) -> Result<String> {
-        let id = uuid::Uuid::new_v4().to_string();
+        // The review token returned by start_team identifies this exact checkout.
+        let id = workspace.id.unwrap_or_else(uuid::Uuid::new_v4).to_string();
         self.connection.execute(
             "INSERT INTO workspaces (id, thread_id, name, title, root, base, seat_id, state,
                 created_at) VALUES (?1,?2,?3,?4,?5,?6,?7,'open',?8)",
@@ -1997,6 +2027,7 @@ impl Activity {
             })?
             .collect::<rusqlite::Result<_>>()?;
         Ok(Team {
+            development: self.development_team(thread)?,
             plan,
             workspaces,
             merges,
@@ -2011,7 +2042,9 @@ impl Activity {
             "SELECT i.turn_id, i.kind, i.text FROM items i JOIN turns t ON t.id=i.turn_id
              WHERE i.thread_id=?1
                AND ((t.brain_check=0 AND (i.kind='user_message'
-                        OR (i.kind='agent_message' AND i.status='completed')))
+                        OR (i.kind='agent_message' AND i.status='completed'
+                         AND NOT EXISTS(SELECT 1 FROM attempts a JOIN seats s ON s.id=a.seat_id
+                          WHERE a.id=i.attempt_id AND s.lead=0))))
                     OR i.kind='brain_check_report')
              ORDER BY t.ordinal, i.id",
         )?;
@@ -2138,7 +2171,8 @@ impl Activity {
             Some(turn) => {
                 tx.execute(
                     "UPDATE turns SET state='running', host_id=?3, ended_at=NULL
-             WHERE id=?2 AND thread_id=?1 AND source!='acp' AND state IN ('failed','interrupted')",
+                     WHERE id=?2 AND thread_id=?1 AND source!='acp' AND state IN ('failed','interrupted')
+                       AND NOT EXISTS(SELECT 1 FROM stop_requests WHERE turn_id=?2)",
                     params![thread, turn, host],
                 )? == 1
             }
@@ -2194,12 +2228,29 @@ impl Activity {
     }
 
     /// Recent user requests, including turns interrupted before an agent answered.
-    pub fn recent_user_requests(&self, thread: &str) -> Result<Vec<String>> {
+    pub fn recent_user_requests(&self, thread: &str) -> Result<Vec<(String, String)>> {
         let mut query = self.connection.prepare(
-            "SELECT text FROM items WHERE thread_id=?1 AND kind='user_message' ORDER BY id DESC LIMIT 20",
+            "SELECT i.turn_id, i.text FROM items i JOIN turns t ON t.id=i.turn_id
+             WHERE i.thread_id=?1 AND i.kind='user_message' AND t.origin IS NULL
+               AND i.id=(SELECT min(u.id) FROM items u WHERE u.turn_id=t.id AND u.kind='user_message')
+             ORDER BY t.ordinal DESC LIMIT 20",
         )?;
-        let rows = query.query_map([thread], |row| row.get(0))?;
+        let rows = query.query_map([thread], |row| Ok((row.get(0)?, row.get(1)?)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn user_corrections(&self, turn: &str) -> Result<String> {
+        let mut query = self.connection.prepare(
+            "SELECT text FROM items WHERE turn_id=?1 AND kind='note' AND key='user_correction'
+             ORDER BY id DESC LIMIT 64",
+        )?;
+        let mut entries = query
+            .query_map([turn], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        entries.reverse();
+        let text = entries.join("\n");
+        let start = text.ceil_char_boundary(text.len().saturating_sub(16_384));
+        Ok(text[start..].to_owned())
     }
 
     pub fn set_continuation(&self, thread: &str, continuation: Option<&str>) -> Result<()> {
@@ -2305,6 +2356,14 @@ impl Activity {
     }
 
     pub fn turn_state(&self, turn: &str, state: TurnState) -> Result<()> {
+        self.write_turn_state(turn, state)?;
+        if state == TurnState::Completed {
+            crate::notify::work::wake_remembered(&self.data);
+        }
+        Ok(())
+    }
+
+    fn write_turn_state(&self, turn: &str, state: TurnState) -> Result<()> {
         let done = !matches!(state, TurnState::Queued | TurnState::Running);
         // An interrupt can win just after the host saved a hold and before
         // it writes the attempt's failure. Preserve the person's cancellation.
@@ -2313,9 +2372,6 @@ impl Activity {
              WHERE id=?1 AND NOT (state='interrupted' AND ?2='failed')",
             params![turn, state.key(), done, millis()],
         )?;
-        if state == TurnState::Completed {
-            crate::notify::work::wake_remembered(&self.data);
-        }
         Ok(())
     }
 
@@ -2776,6 +2832,11 @@ impl Activity {
              SELECT id, recipient_name, body, 1 FROM messages
              WHERE thread_id=?1 AND via='user' AND recipient='-' AND member IS NULL
                AND recipient_name NOT IN ('channel','you','all')
+             UNION
+             SELECT m.id, m.recipient_name, m.body, m.member IS NULL
+             FROM messages m JOIN peers p ON p.id=m.recipient
+             WHERE m.thread_id=?1 AND m.via='user' AND m.sender='user'
+               AND m.steering!=2 AND p.left_at IS NOT NULL AND m.id > p.last_read
              ORDER BY 1",
         )?;
         let rows = statement.query_map([thread], |r| {
@@ -2824,6 +2885,29 @@ impl Activity {
             params![item, seat],
         )?;
         Ok(())
+    }
+
+    /// Recover reports already delivered to this lead. A replacement gets no other
+    /// conversation, private exchanges between peers or background work. Bind both
+    /// endpoints to attempts on this turn, not to names or wall-clock timestamps.
+    pub(crate) fn reports_for_lead(&self, lead: &SeatRef) -> Result<Vec<(String, String)>> {
+        let mut query = self.connection.prepare(
+            "SELECT s.role, substr(m.body,1,1500) FROM messages m
+             JOIN attempts a ON a.peer_id = m.sender
+             JOIN seats s ON s.id = a.seat_id
+             WHERE m.thread_id = ?1 AND s.turn_id = ?2 AND s.lead = 0
+             AND s.background = 0 AND s.read_only = 1
+             AND (m.recipient = '*' OR m.recipient IN
+               (SELECT peer_id FROM attempts WHERE seat_id = ?3))
+             ORDER BY m.id DESC LIMIT 6",
+        )?;
+        let mut reports = query
+            .query_map(params![lead.thread, lead.turn, lead.seat], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        reports.reverse();
+        Ok(reports)
     }
 
     /// The turn a seat sits under, for a member continued between turns.
@@ -3354,16 +3438,26 @@ impl Activity {
     /// A control a client asked for, and marking it taken. Controls are how the app presses
     /// the keys the terminal has: interrupt, change mode, start again.
     pub fn take_control(&self, thread: &str) -> Result<Option<(String, Option<String>)>> {
+        Ok(self
+            .take_host_control(thread)?
+            .map(|(kind, payload, _)| (kind, payload)))
+    }
+
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn take_host_control(
+        &self,
+        thread: &str,
+    ) -> Result<Option<(String, Option<String>, Option<String>)>> {
         let tx = rusqlite::Transaction::new_unchecked(
             &self.connection,
             rusqlite::TransactionBehavior::Immediate,
         )?;
-        let next: Option<(i64, String, Option<String>)> = tx
+        let next = tx
             .query_row(
-                "SELECT id, kind, payload FROM controls
+                "SELECT id, kind, payload, interrupt_turn FROM controls
                  WHERE thread_id=?1 AND consumed_at IS NULL ORDER BY id LIMIT 1",
                 [thread],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                |r| Ok((r.get::<_, i64>(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
             .optional()?;
         if let Some((id, ..)) = &next {
@@ -3373,12 +3467,17 @@ impl Activity {
             )?;
         }
         tx.commit()?;
-        Ok(next.map(|(_, kind, payload)| (kind, payload)))
+        Ok(next.map(|(_, kind, payload, turn)| (kind, payload, turn)))
     }
 
     pub fn control(&self, thread: &str, kind: &str, payload: Option<&str>) -> Result<()> {
-        if kind == "interrupt" && payload.is_none() && self.cancel_hold(thread, None)? {
-            return Ok(());
+        if kind == "interrupt" && payload.is_none() {
+            return self.queue_interrupt(thread);
+        }
+        if kind == "stop"
+            && let Some(payload) = payload
+        {
+            return self.queue_seat_stop(thread, payload);
         }
         self.connection.execute(
             "INSERT INTO controls (thread_id, kind, payload, created_at) VALUES (?1,?2,?3,?4)",
@@ -3624,6 +3723,29 @@ impl Activity {
     }
 }
 
+/// Pre-fix ACP streams ended before their evaluator ran. Only repair seats
+/// already closed on a finished turn, and only from its last recorded outcome.
+fn repair_checked_seats(connection: &Connection) -> Result<()> {
+    let pending: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM seats WHERE state='checking' AND ended_at IS NOT NULL)",
+        [],
+        |r| r.get(0),
+    )?;
+    if pending {
+        connection.execute(
+            "UPDATE seats SET state=(
+              SELECT CASE a.outcome WHEN 'success' THEN 'done' WHEN 'partial_success' THEN 'done'
+                     WHEN 'cancelled' THEN 'cancelled' WHEN 'failure' THEN 'failed' ELSE seats.state END
+              FROM attempts a WHERE a.seat_id=seats.id ORDER BY a.n DESC LIMIT 1
+             ) WHERE state='checking' AND ended_at IS NOT NULL
+               AND EXISTS(SELECT 1 FROM attempts a WHERE a.seat_id=seats.id)
+               AND EXISTS(SELECT 1 FROM turns t WHERE t.id=seats.turn_id AND t.ended_at IS NOT NULL)",
+            [],
+        )?;
+    }
+    Ok(())
+}
+
 /// A seat runs inside the process that claimed its turn, helpers included, so one whose
 /// process is gone is over whatever its row says. Left open, it read as working as soon as
 /// a later process took the thread up again (seen: 32-day-old seats counted beside the live one).
@@ -3645,6 +3767,12 @@ fn close_orphan_seats(connection: &Connection) -> Result<()> {
 /// Orochi sharing the data directory keeps working; but `SCHEMA` only runs when the version
 /// moves, so these are added on open, each at most once (`added`).
 const ADDED: &[(&str, &str, &str)] = &[
+    (
+        "controls",
+        "interrupt_turn",
+        "TEXT REFERENCES turns(id) ON DELETE CASCADE",
+    ),
+    ("controls", "applied_at", "INTEGER"),
     (
         "work_notices",
         "brain_report",
@@ -3668,6 +3796,9 @@ const ADDED: &[(&str, &str, &str)] = &[
     ("seats", "result", "TEXT"),
     // `background` for a turn Orochi wrote to hand results back; NULL for one someone typed.
     ("turns", "origin", "TEXT"),
+    // Between automatic rounds, Esc still has an owner until the handoff to
+    // the next running turn. A new user turn never inherits this reservation.
+    ("turns", "wake_reserved", "INTEGER NOT NULL DEFAULT 0"),
     ("turns", "brain_check", "INTEGER NOT NULL DEFAULT 0"),
     // The lead's plan for the conversation, as it wrote it with `set_plan`; content, so here.
     ("threads", "management", "TEXT"),
@@ -3684,6 +3815,7 @@ const ADDED: &[(&str, &str, &str)] = &[
     ("messages", "member", "TEXT"),
     ("messages", "mentions", "TEXT"),
     ("messages", "broadcast", "INTEGER NOT NULL DEFAULT 0"),
+    ("messages", "steering", "INTEGER NOT NULL DEFAULT 0"),
     ("ui_state", "seen_mention", "INTEGER NOT NULL DEFAULT 0"),
     ("ui_state", "member_names", "TEXT NOT NULL DEFAULT '{}'"),
     ("ui_state", "seen_at", "INTEGER"),
@@ -3705,6 +3837,7 @@ const ADDED: &[(&str, &str, &str)] = &[
 /// Tables added since `USER_VERSION` 2, each created (and filled from what is already there)
 /// the first time an open finds it missing.
 const ADDED_TABLES: &[(&str, &str)] = &[
+    ("stop_requests", stop::SCHEMA),
     (
         "media",
         r#"

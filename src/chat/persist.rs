@@ -3,19 +3,18 @@
 //! until every step of the lead's plan is done or blocked. Whatever the work is — code,
 //! research, writing — "done" is the lead's plan and its own word, never a check that only
 //! code has. Orochi wakes the lead each time the team goes quiet with work still open, and
-//! stops on its own when the plan is done, the lead says it is, two rounds in a row moved
-//! nothing, or `scheduler.persist_total_secs` has passed.
+//! stops on its own when the plan is done, the lead says it is, two rounds in a row make
+//! no new progress, or `scheduler.persist_total_secs` has passed.
 use super::manager::Plan;
 use crate::types::TaskDescriptor;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-/// Rounds in a row that may change neither the plan nor the files before the level stops.
+/// Consecutive rounds without a new plan or workspace state before the level stops.
 const STALLS: usize = 2;
 /// The most rounds one request is woken for, whatever else is said.
 const ROUNDS: usize = 200;
-/// The request as quoted in each wake, at most.
-const REQUEST_CHARS: usize = 4000;
+type Mark = (Option<String>, Option<String>);
 
 /// What the persistent level says to the lead at the start of a request it carries through.
 pub const BRIEF: &str = "Work level: persistent. The person wants this carried through to the end without stopping to check in, whatever kind of work it is. Break it into steps and keep them with set_plan, marking each step's status (todo, doing, done, blocked) as it moves; start helpers with start_agent for parts that can go on alongside. The plan is the record of where the work stands, for the person and for whoever takes it over: bring it up to date the moment a step starts or ends, never only at the end. Another agent looks over the work from time to time and may send you a message while you work; weigh it and change course where it is right. Orochi wakes you again while any step is still open, so end a turn whenever it suits, but do not call the work finished until everything asked is done. Mark a step blocked, with the reason, when it needs the person's decision or something you cannot get. When everything is done or blocked, end your reply with a last line `STATUS: done` or `STATUS: blocked`.";
@@ -24,10 +23,13 @@ pub struct Persisting {
     started: Instant,
     pub descriptor: TaskDescriptor,
     request: String,
+    corrections: String,
     pub rounds: usize,
     stalls: usize,
     /// The plan and the tree as they were when the lead was last woken (or the request began).
-    mark: (Option<String>, Option<String>),
+    mark: Mark,
+    /// One more state is enough to recognize a two-state loop.
+    prior: Option<Mark>,
     /// What the lead's last reply ended saying: `done`, `blocked`, or nothing.
     said: Option<&'static str>,
     /// The last round ended in a failure rather than a reply.
@@ -44,17 +46,24 @@ impl Persisting {
         Self {
             started: Instant::now(),
             descriptor: descriptor.clone(),
-            request: crate::context::bounded(request, REQUEST_CHARS),
+            request: request.to_owned(),
+            corrections: String::new(),
             rounds: 0,
             stalls: 0,
-            mark: (None, crate::context::tree_fingerprint(root)),
+            mark: (None, crate::context::progress_fingerprint(root)),
+            prior: None,
             said: None,
             failed: false,
         }
     }
 
-    pub fn request(&self) -> &str {
-        &self.request
+    pub fn request(&self) -> String {
+        super::with_corrections(&self.request, &self.corrections)
+    }
+
+    /// Retain accepted corrections in the request used by wakes and monitoring.
+    pub fn steered(&mut self, text: &str) {
+        super::append_correction(&mut self.corrections, text);
     }
 
     /// The lead's reply to the last round.
@@ -62,7 +71,7 @@ impl Persisting {
         self.said = status_line(reply);
     }
 
-    /// Whether to wake the lead again, and with what.
+    /// Whether to wake the lead again, using only the current request's plan.
     pub fn next(&mut self, plan: Option<&Plan>, tree: Option<String>, limit: Duration) -> Round {
         let planned = plan.filter(|p| !p.plan.is_empty());
         let open: Vec<&str> = planned.map(Plan::open).unwrap_or_default();
@@ -86,20 +95,24 @@ impl Persisting {
         if self.rounds >= ROUNDS {
             return Round::Stop(format!("persistent level · stopped after {ROUNDS} rounds"));
         }
-        let mark = (planned.and_then(|p| serde_json::to_string(p).ok()), tree);
-        let moved = mark != self.mark;
+        let plan_mark = planned.and_then(|p| serde_json::to_string(p).ok());
+        let tree_moved =
+            matches!((&self.mark.1, &tree), (Some(before), Some(now)) if before != now);
+        let moved = plan_mark != self.mark.0 || tree_moved;
+        let mark = (plan_mark, tree.or_else(|| self.mark.1.clone()));
+        let repeated = self.prior.as_ref() == Some(&mark);
         // The first wake comes after the request's own turn, which is measured against the
         // state it began in, so a request that did something is never a stall.
-        self.stalls = if moved && !self.failed {
+        self.stalls = if moved && !repeated && !self.failed {
             0
         } else {
             self.stalls + 1
         };
         self.failed = false;
-        self.mark = mark;
+        self.prior = Some(std::mem::replace(&mut self.mark, mark));
         if self.stalls >= STALLS {
             return Round::Stop(format!(
-                "persistent level · {STALLS} rounds in a row changed neither the plan nor any file; stopping"
+                "persistent level · the last {STALLS} rounds changed neither the plan nor the workspace to a new state. Stopping."
             ));
         }
         self.rounds += 1;
@@ -121,7 +134,7 @@ impl Persisting {
             None => text.push_str("\n\nYou have kept no plan. Write one with set_plan listing what is left of the request, each step with its status, and carry on with it. If everything asked is already done, say so."),
         }
         text.push_str(" When everything is done or blocked, end your reply with a last line `STATUS: done` or `STATUS: blocked`.");
-        text.push_str(&format!("\n\nThe person's request:\n{}", self.request));
+        text.push_str(&format!("\n\nThe person's request:\n{}", self.request()));
         text
     }
 }
@@ -150,5 +163,152 @@ fn hours(limit: Duration) -> String {
         format!("{} h", minutes / 60)
     } else {
         format!("{minutes} min")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::context::progress_fingerprint;
+    use crate::types::Complexity;
+    use std::fs::{self, File};
+    use std::time::UNIX_EPOCH;
+
+    const LIMIT: Duration = Duration::from_secs(600);
+
+    fn request(text: &str, root: &Path) -> Persisting {
+        Persisting::new(
+            text,
+            &TaskDescriptor::synthetic("implementation", Complexity::Simple),
+            root,
+        )
+    }
+
+    #[test]
+    fn persistent_same_content_rewrites_stall() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("app");
+        let rewrite = |second| {
+            fs::write(&path, "same contents").unwrap();
+            File::open(&path)
+                .unwrap()
+                .set_modified(UNIX_EPOCH + Duration::from_secs(second))
+                .unwrap();
+        };
+        rewrite(100);
+        let metadata_mark = crate::context::tree_fingerprint(root.path()).unwrap();
+        let mut run = request("update app", root.path());
+        rewrite(200);
+        assert_ne!(
+            crate::context::tree_fingerprint(root.path()).as_ref(),
+            Some(&metadata_mark)
+        );
+        assert!(matches!(
+            run.next(None, progress_fingerprint(root.path()), LIMIT),
+            Round::Go(_)
+        ));
+        rewrite(300);
+        assert!(matches!(
+            run.next(None, progress_fingerprint(root.path()), LIMIT),
+            Round::Stop(reason) if reason.contains("changed neither")
+        ));
+    }
+
+    #[test]
+    fn persistent_content_cycle_stalls_but_equal_length_edits_advance() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("app");
+        let rewrite = |contents: &str, second| {
+            fs::write(&path, contents).unwrap();
+            File::open(&path)
+                .unwrap()
+                .set_modified(UNIX_EPOCH + Duration::from_secs(second))
+                .unwrap();
+        };
+        rewrite("A", 100);
+        let metadata_mark = crate::context::tree_fingerprint(root.path()).unwrap();
+        let mut run = request("update app", root.path());
+        rewrite("B", 100);
+        assert_eq!(
+            crate::context::tree_fingerprint(root.path()).as_ref(),
+            Some(&metadata_mark)
+        );
+        assert!(matches!(
+            run.next(None, progress_fingerprint(root.path()), LIMIT),
+            Round::Go(_)
+        ));
+        let mut step = |contents: &str, second| {
+            rewrite(contents, second);
+            run.next(None, progress_fingerprint(root.path()), LIMIT)
+        };
+        assert!(matches!(step("B", 200), Round::Go(_)));
+        assert!(matches!(step("C", 300), Round::Go(_)));
+        assert!(matches!(step("B", 400), Round::Go(_)));
+        assert!(matches!(
+            step("C", 500),
+            Round::Stop(reason) if reason.contains("changed neither")
+        ));
+    }
+
+    #[test]
+    fn persistent_plan_can_advance_when_workspace_repeats() {
+        let root = tempfile::tempdir().unwrap();
+        let mut run = request("finish both steps", root.path());
+        let mut plan = Plan {
+            plan: vec!["Implement".into(), "Verify".into()],
+            status: vec!["todo".into(), "todo".into()],
+            ..Plan::default()
+        };
+        for (first, second, tree) in [
+            ("todo", "todo", "A"),
+            ("doing", "todo", "B"),
+            ("done", "todo", "A"),
+            ("done", "doing", "B"),
+        ] {
+            plan.status = vec![first.into(), second.into()];
+            assert!(matches!(
+                run.next(Some(&plan), Some(tree.into()), LIMIT),
+                Round::Go(_)
+            ));
+        }
+        plan.status[1] = "done".into();
+        assert!(matches!(
+            run.next(Some(&plan), Some("A".into()), LIMIT),
+            Round::Stop(_)
+        ));
+    }
+
+    #[test]
+    fn persistent_new_request_wake_preserves_its_full_instruction_and_correction() {
+        let root = tempfile::tempdir().unwrap();
+        let old_plan = Plan {
+            plan: vec!["OLD task".into()],
+            status: vec!["doing".into()],
+            ..Plan::default()
+        };
+        let mut old = request("OLD task", root.path());
+        assert!(matches!(
+            old.next(Some(&old_plan), None, LIMIT),
+            Round::Go(wake) if wake.contains("OLD task")
+        ));
+        old.heard("STATUS: done");
+        assert!(matches!(
+            old.next(Some(&old_plan), None, LIMIT),
+            Round::Stop(_)
+        ));
+
+        let text = format!(
+            "別件です。単独でNEWを実装。{}末尾の制約を守る。",
+            "詳".repeat(4100)
+        );
+        let mut new = request(&text, root.path());
+        new.steered("検証は既存のテストで行う。");
+        new.heard("次の工程で検証します");
+        let Round::Go(wake) = new.next(None, progress_fingerprint(root.path()), LIMIT) else {
+            panic!("the new request still needs verification");
+        };
+        assert!(wake.contains(&text));
+        assert!(wake.contains("検証は既存のテストで行う。"));
+        assert!(!wake.contains("OLD task"));
     }
 }

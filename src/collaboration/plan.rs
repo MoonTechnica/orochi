@@ -1,9 +1,9 @@
 //! Deriving a team from the task instead of being handed one.
 //!
-//! `Plan::validate` is the contract this has to satisfy: an optional coordinator, then 1..=4
-//! implementers, 1..=4 reviewers and exactly one integrator, 3..=10 participants in that
-//! order. Everything here decides how many of each, and what the implementers own.
+//! Derive writers from independent areas or the width of the work graph.
+//! A request for a large team is a ceiling, not a reason to pad it with reviewers.
 use super::{Discussion, Part, Participant, Plan, Role, graph};
+use crate::router::roles::MAX_TEAM;
 use crate::types::{Complexity, TaskDescriptor};
 use std::{
     collections::BTreeSet,
@@ -52,7 +52,7 @@ fn repo_areas(root: &Path) -> Vec<String> {
         }
         seen.insert(name);
     }
-    seen.into_iter().take(32).collect()
+    seen.into_iter().take(MAX_TEAM).collect()
 }
 
 fn size(coordinator: bool, implementers: usize, reviewers: usize) -> usize {
@@ -72,10 +72,8 @@ fn fit(
     while size(*coordinator, *implementers, *reviewers) < total {
         if !*coordinator {
             *coordinator = true;
-        } else if *implementers < areas.min(4) {
+        } else if *implementers < areas {
             *implementers += 1;
-        } else if *reviewers < 4 {
-            *reviewers += 1;
         } else {
             break;
         }
@@ -121,16 +119,37 @@ fn reviewers(task: &TaskDescriptor) -> usize {
 /// runs at the same time, reviewers as `derive` seats them, and no coordinator — the design
 /// step was that turn. `None` when Orochi cannot order the parts or none run side by side.
 pub fn with_parts(task: &TaskDescriptor, parts: Vec<Part>) -> Option<Plan> {
-    let widest = graph::waves(&parts, 4).ok()?.iter().map(Vec::len).max()?;
+    with_parts_limit(task, parts, MAX_TEAM)
+}
+
+pub fn with_parts_limit(task: &TaskDescriptor, parts: Vec<Part>, limit: usize) -> Option<Plan> {
+    let budget = task
+        .seats
+        .unwrap_or(match task.complexity {
+            Complexity::Simple => 4,
+            Complexity::Normal => 6,
+            Complexity::Complex => 8,
+            Complexity::Extreme => 10,
+        })
+        .min(limit)
+        .min(MAX_TEAM);
+    if budget < 4 {
+        return None;
+    }
+    let readers = reviewers(task).min(budget - 3);
+    let widest = graph::waves(&parts, budget - 1 - readers)
+        .ok()?
+        .iter()
+        .map(Vec::len)
+        .max()?;
     if widest < 2 {
         return None;
     }
     let mut participants: Vec<Participant> = (1..=widest)
         .map(|index| seat(&format!("implement-{index}"), Role::Implementer))
         .collect();
-    participants.extend(
-        (1..=reviewers(task)).map(|index| seat(&format!("review-{index}"), Role::Reviewer)),
-    );
+    participants
+        .extend((1..=readers).map(|index| seat(&format!("review-{index}"), Role::Reviewer)));
     participants.push(seat("integrate", Role::Integrator));
     Some(Plan {
         participants,
@@ -141,8 +160,12 @@ pub fn with_parts(task: &TaskDescriptor, parts: Vec<Part>) -> Option<Plan> {
 
 /// A team for this task. Always valid: every count is clamped to what `Plan::validate` takes.
 pub fn derive(task: &TaskDescriptor, root: &Path) -> Plan {
+    derive_limit(task, root, MAX_TEAM)
+}
+
+pub fn derive_limit(task: &TaskDescriptor, root: &Path, limit: usize) -> Plan {
     let mut areas = areas(task);
-    if areas.len() < 2 {
+    if areas.is_empty() {
         areas = repo_areas(root);
     }
     let mut implementers = match task.complexity {
@@ -159,15 +182,16 @@ pub fn derive(task: &TaskDescriptor, root: &Path) -> Plan {
     let mut coordinator =
         implementers > 1 || task.long_horizon || task.complexity == Complexity::Extreme;
 
-    if let Some(asked) = task.seats {
-        fit(
-            &mut coordinator,
-            &mut implementers,
-            &mut reviewers,
-            areas.len().max(1),
-            asked.clamp(3, 10),
-        );
-    }
+    let requested = task
+        .seats
+        .unwrap_or_else(|| size(coordinator, implementers, reviewers));
+    fit(
+        &mut coordinator,
+        &mut implementers,
+        &mut reviewers,
+        areas.len().max(1),
+        requested.min(limit).clamp(3, MAX_TEAM),
+    );
 
     let mut participants = vec![];
     if coordinator {

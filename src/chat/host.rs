@@ -11,7 +11,7 @@
 //! alone in the window. This reads rows and types them; everything that happens next is
 //! `chat::Session`.
 use crate::{
-    activity::{Activity, Shared, share},
+    activity::{Activity, Shared, StopSeats, share},
     chat::{Options, term::Key},
     config::{Config, PermissionMode},
     storage::Store,
@@ -177,6 +177,16 @@ async fn feed(
         keys.send(Key::Paste(text.to_owned())).is_ok() && keys.send(Key::Enter).is_ok()
     };
     loop {
+        let stop = activity
+            .lock()
+            .expect("activity store")
+            .take_request_stop(&thread, &host);
+        if let Ok(Some(turn)) = stop {
+            if keys.send(Key::StopRequest(turn)).is_err() {
+                return;
+            }
+            last = Instant::now();
+        }
         let chosen = activity
             .lock()
             .expect("activity store")
@@ -195,37 +205,30 @@ async fn feed(
         let control = activity
             .lock()
             .expect("activity store")
-            .take_control(&thread);
-        if let Ok(Some((kind, payload))) = control {
-            // `stop` naming a seat, or every background seat, stops those and nothing else.
-            let helpers = payload
-                .as_deref()
-                .filter(|_| kind == "stop")
-                .and_then(|payload| serde_json::from_str::<serde_json::Value>(payload).ok())
-                .and_then(|payload| {
-                    if payload["background"] == "all" {
-                        return Some(None);
-                    }
-                    let seat = payload["seat"].as_str()?.to_owned();
-                    let role = activity
-                        .lock()
-                        .expect("activity store")
-                        .connection()
-                        .query_row("SELECT role FROM seats WHERE id=?1", [&seat], |r| {
-                            r.get::<_, String>(0)
-                        })
-                        .ok()?;
-                    Some(Some(role))
-                });
-            if let Some(name) = helpers {
-                if keys.send(Key::Stop(name)).is_err() {
+            .take_host_control(&thread);
+        if let Ok(Some((kind, payload, turn))) = control {
+            if kind == "stop"
+                && let Some(payload) = &payload
+            {
+                let key = match StopSeats::parse(payload) {
+                    Some(StopSeats::One(seat)) => Key::StopSeat {
+                        thread: thread.clone(),
+                        seat,
+                    },
+                    Some(StopSeats::AllBackground) => Key::Stop(None),
+                    None => continue,
+                };
+                if keys.send(key).is_err() {
                     return;
                 }
                 last = Instant::now();
                 continue;
             }
             let sent = match kind.as_str() {
-                "interrupt" | "stop" => keys.send(Key::Interrupt).is_ok(),
+                "interrupt" => keys
+                    .send(turn.map_or(Key::InterruptIdle, Key::InterruptTurn))
+                    .is_ok(),
+                "stop" => keys.send(Key::Interrupt).is_ok(),
                 "new" => line(&keys, "/new"),
                 // With a route, `reroute` pins it (`/model`); without one Orochi chooses again.
                 "reroute" => match payload.as_deref().filter(|p| !p.trim().is_empty()) {
@@ -446,4 +449,79 @@ pub(super) fn origin(source: Option<&str>) -> Option<&'static str> {
     ]
     .into_iter()
     .find(|s| Some(*s) == source)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::activity::Origin;
+
+    #[tokio::test]
+    async fn the_headless_feed_preserves_stop_targets_and_leaves_malformed_controls_inert() {
+        let root = tempfile::tempdir().unwrap();
+        let db = Activity::open(root.path(), 30).unwrap();
+        let (thread, turn, host) = db
+            .start_thread(
+                root.path(),
+                "salt",
+                "repo",
+                Origin::Console,
+                "check",
+                &[],
+                &Overrides::default(),
+                "ask",
+                "solo",
+            )
+            .unwrap();
+        // A previous version could have queued either of these before this host started.
+        for payload in ["broken", r#"{"seat":"gone"}"#] {
+            db.connection()
+                .execute(
+                    "INSERT INTO controls (thread_id,kind,payload,created_at) VALUES (?1,'stop',?2,1)",
+                    rusqlite::params![&thread, payload],
+                )
+                .unwrap();
+        }
+        assert!(db.stop_request(&thread, &turn).unwrap());
+        db.control(&thread, "interrupt", None).unwrap();
+        db.control(&thread, "stop", Some(r#"{"background":"all"}"#))
+            .unwrap();
+        db.control(&thread, "stop", None).unwrap();
+
+        let (keys, mut keyboard) = crate::chat::term::Keyboard::channel();
+        let activity = share(db);
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            feed(
+                None,
+                activity.clone(),
+                thread.clone(),
+                host,
+                keys,
+                Duration::from_secs(1),
+                None,
+            ),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(keyboard.next().await, Some(Key::StopRequest(turn.clone())));
+        assert_eq!(
+            keyboard.next().await,
+            Some(Key::StopSeat {
+                thread: thread.clone(),
+                seat: "gone".into()
+            })
+        );
+        assert_eq!(
+            keyboard.next().await,
+            Some(Key::InterruptTurn(turn.clone()))
+        );
+        assert_eq!(keyboard.next().await, Some(Key::Stop(None)));
+        assert_eq!(keyboard.next().await, Some(Key::Interrupt));
+        assert_eq!(keyboard.next().await, None);
+        let db = activity.lock().unwrap();
+        assert!(db.request_stop_pending(&thread, &turn).unwrap());
+        assert!(db.interrupt_pending(&thread, &turn).unwrap());
+    }
 }

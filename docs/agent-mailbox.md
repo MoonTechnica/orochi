@@ -55,6 +55,22 @@ The task prompt names the running peers and asks agents to contact each other wh
 
 Project leads can also use `message_project` for projects linked in `org.links`. During an active turn, `read_messages` includes incoming `project_messages` with the sending project and the text. Configure a link in each direction to let both leads send and reply. See [Organization design](org-design.md#46-projects).
 
+## Integrating a team
+
+`start_team` gives independent assignments separate worktrees from one snapshot. Each
+assignment's name and optional role use 1–24 lowercase ASCII letters, digits or hyphens.
+
+After reviewing completed direct reports, call `finish_team` with their
+`workspaces: [{name, workspace_id}]`. Use the ID from each report. Orochi accepts one
+batch and merges in the supplied order. Each item returns its outcome and any matching
+report. Conflicting changes are kept as a patch, or the worktree is kept if the patch
+cannot be saved. Stopping the turn cancels the remaining items at the next
+worktree boundary. When the requester leaves, its unaccepted requests expire. Accepted
+results and saved patches are retained. Orochi hands back an undelivered outcome through
+the conversation. Closing a reviewed, unchanged assignment and receiving its report
+also prevents that same report from waking the lead again.
+Use `finish_workspace` for individual worktrees and `merge_trial` to preview an integration.
+
 ## Storage and safety
 
 - Messages are stored in `activity.sqlite3` in the data directory (permissions 0600), beside the turns they belong to, so a message can be shown next to the seat that sent it. With `activity.enabled = false` they keep their own `mailbox.sqlite3` instead, with the behavior described here. Either way it is a separate file from `telemetry.sqlite3`, which holds the run records, and message bodies never enter the run records.
@@ -84,15 +100,13 @@ When several Orochi processes opened a new data directory at the same time, SQLi
 - Tool calls from Claude Code have not been verified against the real CLI, because of usage limits.
 
 A person can leave a note in the room with `orochi peers --say "…"` (`--to <name>` for one
-agent), or from the desktop window's Team pane. It is stored as an ordinary message from a
-peer named `user`, so nothing about the agent-facing protocol changes.
+agent), or from the desktop window's Team pane. The sender is recorded as `user`.
+A note addressed to a running member gets priority. A broadcast remains ordinary mail.
 
 ## Not supported
 
 - Sessions through `orochi serve` (the ACP Gateway).
 - Participation by agents started without going through Orochi.
-- Notifying an agent of an arriving message by interrupting it: a note from a person waits with the rest until the agent reads its messages. Whether agents act on one left mid-turn is **unverified** against the real CLIs.
-- Notifying an agent of an arriving message by interrupting it. Messages are delivered when the agent calls `read_messages`.
 
 ## Unit of a peer
 
@@ -118,3 +132,36 @@ In interactive mode, **several Agent sessions run concurrently inside one Orochi
 ## Display in interactive mode
 
 The interactive mode of `orochi` shows the exchanges on this mailbox as a chat. Each sender gets its own color: your own session uses the brand color, and others get a color derived from their name. Joining (`●`) and leaving (`○`) are shown too. Messages that arrive while you are typing are held back so they do not break the input line, and are shown right after you send. `/peers` shows the current peers. When your own Agent calls a mailbox tool, a status such as "Messaging another agent" is shown instead of a tool line.
+
+### Corrections while work is running
+
+Orochi offers new user instructions to ACP sessions that advertise steering. Accepted
+instructions follow the original request into later phases, quota recovery, handoffs,
+monitoring, and persistent wakes. The latest correction takes precedence. An unconfirmed
+instruction stays queued ahead of automatic handoff. Commands and attachments stay in
+the input queue, so a message after `/new` reaches the new conversation.
+`peers --to NAME --say TEXT` and direct thread notes to a running member use priority
+delivery. A lead can use `send_message` with `steer: true` for a correction to one running
+direct report. Send only the change that affects that assignment. Ordinary mail keeps its
+delivery cadence and priority receipt leaves earlier mail unread. Only a confirmed
+correction from the person to that specific session updates its request. The lead
+relays the relevant change to each affected member without forwarding private context.
+
+Interrupting the lead holds that request's reports and stops automatic follow-up. The
+next user turn can review the held results. A correction invalidates previously submitted
+merge requests for that work, including those waiting for the host to pick them up. Review
+against the latest instruction before submitting a fresh merge request.
+
+### Choosing what to stop
+
+- Esc or `orochi threads interrupt <id>` stops the lead. An interrupt between
+  persistent rounds can stop the reserved continuation of that same request.
+  It expires at the request boundary.
+- Stopping a helper checks its thread and active seat ID again at execution time.
+  A missing seat or a replacement with the same name is left alone. Stopping all
+  background work leaves the lead running.
+- **Stop everyone on this request** uses `stop_request(thread, turn)`. Its CLI equivalent
+  is `orochi threads interrupt <id> --team <running_turn>`. Use the turn shown when
+  choosing the action. A stale target returns false without trying another stop.
+  The stop covers the lead, its helpers, supervision, pending integrations and
+  automatic follow-ups for this request. Changes and reports remain available.

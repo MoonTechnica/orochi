@@ -3,6 +3,7 @@
 use super::{Mailbox, SessionPeer};
 use anyhow::{Result, ensure};
 use std::{
+    collections::BTreeMap,
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -40,7 +41,20 @@ impl Relay {
                 let Ok(mailbox) = Mailbox::open(&data, &config) else {
                     return;
                 };
-                while !stopped.load(Ordering::Acquire) {
+                let mut receipts: BTreeMap<PathBuf, String> = BTreeMap::new();
+                loop {
+                    // The sandbox writes this marker only after successfully flushing stdout.
+                    receipts.retain(|marker, receipt| {
+                        if marker.is_file() && mailbox.receive_finish(receipt, &id).is_ok() {
+                            let _ = std::fs::remove_file(marker);
+                            false
+                        } else {
+                            true
+                        }
+                    });
+                    if stopped.load(Ordering::Acquire) {
+                        break;
+                    }
                     let Ok(entries) = std::fs::read_dir(directory.path()) else {
                         break;
                     };
@@ -61,19 +75,25 @@ impl Relay {
                         else {
                             continue;
                         };
-                        if let Some(reply) = super::rpc(&mailbox, &id, offer, &request) {
+                        if let Some((reply, receipt)) = super::rpc(&mailbox, &id, offer, &request) {
                             let result = (|| -> Result<()> {
                                 let mut temporary =
                                     tempfile::NamedTempFile::new_in(directory.path())?;
                                 std::io::Write::write_all(
                                     &mut temporary,
-                                    &serde_json::to_vec(&reply)?,
+                                    &serde_json::to_vec(&serde_json::json!({
+                                        "reply": reply,
+                                        "ack": receipt.is_some(),
+                                    }))?,
                                 )?;
                                 temporary.persist(path.with_extension("response"))?;
                                 Ok(())
                             })();
                             if result.is_err() {
                                 return;
+                            }
+                            if let Some(receipt) = receipt {
+                                receipts.insert(path.with_extension("received"), receipt);
                             }
                         }
                         let _ = std::fs::remove_file(path);

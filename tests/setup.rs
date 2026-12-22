@@ -1142,3 +1142,187 @@ fn setup_installs_the_browser_engine_last_and_a_release_without_one_does_not_fai
     let progress = setup::Progress::read(&machine.data()).unwrap();
     assert_eq!(progress.steps.last().unwrap().state, "skipped");
 }
+
+#[test]
+fn antigravity_upgrades_legacy_server_only_when_cli_supports_acp() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let agy = bin.join("agy");
+    executable(
+        &agy,
+        "#!/bin/sh\nif [ \"$1\" = \"--help\" ]; then\n  printf 'Available subcommands:\\n  acp  Start ACP server\\n'\n  exit 0\nfi\nexit 1\n",
+    );
+
+    // Default enabled legacy install switches to `agy acp`.
+    let mut config = Config::default();
+    config.discovery.auto_add = false;
+    let mut entry = AgentConfig::preset("antigravity", Provider::GOOGLE, "agy_acp_server.par", &[]);
+    entry.env.insert("PATH".into(), bin.display().to_string());
+    config.agents = vec![entry];
+    assert!(setup::upgrade_antigravity_acp(
+        &mut config,
+        Some(dir.path())
+    ));
+    assert_eq!(config.agents[0].command, agy.display().to_string());
+    assert_eq!(config.agents[0].args, vec!["acp"]);
+
+    // Older CLI lacking `acp` keeps the legacy standalone server fallback.
+    let old_bin = dir.path().join("old-bin");
+    std::fs::create_dir_all(&old_bin).unwrap();
+    executable(
+        &old_bin.join("agy"),
+        "#!/bin/sh\nprintf 'Available subcommands:\\n  login  Sign in\\n'\nexit 0\n",
+    );
+    let mut old_cfg = Config::default();
+    old_cfg.discovery.auto_add = false;
+    let mut old_entry =
+        AgentConfig::preset("antigravity", Provider::GOOGLE, "agy_acp_server.par", &[]);
+    old_entry
+        .env
+        .insert("PATH".into(), old_bin.display().to_string());
+    old_cfg.agents = vec![old_entry];
+    assert!(!setup::upgrade_antigravity_acp(
+        &mut old_cfg,
+        Some(dir.path())
+    ));
+    assert_eq!(old_cfg.agents[0].command, "agy_acp_server.par");
+    assert!(old_cfg.agents[0].args.is_empty());
+
+    // Manually configured command is preserved even when `agy` supports `acp`.
+    let mut custom_cfg = Config::default();
+    custom_cfg.discovery.auto_add = false;
+    let mut custom_entry = AgentConfig::preset(
+        "antigravity",
+        Provider::GOOGLE,
+        "/custom/path/agy_acp_server.par",
+        &[],
+    );
+    custom_entry
+        .env
+        .insert("PATH".into(), bin.display().to_string());
+    custom_cfg.agents = vec![custom_entry];
+    assert!(!setup::upgrade_antigravity_acp(
+        &mut custom_cfg,
+        Some(dir.path())
+    ));
+    assert_eq!(
+        custom_cfg.agents[0].command,
+        "/custom/path/agy_acp_server.par"
+    );
+}
+
+#[test]
+fn antigravity_signed_in_recognizes_login_status_without_reading_secrets() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let agy = bin.join("agy");
+    executable(
+        &agy,
+        "#!/bin/sh\nif [ \"$1\" = \"login\" ] && [ \"$2\" = \"--status\" ]; then\n  echo \"SECRET_TOKEN_SHOULD_NOT_APPEAR\"\n  exit 0\nfi\nexit 1\n",
+    );
+
+    let mut config = Config::default();
+    config.discovery.auto_add = false;
+    let mut entry = AgentConfig::preset(
+        "antigravity",
+        Provider::GOOGLE,
+        &agy.display().to_string(),
+        &["acp"],
+    );
+    entry.env.insert("PATH".into(), bin.display().to_string());
+    config.agents = vec![entry];
+
+    let status = setup::status_with(&config, &dir.path().join("config.toml"), dir.path(), true);
+    let agy_state = &status.agents[0];
+    assert_eq!(agy_state.signed_in, Some(true));
+    assert!(agy_state.usable);
+    assert!(!setup::describe(&status).contains("SECRET_TOKEN_SHOULD_NOT_APPEAR"));
+
+    // Non-zero exit status does not fail or leak anything; on machines without a local
+    // settings.json/credentials file, signed_in will not be Some(true).
+    executable(
+        &agy,
+        "#!/bin/sh\nif [ \"$1\" = \"login\" ] && [ \"$2\" = \"--status\" ]; then\n  echo \"SECRET_TOKEN_SHOULD_NOT_APPEAR\"\n  exit 1\nfi\nexit 1\n",
+    );
+    let status = setup::status_with(&config, &dir.path().join("config.toml"), dir.path(), true);
+    assert!(!setup::describe(&status).contains("SECRET_TOKEN_SHOULD_NOT_APPEAR"));
+    if !std::env::var_os("HOME").is_some_and(|h| {
+        let home = PathBuf::from(h);
+        home.join(".gemini/antigravity-cli/settings.json").is_file()
+            || home
+                .join(".config/gcloud/application_default_credentials.json")
+                .is_file()
+    }) {
+        assert_ne!(status.agents[0].signed_in, Some(true));
+    }
+}
+
+#[test]
+fn antigravity_config_only_settings_is_not_credentials() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let settings = home.join(".gemini/antigravity-cli/settings.json");
+    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    std::fs::write(&settings, "{\"modelProvider\":\"gemini\"}\n").unwrap();
+
+    let h = orochi::harness::known()
+        .get("antigravity")
+        .expect("antigravity harness");
+    assert!(
+        h.signin
+            .carried
+            .contains(&".gemini/antigravity-cli/settings.json".to_owned()),
+        "settings.json must be marked carried so config-only files are not treated as credentials"
+    );
+    assert!(
+        h.signin
+            .files
+            .contains(&".config/gcloud/application_default_credentials.json".to_owned())
+            && !h
+                .signin
+                .carried
+                .contains(&".config/gcloud/application_default_credentials.json".to_owned()),
+        "ADC file must remain a credential file"
+    );
+}
+
+#[test]
+fn login_requests_clear_only_matching_or_older_observations_for_cli_and_acp() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = orochi::storage::Store::open(dir.path()).unwrap();
+
+    // Ordinary CLI agent (claude) and ACP provider (antigravity).
+    store.request_login("claude").unwrap();
+    store.request_login("antigravity").unwrap();
+    let initial = store.login_requests().unwrap();
+    let claude_t1 = *initial.get("claude").expect("claude pending");
+    let agy_t1 = *initial.get("antigravity").expect("antigravity pending");
+
+    // Stale completion timestamp must not clear either pending request.
+    store.signed_in("claude", claude_t1 - 1).unwrap();
+    store.signed_in("antigravity", agy_t1 - 1).unwrap();
+    let after_stale = store.login_requests().unwrap();
+    assert_eq!(after_stale.get("claude"), Some(&claude_t1));
+    assert_eq!(after_stale.get("antigravity"), Some(&agy_t1));
+
+    // Exact observed timestamp clears the matching request.
+    store.signed_in("claude", claude_t1).unwrap();
+    store.signed_in("antigravity", agy_t1).unwrap();
+    let after_clear = store.login_requests().unwrap();
+    assert!(!after_clear.contains_key("claude"));
+    assert!(!after_clear.contains_key("antigravity"));
+
+    // Concurrent newer request recorded after start remains after older session succeeds.
+    store.request_login("claude").unwrap();
+    let claude_t2 = *store.login_requests().unwrap().get("claude").unwrap();
+    store.request_login("claude").unwrap();
+    let claude_t3 = *store.login_requests().unwrap().get("claude").unwrap();
+    assert!(claude_t3 > claude_t2);
+    store.signed_in("claude", claude_t2).unwrap();
+    assert_eq!(
+        store.login_requests().unwrap().get("claude"),
+        Some(&claude_t3)
+    );
+}

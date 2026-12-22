@@ -93,7 +93,12 @@ impl Closed {
 
     /// One paragraph for the lead or the user.
     pub fn describe(&self) -> String {
-        let mut text = format!("workspace `{}` closed", self.name);
+        let state = if self.how == "retained" {
+            "retained"
+        } else {
+            "closed"
+        };
+        let mut text = format!("workspace `{}` {state}", self.name);
         if self.changed.is_empty() {
             text.push_str(": it changed nothing");
         } else if !self.merged.is_empty() {
@@ -141,6 +146,11 @@ pub struct Workspaces {
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Workspace {
+    /// A retained name and path can both be reused after a close.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<uuid::Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_id: Option<uuid::Uuid>,
     pub name: String,
     pub root: PathBuf,
     pub base: String,
@@ -151,6 +161,40 @@ pub struct Workspace {
     /// report works for a lead other than the one in the user's tree. None is the user's tree.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<String>,
+    /// Repository-relative ownership of one parallel assignment. Legacy/single worktrees
+    /// have no such restriction. Check both ordinary finishes and managed merge trials.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paths: Vec<String>,
+}
+
+impl Workspace {
+    fn check_paths(&self, paths: &[String]) -> Result<()> {
+        if !self.paths.is_empty() {
+            for path in paths {
+                ensure!(
+                    self.paths
+                        .iter()
+                        .any(|area| Path::new(path).starts_with(area)),
+                    "workspace {} changed {} outside its assignment ({})",
+                    self.name,
+                    path,
+                    self.paths.join(", ")
+                );
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn check_trial(&self, head: &str) -> Result<()> {
+        if !self.paths.is_empty() {
+            let paths = changed(&self.root, &self.base, head)?
+                .into_iter()
+                .map(|(_, path)| path)
+                .collect::<Vec<_>>();
+            self.check_paths(&paths)?;
+        }
+        Ok(())
+    }
 }
 
 pub const DEFAULT_TEMPLATE: &str = "{repository}/.orochi/sessions";
@@ -369,6 +413,19 @@ impl Workspaces {
         title: &str,
         parent: Option<&str>,
     ) -> Result<PathBuf> {
+        self.create_scoped(name, title, parent, None, &[])
+    }
+
+    /// A group of writers branches from a single snapshot taken by the host. Neither a
+    /// revision nor a worktree path can be chosen by a caller over the mailbox.
+    pub(crate) fn create_scoped(
+        &mut self,
+        name: &str,
+        title: &str,
+        parent: Option<&str>,
+        common_base: Option<&str>,
+        paths: &[String],
+    ) -> Result<PathBuf> {
         let source = match parent {
             None => self.source.clone(),
             Some(parent) => self
@@ -400,8 +457,39 @@ impl Workspaces {
         };
         let repository = PathBuf::from(git(&source, &["rev-parse", "--show-toplevel"])?);
         let relative = source.strip_prefix(&repository)?;
-        let base =
-            snapshot(&source).context("writable helpers require a Git repository with a commit")?;
+        let paths = paths
+            .iter()
+            .map(|path| {
+                relative
+                    .join(path)
+                    .to_str()
+                    .map(str::to_owned)
+                    .context("non-UTF8 assignment path")
+            })
+            .collect::<Result<Vec<_>>>()?;
+        if !paths.is_empty() {
+            let keys: Vec<_> = paths.iter().map(|p| p.to_lowercase()).collect();
+            for other in self
+                .workspaces
+                .iter()
+                .filter(|w| w.parent.as_deref() == parent)
+            {
+                let assigned: Vec<_> = other.paths.iter().map(|p| p.to_lowercase()).collect();
+                ensure!(
+                    !crate::collaboration::graph::overlap(&keys, &assigned),
+                    "overlap with open workspace {}. Integrate it before starting this assignment",
+                    other.name
+                );
+            }
+            if let Some(owner) = parent.and_then(|n| self.find(n)) {
+                owner.check_paths(&paths)?;
+            }
+        }
+        let base = if let Some(base) = common_base {
+            base.to_owned()
+        } else {
+            snapshot(&source).context("writable helpers require a Git repository with a commit")?
+        };
         git(
             &source,
             &[
@@ -413,11 +501,14 @@ impl Workspaces {
             ],
         )?;
         self.workspaces.push(Workspace {
+            id: Some(uuid::Uuid::new_v4()),
+            parent_id: parent.and_then(|name| self.find(name)).and_then(|w| w.id),
             name: root.0,
             root: root.1.join(relative),
             base,
             title: title.trim().chars().take(80).collect(),
             parent: parent.map(str::to_owned),
+            paths,
         });
         self.save()?;
         Ok(root.1.join(relative))
@@ -485,6 +576,21 @@ impl Workspaces {
     /// Closes one worktree: what it changed goes where `how` says, and the worktree goes
     /// whatever happens. `title` names the commit and the pull request.
     pub fn close(&mut self, name: &str, how: Finish, tools: &Tools, title: &str) -> Result<Closed> {
+        self.close_inner(name, how, tools, title, false)
+    }
+
+    pub(crate) fn close_reviewed(&mut self, name: &str, tools: &Tools) -> Result<Closed> {
+        self.close_inner(name, Finish::Merge, tools, "", true)
+    }
+
+    fn close_inner(
+        &mut self,
+        name: &str,
+        how: Finish,
+        tools: &Tools,
+        title: &str,
+        preserve_on_patch_failure: bool,
+    ) -> Result<Closed> {
         let index = self
             .workspaces
             .iter()
@@ -508,7 +614,8 @@ impl Workspaces {
             .find(|t| !t.is_empty())
             .map(str::to_owned)
             .unwrap_or_else(|| format!("Orochi workspace {name}"));
-        let Some(head) = committed(&worktree, &title)? else {
+        let head = committed(&worktree, &title)?;
+        if head == base {
             self.remove(name)?;
             return Ok(closed);
         };
@@ -516,6 +623,10 @@ impl Workspaces {
             .into_iter()
             .map(|(_, path)| path)
             .collect();
+        if closed.changed.is_empty() {
+            self.remove(name)?;
+            return Ok(closed);
+        }
         let keep = |closed: &mut Closed, this: &Self| match this
             .write_patch(&worktree, &base, &head, name)
         {
@@ -524,6 +635,10 @@ impl Workspaces {
         };
         match how {
             Finish::Discard => keep(&mut closed, self),
+            _ if let Err(error) = self.workspaces[index].check_paths(&closed.changed) => {
+                closed.error = Some(error.to_string());
+                keep(&mut closed, self);
+            }
             Finish::Merge => {
                 match self.merge(&worktree, &base, &head, name, &self.merge_top(index)?) {
                     Ok((merged, conflicts)) if conflicts.is_empty() => closed.merged = merged,
@@ -554,7 +669,20 @@ impl Workspaces {
                 }
             }
         }
-        self.remove(name)?;
+        if preserve_on_patch_failure
+            && closed.patch.is_none()
+            && (closed.error.is_some() || !closed.conflicts.is_empty())
+        {
+            closed.how = "retained".into();
+            return Ok(closed);
+        }
+        if let Err(error) = self.remove(name) {
+            if !preserve_on_patch_failure {
+                return Err(error);
+            }
+            // Keep the merge and patch details even if workspace cleanup fails.
+            closed.error = Some(format!("workspace cleanup failed: {error:#}"));
+        }
         Ok(closed)
     }
 
@@ -585,9 +713,14 @@ impl Workspaces {
         let mut names = self.names();
         names.sort_by_key(|name| std::cmp::Reverse(self.depth(name)));
         for name in names {
-            match self.close(&name, Finish::Discard, tools, "") {
+            match self.close_inner(&name, Finish::Discard, tools, "", true) {
                 Ok(mut result) => {
-                    result.how = "closed".into();
+                    result.how = if self.find(&name).is_some() {
+                        "retained"
+                    } else {
+                        "closed"
+                    }
+                    .into();
                     closed.push(result);
                 }
                 Err(error) => {
@@ -821,32 +954,44 @@ impl Workspaces {
 }
 
 /// Commits everything the worktree holds against what it started from, as Orochi, and
-/// says the commit; `None` where it changed nothing.
-fn committed(worktree: &Path, title: &str) -> Result<Option<String>> {
+/// returns HEAD when the work is already committed.
+fn committed(worktree: &Path, title: &str) -> Result<String> {
     let mut add = vec!["add", "-A", "--", "."];
     add.extend(SNAPSHOT_EXCLUDES);
     git(worktree, &add)?;
     if git_ok(worktree, &["diff", "--cached", "--quiet"])? {
-        return Ok(None);
+        // The agent may already have committed its work (including a clean HEAD).
+        return git(worktree, &["rev-parse", "HEAD"]);
     }
     let mut args = IDENTITY.to_vec();
     args.extend(["commit", "-q", "--no-verify", "-m", title]);
     git(worktree, &args)?;
-    Ok(Some(git(worktree, &["rev-parse", "HEAD"])?))
+    git(worktree, &["rev-parse", "HEAD"])
 }
 
 /// `(status, path)` for each path `head` differs from `base` in, relative to the repository.
 fn changed(worktree: &Path, base: &str, head: &str) -> Result<Vec<(String, String)>> {
-    Ok(git(
+    // -z keeps spaces, Japanese names and tabs intact, with no Git quoting.
+    let bytes = git_bytes(
         worktree,
-        &["diff", "--name-status", "--no-renames", base, head],
-    )?
-    .lines()
-    .filter_map(|line| {
-        let (status, path) = line.split_once('\t')?;
-        Some((status.trim().to_owned(), path.trim().to_owned()))
-    })
-    .collect())
+        &[
+            "diff",
+            "--name-status",
+            "--no-renames",
+            "-z",
+            base,
+            head,
+            "--",
+        ],
+    )?;
+    let text = std::str::from_utf8(&bytes).context("non-UTF8 file in workspace")?;
+    let mut fields = text.split_terminator('\0');
+    let mut changes = vec![];
+    while let Some(status) = fields.next() {
+        let path = fields.next().context("incomplete Git path")?;
+        changes.push((status.to_owned(), path.to_owned()));
+    }
+    Ok(changes)
 }
 
 /// What one worktree has changed so far, for the report that hands it to the lead.

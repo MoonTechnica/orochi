@@ -1,5 +1,7 @@
 pub mod quota;
+mod team;
 
+use self::team::Replacement;
 use crate::{
     acp::{Client, ExecutionEvent, Progress, ResumeSession},
     agents::{AgentError, ErrorKind},
@@ -58,6 +60,7 @@ pub async fn discover(
         false,
         &[],
         None,
+        &Default::default(),
     )
     .await
 }
@@ -75,10 +78,22 @@ pub(crate) async fn discover_as(
     peer: Option<&str>,
     read_only: bool,
     mcp: &[crate::config::McpServerConfig],
+    request: &str,
 ) -> Result<(Vec<Client>, Vec<DiscoveryFailure>)> {
     discover_agents(
-        config, root, store, only_agent, permission, events, model, false, peer, read_only, mcp,
+        config,
+        root,
+        store,
+        only_agent,
+        permission,
+        events,
+        model,
+        false,
+        peer,
+        read_only,
+        mcp,
         None,
+        &crate::router::mcp_intent::Restrictions::parse(request),
     )
     .await
 }
@@ -99,6 +114,7 @@ async fn discover_agents(
     read_only: bool,
     mcp: &[crate::config::McpServerConfig],
     resume: Option<ResumeSession<'_>>,
+    limits: &crate::router::mcp_intent::Restrictions,
 ) -> Result<(Vec<Client>, Vec<DiscoveryFailure>)> {
     let runtime = store.runtime()?;
     let timeout = Duration::from_secs(config.scheduler.discovery_timeout_secs);
@@ -151,7 +167,7 @@ async fn discover_agents(
             configs.push(agent.clone());
         }
     }
-    let results: Vec<_> = stream::iter(configs.into_iter().map(|agent| {
+    let mut results = stream::iter(configs.into_iter().map(|agent| {
         let events = events.clone();
         let mut mcp = mcp.to_vec();
         // Runner mode: the agent runs here and reaches the project's runtime through the
@@ -227,6 +243,7 @@ async fn discover_agents(
                             })
                             .unwrap_or_default()
                     },
+                    limits.clone(),
                 ),
             )
             .await
@@ -239,11 +256,9 @@ async fn discover_agents(
             (agent, result)
         }
     }))
-    .buffer_unordered(4)
-    .collect()
-    .await;
+    .buffer_unordered(4);
     let mut clients = Vec::new();
-    for (agent, result) in results {
+    while let Some((agent, result)) = results.next().await {
         match result {
             Ok(client) => {
                 save_quota(store, &client)?;
@@ -258,6 +273,11 @@ async fn discover_agents(
                     missing: false,
                     login_at,
                 });
+                // A stop during session/new or session/load applies to the request,
+                // including adapters already ready and probes still in flight.
+                if !include_advisers && error.kind.stops_turn() {
+                    return Ok((Vec::new(), failures));
+                }
             }
         }
     }
@@ -343,6 +363,8 @@ pub struct RunOptions {
     /// phases). Passed on so one turn is classified once and every decision reads the same
     /// answer, rather than the scheduler asking again about text the console rewrote.
     pub descriptor: Option<TaskDescriptor>,
+    /// Assignment text for tool and skill selection, before team instructions are added.
+    pub routing_request: Option<String>,
     /// What to ask of the model for this run, where it is a part of the task rather than the
     /// whole of it: the phase that carries out a settled plan asks less than the phase that
     /// arrives at one. `None` asks for the task's own complexity. It reaches the scorer and
@@ -392,6 +414,7 @@ pub struct RoutePlan {
     pub candidates: Vec<ExecutionCandidate>,
     pub discovery_failures: Vec<DiscoveryFailure>,
     pub execution: profiles::Preview,
+    pub staffing: crate::router::staffing::Staffing,
     pub profile_blocks: BTreeSet<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cached_at: Option<i64>,
@@ -453,12 +476,25 @@ pub async fn run_turn(
     result
 }
 
+/// An isolated assignment ended without delivering the requested work.
+pub(crate) const INCOMPLETE_EXIT: u8 = 3;
+
 /// The seat that owns this work also owns its interruption. Another seat or
 /// process finishing at the same time cannot change this turn's outcome.
 #[derive(Default)]
 pub(crate) struct Turn {
+    pub(crate) isolated_worktree: bool,
+    pub(crate) inherited_mcp: crate::router::mcp_intent::Restrictions,
     pub continuation: Option<Continuation>,
+    pub interrupt: Option<crate::interrupt::Since>,
     pub interruption: Option<ErrorKind>,
+    pub user_interrupted: bool,
+    pub user_followup_pending: bool,
+    /// The person's selectors, before chat adds defaults from a loaded session.
+    pub lead_overrides: Option<Overrides>,
+    /// Failed lead routes belong to this request, including its report wakes.
+    pub retired: BTreeSet<(String, String)>,
+    pub pause_reports: bool,
     pub unfinished: context::Handoff,
     pub quota_reset: Option<i64>,
     /// A loaded session already has this history. Only its replacement needs a copy.
@@ -478,10 +514,11 @@ pub(crate) async fn run_tracked(
     // With a seat to fill, everything this run emits passes through the store on its way to
     // the caller. Without one nothing is written, which is what an adviser, a classifier and
     // `activity.enabled = false` all are.
-    let tee = options.seat.clone().map(|seat| {
+    let recorded_seat = options.seat.clone();
+    let tee = recorded_seat.as_ref().map(|seat| {
         crate::activity::recorder::Tee::start(
             seat.store.clone(),
-            crate::activity::recorder::Seat::from(&seat),
+            crate::activity::recorder::Seat::from(seat),
             config.activity.thinking,
             events.clone(),
             // Nothing is listening: this run's reply belongs on stdout, as it did before the
@@ -510,6 +547,24 @@ pub(crate) async fn run_tracked(
     if let Some(tee) = tee {
         tee.finish().await;
     }
+    // An ACP end_turn can precede a lengthy check or a replacement. Only the
+    // scheduler's final verdict closes this seat, after the recorder drains.
+    if let Some(seat) = recorded_seat {
+        use crate::activity::SeatState;
+        let state = match result {
+            Ok(0) => SeatState::Done,
+            Ok(130) => SeatState::Cancelled,
+            _ => SeatState::Failed,
+        };
+        if let Err(error) = seat
+            .store
+            .lock()
+            .expect("activity store")
+            .seat_state(&seat.seat, state)
+        {
+            tracing::debug!(%error,"final seat state not recorded");
+        }
+    }
     result
 }
 
@@ -535,8 +590,22 @@ async fn run_recorded(
     let since = if options.background {
         crate::interrupt::never()
     } else {
-        crate::interrupt::mark()
+        turn.interrupt.unwrap_or_else(crate::interrupt::mark)
     };
+    if since.interrupted() {
+        return Ok(130);
+    }
+    let writing_lead = config.adaptive.project_team && team::writing_lead(&options);
+    let initial_head =
+        (turn.isolated_worktree && options.interactive && !options.dry_run && !options.read_only)
+            .then(|| team::clean_head(root))
+            .flatten();
+    // A restored session can supply defaults, but it cannot grant permission to
+    // discard a route, mode or reasoning selector explicitly given for this turn.
+    let requested_overrides = turn
+        .lead_overrides
+        .clone()
+        .unwrap_or_else(|| options.overrides.clone());
     let mut report = |progress: Progress| {
         if let Some(events) = &events {
             let _ = events.send(ExecutionEvent::Progress(progress));
@@ -657,7 +726,13 @@ async fn run_recorded(
         );
     }
     let choices = crate::mcp::choices(store.data_dir(), &repository_id);
-    let inventory = crate::mcp::Inventory::resolve(&config.mcp, root, &choices);
+    let mut inventory = crate::mcp::Inventory::resolve(&config.mcp, root, &choices);
+    let routing_request = options.routing_request.as_deref().unwrap_or(&options.task);
+    let mut mcp_limits = turn.inherited_mcp.clone();
+    mcp_limits.extend(crate::router::mcp_intent::Restrictions::parse(
+        routing_request,
+    ));
+    inventory.focus_with_limits(config, &descriptor, routing_request, &mcp_limits);
     let vault = crate::mcp::oauth::Vault::new(store.data_dir(), &config.mcp);
     let notify = |note: String| {
         if loud {
@@ -750,8 +825,9 @@ async fn run_recorded(
         (vec![], failures)
     } else {
         tokio::select! {
-            result = discover_agents(config, root, store, options.overrides.agent.as_deref(), options.permission, events.clone(), options.overrides.model.as_deref(), false, options.peer.as_deref(), options.read_only, &[], direct_resume) => result?,
+            biased;
             _ = since.wait() => return Ok(130),
+            result = discover_agents(config, root, store, options.overrides.agent.as_deref(), options.permission, events.clone(), options.overrides.model.as_deref(), false, options.peer.as_deref(), options.read_only, &[], direct_resume, &mcp_limits) => result?,
         }
     };
     let report_failures = |failures: &[DiscoveryFailure]| {
@@ -768,15 +844,20 @@ async fn run_recorded(
     };
     if !options.dry_run {
         report_failures(&failures);
+        if let Some(stop) = failures.iter().find(|f| f.kind.stops_turn()) {
+            turn.interruption = Some(stop.kind);
+            return Ok(130);
+        }
     }
     let mut limits = quota::Limits::default();
     limits.discovered(&failures);
     let mut attempted = BTreeSet::new();
     let mut retryable = BTreeSet::new();
     let mut failed_agents = BTreeSet::new();
-    let mut failed_models = BTreeSet::new();
-    let mut spare_model_agent: Option<String> = None;
+    let mut failed_models = turn.retired.clone();
+    let mut spare_model_agents: Vec<String> = Vec::new();
     let mut previous_agent: Option<String> = None;
+    let mut replacement = None;
     let mut initial_tree = None;
     // The session an attempt broke off in, by agent: a retry on that agent carries on in it
     // where the agent can load one, with what it had read and done, instead of starting over.
@@ -784,7 +865,7 @@ async fn run_recorded(
     let mut envelope = None;
     let task_id = uuid::Uuid::new_v4().to_string();
     let mut last_failure = None;
-    let catalog = profiles::Catalog::default();
+    let catalog = profiles::Catalog::new(root);
     // A conversation may pass a step to each available agent once, even
     // where the budget for retries on the same route is one. There is one
     // workspace lock, event stream, seat and telemetry task for all of them.
@@ -796,10 +877,17 @@ async fn run_recorded(
     };
     let mut attempts = 0;
     loop {
+        if since.interrupted() {
+            return Ok(130);
+        }
         if attempts >= limit {
             break;
         }
-        if options.interactive && previous_agent.is_some() && options.overrides.agent.is_some() {
+        if replacement.is_none()
+            && options.interactive
+            && previous_agent.is_some()
+            && options.overrides.agent.is_some()
+        {
             // A loaded session only discovered its own agent. Defer probing
             // alternatives until it actually fails. No session ID, mode,
             // reasoning selector or MCP authorization follows it across.
@@ -818,19 +906,49 @@ async fn run_recorded(
                 client.stop().await;
             }
             (clients, failures) = tokio::select! {
-                result = discover_agents(&others, root, store, None, options.permission, events.clone(), None, false, options.peer.as_deref(), options.read_only, &[], None) => result?,
+                biased;
                 _ = since.wait() => return Ok(130),
+                result = discover_agents(&others, root, store, None, options.permission, events.clone(), None, false, options.peer.as_deref(), options.read_only, &[], None, &mcp_limits) => result?,
             };
             limits.discovered(&failures);
             report_failures(&failures);
+            if let Some(stop) = failures.iter().find(|f| f.kind.stops_turn()) {
+                turn.interruption = Some(stop.kind);
+                return Ok(130);
+            }
         }
         let attempt = attempts;
         let runtime = store.runtime()?;
-        let refs: Vec<_> = clients
-            .iter()
-            .map(|c| (&c.config, &c.capabilities))
-            .chain(cached.iter().map(|(agent, caps, _)| (agent, caps)))
-            .collect();
+        // Remove rejected routes before scoring. A rejected model must not mask
+        // an eligible alternative through the scorer's occupancy or reserve rules.
+        let filtering = replacement.is_some() || !turn.retired.is_empty();
+        let handoff_caps: Vec<_> = if filtering {
+            clients
+                .iter()
+                .filter(|client| !failed_agents.contains(&client.config.id))
+                .map(|client| {
+                    let mut caps = client.capabilities.clone();
+                    caps.models.retain(|model| {
+                        !failed_models.contains(&(client.config.id.clone(), model.model.clone()))
+                    });
+                    (&client.config, caps)
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let refs: Vec<_> = if filtering {
+            handoff_caps
+                .iter()
+                .map(|(agent, caps)| (*agent, caps))
+                .collect()
+        } else {
+            clients
+                .iter()
+                .map(|c| (&c.config, &c.capabilities))
+                .chain(cached.iter().map(|(agent, caps, _)| (agent, caps)))
+                .collect()
+        };
         if let Some(place) = &options.place {
             tokio::select! {
                 _ = place.turn() => {}
@@ -867,7 +985,12 @@ async fn run_recorded(
         };
         let mut ranked = score(&options.overrides)?;
         // A session mode carried over from an earlier turn may not exist for this model.
-        if ranked.is_empty() && !refs.is_empty() && options.overrides.mode.take().is_some() {
+        if replacement.is_none()
+            && !((turn.isolated_worktree || filtering) && requested_overrides.mode.is_some())
+            && ranked.is_empty()
+            && !refs.is_empty()
+            && options.overrides.mode.take().is_some()
+        {
             if loud {
                 eprintln!("The chosen mode is unavailable here; continuing without it.");
             } else {
@@ -878,6 +1001,16 @@ async fn run_recorded(
             }
             ranked = score(&options.overrides)?;
         }
+        if !ranked.is_empty() && !options.dry_run && attempt == 0 {
+            for reason in &profile_blocks {
+                if let Some((_, requirement)) = reason.split_once(" requires MCP server ")
+                    && let Some((name, _)) = requirement.split_once(" (")
+                    && !mcp_limits.allows(name)
+                {
+                    notify(format!("{reason} · excluded by this request"));
+                }
+            }
+        }
         // Different reasoning or mode selectors cannot repair a rejected model.
         if !failed_models.is_empty() {
             ranked.retain(|c| !failed_models.contains(&(c.agent.clone(), c.model.clone())));
@@ -886,11 +1019,12 @@ async fn run_recorded(
         // task's profile/MCP gates. Only then reopen an account known to
         // offer another model. Never restart the rejected model itself.
         if ranked.is_empty()
-            && let Some(agent) = spare_model_agent.take()
+            && let Some(agent) = spare_model_agents.pop()
         {
             let (mut reopened, unavailable) = tokio::select! {
-                result = discover_agents(config, root, store, Some(&agent), options.permission, events.clone(), None, false, options.peer.as_deref(), options.read_only, &[], None) => result?,
+                biased;
                 _ = since.wait() => return Ok(130),
+                result = discover_agents(config, root, store, Some(&agent), options.permission, events.clone(), options.overrides.model.as_deref(), false, options.peer.as_deref(), options.read_only, &[], None, &mcp_limits) => result?,
             };
             report_failures(&unavailable);
             if let Some(stop) = unavailable.iter().find(|f| f.kind.stops_turn()) {
@@ -899,16 +1033,15 @@ async fn run_recorded(
             }
             limits.discovered(&unavailable);
             failures.extend(unavailable);
-            if !reopened.is_empty() {
-                clients.append(&mut reopened);
-                continue;
-            }
+            clients.append(&mut reopened);
+            continue;
         }
         // Also applies to the second discovery, when a pinned conversation
         // has just run out of room. A connected but ineligible client (e.g.
         // missing a required MCP server) cannot take over the work.
         // Do not put that conversation to sleep behind the original limit.
         if !options.dry_run
+            && !matches!(replacement, Some(Replacement::Unedited(_)))
             && ranked.is_empty()
             && failures.iter().any(|f| f.kind == ErrorKind::Authentication)
         {
@@ -930,10 +1063,6 @@ async fn run_recorded(
             let pinned = options.overrides.agent.as_deref();
             let pinned_reset = pinned.and_then(|id| limits.agent_reset(id, &runtime, now()));
             let first = failures.iter().find(|f| pinned == Some(&f.agent));
-            if let Some(failure) = first.filter(|f| f.kind.stops_turn()) {
-                turn.interruption = Some(failure.kind);
-                return Ok(130);
-            }
             if !loud && let Some(f) = first.filter(|f| f.missing) {
                 report(Progress::Unavailable {
                     agent: f.agent.clone(),
@@ -1050,16 +1179,25 @@ async fn run_recorded(
                 &config.extensions,
                 store.data_dir(),
                 agent.sandboxed,
-                &options.task,
+                options.routing_request.as_deref().unwrap_or(&options.task),
                 fresh,
             );
             let plan = RoutePlan {
+                staffing: crate::router::staffing::Staffing::assess(
+                    config,
+                    store,
+                    root,
+                    &descriptor,
+                    &options.task,
+                    options.read_only,
+                ),
                 execution: profile.preview(
                     note,
-                    &inventory.servers,
+                    &inventory,
                     capabilities.mcp,
                     agent.sandboxed,
                     options.read_only,
+                    root,
                 ),
                 cached_at: cached
                     .iter()
@@ -1080,6 +1218,14 @@ async fn run_recorded(
                     );
                 }
                 print_route(&plan.candidates[0]);
+                eprintln!(
+                    "  chat staffing · {} suggested (lead + {} readers + {} worktrees), limit {} · {}",
+                    plan.staffing.suggested,
+                    plan.staffing.readers,
+                    plan.staffing.writers,
+                    plan.staffing.limit,
+                    plan.staffing.reason
+                );
                 let execution = &plan.execution;
                 eprintln!(
                     "  profiles [{}] · {} instruction chars · {} skills ({} chars) · MCP [{}] · {} hooks",
@@ -1112,7 +1258,7 @@ async fn run_recorded(
             return Ok(0);
         }
         let envelope = envelope.get_or_insert_with(|| TaskEnvelope::new(&options.task, root));
-        if previous_agent.is_some()
+        if (previous_agent.is_some() || replacement.is_some())
             && let Some(history) = turn.history.take()
         {
             envelope.original_task = format!(
@@ -1247,7 +1393,35 @@ async fn run_recorded(
             failed_models.insert((candidate.agent, candidate.model));
             continue;
         }
-        if let Some(from) = previous_agent
+        if let Some(reason) = &replacement {
+            if options
+                .steering
+                .as_ref()
+                .is_some_and(|steering| steering.has_pending())
+            {
+                break;
+            }
+            match reason {
+                Replacement::Unedited(from) => {
+                    let unchanged = if writing_lead {
+                        initial_tree == context::tree_fingerprint(root)
+                    } else {
+                        initial_head == team::clean_head(root)
+                    };
+                    if !unchanged {
+                        break;
+                    }
+                    notify(format!(
+                        "{from} reported incomplete work · reassigned to {} / {} in the same worktree",
+                        candidate.agent, candidate.model
+                    ));
+                }
+                Replacement::TimedOut(from) => notify(format!(
+                    "{from} timed out · continuing with {} / {} in the same seat and worktree",
+                    candidate.agent, candidate.model
+                )),
+            }
+        } else if let Some(from) = previous_agent
             .take()
             .filter(|from| from != &candidate.agent)
         {
@@ -1271,9 +1445,12 @@ async fn run_recorded(
         }
         turn.interruption = None;
         turn.continuation = None;
-        spare_model_agent = None;
+        if replacement.is_none() {
+            spare_model_agents.clear();
+        }
         attempts += 1;
         attempted.insert(candidate.id.clone());
+        let selected_model = candidate.model.clone();
         // Taken at the choice itself, before anything is awaited: the next seat to choose sees
         // it at once, where the mailbox would show it only after this session is set up.
         let _claim =
@@ -1388,6 +1565,8 @@ async fn run_recorded(
             initial_tree = context::tree_fingerprint(root);
         }
         let setup = tokio::select! {
+            biased;
+            _ = since.wait() => Err(AgentError::new(ErrorKind::Cancelled, "interrupted during session setup")),
             result = async {
                 let already_resumed = clients[index].resumed();
                 let changed = !already_resumed && clients[index].prepare_execution(mcp, plan.meta.as_ref());
@@ -1422,7 +1601,6 @@ async fn run_recorded(
                 }
                 Ok(())
             } => result,
-            _ = since.wait() => Err(AgentError::new(ErrorKind::Cancelled, "interrupted during session setup")),
         };
         let invocation = Invocation {
             root,
@@ -1463,6 +1641,10 @@ async fn run_recorded(
                         if cancelled {
                             return Ok(130);
                         }
+                        if replacement.is_some() {
+                            envelope.refresh(root, "replacement could not start", checks);
+                            break;
+                        }
                         return Err(error);
                     }
                 };
@@ -1494,7 +1676,11 @@ async fn run_recorded(
                     crate::sandbox::placement_for(store.data_dir(), root, &config.sandbox)
                 {
                     let note = if place.mode == crate::sandbox::Mode::Runner {
-                        crate::sandbox::runner::prompt_note(&config.sandbox, &place.name)
+                        if mcp_limits.allows(crate::sandbox::runner::SERVER_NAME) {
+                            crate::sandbox::runner::prompt_note(&config.sandbox, &place.name)
+                        } else {
+                            "The sandbox runner is unavailable under this request's MCP restrictions. Do not run project commands on the host.".to_owned()
+                        }
                     } else {
                         "Sandbox: You are working inside this conversation's Linux sandbox. When the task needs the project to run, inspect its setup instructions and environment configuration, then install and initialize missing project tools and dependencies inside this sandbox as needed, using that project's documented toolchain rather than assuming any particular one. Search the project's README and CI setup files for installation commands; if these do not cover this Linux environment, consult the tool's official installation instructions. Attempt the applicable setup and fix ordinary errors before reporting a blocker. A missing tool alone is not a reason to stop. Start the requested services from the actual conversation workspace and verify their health and reachable ports; an experiment in a temporary copy does not verify the workspace. Be aware that the project tree is shared with the host: do not overwrite host-specific dependencies or caches when installing Linux packages. If setup requires credentials, interactive authorization, or an unavailable capability, report the specific blocker and what was already tried. Do not change the shared base image.".to_owned()
                     };
@@ -1526,7 +1712,7 @@ async fn run_recorded(
                     &config.extensions,
                     store.data_dir(),
                     clients[index].config.sandboxed,
-                    &options.task,
+                    options.routing_request.as_deref().unwrap_or(&options.task),
                     fresh,
                 );
                 text = plan.prompt(note, &hook_context, text);
@@ -1541,8 +1727,14 @@ async fn run_recorded(
                 clients[index].quiet = Some(Duration::from_secs(idle));
                 let timeout = config.scheduler.persist_total_secs.max(idle);
                 clients[index].steering = options.steering.clone();
+                clients[index].interrupt = since;
                 clients[index]
-                    .prompt_with(text, &options.attachments, Duration::from_secs(timeout))
+                    .prompt_at(
+                        text,
+                        &options.attachments,
+                        Duration::from_secs(timeout),
+                        options.seat.as_ref().filter(|_| !options.background),
+                    )
                     .await
             }
             Err(error) => Err(error),
@@ -1564,7 +1756,41 @@ async fn run_recorded(
         {
             placement.settle(config, store.data_dir(), agent);
         }
+        // An unsupported adapter, or a prompt ending before the next steering poll,
+        // must not hand off the superseded task ahead of an unread instruction.
+        if let Some(steering) = &options.steering
+            && clients[index]
+                .peer_id()
+                .and_then(crate::mailbox::waiting_correction)
+                .is_some()
+        {
+            steering.hold_direct();
+        }
+        let lead = turn.lead_overrides.is_some() || writing_lead;
+        let stopped = (turn.isolated_worktree || lead) && since.interrupted();
+        let ended = !stopped && matches!(result, Ok(true));
+        if ended && lead && team::waits_for_user(&clients[index].answer_tail()) {
+            turn.pause_reports = true;
+        }
+        let incomplete = if writing_lead {
+            // Keep the pre-existing foreground handoff, also available outside Git.
+            ended
+                && initial_tree.is_some()
+                && team::surrendered(&clients[index].answer_tail())
+                && initial_tree == context::tree_fingerprint(root)
+        } else {
+            team::incomplete(root, initial_head.as_deref(), ended, || {
+                clients[index].answer_tail()
+            })
+        };
+        let attempt_error = if incomplete {
+            Some("implementation reported incomplete work with no changes".to_owned())
+        } else {
+            result.as_ref().err().map(|error| error.to_string())
+        };
         let outcome = match &result {
+            _ if stopped => Outcome::Cancelled,
+            _ if incomplete => Outcome::Failure,
             Ok(completed) => {
                 // A chat turn that changed nothing has nothing to verify; it stays unlabeled.
                 let unchanged =
@@ -1592,6 +1818,8 @@ async fn run_recorded(
             Err(_) => Outcome::Failure,
         };
         let error_kind = match &result {
+            _ if stopped => Some("cancelled".into()),
+            _ if incomplete => Some("incomplete".into()),
             Err(error) => Some(error.kind.key().into()),
             Ok(false) => Some("max_tokens".into()),
             Ok(true) => None,
@@ -1600,7 +1828,7 @@ async fn run_recorded(
             outcome: outcome.clone(),
             checks: checks.clone(),
             owed,
-            error: result.as_ref().err().map(|e| e.to_string()),
+            error: attempt_error.clone(),
             usage: clients[index].usage(),
             output: std::mem::take(&mut check_output.0),
         });
@@ -1639,7 +1867,7 @@ async fn run_recorded(
             matches!(record.outcome, Outcome::Success | Outcome::Failure)
                 && !matches!(
                     record.error_kind.as_deref(),
-                    Some("rate_limit" | "authentication" | "unavailable")
+                    Some("rate_limit" | "authentication" | "unavailable" | "incomplete")
                 )
         }) && let Some(memory) = crate::memory::Memory::open(store.data_dir(), &config.memory)
         {
@@ -1662,7 +1890,7 @@ async fn run_recorded(
                     Outcome::Cancelled => "cancelled",
                 }),
                 record.error_kind.as_deref(),
-                result.as_ref().err().map(|e| e.to_string()).as_deref(),
+                attempt_error.as_deref(),
                 serde_json::to_string(&checks).ok().as_deref(),
                 Some(&record.usage),
             )
@@ -1694,8 +1922,125 @@ async fn run_recorded(
             });
         }
         save_quota(store, &clients[index])?;
-        if result.is_ok() {
+        if result.is_ok() && !incomplete && !stopped {
             store.signed_in(&candidate.agent, login_cutoff)?;
+        }
+        // The prompt has ended and stop().await has reaped its adapter above.
+        // Do not resume a silent execution, even if its adapter supports load.
+        // A standby account may only reveal its limit when it takes the work.
+        let timed_out = lead
+            && !stopped
+            && dispatched
+            && clients[index].local_prompt_timeout
+            && result.as_ref().is_err_and(|e| e.kind == ErrorKind::Timeout);
+        let standby_unavailable = matches!(replacement, Some(Replacement::TimedOut(_)))
+            && !stopped
+            && result.as_ref().is_err_and(|e| {
+                matches!(
+                    e.kind,
+                    ErrorKind::RateLimit | ErrorKind::Unavailable | ErrorKind::Configuration
+                )
+            });
+        if incomplete || timed_out || standby_unavailable {
+            if let Err(error) = &result {
+                update_failure(store, &candidate.agent, &candidate.model, error)?;
+                turn.interruption = Some(error.kind);
+            }
+            envelope
+                .handoff
+                .tool_activity
+                .include(clients[index].tool_activity());
+            if let Some(steering) = &options.steering {
+                envelope.handoff.user_updates = steering.accepted();
+            }
+            envelope.handoff.add_draft(&clients[index].partial_reply());
+            if lead && let Some(notes) = team::reports(&options) {
+                envelope.handoff.add_draft(&notes);
+            }
+            let reason = result.as_ref().err().map_or("incomplete", |e| e.kind.key());
+            envelope.refresh(root, &format!("previous attempt: {reason}"), checks);
+            let already_replaced = replacement.is_some();
+            replacement.get_or_insert_with(|| {
+                if incomplete {
+                    Replacement::Unedited(candidate.agent.clone())
+                } else {
+                    Replacement::TimedOut(candidate.agent.clone())
+                }
+            });
+            for model in [selected_model, candidate.model.clone()] {
+                let route = (candidate.agent.clone(), model);
+                if lead {
+                    turn.retired.insert(route.clone());
+                }
+                failed_models.insert(route);
+            }
+            if lead {
+                turn.continuation = None;
+            }
+            if (already_replaced
+                && (incomplete || matches!(replacement, Some(Replacement::Unedited(_)))))
+                || attempts
+                    >= if writing_lead && incomplete {
+                        limit
+                    } else {
+                        retries
+                    }
+                || options
+                    .steering
+                    .as_ref()
+                    .is_some_and(|steering| steering.has_pending())
+            {
+                break;
+            }
+            let source = clients.remove(index);
+            let runtime = store.runtime()?;
+            if requested_overrides
+                .agent
+                .as_ref()
+                .is_none_or(|agent| agent == &candidate.agent)
+                && source.offered.iter().any(|model| {
+                    requested_overrides
+                        .model
+                        .as_ref()
+                        .map_or_else(|| source.config.admits(model), |pinned| pinned == model)
+                        && !failed_models.contains(&(candidate.agent.clone(), model.clone()))
+                        && quota::available(&runtime, &candidate.agent, model, now())
+                })
+            {
+                spare_model_agents.push(candidate.agent.clone());
+            }
+            drop(source);
+            let rediscover = options.overrides.agent != requested_overrides.agent
+                || options.overrides.model != requested_overrides.model;
+            options.overrides = requested_overrides.clone();
+            options.resume = None;
+            options.refit = false;
+            descriptor.handover = None;
+            direct_servers = None;
+            held = None;
+            carry = None;
+            if rediscover {
+                let mut others = config.clone();
+                for agent in &mut others.agents {
+                    agent.enabled &= agent.id != candidate.agent
+                        && !failed_agents.contains(&agent.id)
+                        && !clients.iter().any(|client| client.config.id == agent.id);
+                }
+                let (alternatives, unavailable) = tokio::select! {
+                    biased;
+                    _ = since.wait() => return Ok(130),
+                    result = discover_agents(&others, root, store, options.overrides.agent.as_deref(), options.permission, events.clone(), options.overrides.model.as_deref(), false, options.peer.as_deref(), options.read_only, &[], None, &mcp_limits) => result?,
+                };
+                report_failures(&unavailable);
+                if let Some(stop) = unavailable.iter().find(|failure| failure.kind.stops_turn()) {
+                    turn.interruption = Some(stop.kind);
+                    return Ok(130);
+                }
+                limits.discovered(&unavailable);
+                failures.extend(unavailable);
+                clients.extend(alternatives);
+            }
+            continue;
         }
         match outcome {
             Outcome::Success | Outcome::PartialSuccess => {
@@ -1715,7 +2060,11 @@ async fn run_recorded(
                 return Ok(0);
             }
             Outcome::Cancelled => {
-                turn.interruption = result.as_ref().err().map(|e| e.kind);
+                turn.interruption = result
+                    .as_ref()
+                    .err()
+                    .map(|e| e.kind)
+                    .or(stopped.then_some(ErrorKind::Cancelled));
                 if loud {
                     if let Err(error) = &result {
                         eprintln!("Stopped: {}", error.message);
@@ -1754,6 +2103,15 @@ async fn run_recorded(
                         eprintln!("{} reported a quota reset at {at}.", candidate.agent);
                     }
                 }
+                if replacement.is_some() {
+                    turn.interruption = Some(error.kind);
+                    if let Some(steering) = &options.steering {
+                        envelope.handoff.user_updates = steering.accepted();
+                    }
+                    envelope.handoff.add_draft(&clients[index].partial_reply());
+                    envelope.refresh(root, "replacement did not complete the assignment", checks);
+                    break;
+                }
                 // The user reviews a finished chat turn; another agent must not "fix" it unasked.
                 if options.interactive && finished {
                     return Ok(1);
@@ -1763,6 +2121,19 @@ async fn run_recorded(
                     if error.kind == ErrorKind::Authentication {
                         return Ok(1);
                     }
+                    if dispatched
+                        && options
+                            .steering
+                            .as_ref()
+                            .is_some_and(|steering| steering.has_pending())
+                    {
+                        // The next user turn has newer instructions. Do not give the
+                        // old prompt to a replacement before the user queue is served.
+                        notify(
+                            "The next user message takes precedence over automatic handoff.".into(),
+                        );
+                        return Ok(1);
+                    }
                     previous_agent = Some(candidate.agent.clone());
                     failed_agents.insert(candidate.agent.clone());
                     if dispatched {
@@ -1770,6 +2141,9 @@ async fn run_recorded(
                             envelope.handoff.user_updates = steering.accepted();
                         }
                         envelope.handoff.add_draft(&clients[index].partial_reply());
+                        if writing_lead && let Some(notes) = team::reports(&options) {
+                            envelope.handoff.add_draft(&notes);
+                        }
                     }
                 }
                 last_failure = Some(error.to_string());
@@ -1839,7 +2213,7 @@ async fn run_recorded(
                                     )
                             })
                     {
-                        spare_model_agent = Some(failed_config.id.clone());
+                        spare_model_agents.push(failed_config.id.clone());
                     }
                     continue;
                 }
@@ -1891,10 +2265,12 @@ async fn run_recorded(
                         restart_servers,
                         None,
                         seen,
+                        mcp_limits.clone(),
                     );
                     let restarted = tokio::select! {
-                        result = tokio::time::timeout(timeout, restart) => result,
+                        biased;
                         _ = since.wait() => return Ok(130),
+                        result = tokio::time::timeout(timeout, restart) => result,
                     };
                     match restarted {
                         Ok(Ok(client)) => {
@@ -1930,6 +2306,23 @@ async fn run_recorded(
     }
     if let Some(envelope) = envelope {
         turn.unfinished = envelope.handoff;
+    }
+    if let Some(reason) = replacement {
+        if since.interrupted() {
+            return Ok(130);
+        }
+        turn.pause_reports = true;
+        turn.continuation = None;
+        match reason {
+            Replacement::Unedited(_) => {
+                notify("Implementation remains incomplete · current worktree preserved".into());
+                return Ok(INCOMPLETE_EXIT);
+            }
+            Replacement::TimedOut(_) => {
+                notify("Lead timed out and no replacement completed the request · worktree and reports preserved for your next instruction".into());
+                return Ok(1);
+            }
+        }
     }
     if turn.interruption == Some(ErrorKind::RateLimit) {
         turn.quota_reset = limits.wake(config, &store.runtime()?, now());

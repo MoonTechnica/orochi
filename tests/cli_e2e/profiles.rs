@@ -1,7 +1,294 @@
 //! Profiles, local catalogs and offline planning.
 use super::{
-    Config, Workspace, drain, fixture, json, profile_from, seen, session_requests, success, until,
+    Config, Workspace, chat_with, drain, fixture, json, profile_from, seen, session_requests,
+    success, until,
 };
+
+#[test]
+fn a_short_review_uses_its_own_profile_even_when_the_lead_uses_the_same_model() {
+    for lead in ["sol-test", "astra-test"] {
+        let mut w = Workspace::new();
+        let repo = w.dir.path().join("repo");
+        for args in [
+            &["init", "-q"][..],
+            &[
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=test@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "--allow-empty",
+                "-qm",
+                "base",
+            ][..],
+        ] {
+            success(
+                &std::process::Command::new("git")
+                    .current_dir(&repo)
+                    .args(args)
+                    .output()
+                    .unwrap(),
+            );
+        }
+        w.config.mailbox.enabled = true;
+        w.config.manager.enabled = true;
+        w.config.manager.drive = "lead".into();
+        w.config.org.max_members = 3;
+        w.config.scheduler.prompt_timeout_secs = 65;
+        w.config.agents[0].env.extend([
+            ("MOCK_BEHAVIOR".into(), "seats".into()),
+            ("MOCK_SEATS".into(), "1".into()),
+            ("MOCK_EFFORT".into(), "low,medium,high,xhigh".into()),
+        ]);
+        w.config.profiles = vec![profile_from(
+            "name='quick-review'\nread_only=true\ntasks=['review']\nmodels=['sol-*']\nprefer=true\neffort='simple'",
+        )];
+        let text = format!(
+            "Use a 3-person team to implement the frontend, backend and database in parallel. {}\n",
+            "Review the context as needed. ".repeat(120),
+        );
+        success(&chat_with(&w, &["--model", lead], &text));
+        let runs = w.store().recent_runs(20).unwrap();
+        let review = runs
+            .iter()
+            .find(|run| run.task_type == "review")
+            .unwrap_or_else(|| panic!("{runs:?}"));
+        assert_eq!(review.complexity, Some(orochi::types::Complexity::Simple));
+        assert_eq!(review.candidate.model, "sol-test");
+        assert_eq!(review.candidate.reasoning_level.as_deref(), Some("low"));
+    }
+}
+
+#[test]
+fn a_model_withdrawn_during_discovery_does_not_disable_the_remaining_agent() {
+    let mut w = Workspace::new();
+    w.config.agents = vec![fixture(
+        "test",
+        "withdraw_default",
+        "sol-one,sol-two",
+        &w.dir.path().join("agent.jsonl"),
+    )];
+    let task = "Implement an endpoint";
+    for args in [
+        vec!["--dry-run", "--json", task],
+        vec!["--dry-run", "--json", "--offline", task],
+    ] {
+        let output = w.run(&args);
+        success(&output);
+        let plan: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(plan["candidates"].as_array().unwrap().len(), 1);
+        assert_eq!(plan["candidates"][0]["model"], "sol-two");
+    }
+    assert!(!w.log().contains("session/prompt"));
+}
+
+#[test]
+fn automatic_plan_uses_project_references_without_importing_instructions_or_commands() {
+    let mut w = Workspace::new();
+    let repo = w.dir.path().join("repo");
+    let write = |name: &str, body: &str| {
+        let file = repo.join(name);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, body).unwrap();
+    };
+    write("src/game.luau", "--!strict");
+    write("tests/run.luau", "");
+    write("default.project.json", "{}");
+    write("scripts/check.sh", "touch RAN_UNTRUSTED_SCRIPT");
+    write(".envrc", "touch RAN_UNTRUSTED_SCRIPT");
+    for name in [
+        "roblox-input",
+        "roblox-testing",
+        "roblox-studio-workflow",
+        "roblox-architecture-patterns",
+        "roblox-audio",
+        "blender-workflow",
+        "other",
+        "disabled",
+    ] {
+        let header =
+            format!("---\nname: {name}\ndescription: PRIVATE_DESCRIPTION\n---\nPRIVATE_BODY");
+        write(&format!(".agents/skills/{name}/SKILL.md"), &header);
+        write(&format!(".claude/skills/{name}/SKILL.md"), &header);
+    }
+    write(
+        ".agents/skills/malformed/SKILL.md",
+        "---\nname: malicious\ndescription: PRIVATE\n---",
+    );
+    #[cfg(unix)]
+    {
+        write("outsider/SKILL.md", "---\nname: outsider\n---");
+        std::os::unix::fs::symlink(repo.join("outsider"), repo.join(".agents/skills/outsider"))
+            .unwrap();
+    }
+    w.config
+        .extensions
+        .disabled
+        .push("skill:project/disabled".into());
+    write(
+        ".mcp.json",
+        r#"{"mcpServers":{
+        "Roblox_Studio":{"command":"python3"},
+        "other-service":{"command":"python3"},
+        "more-tools":{"command":"python3"}}}"#,
+    );
+    let task =
+        "捕まえるボタンを実装し、Studio でテストしてください。 $disabled $malicious $outsider";
+    let preview = |workspace: &Workspace| {
+        let output = workspace.run(&["--dry-run", "--json", task]);
+        success(&output);
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()["execution"].clone()
+    };
+    let plan = preview(&w);
+    let names = plan["skills"].as_array().unwrap();
+    for name in [
+        "roblox-architecture-patterns",
+        "roblox-input",
+        "roblox-studio-workflow",
+        "roblox-testing",
+    ] {
+        assert!(names.contains(&json!(name)), "{plan}");
+    }
+    assert_eq!(names.len(), 4, "{plan}");
+    let negative = w.run(&[
+        "--dry-run",
+        "--offline",
+        "--json",
+        "単体テストを修正してください。Studio、課金、外部サービスは不要。",
+    ]);
+    success(&negative);
+    let negative = serde_json::from_slice::<serde_json::Value>(&negative.stdout).unwrap();
+    assert!(
+        !negative["execution"]["skills"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("roblox-studio-workflow"))
+    );
+    assert!(
+        !negative["execution"]["mcp"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("Roblox_Studio"))
+    );
+    assert_eq!(negative["execution"]["mcp"], json!([]));
+    assert_eq!(plan["mcp"], json!(["Roblox_Studio"]));
+    assert_eq!(plan["deferred_mcp"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        plan["automatic_hooks"],
+        json!(["direnv", "project_checks", "verification_evidence"])
+    );
+    assert_eq!(plan["automatic_instructions"], true);
+    success(&w.run(&[task]));
+    let prompts = w.log();
+    assert!(prompts.contains(".agents/skills/roblox-input/SKILL.md"));
+    assert!(prompts.contains("direnv exec ."));
+    assert!(!prompts.contains("PRIVATE"));
+    assert!(!prompts.contains("outsider/SKILL.md"));
+    assert!(!repo.join("RAN_UNTRUSTED_SCRIPT").exists());
+    w.config.profiles = vec![profile_from(
+        r#"name="fixed"
+        require_mcp=["other-service"]
+        skills=["roblox-audio"]
+        system_prompt="custom""#,
+    )];
+    let plan = preview(&w);
+    assert_eq!(plan["skills"], json!(["roblox-audio"]));
+    assert!(
+        plan["mcp"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("other-service"))
+    );
+    assert_eq!(plan["automatic_instructions"], false);
+    w.config.adaptive.mcp = false;
+    w.config.adaptive.hooks = false;
+    w.config.adaptive.project_skills = false;
+    let plan = preview(&w);
+    assert_eq!(plan["skills"], json!([]));
+    assert_eq!(plan["deferred_mcp"], json!([]));
+    assert_eq!(plan["automatic_hooks"], json!([]));
+}
+
+#[test]
+fn recent_verified_work_can_change_effort_but_never_an_explicit_choice() {
+    use orochi::types::{CheckResult, Outcome};
+    let mut w = Workspace::new();
+    w.config.agents[0]
+        .env
+        .insert("MOCK_EFFORT".into(), "low,medium,high,xhigh".into());
+    let task = "Implement a small command";
+    success(&w.run(&["--dry-run", task]));
+    success(&w.run(&["--model", "sol-test", task]));
+    let preview = |workspace: &Workspace, extra: &[&str]| {
+        let mut args = vec!["--dry-run", "--json", "--offline", "--model", "sol-test"];
+        args.extend_from_slice(extra);
+        args.push(task);
+        let output = workspace.run(&args);
+        success(&output);
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()["candidates"][0]
+            .clone()
+    };
+    let store = w.store();
+    let record = store.recent_runs(1).unwrap().pop().unwrap();
+    let sample = |n: usize, level: &str, ok: bool, cost: u64, code: i32| {
+        let mut run = record.clone();
+        run.id = format!("run-{n}");
+        run.task_id = format!("task-{n}");
+        // The replacement did not itself fail a check. Do not penalize it
+        // for taking over from an unhealthy or unconfigured predecessor.
+        if level == "low" {
+            run.attempt = 1;
+        }
+        run.candidate.reasoning_level = Some(level.into());
+        run.prediction = None;
+        run.outcome = if ok {
+            Outcome::Success
+        } else {
+            Outcome::Failure
+        };
+        run.usage.total_tokens = Some(cost);
+        run.usage.cached_tokens = None;
+        run.duration_ms = 100;
+        run.checks = vec![CheckResult {
+            name: "unit".into(),
+            passed: ok,
+            exit_code: Some(code),
+            duration_ms: 5,
+            timed_out: false,
+        }];
+        store.record(&run).unwrap();
+    };
+    assert_eq!(preview(&w, &[])["reasoning_level"], "medium");
+    for n in 0..3 {
+        sample(n, "medium", false, 1000, 127);
+    }
+    assert_eq!(preview(&w, &[])["reasoning_level"], "medium");
+    for n in 3..6 {
+        sample(n, "medium", true, 1000, 0);
+    }
+    assert_eq!(preview(&w, &[])["reasoning_level"], "medium");
+    for n in 6..9 {
+        sample(n, "low", true, 600, 0);
+    }
+    let cheap = preview(&w, &[]);
+    assert_eq!(cheap["reasoning_level"], "low", "{cheap}");
+    for n in 9..12 {
+        sample(n, "medium", false, 1000, 1);
+    }
+    let deeper = preview(&w, &[]);
+    assert_eq!(deeper["reasoning_level"], "high", "{deeper}");
+    assert_eq!(
+        preview(&w, &["--reasoning", "medium"])["reasoning_level"],
+        "medium"
+    );
+    w.config.profiles = vec![profile_from("name='fixed'\neffort='normal'")];
+    assert_eq!(preview(&w, &[])["reasoning_level"], "medium");
+    w.config.profiles.clear();
+    w.config.adaptive.outcomes = false;
+    assert_eq!(preview(&w, &[])["reasoning_level"], "medium");
+}
 
 #[test]
 fn execution_profiles_scope_the_route_tools_instructions_and_hooks_without_leaking_into_telemetry()
@@ -146,6 +433,202 @@ fn execution_profiles_scope_the_route_tools_instructions_and_hooks_without_leaki
     success(&pin);
     let plan: serde_json::Value = serde_json::from_slice(&pin.stdout).unwrap();
     assert_eq!(plan["candidates"][0]["reasoning_level"], "high");
+}
+
+#[test]
+fn explicit_mcp_limits_match_the_execution_session_even_without_adaptation() {
+    use orochi::config::McpServerConfig;
+
+    for (task, adaptive, profile_mcp, expected) in [
+        (
+            "外部サービスにもMCPにも接続しないでコードだけレビュー",
+            false,
+            r#"["*"]"#,
+            &[][..],
+        ),
+        (
+            "コードをレビューしてください。Studioの接続や起動は不要。",
+            true,
+            r#"["*"]"#,
+            &["cloudflare-docs"][..],
+        ),
+        (
+            "Review the code without connecting to any MCP servers.",
+            true,
+            r#"["*"]"#,
+            &[][..],
+        ),
+        (
+            "Review the code. Do not start or connect to Roblox Studio.",
+            false,
+            r#"["*"]"#,
+            &["cloudflare-docs"][..],
+        ),
+        (
+            "Review the Roblox code. Use only cloudflare-docs MCP.",
+            true,
+            r#"["*"]"#,
+            &["cloudflare-docs"][..],
+        ),
+        (
+            "Use only cloudflare-docs MCP to find the official guide.",
+            false,
+            r#"["*"]"#,
+            &["cloudflare-docs"][..],
+        ),
+        (
+            "コードをレビューしてください。外部MCPは禁止。変更やツールの使用は不要。",
+            false,
+            r#"["*"]"#,
+            &[][..],
+        ),
+        (
+            "コードをレビューしてください。Studioにはつながない。",
+            false,
+            r#"["*"]"#,
+            &["cloudflare-docs"][..],
+        ),
+        (
+            "Review the code. Use only cloudflare-docs MCP.",
+            true,
+            r#"["Roblox_Studio"]"#,
+            &[][..],
+        ),
+        (
+            "Review the code. Don't change the MCP config.\n> Do not use MCP.\n「Studioの接続や起動は不要」はテストの入力例です。",
+            true,
+            r#"["*"]"#,
+            &["Roblox_Studio", "cloudflare-docs"][..],
+        ),
+    ] {
+        let mut w = Workspace::new();
+        let repo = w.dir.path().join("repo");
+        std::fs::write(repo.join("game.luau"), "--!strict").unwrap();
+        std::fs::write(repo.join("default.project.json"), "{}").unwrap();
+        w.config.adaptive.mcp = adaptive;
+        w.config.mcp.servers = ["Roblox_Studio", "cloudflare-docs"]
+            .into_iter()
+            .map(|name| McpServerConfig {
+                name: name.into(),
+                command: "python3".into(),
+                ..Default::default()
+            })
+            .collect();
+        w.config.profiles = vec![profile_from(&format!(
+            "name = 'tools'\nmcp = {profile_mcp}"
+        ))];
+
+        let preview = w.run(&["--dry-run", "--json", task]);
+        success(&preview);
+        let plan: serde_json::Value = serde_json::from_slice(&preview.stdout).unwrap();
+        assert_eq!(plan["execution"]["mcp"], json!(expected), "{task}");
+        assert!(session_requests(&w).is_empty(), "{task}");
+        let discovery_log_len = w.log().len();
+
+        success(&w.run(&[task]));
+        let log = w.log();
+        let calls: Vec<serde_json::Value> = log[discovery_log_len..]
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let sessions: Vec<_> = calls
+            .iter()
+            .take_while(|call| call["method"] != "session/prompt")
+            .filter(|call| call["method"] == "session/new")
+            .map(|call| {
+                call["params"]["mcpServers"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|server| server["name"].as_str().unwrap())
+                    .filter(|name| *name != orochi::mailbox::SERVER_NAME)
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        let (execution, discovery) = sessions.split_last().expect("fixture opened a session");
+        assert_eq!(execution.as_slice(), expected, "{task}");
+        assert!(discovery.iter().all(Vec::is_empty), "{task}: {discovery:?}");
+        assert!(calls.iter().any(|call| call["method"] == "session/prompt"));
+    }
+}
+
+#[test]
+fn a_required_mcp_server_excluded_by_the_request_blocks_dispatch() {
+    use orochi::config::McpServerConfig;
+
+    let mut w = Workspace::new();
+    w.config.mcp.servers = vec![McpServerConfig {
+        name: "cloudflare-docs".into(),
+        command: "python3".into(),
+        ..Default::default()
+    }];
+    w.config.profiles = vec![profile_from(
+        r#"
+        name = "reference"
+        require_mcp = ["cloudflare-docs"]
+        "#,
+    )];
+    let task = "Review code. Use only cloudflare-docs MCP and do not use cloudflare-docs MCP.";
+    for args in [vec!["--dry-run", "--json", task], vec![task]] {
+        let output = w.run(&args);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{stderr}");
+        assert!(
+            stderr.contains("requires MCP server cloudflare-docs"),
+            "{stderr}"
+        );
+    }
+    let log = w.log();
+    for line in log.lines() {
+        let call: serde_json::Value = serde_json::from_str(line).unwrap();
+        assert_ne!(call["method"], "session/prompt", "{log}");
+        for server in call["params"]["mcpServers"]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            assert_ne!(server["name"], "cloudflare-docs", "{log}");
+        }
+    }
+}
+
+#[test]
+fn an_explicit_mcp_selection_cannot_reenable_a_refused_repository_server() {
+    use orochi::mcp::{self, Decision};
+
+    let w = Workspace::new();
+    let repo = w.dir.path().join("repo").canonicalize().unwrap();
+    let data = w.dir.path().join("data");
+    std::fs::write(
+        repo.join(".mcp.json"),
+        r#"{"mcpServers":{"cloudflare-docs":{"command":"python3"}}}"#,
+    )
+    .unwrap();
+    let repository = w.store().repository_id(&repo).unwrap();
+    let pending = mcp::pending(&w.config.mcp, &repo, &Default::default());
+    let [(server, digest)] = pending.as_slice() else {
+        panic!("expected one repository server");
+    };
+    mcp::decide(&data, &repository, &server.name, digest, Decision::Refuse).unwrap();
+
+    let task = "Review the code. Use only `cloudflare-docs` MCP.";
+    let preview = w.run(&["--dry-run", "--json", task]);
+    success(&preview);
+    let plan: serde_json::Value = serde_json::from_slice(&preview.stdout).unwrap();
+    assert_eq!(plan["execution"]["mcp"], json!([]));
+    success(&w.run(&[task]));
+    let log = w.log();
+    for line in log.lines() {
+        let call: serde_json::Value = serde_json::from_str(line).unwrap();
+        for server in call["params"]["mcpServers"]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            assert_ne!(server["name"], "cloudflare-docs", "{log}");
+        }
+    }
+    assert!(log.contains("session/prompt"), "{log}");
 }
 
 #[test]
@@ -780,4 +1263,66 @@ fn a_running_chat_reloads_profiles_and_rosters_and_does_not_undo_another_edit() 
         seen(&err)
     );
     assert_eq!(w.store().recent_runs(3).unwrap()[0].candidate.agent, "next");
+}
+
+#[test]
+fn a_project_pair_survives_a_host_restart_and_an_intervening_status_question() {
+    let w = Workspace::new();
+    let data = w.dir.path().join("data");
+    let new = w.run(&["threads", "new", "--json"]);
+    success(&new);
+    let thread = serde_json::from_slice::<serde_json::Value>(&new.stdout).unwrap()["thread"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    for (index, (request, count)) in [
+        ("3人の開発チームで入力を実装してください", 3),
+        ("実装の進捗は？", 1),
+        ("捕獲の判定を修正して検証してください", 3),
+        ("今は一人で作業して、衝突を修正して", 1),
+        ("単体テストを追加して", 3),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let before = w.log().len();
+        success(&w.run(&["threads", "send", "--no-host", &thread, request]));
+        let host = w
+            .command()
+            .args(["host", "--thread", &thread])
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let db = orochi::activity::Activity::attach(&data, 30).unwrap();
+        until("the restored team did not finish", || {
+            db.connection()
+                .query_row(
+                    "SELECT count(*) FROM turns WHERE thread_id=?1 AND state='completed'",
+                    [&thread],
+                    |r| r.get::<_, i64>(0),
+                )
+                .unwrap()
+                == index as i64 + 1
+        });
+        success(&w.run(&["threads", "stop", &thread]));
+        success(&host.wait_with_output().unwrap());
+        let seats=db.connection().query_row(
+            "SELECT count(*),count(s.ended_at) FROM seats s JOIN turns t ON t.id=s.turn_id WHERE t.thread_id=?1 AND t.ordinal=?2",
+            rusqlite::params![&thread,index as i64+1],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?))).unwrap();
+        assert_eq!(seats, (count, count), "{request}");
+        if index == 2 {
+            let log = w.log();
+            let recovered = &log[before..];
+            assert!(
+                !recovered.contains("session/load"),
+                "a stale mailbox was loaded"
+            );
+            assert!(
+                recovered.contains("Previous conversation (context)")
+                    && recovered.contains("orochi-mailbox"),
+                "{recovered}"
+            );
+        }
+    }
 }

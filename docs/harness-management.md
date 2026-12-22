@@ -228,8 +228,13 @@ hand is ever replaced or removed. `discovery.detect = false` turns the look off;
 A turn can run for hours. ACP has `session/prompt` and `session/cancel` and nothing for a turn
 already under way, but the adapters share an extension: `_session/steering`, advertised on
 `initialize` as `_meta.steering.supported`. The agent takes the message into the turn it is in,
-at a point of its own choosing, and carries on. Orochi hands the message over and decides nothing
-else — there is no "urgent" mark, no approval and no extra seat watching the work.
+at a point of its own choosing, and carries on. Direct corrections take priority over
+ordinary mail. Only confirmed delivery updates the request used for later rounds.
+
+An automatic assignment remains in channel and member history. Only its assignee
+and named mentions receive it in their inboxes. Explicit broadcasts, direct messages
+and mentions still reach their intended recipients. Each seat gets coordination
+instructions for its role. Use `list_peers` for current routes and checkout paths.
 
 | What is said | To an agent that steers | To one that does not |
 |---|---|---|
@@ -244,9 +249,30 @@ Details that matter:
   is never answered by starting a turn nobody is running: the message stays queued, or unread.
 - Up, which takes queued messages back into the input, also takes back what has not been handed
   over yet. Esc still stops the turn.
-- A helper and a seat beside the lead are reached the same way through their mail; a sandboxed
-  agent has no mailbox and is not.
+- A helper and a seat beside the lead receive corrections through their own mailbox.
+  Unconfirmed instructions stay queued. Lines already piped in before execution
+  can still be offered to a steering adapter. Merely having them queued does not
+  cancel a planned phase or handoff.
 - `orochi agents check` reports it under `steering`.
+
+The seat beside the lead honors the user's permission mode. For local Codex ACP
+1.10.0, Orochi can grant `allow_once` for its own mailbox's `read_messages`,
+`list_peers` and `set_status`. The approval must match a known call in the same
+active session by ID and MCP metadata. A title alone cannot authorize a call.
+Integration tools and third-party servers still follow the usual permission rules.
+
+Explicit skill exclusions and MCP restrictions narrow automatic selection. If a
+required server is excluded, the affected route is unavailable. Orochi's built-in
+coordination mailbox remains separate from project server selection.
+
+### Persistent requests
+
+A new request in the same thread starts with fresh progress and plan state.
+Continuations keep the current request, including trailing constraints and accepted
+corrections. Orochi looks for plan progress and changes in file contents. Rewriting
+identical contents or alternating between the same two states stops the loop after
+two rounds without new progress. The bounded scan skips symlinks and samples large
+files, so a change outside the samples can go undetected.
 
 ## When an agent stops on an error
 
@@ -257,7 +283,11 @@ The scheduler uses this turn's own failure, even when other seats finish concurr
 1. **Authentication** pauses the selected agent's work and requests [sign-in](agent-sign-in.md).
    No cooldown is added. A failed background probe can request sign-in without blocking
    a healthy unrelated candidate. No login runs unattended.
-2. **Cancellation, refusal, a permission denial or a turn limit** stops the work. A finished
+2. **Cancellation, refusal, a permission denial or a turn limit** stops the work.
+   A stop from `session/new` or `session/load` during parallel discovery also stops
+   the request, even when another adapter is already ready. Orochi checks the
+   structured error on the matching RPC even if its message is missing.
+   A policy denial stops dispatch. A finished
    conversation reply with failing checks waits for review.
 3. **Unavailable agent, broken stream, timeout, exhausted tokens, a usage limit or a
    configuration failure** triggers selection of a fresh eligible agent. The new route is
@@ -274,6 +304,59 @@ mid-turn instructions, the latest public reply fragment, pre-existing changes, c
 files, diff statistics and checks. Provider diagnostics, thoughts, authorization state
 and session IDs stay out of the handoff. The new agent verifies the workspace, including
 edits made before the previous agent stopped. Unacknowledged user updates stay queued.
+
+An HTTP 504 returned by the bridge follows normal service failover. After a
+writing lead goes quiet, Orochi stops its adapter before another writer
+takes the same seat. It prefers a different eligible agent, then a fresh session
+on a different model within the attempt budget and the user's selectors. A change
+of effort or mode cannot qualify the timed-out model. Report and persistent wakes
+for this request also exclude failed routes. If no replacement can finish, Orochi
+keeps the work and reports for the user's next instruction and suppresses automatic
+restarts. A separate request can still use a healthy route.
+
+The replacement can correct a running direct report with `send_message` and
+`steer=true`. The recorded assignment and active seats establish this relationship.
+In `list_work`, the current request's finished direct workspaces include the report
+and its review `workspace_id`, even if the worker finished before the handoff.
+Review the changes against the latest instructions and pass the accepted names
+and IDs to `finish_team`. Listing preserves the report. Receipt of the integration
+result prevents a second wake for the same report.
+
+The dry-run JSON `staffing` and the live lead brief use the same staffing
+estimate. It weighs independent deliverables, related paths and work domains
+against the cost of another session. The live brief also accounts for occupied
+seats and account pressure. For a two-seat budget, independent implementation
+can use the second seat for a writer instead of an automatic reading peer.
+Read-only assignments and explicit requests for a reading peer still use
+reading seats.
+
+When an account has less than 15 percent left and its reset is at least a day
+away or unknown, staffing stays at one unless another provider has a runnable
+route with measured headroom. A second model or alias of the constrained
+provider, a pending login, and unknown quota do not establish headroom.
+The plan records the reason and the live limit.
+
+With organization hiring enabled, broad work that exceeds the root lead's
+direct-report limit can be divided among writing leads. The estimate gives the
+total writers, direct writers and writing leads, and the size and depth of each
+branch. `org.max_depth` counts levels below the root lead. Each writing lead
+implements part of its assignment, uses `start_team` for disjoint outputs
+within its scope, and integrates accepted results with `finish_team` before
+reporting to its parent. Each parent forwards corrections to the direct reports
+whose work is affected. A flat team remains appropriate when the work fits.
+
+An implementation helper in an isolated Git worktree can also report incomplete
+work on `end_turn`. Its final public reply must explicitly say that it could not
+make the edits or end with `OROCHI_HANDOFF`, and Orochi must verify that the
+worktree is unchanged. A question, a pending approval, sign-in or decision, and
+a policy refusal take precedence over the marker. Skipped tests alone do not qualify.
+
+Orochi keeps the assignment, seat and worktree and tries one eligible replacement,
+preferring another agent and then a different model. Changing effort alone does
+not qualify. Pins, permissions, usage limits, cancellation and the attempt budget
+still apply. If there is no replacement or the replacement also leaves the work
+incomplete, the lead receives the report and the worktree is preserved. This
+outcome does not count as a service outage or a negative routing example.
 
 For an account limit, Orochi uses a future reset timestamp, then a positive retry interval,
 then a reset in the provider's error or in the failed turn's streamed notice. Claude can give

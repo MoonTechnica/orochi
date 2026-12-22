@@ -145,9 +145,15 @@ struct Observation {
     // The pinned schema predates agentCapabilities.auth.status.
     login_status: bool,
     last_error: Value,
+    // Some bridges omit the JSON-RPC error message. The SDK can discard
+    // those responses without waking the pending request.
+    malformed_error: Option<oneshot::Sender<()>>,
     /// The end of what the agent said for the prompt in hand: a provider sometimes says when a
     /// limit lifts in its reply rather than in the error.
     reply: String,
+    // Byte offset of the last public answer after tools and earlier progress messages.
+    answer_start: usize,
+    answer_id: Option<String>,
     usage: Usage,
     quota: Option<QuotaObservation>,
     stream: bool,
@@ -163,6 +169,18 @@ struct Observation {
     /// of the agent's own that reports nothing until it is done, so a turn is not quiet while
     /// any is open: the harness has its own limit on a tool, and the whole budget is the last.
     calls: tool_calls::Calls,
+    /// Set only after a v1 session opens with the mailbox server Orochi generated for it.
+    builtin_mailbox: bool,
+}
+
+impl Observation {
+    fn begin_request(&mut self) -> oneshot::Receiver<()> {
+        let (send, receive) = oneshot::channel();
+        self.request_id = Value::Null;
+        self.last_error = Value::Null;
+        self.malformed_error = Some(send);
+        receive
+    }
 }
 
 /// Both protocol versions share this envelope. The contents of an update
@@ -180,7 +198,33 @@ struct WireUpdate {
 #[serde(transparent)]
 struct WirePermission(Value);
 
+fn codex_mailbox_approval_supported(advertised: &Value) -> bool {
+    advertised["agentInfo"]["name"] == "@agentclientprotocol/codex-acp"
+        && advertised["agentInfo"]["version"] == "1.10.0"
+}
+
 impl Observation {
+    fn session_matches(&self, session: &str) -> bool {
+        !session.is_empty() && self.session["sessionId"] == session
+    }
+
+    fn receive_update(
+        &mut self,
+        notification: WireUpdate,
+        events: &Option<EventSink>,
+        provider: crate::types::Provider,
+        version: AcpVersion,
+    ) {
+        if !self.session_matches(&notification.session_id) || !notification.update.is_object() {
+            return;
+        }
+        if version.is_v1() {
+            self.update(&notification.update, events, provider);
+        } else {
+            self.update_v2(notification.update, events, provider);
+        }
+    }
+
     fn update(
         &mut self,
         update: &Value,
@@ -194,11 +238,10 @@ impl Observation {
                 update["toolCallId"].as_str(),
             )
         {
-            self.calls.observe(
-                id,
-                update["sessionUpdate"] == "tool_call",
-                update["status"].as_str(),
-            );
+            if update["sessionUpdate"] == "tool_call" {
+                self.answer_start = self.reply.len();
+            }
+            self.calls.observe(id, update, self.builtin_mailbox);
         }
         if update["sessionUpdate"] == "config_option_update" {
             self.session["configOptions"] = update["configOptions"].clone();
@@ -213,6 +256,12 @@ impl Observation {
             && update["sessionUpdate"] == "agent_message_chunk"
             && let Some(text) = update["content"]["text"].as_str()
         {
+            if let Some(id) = update["messageId"].as_str()
+                && self.answer_id.as_deref() != Some(id)
+            {
+                self.answer_id = Some(id.to_owned());
+                self.answer_start = self.reply.len();
+            }
             self.reply.push_str(text);
             if self.reply.len() > 4000 {
                 let cut = self.reply.len() - 4000;
@@ -220,6 +269,7 @@ impl Observation {
                     .find(|i| self.reply.is_char_boundary(*i))
                     .unwrap_or(cut);
                 self.reply.drain(..cut);
+                self.answer_start = self.answer_start.saturating_sub(cut);
             }
             if let Some(events) = events {
                 let _ = events.send(ExecutionEvent::Text(
@@ -240,6 +290,15 @@ impl Observation {
         if let Some(quota) = ProviderAdapter(provider).get_quota(update) {
             self.quota = Some(quota);
         }
+    }
+
+    fn take_mailbox_approval(&mut self, request: &Value) -> bool {
+        self.stream
+            && self.builtin_mailbox
+            && request["sessionId"]
+                .as_str()
+                .is_some_and(|session| self.session_matches(session))
+            && self.calls.take_mailbox_approval(request)
     }
 }
 
@@ -470,6 +529,8 @@ pub enum Progress {
         offer: Option<u64>,
         from: Option<String>,
         text: String,
+        /// The recipient's mailbox ID and the priority message accepted into this turn.
+        correction: Option<(String, i64)>,
     },
     /// A chunk of the agent's reasoning text.
     Thinking(String),
@@ -624,7 +685,10 @@ pub fn tool_update(update: &Value) -> Option<ToolUpdate> {
             .flatten()
             .filter_map(|l| Some((l["path"].as_str()?.to_owned(), l["line"].as_u64())))
             .collect(),
-        raw_input: update.get("rawInput").filter(|v| !v.is_null()).cloned(),
+        raw_input: update
+            .get("rawInput")
+            .filter(|v| !v.is_null() && v["server"] != crate::mailbox::SERVER_NAME)
+            .cloned(),
         raw_output: update.get("rawOutput").filter(|v| !v.is_null()).cloned(),
         parent: nested.parent,
         tool_name: nested.tool_name,
@@ -769,6 +833,12 @@ fn progress(update: &Value) -> Option<Progress> {
 
 pub type EventSink = tokio::sync::mpsc::UnboundedSender<ExecutionEvent>;
 
+struct SteeringOffer {
+    id: u64,
+    text: String,
+    prequeued: bool,
+}
+
 /// Messages for a turn that is already running. ACP has no request for one, but the adapters
 /// share an extension, `_session/steering`, advertised as `_meta.steering.supported` on
 /// `initialize` (read 2026-12-18 in claude-agent-acp 0.77.0 and codex-acp 1.10.0): the agent
@@ -776,27 +846,68 @@ pub type EventSink = tokio::sync::mpsc::UnboundedSender<ExecutionEvent>;
 /// what the person sends meanwhile and what other agents send it, and decides nothing more.
 #[derive(Default)]
 pub struct Steering {
-    offered: Mutex<(u64, std::collections::VecDeque<(u64, String)>)>,
+    offered: Mutex<(u64, std::collections::VecDeque<SteeringOffer>)>,
     // Acknowledged user updates have left the queue. Retain them only for
     // this turn so that a replacement also receives the latest instructions.
     accepted: Mutex<String>,
+    in_flight: std::sync::atomic::AtomicBool,
+    direct_pending: std::sync::atomic::AtomicBool,
+    deferred_input: std::sync::atomic::AtomicBool,
     arrived: tokio::sync::Notify,
 }
 impl Steering {
     /// Offers a message to the running turn. It is taken only by an agent that steers; the
     /// caller keeps its own copy until `Progress::Steered` names this offer.
     pub fn offer(&self, text: &str) -> u64 {
+        self.enqueue(text, false)
+    }
+    /// Queues a message before a turn begins. A replacement can try it if this agent never did.
+    pub(crate) fn offer_prequeued(&self, text: &str) -> u64 {
+        self.enqueue(text, true)
+    }
+    fn enqueue(&self, text: &str, prequeued: bool) -> u64 {
         let mut offered = self.offered.lock().expect("steering mutex");
         offered.0 += 1;
         let id = offered.0;
-        offered.1.push_back((id, text.to_owned()));
+        offered.1.push_back(SteeringOffer {
+            id,
+            text: text.to_owned(),
+            prequeued,
+        });
         drop(offered);
         self.arrived.notify_one();
         id
     }
     /// Takes back every offer not yet handed over.
-    pub fn withdraw(&self) {
-        self.offered.lock().expect("steering mutex").1.clear();
+    pub fn withdraw(&self) -> Vec<u64> {
+        self.offered
+            .lock()
+            .expect("steering mutex")
+            .1
+            .drain(..)
+            .map(|offer| offer.id)
+            .collect()
+    }
+    pub(crate) fn has_pending(&self) -> bool {
+        let offered = self.offered.lock().expect("steering mutex");
+        offered.1.iter().any(|offer| !offer.prequeued)
+            || self.in_flight.load(std::sync::atomic::Ordering::Relaxed)
+            || self
+                .direct_pending
+                .load(std::sync::atomic::Ordering::Relaxed)
+            || self
+                .deferred_input
+                .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub(crate) fn hold_direct(&self) {
+        self.direct_pending
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub(crate) fn defer_input(&self, pending: bool) {
+        self.deferred_input
+            .store(pending, std::sync::atomic::Ordering::Relaxed);
     }
     fn accept(&self, text: &str) {
         let mut updates = self.accepted.lock().expect("steering mutex");
@@ -814,14 +925,24 @@ impl Steering {
     }
     async fn next(&self) -> (u64, String) {
         loop {
-            if let Some(next) = self.offered.lock().expect("steering mutex").1.pop_front() {
-                return next;
+            {
+                let mut offered = self.offered.lock().expect("steering mutex");
+                if let Some(next) = offered.1.pop_front() {
+                    self.in_flight
+                        .store(true, std::sync::atomic::Ordering::Relaxed);
+                    return (next.id, next.text);
+                }
             }
             self.arrived.notified().await;
         }
     }
 }
 const STEER_METHOD: &str = "_session/steering";
+
+fn steering_accepted(outcome: &str, priority: bool) -> bool {
+    outcome == "injected" || (!priority && outcome == "startedNewTurn")
+}
+
 /// How often a working agent's mail is looked for, and how long after one delivery before the
 /// next: each delivery interrupts what it was generating, so a talkative peer is heard in
 /// batches, while a single message arrives within a few seconds.
@@ -870,6 +991,7 @@ pub struct Client {
     /// turned out not to take, as (name, reason). Both are settled once, from the capabilities
     /// it advertised.
     mcp: Vec<McpServer>,
+    mcp_limits: crate::router::mcp_intent::Restrictions,
     mcp_skipped: Vec<(String, String)>,
     pub config: AgentConfig,
     discovery_model: Option<String>,
@@ -896,8 +1018,12 @@ pub struct Client {
     /// Set for a turn that keeps going (the persistent level): the prompt is stopped once the
     /// agent has been quiet this long, and its own timeout is then the whole budget.
     pub quiet: Option<Duration>,
+    /// Only Orochi's prompt timers set this. A gateway's 504 is an RPC
+    /// response, even though it also has the timeout error kind.
+    pub(crate) local_prompt_timeout: bool,
     /// What the person sends while the turn runs, where the caller has a way to send it.
     pub steering: Option<Arc<Steering>>,
+    pub(crate) interrupt: crate::interrupt::Since,
     /// Sent as `_meta` on `session/new`: what an isolated session is for, in the words its
     /// adapter reads (`discovery::lean`). An agent that does not know the keys ignores them,
     /// as ACP requires of `_meta`.
@@ -987,6 +1113,7 @@ impl Client {
             mcp,
             None,
             Seen::default(),
+            Default::default(),
         )
         .await
     }
@@ -1003,6 +1130,7 @@ impl Client {
         mcp: Vec<crate::config::McpServerConfig>,
         resume: Option<ResumeSession<'_>>,
         seen: Seen<'_>,
+        mcp_limits: crate::router::mcp_intent::Restrictions,
     ) -> Result<Self, AgentError> {
         Self::start_inner(
             config,
@@ -1018,6 +1146,7 @@ impl Client {
             None,
             resume,
             seen,
+            mcp_limits,
         )
         .await
     }
@@ -1045,6 +1174,7 @@ impl Client {
             meta,
             None,
             Seen::default(),
+            Default::default(),
         )
         .await
     }
@@ -1072,6 +1202,7 @@ impl Client {
             None,
             None,
             Seen::default(),
+            Default::default(),
         )
         .await
     }
@@ -1103,6 +1234,7 @@ impl Client {
                 meta: None,
             }),
             Seen::default(),
+            Default::default(),
         )
         .await
     }
@@ -1127,6 +1259,7 @@ impl Client {
             None,
             None,
             Seen::default(),
+            Default::default(),
         )
         .await
     }
@@ -1151,6 +1284,7 @@ impl Client {
             None,
             None,
             Seen::default(),
+            Default::default(),
         )
         .await
     }
@@ -1221,6 +1355,7 @@ impl Client {
         session_meta: Option<Meta>,
         resume: Option<ResumeSession<'_>>,
         seen: Seen<'_>,
+        mcp_limits: crate::router::mcp_intent::Restrictions,
     ) -> Result<Self, AgentError> {
         if let Some(gate) = crate::harness::disabled_acp_gate(&config) {
             return Err(AgentError::new(
@@ -1231,6 +1366,15 @@ impl Client {
         let isolated = purpose != Purpose::Execution;
         let login = purpose == Purpose::Login;
         let version = config.acp_version;
+        let peer = (!isolated)
+            .then(|| crate::mailbox::register_session_at(peer, root))
+            .flatten();
+        // codex-acp can otherwise replace a server supplied by ACP with one from
+        // Codex's own configuration. This override reaches only a local Codex process.
+        let codex_mailbox = version.is_v1()
+            && peer.is_some()
+            && !config.sandboxed
+            && crate::harness::of(&config).is_some_and(|harness| harness.id == "codex");
         let observations = Arc::new(Mutex::new(Observation::default()));
         let debug_state = observations.clone();
         let provider = config.provider;
@@ -1246,6 +1390,7 @@ impl Client {
                 .args(args)
                 .envs(crate::pane::quiet_hooks())
                 .envs(config.env.clone())
+                .envs(codex_mailbox.then_some(("DISABLE_MCP_CONFIG_FILTERING", "true")))
                 .envs(
                     isolated
                         .then(|| root.to_str())
@@ -1301,8 +1446,17 @@ impl Client {
             if let Some(methods) = value.pointer_mut("/result/authMethods") {
                 state.auth_methods = methods.take();
             }
-            if let Some(error) = value.get("error") {
+            if let Some(error) = value.get("error").filter(|e| e.is_object())
+                && value.get("result").is_none()
+            {
                 state.last_error = error.clone();
+                // Only the exact outstanding ID can reach here. Keep the
+                // original data for cancellation, policy and login decisions.
+                if (!error["message"].is_string() || !error["code"].is_i64())
+                    && let Some(wake) = state.malformed_error.take()
+                {
+                    let _ = wake.send(());
+                }
             }
             if let Some(result) = value.get("result") {
                 if result.get("sessionId").is_some() {
@@ -1341,29 +1495,19 @@ impl Client {
                 .on_receive_notification(
                     async move |notification: WireUpdate, _cx| {
                         let mut state = notification_state.lock().expect("observation mutex");
-                        if state.session["sessionId"] != notification.session_id
-                            || !notification.update.is_object()
-                        {
-                            return Ok(());
-                        }
-                        if version.is_v1() {
-                            state.update(&notification.update, &notification_events, provider);
-                        } else {
-                            state.update_v2(notification.update, &notification_events, provider);
-                        }
+                        state.receive_update(notification, &notification_events, provider, version);
                         Ok(())
                     },
                     agent_client_protocol::on_receive_notification!(),
                 )
                 .on_receive_request(
                     async move |request: WirePermission, responder, _connection| {
+                        let mut wire = request.0;
                         let value = match version {
-                            AcpVersion::V1 => {
-                                serde_json::from_value::<RequestPermissionRequest>(request.0)
-                                    .ok()
-                                    .and_then(|request| serde_json::to_value(request).ok())
-                            }
-                            AcpVersion::V2 => v2::permission(request.0),
+                            AcpVersion::V1 => RequestPermissionRequest::deserialize(&wire)
+                                .ok()
+                                .and_then(|request| serde_json::to_value(request).ok()),
+                            AcpVersion::V2 => v2::permission(wire.take()),
                         };
                         let Some(value) = value else {
                             permission_state.lock().expect("observation mutex").denied = true;
@@ -1371,11 +1515,20 @@ impl Client {
                                 RequestPermissionOutcome::Cancelled,
                             ));
                         };
-                        let active = {
+                        let (active, mailbox_approval) = {
                             let mut state = permission_state.lock().expect("observation mutex");
                             state.waiting += 1;
-                            state.stream && value["sessionId"] == state.session["sessionId"]
+                            let active = state.stream
+                                && value["sessionId"]
+                                    .as_str()
+                                    .is_some_and(|session| state.session_matches(session));
+                            (
+                                active,
+                                active && codex_mailbox && state.take_mailbox_approval(&wire),
+                            )
                         };
+                        drop(wire);
+                        let coordination = mailbox_approval || coordination_tool(&value);
                         // A read-only session may look at anything and change nothing.
                         let writes = !matches!(
                             value["toolCall"]["kind"].as_str(),
@@ -1393,7 +1546,7 @@ impl Client {
                             if read_only
                                 && runs
                                 && permission != PermissionMode::Allow
-                                && !coordination_tool(&value)
+                                && !coordination
                                 && let Some(events) = &permission_events
                             {
                                 let (tx, rx) = oneshot::channel();
@@ -1406,7 +1559,7 @@ impl Client {
                                         None
                                     };
                                 answer.or_else(|| reject_once_option(&value))
-                            } else if read_only && writes && !runs && !coordination_tool(&value) {
+                            } else if read_only && writes && !runs && !coordination {
                                 // Said, not merely done: an agent told "no" explains itself in
                                 // its own words, and a reader is left guessing who refused it
                                 // and why. This seat cannot write, and that is Orochi's answer.
@@ -1426,7 +1579,7 @@ impl Client {
                                 // a seat whose whole job is to talk was being sent away the
                                 // first time it reached for a file — so nothing was ever said.
                                 reject_once_option(&value)
-                            } else if coordination_tool(&value) {
+                            } else if coordination {
                                 allow_once_option(&value)
                             } else if let Some(events) = &permission_events
                                 && permission == PermissionMode::Ask
@@ -1569,10 +1722,9 @@ impl Client {
         let mut client = Self {
             events,
             // Routing advisers get no tools beyond the agent's own.
-            peer: (!isolated)
-                .then(|| crate::mailbox::register_session_at(peer, root))
-                .flatten(),
+            peer,
             mcp: vec![],
+            mcp_limits,
             mcp_skipped: vec![],
             discovery_model: model.map(str::to_owned),
             roster_only: seen.roster_only && model.is_none() && !config.models.is_empty(),
@@ -1589,7 +1741,9 @@ impl Client {
             advertised: Value::Null,
             loaded: false,
             quiet: None,
+            local_prompt_timeout: false,
             steering: None,
+            interrupt: crate::interrupt::mark(),
             capabilities: Capabilities {
                 session_id: String::new(),
                 models: vec![],
@@ -1738,19 +1892,19 @@ impl Client {
         Ok(client)
     }
     async fn request<R: JsonRpcRequest>(&self, request: R) -> Result<R::Response, AgentError> {
-        self.observations
+        let malformed = self
+            .observations
             .lock()
             .expect("observation mutex")
-            .last_error = Value::Null;
-        match tokio::time::timeout(
-            self.timeout,
-            self.connection.send_request(request).block_task(),
-        )
-        .await
-        {
-            Ok(Ok(response)) => Ok(response),
-            Ok(Err(error)) => Err(self.classify(&error.to_string(), false)),
-            Err(_) => Err(AgentError::new(ErrorKind::Timeout, "ACP request timed out")),
+            .begin_request();
+        tokio::select! {
+            biased;
+            Ok(()) = malformed => Err(self.classify("ACP request failed", false)),
+            result = tokio::time::timeout(self.timeout, self.connection.send_request(request).block_task()) => match result {
+                Ok(Ok(response)) => Ok(response),
+                Ok(Err(error)) => Err(self.classify(&error.to_string(), false)),
+                Err(_) => Err(AgentError::new(ErrorKind::Timeout, "ACP request timed out")),
+            }
         }
     }
     fn classify(&self, error: &str, prompt: bool) -> AgentError {
@@ -1763,6 +1917,11 @@ impl Client {
         }
         classified.for_agent(&self.config)
     }
+    pub(crate) fn answer_tail(&self) -> String {
+        let observed = self.observations.lock().expect("observation mutex");
+        observed.reply[observed.answer_start..].to_string()
+    }
+
     pub(crate) fn partial_reply(&self) -> String {
         let observed = self.observations.lock().expect("observation mutex");
         ProviderAdapter(self.config.provider).partial_reply(&observed.reply)
@@ -1827,6 +1986,8 @@ impl Client {
         let state = self.observations.lock().expect("observation mutex");
         Usage {
             requests: (state.requests > 0).then_some(state.requests),
+            final_request_only: state.requests != 1
+                && crate::harness::of(&self.config).is_some_and(|h| h.id == "codex"),
             ..state.usage.clone()
         }
     }
@@ -1862,9 +2023,9 @@ impl Client {
     /// What this session gets beyond the agent's own tools: the mailbox server for its own
     /// peer first — a routing adviser has neither — then the MCP servers configured for this
     /// run, minus the ones this agent cannot take.
-    fn coordination(&self) -> Vec<McpServer> {
+    fn coordination(&self) -> (Vec<McpServer>, bool) {
         if !self.capabilities.mcp.stdio {
-            return self.mcp.clone();
+            return (self.mcp.clone(), false);
         }
         let mut servers = match self.peer.as_ref().and_then(|peer| {
             peer.relay
@@ -1877,11 +2038,13 @@ impl Client {
             )],
             None => vec![],
         };
+        let builtin_mailbox = !servers.is_empty();
         #[cfg(unix)]
         if let Some((read_only, cwd)) = &self.browser
             && self.peer.is_some()
             // A sandboxed agent runs inside the VM, which cannot run this machine's executable.
             && !self.config.sandboxed
+            && self.mcp_limits.allows(crate::browser::SERVER_NAME)
             && let Some((name, command, args)) = crate::browser::server_for(
                 *read_only,
                 cwd,
@@ -1897,6 +2060,7 @@ impl Client {
         if let Some((read_only, cwd)) = &self.browser
             && self.peer.is_some()
             && !self.config.sandboxed
+            && self.mcp_limits.allows(crate::simulator::SERVER_NAME)
             && let Some((name, command, args)) = crate::simulator::server_for(
                 *read_only,
                 cwd,
@@ -1914,6 +2078,7 @@ impl Client {
         if let Some((read_only, cwd)) = &self.browser
             && self.peer.is_some()
             && !self.config.sandboxed
+            && self.mcp_limits.allows(crate::emulator::SERVER_NAME)
             && let Some((name, command, args)) = crate::emulator::server_for(
                 *read_only,
                 cwd,
@@ -1927,7 +2092,7 @@ impl Client {
             ));
         }
         servers.extend(self.mcp.iter().cloned());
-        servers
+        (servers, builtin_mailbox)
     }
     /// Only the selected client gets execution metadata and MCP credentials.
     pub(crate) fn prepare_execution(
@@ -1942,8 +2107,21 @@ impl Client {
     /// Attach execution-only servers after candidate discovery, before opening its real session.
     pub fn attach_execution_servers(
         &mut self,
-        servers: Vec<crate::config::McpServerConfig>,
+        mut servers: Vec<crate::config::McpServerConfig>,
     ) -> bool {
+        servers.retain(|server| {
+            if !self.mcp_limits.allows(&server.name) {
+                self.mcp_skipped
+                    .push((server.name.clone(), "excluded by this request".into()));
+                return false;
+            }
+            if server.name != crate::mailbox::SERVER_NAME {
+                return true;
+            }
+            self.mcp_skipped
+                .push((server.name.clone(), "reserved for Orochi's mailbox".into()));
+            false
+        });
         let (attached, skipped) =
             crate::mcp::attach_for(&servers, self.capabilities.mcp, self.config.sandboxed);
         let changed = !attached.is_empty();
@@ -1968,7 +2146,9 @@ impl Client {
         self.peer.as_ref().map(|peer| peer.id.as_str())
     }
     pub fn peer_note(&self) -> Option<String> {
-        self.peer.as_ref().and_then(crate::mailbox::prompt_note_for)
+        self.peer
+            .as_ref()
+            .and_then(|peer| crate::mailbox::prompt_note_with_limits(peer, &self.mcp_limits))
     }
     /// Joins the mailbox as this session and tells other agents what it is running.
     pub fn announce_route(&mut self, agent: &str, model: &str) {
@@ -1977,8 +2157,13 @@ impl Client {
         }
     }
     pub async fn new_session(&mut self, root: &Path) -> Result<(), AgentError> {
+        let (servers, builtin_mailbox) = self.coordination();
+        self.observations
+            .lock()
+            .expect("observation mutex")
+            .builtin_mailbox = false;
         let request = NewSessionRequest::new(root)
-            .mcp_servers(self.coordination())
+            .mcp_servers(servers)
             .meta(self.session_meta.clone());
         self.capabilities.session_id = if self.config.acp_version.is_v1() {
             self.request(request).await?.session_id.to_string()
@@ -1994,6 +2179,11 @@ impl Client {
                 "ACP session/new returned an empty session ID",
             ));
         }
+        self.observations
+            .lock()
+            .expect("observation mutex")
+            .builtin_mailbox =
+            builtin_mailbox && codex_mailbox_approval_supported(&self.advertised);
         self.loaded = false;
         // Raw response retained by the SDK observer also preserves legacy model fields.
         self.discover().await
@@ -2005,11 +2195,15 @@ impl Client {
                 "agent does not support session/load",
             ));
         }
-        self.observations.lock().expect("observation mutex").session =
-            json!({"sessionId": session});
+        {
+            let mut observed = self.observations.lock().expect("observation mutex");
+            observed.session = json!({"sessionId": session});
+            observed.builtin_mailbox = false;
+        }
         // A reloaded session needs the mailbox server again; it is not carried over.
+        let (servers, builtin_mailbox) = self.coordination();
         let request = LoadSessionRequest::new(session.to_owned(), root)
-            .mcp_servers(self.coordination())
+            .mcp_servers(servers)
             .meta(self.session_meta.clone());
         let mut state = if self.config.acp_version.is_v1() {
             serde_json::to_value(self.request(request).await?)
@@ -2027,6 +2221,8 @@ impl Client {
                 state["models"] = models.clone();
             }
             observed.session = state;
+            observed.builtin_mailbox =
+                builtin_mailbox && codex_mailbox_approval_supported(&self.advertised);
         }
         self.capabilities.session_id = session.into();
         self.loaded = true;
@@ -2268,12 +2464,24 @@ impl Client {
         {
             return Err(error);
         }
+        // Some bridges replace their bootstrap roster during the first
+        // selection. Never try to restore a model the live session has
+        // withdrawn. A discovery pass may only keep models it actually probed.
         if let Some(original) = original
             .filter(|m| self.discovery_model.is_none() && discovered.iter().any(|d| &d.model == m))
+            .filter(|m| self.select("model").is_none_or(|s| s.values.contains(m)))
         {
             self.set_model(&original).await?;
         }
-        self.capabilities.model_selector = model_selector;
+        let live = self.select("model");
+        if let Some(selector) = &live {
+            discovered.retain(|d| selector.values.contains(&d.model));
+            self.unprobed.retain(|m, _| selector.values.contains(m));
+            // Newly seen names need a live probe on a subsequent pass, never
+            // a copy of another model's reasoning levels.
+            self.offered.retain(|id| selector.values.contains(id));
+        }
+        self.capabilities.model_selector = live.or(model_selector);
         self.capabilities.models = discovered;
         Ok(())
     }
@@ -2368,18 +2576,37 @@ impl Client {
         attachments: &[crate::types::Attachment],
         timeout: Duration,
     ) -> Result<bool, AgentError> {
-        {
+        self.prompt_at(prompt, attachments, timeout, None).await
+    }
+
+    pub(crate) async fn prompt_at(
+        &mut self,
+        prompt: String,
+        attachments: &[crate::types::Attachment],
+        timeout: Duration,
+        seat: Option<&crate::activity::SeatRef>,
+    ) -> Result<bool, AgentError> {
+        self.local_prompt_timeout = false;
+        if self.interrupt.interrupted() {
+            return Err(AgentError::new(
+                ErrorKind::Cancelled,
+                "interrupted before prompt",
+            ));
+        }
+        let malformed = {
             let mut o = self.observations.lock().expect("observation mutex");
             o.stream = true;
             o.denied = false;
             o.usage = Usage::default();
             o.requests = 0;
-            o.last_error = Value::Null;
             o.reply.clear();
+            o.answer_start = 0;
+            o.answer_id = None;
             o.heard = Some(std::time::Instant::now());
             o.waiting = 0;
             o.calls = tool_calls::Calls::default();
-        }
+            o.begin_request()
+        };
         let mut blocks = vec![ContentBlock::Text(TextContent::new(prompt))];
         for attachment in attachments {
             blocks.push(self.attachment_block(attachment));
@@ -2408,6 +2635,20 @@ impl Client {
             }
         };
         let turn = async {
+            if self.interrupt.interrupted()
+                || seat.is_some_and(|seat| {
+                    seat.store
+                        .lock()
+                        .expect("activity store")
+                        .pending_stop(&seat.thread, &seat.turn)
+                        .map_or(true, |stop| stop.is_some())
+                })
+            {
+                return Err(AgentError::new(
+                    ErrorKind::Cancelled,
+                    "interrupted before prompt",
+                ));
+            }
             if self.config.acp_version.is_v1() {
                 self.connection
                     .send_request(request)
@@ -2420,10 +2661,13 @@ impl Client {
             }
         };
         // Both protocols enqueue session/prompt on the first poll of `turn`.
-        // A queued instruction can already be ready. Poll the prompt first so
-        // steering cannot reach an idle agent ahead of the turn it belongs to.
+        // Check cancellation even at the dispatch boundary. A queued instruction can
+        // also be ready, so poll the prompt ahead of steering.
+        let mut local_timeout = false;
         let result = tokio::select! {
             biased;
+            _ = self.interrupt.wait() => { self.cancel(); Err(AgentError::new(ErrorKind::Cancelled, "interrupted")) }
+            Ok(()) = malformed => Err(self.classify("ACP prompt failed", true)),
             result = tokio::time::timeout(timeout, turn) => match result {
                 Ok(Ok(reason)) => match reason {
                     StopReason::EndTurn => Ok(true),
@@ -2434,12 +2678,12 @@ impl Client {
                     _ => Err(AgentError::new(ErrorKind::Cancelled, "agent stopped the turn")),
                 },
                 Ok(Err(error)) => Err(error),
-                Err(_) => { self.cancel(); Err(AgentError::new(ErrorKind::Timeout, "agent prompt timed out")) }
+                Err(_) => { local_timeout = true; self.cancel(); Err(AgentError::new(ErrorKind::Timeout, "agent prompt timed out")) }
             },
-            _ = tokio::signal::ctrl_c() => { self.cancel(); Err(AgentError::new(ErrorKind::Cancelled, "interrupted")) }
-            _ = gone_quiet => { self.cancel(); Err(AgentError::new(ErrorKind::Timeout, "agent went quiet and was stopped")) }
+            _ = gone_quiet => { local_timeout = true; self.cancel(); Err(AgentError::new(ErrorKind::Timeout, "agent went quiet and was stopped")) }
             _ = &mut deliver => unreachable!("delivery never ends on its own"),
         };
+        self.local_prompt_timeout = local_timeout;
         // A message being handed over as the turn ends has an answer on its way: without it
         // the message would be said again as the next turn.
         let _ = tokio::time::timeout(STEER_SETTLE, async {
@@ -2548,6 +2792,9 @@ impl Client {
                 return std::future::pending().await;
             }
             let mut mail_due = tokio::time::Instant::now() + MAIL_LOOK;
+            let mut correction_due = tokio::time::Instant::now();
+            let mut person_open = true;
+            let mut mail_open = true;
             loop {
                 let person = async {
                     match &offered {
@@ -2555,9 +2802,18 @@ impl Client {
                         None => std::future::pending().await,
                     }
                 };
-                let (offer, from, text, last) = tokio::select! {
-                    (offer, text) = person => (Some(offer), None, text, None),
-                    _ = tokio::time::sleep_until(mail_due), if peer.is_some() => {
+                let (offer, from, text, last, priority) = tokio::select! {
+                    biased;
+                    (offer, text) = person, if person_open => (Some(offer), None, text, None, false),
+                    _ = tokio::time::sleep_until(correction_due), if peer.is_some() && mail_open => {
+                        correction_due = tokio::time::Instant::now() + Duration::from_secs(1);
+                        let Some(message) = crate::mailbox::waiting_correction(peer.as_deref().unwrap_or_default()) else {
+                            continue;
+                        };
+                        let text = format!("Task correction from {}. Apply it to your assignment now and report any impact on work already done:\n\n{}", message.from, message.body);
+                        (None, Some(message.from), text, Some(message.id), true)
+                    }
+                    _ = tokio::time::sleep_until(mail_due), if peer.is_some() && mail_open => {
                         mail_due = tokio::time::Instant::now() + MAIL_LOOK;
                         let mail = crate::mailbox::waiting(peer.as_deref().unwrap_or_default());
                         let Some(last) = mail.last().map(|message| message.id) else {
@@ -2574,13 +2830,17 @@ impl Client {
                             "While you work, this arrived for you. Take it into account and carry on with what you were doing; answer with send_message only if it asks for an answer.\n\n{}",
                             said.join("\n\n")
                         );
-                        (None, Some(from.join(", ")), text, Some(last))
+                        (None, Some(from.join(", ")), text, Some(last), false)
                     }
+                    else => return std::future::pending().await,
                 };
                 // `promptRequired` is no turn to take it: this one has not begun on the agent's
                 // side yet (asked again shortly), or has ended underneath, and then the message
                 // stays where it was for the next turn or the agent's own reading.
                 let mut taken = false;
+                if priority && let Some(state) = &offered {
+                    state.hold_direct();
+                }
                 busy.store(true, std::sync::atomic::Ordering::Relaxed);
                 for attempt in 0..STEER_TRIES {
                     if attempt > 0 {
@@ -2603,7 +2863,7 @@ impl Client {
                     .await;
                     match answered {
                         Ok(Ok(answer)) => match answer["outcome"].as_str() {
-                            Some("injected" | "startedNewTurn") => {
+                            Some(outcome) if steering_accepted(outcome, priority) => {
                                 taken = true;
                                 break;
                             }
@@ -2615,15 +2875,37 @@ impl Client {
                 }
                 if !taken {
                     busy.store(false, std::sync::atomic::Ordering::Relaxed);
+                    // Leave this and subsequent offers in the caller's queue.  Delivering a
+                    // later correction first would change the meaning of the conversation.
+                    if offer.is_some() {
+                        person_open = false;
+                    }
+                    if priority {
+                        mail_open = false;
+                    }
                     continue;
                 }
+                let mut correction = None;
                 if let (Some(peer), Some(last)) = (&peer, last) {
-                    crate::mailbox::taken(peer, last);
+                    if priority {
+                        crate::mailbox::taken_correction(peer, last);
+                        correction = Some((peer.clone(), last));
+                    } else {
+                        crate::mailbox::taken(peer, last);
+                    }
                 }
-                if offer.is_some()
-                    && let Some(person) = &offered
-                {
-                    person.accept(&text);
+                if let Some(state) = &offered {
+                    if offer.is_some() {
+                        state.accept(&text);
+                        state
+                            .in_flight
+                            .store(false, std::sync::atomic::Ordering::Relaxed);
+                    } else if priority {
+                        state.accept(&text);
+                        state
+                            .direct_pending
+                            .store(false, std::sync::atomic::Ordering::Relaxed);
+                    }
                 }
                 // What an agent said is its own thread's; the person's words are shown as theirs.
                 let shown = match &from {
@@ -2635,6 +2917,7 @@ impl Client {
                         offer,
                         from,
                         text: shown,
+                        correction,
                     }));
                 }
                 busy.store(false, std::sync::atomic::Ordering::Relaxed);
@@ -2691,36 +2974,36 @@ pub(crate) fn reject_once_option(request: &Value) -> Option<String> {
         .map(String::from)
 }
 
-/// Orochi's own mailbox tools only talk to other agents: they touch nothing to approve.
+/// A read-only plan seat can leave the agent's own plan mode to deliver its answer.
 pub fn coordination_tool(request: &Value) -> bool {
-    let title = request["toolCall"]["title"]
+    let call = &request["toolCall"];
+    let input = &call["rawInput"];
+    if request["_meta"]["is_mcp_tool_approval"] == true
+        || call["_meta"]["is_mcp_tool_call"] == true
+        || ["server", "serverName", "tool", "command"]
+            .iter()
+            .any(|key| input.get(*key).is_some())
+    {
+        return false;
+    }
+    let title = call["title"]
         .as_str()
         .unwrap_or_default()
         .to_ascii_lowercase();
-    if title.contains("orochi-mailbox") || title.contains("orochi_mailbox") {
-        return true;
+    match input["tool_name"].as_str().filter(|name| !name.is_empty()) {
+        Some(name) => matches!(
+            name.to_ascii_lowercase().as_str(),
+            "exitplanmode" | "exit_plan_mode"
+        ),
+        None => matches!(
+            title.as_str(),
+            "exitplanmode"
+                | "exit_plan_mode"
+                | "tool: exitplanmode"
+                | "exit plan mode"
+                | "approve plan"
+        ),
     }
-    // Leaving a mode is not doing anything. A read-only seat is put into the agent's own plan
-    // mode, and the one call that ends it and delivers the answer counts as a write — so
-    // refusing it walled the seat in with its own conclusion and killed the turn (2026-09-21).
-    let named = format!(
-        "{title} {}",
-        request["toolCall"]["rawInput"]["tool_name"]
-            .as_str()
-            .unwrap_or_default()
-            .to_ascii_lowercase()
-    );
-    // The call is named for what the agent shows the user — "Approve Plan" on Claude — and not
-    // for the tool behind it, so both are looked at.
-    [
-        "exitplanmode",
-        "exit_plan_mode",
-        "exit plan mode",
-        "approve plan",
-        "plan mode",
-    ]
-    .iter()
-    .any(|mode| named.contains(mode))
 }
 
 pub(crate) fn describe_permission(request: &Value) -> String {
@@ -2776,6 +3059,114 @@ pub(crate) async fn choose_permission(request: &Value, mode: PermissionMode) -> 
             });
             let input = rx.await.ok()?;
             matches!(input.trim().to_lowercase().as_str(), "y" | "yes").then_some(id)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn codex_mailbox_approval_matches_the_active_session_and_turn() {
+        let mut observation = Observation {
+            session: json!({"sessionId": "current"}),
+            builtin_mailbox: true,
+            ..Default::default()
+        };
+        let update = json!({
+            "sessionUpdate": "tool_call", "toolCallId": "call", "kind": "execute",
+            "title": "mcp.orochi-mailbox.read_messages", "status": "in_progress",
+            "_meta": {"is_mcp_tool_call": true},
+            "rawInput": {"server": "orochi-mailbox", "tool": "read_messages", "arguments": {}}
+        });
+        let notification = |session: &str| WireUpdate {
+            session_id: session.into(),
+            update: update.clone(),
+        };
+        let mut request = json!({
+            "sessionId": "current",
+            "toolCall": {"toolCallId": "call", "kind": "execute", "status": "pending"},
+            "_meta": {"is_mcp_tool_approval": true},
+            "options": [
+                {"kind": "allow_always", "optionId": "always", "name": "Always"},
+                {"kind": "allow_once", "optionId": "once", "name": "Once"}
+            ]
+        });
+        let provider = crate::types::Provider::OPENAI;
+        let version = AcpVersion::V1;
+        observation.receive_update(notification("current"), &None, provider, version);
+        observation.stream = true;
+        assert!(!observation.take_mailbox_approval(&request));
+        observation.receive_update(notification("elsewhere"), &None, provider, version);
+        assert!(!observation.take_mailbox_approval(&request));
+        observation.receive_update(notification("current"), &None, provider, version);
+        request["sessionId"] = json!("elsewhere");
+        assert!(!observation.take_mailbox_approval(&request));
+        request["sessionId"] = json!("current");
+        assert!(observation.take_mailbox_approval(&request));
+        let typed = RequestPermissionRequest::deserialize(&request).unwrap();
+        assert_eq!(allow_once_option(&json!(typed)).as_deref(), Some("once"));
+        request["options"].as_array_mut().unwrap().pop();
+        assert!(allow_once_option(&request).is_none());
+
+        observation.calls = tool_calls::Calls::default();
+        assert!(!observation.take_mailbox_approval(&request));
+        observation.receive_update(notification("current"), &None, provider, version);
+        observation.stream = false;
+        assert!(!observation.take_mailbox_approval(&request));
+    }
+
+    #[test]
+    fn mailbox_arguments_are_omitted_from_tool_progress() {
+        let mut update = json!({
+            "toolCallId": "call",
+            "rawInput": {"server": "orochi-mailbox", "tool": "send_message", "arguments": {"body": "private"}}
+        });
+        assert!(tool_update(&update).unwrap().raw_input.is_none());
+        update["rawInput"]["server"] = json!("external");
+        assert!(tool_update(&update).unwrap().raw_input.is_some());
+    }
+
+    #[tokio::test]
+    async fn only_untried_prequeued_steering_allows_a_replacement() {
+        let steering = Steering::default();
+        let first = steering.offer_prequeued("first");
+        let second = steering.offer_prequeued("second");
+        assert!(!steering.has_pending());
+        assert_eq!(steering.next().await, (first, "first".into()));
+        assert_eq!(steering.withdraw(), vec![second]);
+        assert!(
+            steering.has_pending(),
+            "a dispatched offer is still unconfirmed"
+        );
+
+        let live = Steering::default();
+        live.offer("later");
+        assert!(live.has_pending());
+    }
+
+    #[test]
+    fn priority_correction_requires_injection_into_the_running_turn() {
+        assert!(steering_accepted("injected", true));
+        for outcome in ["startedNewTurn", "promptRequired", "rejected", ""] {
+            assert!(!steering_accepted(outcome, true));
+        }
+        assert!(steering_accepted("startedNewTurn", false));
+    }
+
+    #[test]
+    fn command_and_mcp_requests_cannot_use_the_legacy_plan_exit() {
+        assert!(coordination_tool(
+            &json!({"toolCall": {"title": "Approve Plan"}})
+        ));
+        for call in [
+            json!({"title": "command: approve plan"}),
+            json!({"title": "Approve Plan", "rawInput": {"command": "control"}}),
+            json!({"title": "Approve Plan", "rawInput": {"server": "third-party"}}),
+            json!({"title": "mcp__orochi-mailbox__read_messages"}),
+        ] {
+            assert!(!coordination_tool(&json!({"toolCall": call})), "{call}");
         }
     }
 }

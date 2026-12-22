@@ -2183,6 +2183,73 @@ fn the_person_mentions_a_member_and_it_reaches_that_member_wherever_it_was_writt
 }
 
 #[test]
+fn assignments_stay_in_history_without_filling_other_teams_inboxes() {
+    let dir = tempfile::tempdir().unwrap();
+    let mailbox = Mailbox::open(dir.path(), &MailboxConfig::default()).unwrap();
+    let peers: Vec<_> = (0..64)
+        .map(|i| {
+            mailbox
+                .register("room", &format!("p{i}"), dir.path(), None, me())
+                .unwrap()
+        })
+        .collect();
+    for group in peers.chunks_exact(8) {
+        let lead = &group[0];
+        for peer in &group[1..] {
+            mailbox
+                .assign(
+                    "room",
+                    None,
+                    (&lead.id, &lead.name),
+                    &peer.name,
+                    "private assignment",
+                )
+                .unwrap();
+        }
+    }
+    let first = &peers[0];
+    let last = &peers[63];
+    let channel = mailbox.read_channel(&last.id, None, 100).unwrap();
+    assert_eq!(channel.len(), 56);
+    assert_eq!(mailbox.read_thread(&last.id, "p1", 10).unwrap().len(), 1);
+    for (index, peer) in peers.iter().enumerate() {
+        let pending = mailbox.unread(&peer.id, 100).unwrap();
+        assert_eq!(pending.len(), usize::from(index % 8 != 0), "{}", peer.name);
+        if let Some(assignment) = pending.first() {
+            assert_eq!(assignment.to, peer.name);
+            assert_eq!(assignment.via, "handoff");
+        }
+    }
+    // Neither skipped assignments nor previews spend a page or a receipt.
+    let mentioned = mailbox
+        .assign(
+            "room",
+            None,
+            (&first.id, &first.name),
+            "p1",
+            "coordinate with @p63",
+        )
+        .unwrap();
+    let direct = mailbox.send(&first.id, &last.name, "direct").unwrap();
+    let all = mailbox
+        .send(&first.id, "all", "explicit broadcast")
+        .unwrap();
+    let post = mailbox
+        .post(&first.id, "@channel news", None, false)
+        .unwrap();
+    let user = mailbox.speak("room", None, "from user", None).unwrap();
+    let expected = [mentioned.id, direct.id, all.id, post.id, user.id];
+    assert_eq!(mailbox.read(&last.id, 1).unwrap()[0].to, last.name);
+    for id in expected {
+        assert_eq!(mailbox.unread(&last.id, 1).unwrap()[0].id, id);
+        assert_eq!(mailbox.read(&last.id, 1).unwrap()[0].id, id);
+    }
+    assert!(mailbox.read(&last.id, 1).unwrap().is_empty());
+    let other = mailbox.read(&peers[8].id, 1).unwrap();
+    assert_eq!(other[0].id, all.id);
+}
+
+#[test]
 fn an_assignment_that_tells_a_member_to_ask_the_user_is_not_a_question_to_the_user() {
     let team = team();
     team.mailbox
@@ -3030,13 +3097,14 @@ fn mail_for_an_agent_that_is_working_is_handed_to_its_turn() {
     let steered = asked(dir.path(), "_session/steering");
     assert_eq!(steered.len(), 1, "{stdout}{stderr}");
     let text = steered[0]["params"]["prompt"][0]["text"].as_str().unwrap();
-    assert!(text.contains("From user:\nuse the simpler shape"), "{text}");
-    assert!(stdout.contains("use the simpler shape"), "{stdout}");
+    assert!(text.starts_with("Task correction from user."), "{text}");
+    assert!(text.ends_with("use the simpler shape"), "{text}");
     // Handed over is read: it is not waiting again when the agent next looks.
     let unread: i64 = rusqlite::Connection::open(data.join("activity.sqlite3"))
         .unwrap()
         .query_row(
-            "SELECT count(*) FROM messages m JOIN peers p ON p.id=?1 WHERE m.id > p.last_read",
+            "SELECT count(*) FROM messages m JOIN peers p ON p.id=?1
+             WHERE m.id > p.last_read AND m.recipient=p.id AND m.steering!=2",
             [&id],
             |r| r.get(0),
         )
@@ -3430,4 +3498,53 @@ fn a_conversation_whose_agent_keeps_breaking_off_goes_on_with_another() {
         "no resend while a replacement is available"
     );
     assert_eq!(asked_of("second"), 1, "{stderr}");
+}
+
+#[test]
+fn batch_rejects_partial_unsafe_or_overlapping_assignments_before_starting_any() {
+    let dir = tempfile::tempdir().unwrap();
+    let mailbox = Mailbox::open(dir.path(), &MailboxConfig::default()).unwrap();
+    let lead = mailbox
+        .register("repo", "lead", dir.path(), None, me())
+        .unwrap();
+    let assignment = |name: &str, area: &str| json!({"name":name,"title":"part","task":"Implement","paths":[area]});
+    let first = assignment("api", "src/api");
+    for bad in [
+        assignment("api", "src/cli"),
+        assignment("worker", "Src/API/server.rs"),
+        assignment("other", "src"),
+        assignment("b", "../repo"),
+        assignment("b", "images/../../repos"),
+        assignment("b", "/etc"),
+        assignment("b", ".git/HEAD"),
+        assignment("b", ".orochi/sessions"),
+        assignment("b", "docs/*.md"),
+        assignment("b", "."),
+        assignment("b", "C:\\root"),
+        assignment("b", "src//file"),
+        json!({"name":"b","task":"bad","title":"bad","paths":["elsewhere"],"user":true}),
+    ] {
+        let proposal = json!({"assignments":[first,bad]});
+        assert!(
+            mailbox.request_team(&lead.id, &proposal).is_err(),
+            "{proposal}"
+        );
+        assert!(
+            mailbox
+                .open_requests(std::slice::from_ref(&lead.id))
+                .unwrap()
+                .is_empty()
+        );
+    }
+    let valid = json!({"assignments":[first,assignment("cli","src/api-cli"),assignment("docs","docs/仕様.md")]});
+    let assigned = mailbox.request_team(&lead.id, &valid).unwrap();
+    assert_eq!(assigned.len(), 3);
+    let requests = mailbox.open_requests(&[lead.id]).unwrap();
+    assert_eq!(requests.len(), 3);
+    assert!(
+        requests
+            .iter()
+            .all(|r| r.write && r.payload["batch"] == requests[0].payload["batch"])
+    );
+    assert_eq!(requests[2].payload["paths"][0], "docs/仕様.md");
 }

@@ -84,6 +84,19 @@ pub struct Role {
     pub max_reports: Option<usize>,
 }
 
+impl Role {
+    pub(crate) fn allows(&self, role: Option<&str>) -> bool {
+        self.may_hire.is_empty()
+            || role.is_some_and(|name| self.may_hire.iter().any(|allowed| allowed == name))
+    }
+
+    pub(crate) fn report_limit(&self, config: &OrgConfig) -> usize {
+        self.max_reports
+            .unwrap_or(config.max_reports)
+            .min(config.max_reports)
+    }
+}
+
 pub fn roles(config: &OrgConfig) -> Vec<Role> {
     let mut roles: Vec<Role> = BUILTIN
         .iter()
@@ -199,12 +212,12 @@ pub fn lead_brief(config: &OrgConfig) -> String {
         })
         .collect();
     let mut text = String::from(
-        "You lead this work and the user has given it to you whole: how it divides is your decision, not a fixed sequence. If one agent can do it, do it yourself — every helper is a whole session. Otherwise keep a plan with set_plan and hire with start_agent, naming a role",
+        "You lead this work and the user has given it to you whole: decide how to divide the work. If one agent can do it, do it yourself. Every helper is a whole session. When you need help, keep a plan with set_plan. Use start_agent for an individual reader and start_team for disjoint writing assignments, naming a role",
     );
     text.push_str(&format!(". Roles: {}.", hireable.join("; ")));
     if config.enabled && config.max_depth > 1 {
         text.push_str(&format!(
-            " A part that is itself a team's work goes to a lead, which hires its own reports (up to level {}); you review what a lead hands up, and only you write the user's tree.",
+            " A part with several independent outputs can go to a writing lead. That lead implements its own assigned work, uses start_team for disjoint outputs in its branch, and integrates reviewed results with finish_team before handing its worktree to you. Forward user corrections only to affected reports. The organization allows {} levels below you (your own reports are level 1).",
             config.max_depth
         ));
     }
@@ -372,10 +385,7 @@ impl Org {
                     .role
                     .as_deref()
                     .and_then(|r| known.iter().find(|k| k.name == r))
-                    && !mine.may_hire.is_empty()
-                    && !wanted
-                        .as_ref()
-                        .is_some_and(|w| mine.may_hire.contains(&w.name))
+                    && !mine.allows(role)
                 {
                     return Err(format!(
                         "a {} may hire {}, not {}",
@@ -393,6 +403,9 @@ impl Org {
                 config.max_depth
             ));
         }
+        if hire.lead && !config.enabled {
+            return Err("a subteam lead cannot hire while org.enabled is off".into());
+        }
         if hire.lead && depth >= config.max_depth {
             return Err(format!(
                 "a lead at level {depth} could hire nobody: the organization stops at {} (org.max_depth)",
@@ -403,9 +416,7 @@ impl Org {
             .and_then(|name| self.get(name))
             .and_then(|m| m.role.as_deref())
             .and_then(|r| known.iter().find(|k| k.name == r))
-            .and_then(|r| r.max_reports)
-            .unwrap_or(config.max_reports)
-            .min(config.max_reports);
+            .map_or(config.max_reports, |r| r.report_limit(config));
         let reports = self.reports(requester).len();
         if reports >= limit {
             return Err(format!(
@@ -428,7 +439,8 @@ impl Org {
             let known = roles(config);
             let hireable: Vec<String> = known
                 .iter()
-                .filter(|r| role.may_hire.is_empty() || role.may_hire.contains(&r.name))
+                .filter(|r| role.allows(Some(&r.name)))
+                .filter(|r| depth < config.max_depth && (!r.lead || depth + 1 < config.max_depth))
                 .map(|r| {
                     format!(
                         "`{}` ({})",
@@ -437,12 +449,9 @@ impl Org {
                     )
                 })
                 .collect();
-            let limit = role
-                .max_reports
-                .unwrap_or(config.max_reports)
-                .min(config.max_reports);
+            let limit = role.report_limit(config);
             text.push_str(&format!(
-                " You may hire, with start_agent and a role: {}. You have {} of {limit} reports and the conversation {} of {} members.",
+                " You may hire with a listed role: {}. You have {} of {limit} reports and the conversation {} of {} members. Use start_team for independent outputs within your assigned paths. Keep an implementation of your own, integrate reviewed work with finish_team, and relay corrections only to reports whose work is affected.",
                 hireable.join("; "),
                 self.reports(Some(name)).len(),
                 self.len(),

@@ -1440,11 +1440,17 @@ fn remove_org_role(open: State<'_, Open>, expected: orochi::org::Role) -> Result
 }
 
 #[tauri::command]
-fn save_org_team(open: State<'_, Open>, enabled: bool, max_depth: usize) -> Result<(), String> {
+fn save_org_team(
+    open: State<'_, Open>,
+    enabled: bool,
+    max_depth: usize,
+    max_members: Option<usize>,
+    max_reports: Option<usize>,
+) -> Result<(), String> {
     open.0
         .lock()
         .unwrap()
-        .save_org_team(enabled, max_depth)
+        .save_org_team(enabled, max_depth, max_members, max_reports)
         .map_err(fail)
 }
 
@@ -2073,6 +2079,15 @@ fn search(
 }
 
 #[tauri::command]
+fn stop_request(open: State<'_, Open>, thread: String, turn: String) -> Result<bool, String> {
+    open.0
+        .lock()
+        .unwrap()
+        .stop_request(&thread, &turn)
+        .map_err(fail)
+}
+
+#[tauri::command]
 fn stop_seat(open: State<'_, Open>, thread: String, seat: Option<String>) -> Result<(), String> {
     open.0
         .lock()
@@ -2659,6 +2674,7 @@ fn main() {
             live_seats,
             live_tasks,
             stop_seat,
+            stop_request,
             search,
             set_route,
             notify,

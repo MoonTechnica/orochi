@@ -112,7 +112,7 @@ pub fn parse_codex(value: &Value, time: i64) -> Result<Vec<Window>> {
 /// Official Claude Code statusline payload; context-window percentages are unrelated to quota.
 pub fn parse_claude_statusline(value: &Value, time: i64) -> Result<Vec<Window>> {
     let mut windows = vec![];
-    for bucket in ["five_hour", "seven_day", "spend_limit"] {
+    for bucket in ["five_hour", "seven_day", "seven_day_fable", "spend_limit"] {
         let v = &value["rate_limits"][bucket];
         let Some(used) = v["used_percentage"].as_f64() else {
             continue;
@@ -130,7 +130,7 @@ pub fn parse_claude_statusline(value: &Value, time: i64) -> Result<Vec<Window>> 
             remaining: (1.0 - used / 100.0).clamp(0.0, 1.0),
             reset_at,
             model: None,
-            affects_routing: true,
+            affects_routing: bucket != "seven_day_fable",
             balance: None,
         });
     }
@@ -138,14 +138,26 @@ pub fn parse_claude_statusline(value: &Value, time: i64) -> Result<Vec<Window>> 
 }
 
 pub fn apply(map: &mut RuntimeMap, snapshot: &Snapshot, time: i64) {
-    if snapshot.valid_until <= time || snapshot.observed_at > time {
+    if snapshot.observed_at > time {
         return;
     }
+    for (_, state) in map
+        .iter_mut()
+        .filter(|((agent, _), _)| agent == &snapshot.agent)
+    {
+        state.clear_quota_snapshot();
+    }
+    let fresh = snapshot.valid_until > time;
+    let live = |window: &&Window| {
+        window.reset_at.is_none_or(|at| at > time)
+            && (fresh || window.remaining == 0.0 && window.reset_at.is_some())
+    };
     // A weekly pool of one tier (`seven_day_fable`) does not route the agent, but it does spend
     // its own models: while it is out, those are not offered, and the rest of the account is.
     for window in snapshot
         .windows
         .iter()
+        .filter(live)
         .filter(|w| !w.affects_routing && w.model.is_none())
     {
         let Some(tier) = window
@@ -159,26 +171,22 @@ pub fn apply(map: &mut RuntimeMap, snapshot: &Snapshot, time: i64) {
         let state = map
             .entry((snapshot.agent.clone(), key.clone()))
             .or_insert_with(|| RuntimeState::new(&snapshot.agent, &key));
-        if window.remaining <= 0.0 && window.reset_at.is_some_and(|t| t > time) {
-            state.status = RuntimeStatus::Cooldown;
-            state.cooldown_until = window.reset_at;
-            state.cooldown_reason = Some(crate::agents::ErrorKind::RateLimit);
-            state.quota_estimate = Some(0.0);
-            state.reset_at = window.reset_at;
-        } else {
-            // Spent no longer, or never: the pool is not holding anything back.
-            state.status = RuntimeStatus::Available;
-            state.cooldown_until = None;
-            state.cooldown_reason = None;
-            state.quota_estimate = Some(window.remaining);
-            state.reset_at = window.reset_at;
-        }
+        observe_snapshot(
+            state,
+            &crate::agents::QuotaObservation {
+                remaining: window.remaining,
+                reset_at: window.reset_at.or(Some(snapshot.valid_until)),
+                model: Some(key),
+            },
+            time,
+        );
     }
     let mut groups: BTreeMap<String, Vec<&Window>> = BTreeMap::new();
     for window in snapshot
         .windows
         .iter()
-        .filter(|w| w.affects_routing && w.reset_at.is_none_or(|t| t > time))
+        .filter(live)
+        .filter(|w| w.affects_routing)
     {
         groups
             .entry(window.model.clone().unwrap_or("*".into()))
@@ -202,11 +210,10 @@ pub fn apply(map: &mut RuntimeMap, snapshot: &Snapshot, time: i64) {
                     .iter()
                     .map(|w| w.reset_at.unwrap_or(snapshot.valid_until))
                     .max()
-                    .unwrap()
-                    .min(snapshot.valid_until),
+                    .unwrap(),
             )
         };
-        crate::scheduler::quota::observe(
+        observe_snapshot(
             state,
             &crate::agents::QuotaObservation {
                 remaining: limiting.remaining,
@@ -216,6 +223,21 @@ pub fn apply(map: &mut RuntimeMap, snapshot: &Snapshot, time: i64) {
             time,
         );
     }
+}
+
+fn observe_snapshot(
+    state: &mut RuntimeState,
+    observation: &crate::agents::QuotaObservation,
+    time: i64,
+) {
+    state.before_quota_snapshot = Some(QuotaRuntime {
+        status: state.status,
+        remaining: state.quota_estimate,
+        reset_at: state.reset_at,
+        cooldown_until: state.cooldown_until,
+        cooldown_reason: state.cooldown_reason,
+    });
+    crate::scheduler::quota::observe(state, observation, time);
 }
 
 #[cfg_attr(not(unix), allow(dead_code))]
@@ -573,5 +595,75 @@ async fn refresh_agent(
             store.record_empty_probe(&agent.id)?;
             Ok(status("unavailable", error.to_string()))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scheduler::quota;
+
+    fn snapshot(common: f64, dedicated: f64, reset_at: Option<i64>) -> Snapshot {
+        let mut windows = parse_claude_statusline(
+            &json!({
+                "rate_limits": {
+                    "seven_day": {"used_percentage": (1.0 - common) * 100.0},
+                    "seven_day_fable": {"used_percentage": (1.0 - dedicated) * 100.0}
+                }
+            }),
+            10,
+        )
+        .unwrap();
+        assert_eq!(windows.len(), 2);
+        for window in &mut windows {
+            window.reset_at = reset_at;
+        }
+        Snapshot {
+            agent: "claude".into(),
+            source: "statusline".into(),
+            observed_at: 10,
+            valid_until: 20,
+            windows,
+        }
+    }
+
+    #[test]
+    fn exhausted_windows_survive_snapshot_expiry_until_their_own_reset() {
+        let fable = "claude-fable-5";
+        let sonnet = "claude-sonnet-4-6";
+        for at in [19, 20, 21, 99, 100] {
+            for (common, dedicated) in [(0.0, 0.44), (0.44, 0.0)] {
+                let mut map = RuntimeMap::new();
+                apply(&mut map, &snapshot(common, dedicated, Some(100)), at);
+                assert_eq!(quota::available(&map, "claude", fable, at), at == 100);
+                assert_eq!(
+                    quota::available(&map, "claude", sonnet, at),
+                    common > 0.0 || at == 100
+                );
+            }
+        }
+
+        let mut map = RuntimeMap::new();
+        apply(&mut map, &snapshot(0.0, 0.0, None), 20);
+        assert!(map.is_empty());
+        apply(&mut map, &snapshot(0.12, 0.44, Some(100)), 20);
+        assert!(map.is_empty());
+
+        // A refresh replaces the old observation. A real error has its own lifetime.
+        apply(&mut map, &snapshot(0.0, 0.0, Some(100)), 20);
+        assert!(!quota::available(&map, "claude", fable, 20));
+        let mut recovered = snapshot(0.44, 0.44, Some(100));
+        recovered.observed_at = 21;
+        recovered.valid_until = 31;
+        apply(&mut map, &recovered, 21);
+        assert!(quota::available(&map, "claude", fable, 21));
+        let mut error = RuntimeState::new("claude", "*");
+        error.status = RuntimeStatus::Cooldown;
+        error.cooldown_until = Some(50);
+        map.insert(("claude".into(), "*".into()), error);
+        apply(&mut map, &snapshot(0.0, 0.44, Some(100)), 20);
+        apply(&mut map, &recovered, 21);
+        assert!(!quota::available(&map, "claude", fable, 21));
+        assert!(quota::available(&map, "claude", fable, 50));
     }
 }
