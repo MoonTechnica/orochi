@@ -294,6 +294,52 @@ fn a_conversation_leaves_full_access_when_asked_to_ask_and_takes_it_back() {
     assert_eq!(modes, ["agent-full-access", "ask", "agent-full-access"]);
 }
 
+/// Turning approval to auto counts for the work already running: the question it is stopped at is
+/// let go, and the conversation's next process starts the same way.
+#[test]
+fn approval_turned_to_auto_reaches_the_turn_that_is_running() {
+    let mut w = Workspace::new();
+    let env = &mut w.config.agents[0].env;
+    env.insert("MOCK_BEHAVIOR".into(), "permission".into());
+    env.insert("MOCK_PERMISSION_KIND".into(), "execute".into());
+    env.insert("MOCK_PERMISSIONS".into(), "2".into());
+    w.config.activity.host_idle_secs = 60;
+    let new = w.run(&["--permission", "ask", "threads", "new", "--json"]);
+    success(&new);
+    let thread = serde_json::from_slice::<serde_json::Value>(&new.stdout).unwrap()["thread"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    success(&w.run(&["threads", "send", &thread, "Implement a small endpoint"]));
+    let data = w.dir.path().join("data");
+    let db = orochi::activity::Activity::attach(&data, 30).unwrap();
+    until("the agent never asked", || {
+        db.has_open_prompt(&thread).unwrap()
+    });
+    db.control(&thread, "set_permission", Some("auto")).unwrap();
+    until("the running turn went on asking", || {
+        db.connection()
+            .query_row(
+                "SELECT state FROM turns WHERE thread_id=?1",
+                [&thread],
+                |r| r.get::<_, String>(0),
+            )
+            .unwrap()
+            == "completed"
+    });
+    let asked: Vec<String> = db
+        .connection()
+        .prepare("SELECT answered_by FROM prompts")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(asked, ["policy"], "the second request was not asked at all");
+    assert_eq!(db.thread_settings(&thread).unwrap().unwrap().2, "allow");
+    success(&w.run(&["threads", "stop", &thread]));
+}
+
 #[test]
 fn single_model_can_retry_an_unfinished_turn_within_attempt_budget() {
     let mut w = Workspace::new();
@@ -3470,6 +3516,45 @@ fn a_headless_host_runs_queued_turns_and_leaves_its_questions_for_a_client() {
         .query_row("SELECT count(*) FROM hosts", [], |r| r.get(0))
         .unwrap();
     assert_eq!(left, 0, "a host that ends releases its thread");
+}
+
+#[test]
+fn the_lead_is_told_who_the_names_in_a_message_are() {
+    use orochi::activity::Activity;
+
+    let mut workspace = Workspace::new();
+    workspace.config.activity.host_idle_secs = 60;
+    let thread = thread_in(&workspace);
+    let data = workspace.dir.path().join("data");
+    let activity = Activity::attach(&data, 30).unwrap();
+    let lead = activity.christen(&thread, "lead").unwrap().unwrap();
+    let server = activity.christen(&thread, "server").unwrap().unwrap();
+    activity
+        .queue_turn(
+            &thread,
+            &format!("{lead}, ask {server} how it went"),
+            &[],
+            "auto",
+            "desktop",
+        )
+        .unwrap();
+    let mut host = Command::new(env!("CARGO_BIN_EXE_orochi"))
+        .arg("--config")
+        .arg(workspace.dir.path().join("config.toml"))
+        .arg("--data-dir")
+        .arg(&data)
+        .current_dir(workspace.dir.path())
+        .args(["host", "--thread", &thread])
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    until("the lead was not told who is meant", || {
+        let log = workspace.log();
+        log.contains(&format!("{lead} is you"))
+            && log.contains(&format!("{server} is the member `server`"))
+    });
+    success(&workspace.run(&["threads", "stop", &thread]));
+    host.wait().unwrap();
 }
 
 #[test]

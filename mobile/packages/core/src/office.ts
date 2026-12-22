@@ -1,3 +1,4 @@
+import { givenName } from './names';
 import type { AgentUse, LiveSeat, LiveTask, ProjectRow, Talk, ThreadRow } from '@orochi/protocol';
 
 /**
@@ -50,6 +51,44 @@ export function membersOf(thread: ThreadRow): AgentUse[] {
       ]
     : [];
 }
+
+/** One person of a conversation: `work` is the role this turn gave the lead, whose name stays `lead`. */
+export type Staff = AgentUse & { work: string | null };
+
+/**
+ * Who a conversation is, one entry a name (desktop `staff`): a turn's lead seat is named for that
+ * turn's work, so the one lead is many rows, and a member that ran on several models is several.
+ */
+export function staffOf(thread: ThreadRow): Staff[] {
+  const all = membersOf(thread);
+  const ledAt = (m: AgentUse) => m.led_at ?? (m.lead ? m.last_at : 0) ?? 0;
+  const leading = (m: AgentUse) => m.led_live ?? (m.lead ? m.live : 0);
+  const leads = all.filter((m) => m.lead);
+  const lead =
+    leads.find((m) => leading(m) > 0) ??
+    leads.reduce<AgentUse | null>((best, m) => (best && ledAt(best) >= ledAt(m) ? best : m), null);
+  const beside = new Map<string, Staff>();
+  for (const m of all) {
+    if (!(m.beside ?? !m.lead)) continue;
+    const live = Math.max(0, m.live - leading(m));
+    const key = lowered(m.role || m.agent);
+    const had = beside.get(key);
+    const newer = !had || live > had.live || (live === had.live && m.last_at > had.last_at);
+    beside.set(key, {
+      ...(newer ? { ...m, lead: false, work: null } : had),
+      seats: (had?.seats ?? 0) + m.seats,
+      live: (had?.live ?? 0) + live,
+    });
+  }
+  const head: Staff[] = lead
+    ? [{ ...lead, role: 'lead', work: lead.role || null, live: leading(lead), manager: null }]
+    : [];
+  return [...head, ...beside.values()];
+}
+
+/** Whether a name in a message or on a seat is this person: the lead answers to its work too. */
+const goesBy = (m: { role: string; lead: boolean; work: string | null }, name?: string | null) =>
+  sameRole(m.role, name) || (m.lead && sameRole(m.work, name));
 
 /** Everyone a message is for: the seat it was sent to and whoever its text mentions. */
 export function addressees(line: Talk): { thread: string; role: string }[] {
@@ -136,7 +175,7 @@ export function stepOffice(
   };
   const cur = new Map<string, Seen>(
     active.map((th) => {
-      const ms = membersOf(th);
+      const ms = staffOf(th);
       return [
         th.id,
         {
@@ -219,6 +258,11 @@ export interface Person {
   key: string;
   thread: string;
   role: string;
+  /** What it is called, and the role it was hired in. */
+  given: string | null;
+  org: string | null;
+  /** The role this turn gave the lead; none for anyone else. */
+  work: string | null;
   lead: boolean;
   /** The member that hired this one, if the lead is not. */
   manager: string | null;
@@ -250,6 +294,8 @@ export interface RoomLine {
   seq: number;
   from: string;
   to: string | null;
+  /** The names of whoever is in this room. */
+  names?: Record<string, string>;
   text: string;
   at: number;
   fresh: boolean;
@@ -303,13 +349,13 @@ export interface OfficeInput {
 }
 
 /** The lead on top, each member under the lead that hired it, flattened depth first (`chart`). */
-export function chart(thread: ThreadRow): { member: AgentUse; depth: number }[] {
-  const all = membersOf(thread);
+export function chart(thread: ThreadRow): { member: Staff; depth: number }[] {
+  const all = staffOf(thread);
   const heads = all.filter((m) => m.lead && !m.manager);
   const root = heads[0];
-  const under = new Map<AgentUse, AgentUse[]>();
-  const roots: AgentUse[] = [];
-  const taken = new Set<AgentUse>();
+  const under = new Map<Staff, Staff[]>();
+  const roots: Staff[] = [];
+  const taken = new Set<Staff>();
   for (const m of all) {
     let boss = m.manager ? all.find((o) => o !== m && sameRole(o.role, m.manager)) : undefined;
     if (!boss && !heads.includes(m) && root) boss = root;
@@ -318,8 +364,8 @@ export function chart(thread: ThreadRow): { member: AgentUse; depth: number }[] 
       under.get(boss)!.push(m);
     } else roots.push(m);
   }
-  const out: { member: AgentUse; depth: number }[] = [];
-  const walk = (m: AgentUse, depth: number, path: Set<AgentUse>) => {
+  const out: { member: Staff; depth: number }[] = [];
+  const walk = (m: Staff, depth: number, path: Set<Staff>) => {
     taken.add(m);
     out.push({ member: m, depth });
     for (const k of under.get(m) ?? []) if (!path.has(k)) walk(k, depth + 1, new Set([...path, k]));
@@ -358,7 +404,9 @@ export function buildOffice(
     const finished = wrap === 'done';
     const people: Person[] = [];
     for (const { member: m, depth } of chart(th)) {
-      const seat = input.seats.find((s) => s.thread_id === th.id && s.role === m.role);
+      const seat = input.seats.find(
+        (s) => s.thread_id === th.id && (m.lead ? s.lead : !s.lead && s.role === m.role),
+      );
       const working = m.live > 0;
       const asking = th.status === 'needs_you' && m.lead;
       const key = `${th.id}:${lowered(m.role)}`;
@@ -367,13 +415,11 @@ export function buildOffice(
       const what = stripTask((seat?.doing || seat?.title || '').split('\n')[0]);
       const said = finished
         ? undefined
-        : talk.find((l) => l.from_thread === th.id && sameRole(l.from_role, m.role));
+        : talk.find((l) => l.from_thread === th.id && goesBy(m, l.from_role));
       const heard = finished
         ? undefined
         : talk.find(
-            (l) =>
-              addressees(l).some((o) => o.thread === th.id && sameRole(o.role, m.role)) &&
-              l !== said,
+            (l) => addressees(l).some((o) => o.thread === th.id && goesBy(m, o.role)) && l !== said,
           );
       const unopened =
         heard && heard.read !== true && now - heard.at < UNREAD_MS && !seen.has(heard.seq)
@@ -404,6 +450,9 @@ export function buildOffice(
         key,
         thread: th.id,
         role: m.role,
+        given: givenName(th.names, m.role),
+        org: m.org_role ?? null,
+        work: m.work,
         lead: m.lead,
         manager: m.manager ?? null,
         depth,
@@ -444,15 +493,16 @@ export function buildOffice(
         const inRoom = l.from_thread === th.id;
         const toRoom = to.some((o) => o.thread === th.id);
         if (!inRoom && !toRoom) continue;
-        const sender = people.some(
-          (p) => p.thread === l.from_thread && sameRole(p.role, l.from_role),
-        );
+        const sender = people.some((p) => p.thread === l.from_thread && goesBy(p, l.from_role));
         if (inRoom && !sender && !toRoom) continue;
         const other = inRoom ? to.find((o) => o.thread !== th.id) : { thread: l.from_thread ?? '' };
         lines.push({
           seq: l.seq,
-          from: l.from_role || l.from,
+          from: people.some((p) => inRoom && p.lead && goesBy(p, l.from_role))
+            ? 'lead'
+            : l.from_role || l.from,
           to: to[0]?.role || (l.to && l.to !== 'channel' ? l.to : null),
+          names: th.names,
           text: l.text,
           at: l.at,
           fresh: now - l.at < FRESH_MS,
@@ -490,7 +540,11 @@ export function buildOffice(
     .map(([name, rs]) => ({ name, rooms: [...rs].sort((a, b) => rank(a) - rank(b)) }));
 
   const seated = new Set<string>();
-  for (const r of rooms) for (const p of r.people) seated.add(p.key);
+  for (const r of rooms)
+    for (const p of r.people) {
+      seated.add(p.key);
+      if (p.work) seated.add(`${p.thread}:${lowered(p.work)}`);
+    }
   const stats: OfficeStats = {
     working: input.seats.length,
     assistants: input.tasks.length,

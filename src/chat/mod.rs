@@ -332,6 +332,10 @@ impl Twice {
 /// the agent's permission requests.
 struct Approval {
     confirm: PermissionMode,
+    /// The same, as the seats already running read it.
+    standing: crate::acp::Standing,
+    /// Changed in this session and not yet written to its thread.
+    changed: bool,
     modes: Vec<String>,
     mode: Option<String>,
     /// The user picked a mode, so a finished turn must not replace it.
@@ -340,6 +344,30 @@ struct Approval {
     route: Option<String>,
 }
 impl Approval {
+    fn answer(&mut self, mode: PermissionMode) {
+        self.confirm = mode;
+        self.standing.set(mode);
+        self.changed = true;
+    }
+    /// Writes a change where the conversation's next process reads it, and lets go of the
+    /// requests that were waiting for an answer nobody is to be asked for any more.
+    fn keep(&mut self, recorded: Option<&Recorded>) {
+        if !std::mem::take(&mut self.changed) {
+            return;
+        }
+        if let Some((recorded, thread)) = recorded.and_then(|r| Some((r, r.thread.as_deref()?))) {
+            let store = recorded.store();
+            let kept = store
+                .set_permission(thread, self.confirm.key())
+                .and_then(|()| match self.confirm {
+                    PermissionMode::Allow => store.allow_open_requests(thread),
+                    _ => Ok(()),
+                });
+            if let Err(error) = kept {
+                tracing::warn!(%error, "approval not kept");
+            }
+        }
+    }
     fn cycle(&mut self) {
         self.chosen = true;
         if self.modes.len() > 1 {
@@ -350,11 +378,11 @@ impl Approval {
                 .map_or(0, |index| (index + 1) % self.modes.len());
             self.mode = Some(self.modes[next].clone());
         } else {
-            self.confirm = match self.confirm {
+            self.answer(match self.confirm {
                 PermissionMode::Ask => PermissionMode::Allow,
                 PermissionMode::Allow => PermissionMode::Deny,
                 PermissionMode::Deny => PermissionMode::Ask,
-            };
+            });
         }
     }
     fn label(&self) -> String {
@@ -663,6 +691,8 @@ pub async fn run_with(
     let level = options.level.unwrap_or(config.scheduler.level);
     let approval = Approval {
         confirm: options.permission,
+        standing: Default::default(),
+        changed: false,
         modes: vec![],
         chosen: options.overrides.mode.is_some(),
         mode: options.overrides.mode.clone(),
@@ -1440,15 +1470,16 @@ impl<'a> Session<'a> {
 
     fn confirm(&mut self, argument: &str) {
         match argument {
-            "ask" => self.approval.confirm = PermissionMode::Ask,
-            "auto" | "always" | "allow" => self.approval.confirm = PermissionMode::Allow,
-            "never" | "deny" => self.approval.confirm = PermissionMode::Deny,
+            "ask" => self.approval.answer(PermissionMode::Ask),
+            "auto" | "always" | "allow" => self.approval.answer(PermissionMode::Allow),
+            "never" | "deny" => self.approval.answer(PermissionMode::Deny),
             _ => {
                 let rows = self.view.confirm_help(self.approval.confirm);
                 self.view.rows(rows);
                 return;
             }
         }
+        self.approval.keep(self.recorded.as_ref());
         self.approval.mode = None;
         self.approval.chosen = true;
         let label = self.approval.label();
@@ -1554,6 +1585,7 @@ impl<'a> Session<'a> {
             data: self.data,
             headless: self.headless,
             permission: self.approval.confirm,
+            standing: self.approval.standing.clone(),
             workspace: crate::workspaces::directory(
                 &self.config.workspaces,
                 self.root,
@@ -1989,7 +2021,11 @@ impl<'a> Session<'a> {
                 } else {
                     "done · mention to continue".to_owned()
                 };
-                names.push((member.name, format!("{route}  {state}")));
+                let called = member
+                    .display_name
+                    .map(|name| format!("{name} · "))
+                    .unwrap_or_default();
+                names.push((member.name, format!("{called}{route}  {state}")));
             }
         }
         for helper in &self.background.helpers {
@@ -2064,8 +2100,8 @@ impl<'a> Session<'a> {
                 .flatten()
                 .collect::<Vec<_>>()
                 .join("; ");
-                let name = m.display_name.clone().unwrap_or(m.name.clone());
-                (m.name, format!("{name}: {about}"))
+                let called = crate::activity::names::label(m.display_name.as_deref(), &m.name);
+                (m.name, format!("{called}: {about}"))
             })
             .collect();
         if members.is_empty() {
@@ -2402,6 +2438,15 @@ impl<'a> Session<'a> {
             format!("handing back what {} reported", names.join(", "))
         });
         let mut text = background::completion(&finished);
+        // In a window or on a phone each report stands in the conversation under its author's
+        // name; a terminal shows the lead's words alone.
+        if self.headless && finished.iter().any(|f| !f.result.is_empty()) {
+            text.push_str(
+                "\n\nThe person has already read each report above in the conversation, under \
+                 its author's name. Do not retell them: say what they add up to, what you decided \
+                 and what happens next.",
+            );
+        }
         for note in stopped {
             text = format!("{text}\n\n{note}");
         }
@@ -6179,6 +6224,23 @@ impl Session<'_> {
                 );
             }
         }
+        if own_session
+            && let Some(recorded) = &self.recorded
+            && let Some(thread) = &recorded.thread
+            && let Ok(names) = recorded.store().given_names(thread)
+        {
+            // The person knows the team by its names, the agents by its keys.
+            let used: Vec<String> = crate::activity::names::used(&message.text, &names)
+                .into_iter()
+                .map(|(key, name)| match key {
+                    "lead" => format!("{name} is you"),
+                    _ => format!("{name} is the member `{key}`"),
+                })
+                .collect();
+            if !used.is_empty() {
+                task = format!("Names the user uses here: {}.\n\n{task}", used.join("; "));
+            }
+        }
         if own_session && !self.reporting_previous {
             // What other projects said before this console started is heard by the first turn.
             if let Some(feed) = self.feed.as_ref()
@@ -6311,7 +6373,7 @@ impl Session<'_> {
         let (events, mut received) = mpsc::unbounded_channel();
         // What is typed while the lead works is offered to its turn as well as queued; one
         // the agent took (`Progress::Steered`) leaves the queue.
-        let steering = std::sync::Arc::new(crate::acp::Steering::default());
+        let steering = std::sync::Arc::new(crate::acp::Steering::under(&self.approval.standing));
         // What was typed while this turn was being set up is waiting already.
         let mut finished: BTreeSet<&'static str> = BTreeSet::new();
         let mut reply = String::new();
@@ -6511,6 +6573,7 @@ impl Session<'_> {
                 (execution_config.as_ref(), self.store, &policies, &order);
             // Every other seat runs beside the lead, in this same working tree, reading only.
             let aside_permission = approval.confirm;
+            let standing = approval.standing.clone();
             let others: futures::stream::FuturesUnordered<_> = aside_runs
                 .into_iter()
                 .enumerate()
@@ -6518,6 +6581,7 @@ impl Session<'_> {
                     let aside_seat = recorded_seats.get(index + 1).cloned().flatten();
                     let foreground = &foreground;
                     let routing_request = routing_request.clone();
+                    let standing = standing.clone();
                     let limits = helpers
                         .mcp_limits
                         .get(&helpers.request)
@@ -6555,7 +6619,9 @@ impl Session<'_> {
                                     answerer: answerer(aside_permission, headless),
                                     background: false,
                                     persist: false,
-                                    steering: Some(Default::default()),
+                                    steering: Some(std::sync::Arc::new(
+                                        crate::acp::Steering::under(&standing),
+                                    )),
                                     refit: false,
                                 },
                                 Some(sender),
@@ -6762,8 +6828,12 @@ impl Session<'_> {
                                         message.steering_offer = Some(offer_message(&steering, &message));
                                     }
                                     enqueue(message, queue, approval, &mut screen);
+                                    approval.keep(recorded);
                                 }
-                                Action::Cycle => approval.cycle(),
+                                Action::Cycle => {
+                                    approval.cycle();
+                                    approval.keep(recorded);
+                                }
                                 // Both stop the turn and keep what is typed; what is queued is
                                 // sent next, as in Claude Code.
                                 Action::Escape | Action::Interrupt => {
@@ -7128,6 +7198,14 @@ fn note_to_members(
     let aliases = members
         .into_iter()
         .filter_map(|member| Some((member.name, member.display_name?)))
+        .chain(
+            recorded
+                .store()
+                .given_names(thread)
+                .unwrap_or_default()
+                .remove("lead")
+                .map(|name| ("lead".to_owned(), name)),
+        )
         .collect::<Vec<_>>();
     let mentions = crate::mailbox::member_mentions(text, &known, &aliases);
     if mentions
@@ -7294,7 +7372,6 @@ fn steerable(message: &Message) -> bool {
         && message.origin.is_none()
 }
 
-/// A message typed while the agent works waits its turn; `/confirm` still applies at once.
 /// Moves every queued message back into the input, one per line, ahead of what is typed.
 fn take_back(queue: &mut VecDeque<Message>, withdrawn: &[u64], screen: &mut Screen<'_>) {
     let mut taken = Vec::new();
@@ -7325,6 +7402,7 @@ fn take_back(queue: &mut VecDeque<Message>, withdrawn: &[u64], screen: &mut Scre
     screen.view.term.render();
 }
 
+/// A message typed while the agent works waits its turn; `/confirm` still applies at once.
 fn enqueue(
     message: Message,
     queue: &mut VecDeque<Message>,
@@ -7333,9 +7411,9 @@ fn enqueue(
 ) {
     if let Some(("confirm" | "permissions", argument)) = command(&message.text) {
         match argument {
-            "ask" => approval.confirm = PermissionMode::Ask,
-            "auto" | "always" | "allow" => approval.confirm = PermissionMode::Allow,
-            "never" | "deny" => approval.confirm = PermissionMode::Deny,
+            "ask" => approval.answer(PermissionMode::Ask),
+            "auto" | "always" | "allow" => approval.answer(PermissionMode::Allow),
+            "never" | "deny" => approval.answer(PermissionMode::Deny),
             _ => {}
         }
         approval.mode = None;
@@ -8398,11 +8476,10 @@ fn grant<'a>(
                 )
             })
             .unwrap_or_default();
-        if let Some(label) = members
-            .iter()
-            .find(|m| m.name == name)
-            .and_then(|m| m.display_name.as_deref())
-        {
+        let label = recorded
+            .and_then(|r| r.store().christen(r.thread.as_deref()?, &name).ok())
+            .flatten();
+        if let Some(label) = label {
             if !brief.is_empty() {
                 brief.push_str("\n\n");
             }

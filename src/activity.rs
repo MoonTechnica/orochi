@@ -13,6 +13,7 @@
 //! older Orochi sharing the data directory keeps working (`storage::minor_migrations` makes
 //! the same promise for telemetry).
 mod development;
+pub mod names;
 pub use development::{DevelopmentTeam, TeamRoute};
 pub mod recorder;
 pub mod residents;
@@ -498,6 +499,8 @@ pub struct ThreadRow {
     /// one conversation is routinely several agents at once (a lead, a seat beside it,
     /// helpers) and different ones turn by turn.
     pub agents: Vec<AgentUse>,
+    /// What each of them is called, by its key (`lead`, or the member's own name).
+    pub names: std::collections::BTreeMap<String, String>,
 }
 
 /// One member of a conversation: a role, and the agent and model that filled it. The same role
@@ -523,6 +526,8 @@ pub struct AgentUse {
     /// the lead started itself, which the chart hangs from the lead.
     #[serde(default)]
     pub manager: Option<String>,
+    /// The role it was hired in, where that is not its name.
+    pub org_role: Option<String>,
     /// When it last led a turn, if it ever did. A turn's lead seat is named for that turn's work
     /// (`design`, `tester`, …), so one lead is several members over a conversation; the Office
     /// draws only the latest of them, as the one lead.
@@ -1013,6 +1018,7 @@ impl Activity {
             data: data.to_path_buf(),
         };
         activity.prune()?;
+        activity.christen_all()?;
         Ok(activity)
     }
 
@@ -1372,13 +1378,16 @@ impl Activity {
                     held_until,
                     held_since: r.get(33)?,
                     agents: vec![],
+                    names: Default::default(),
                 },
             ))
         })?;
         let mut agents = self.agents_by_thread()?;
+        let mut names = self.names_by_thread()?;
         for row in rows {
             let (id, name, root, pinned, collapsed, mut thread) = row?;
             thread.agents = agents.remove(&thread.id).unwrap_or_default();
+            thread.names = names.remove(&thread.id).unwrap_or_default();
             // A seat under a host that is gone is not working, whatever its row says.
             if thread.running_since.is_none() && thread.background == 0 {
                 for agent in &mut thread.agents {
@@ -1446,7 +1455,7 @@ impl Activity {
             "SELECT tn.thread_id, s.role, a.agent, a.provider, a.model, count(*),
                     sum(s.ended_at IS NULL), max(s.lead), max(s.background), max(s.started_at),
                     max(s.manager), max(CASE WHEN s.lead THEN s.started_at END),
-                    sum(s.lead AND s.ended_at IS NULL), max(NOT s.lead)
+                    sum(s.lead AND s.ended_at IS NULL), max(NOT s.lead), max(s.org_role)
              FROM seats s
              JOIN turns tn ON tn.id=s.turn_id
              JOIN attempts a ON a.seat_id=s.id
@@ -1469,6 +1478,7 @@ impl Activity {
                     background: r.get::<_, i64>(8)? != 0,
                     last_at: r.get(9)?,
                     manager: r.get(10)?,
+                    org_role: r.get(14)?,
                     led_at: r.get(11)?,
                     led_live: r.get(12)?,
                     beside: r.get::<_, i64>(13)? != 0,
@@ -2419,6 +2429,9 @@ impl Activity {
                 millis()
             ],
         )?;
+        if lead {
+            self.christen_seat(&id)?;
+        }
         Ok(id)
     }
 
@@ -2540,7 +2553,7 @@ impl Activity {
             "SELECT thread_id, name, seat_id, role, read_only, state, live, agent, provider, model,
                     reasoning, doing, reported, title, started_at, ended_at, seats, replies,
                     last_reply_at, workspace_state, trial_state, needs, manager, org_role,
-                    (SELECT a.value FROM ui_state u, json_each(u.member_names) a
+                    (SELECT NULLIF(a.value,'') FROM ui_state u, json_each(u.member_names) a
                      WHERE u.thread_id=v_members.thread_id AND a.key=lower(v_members.name))
              FROM v_members WHERE thread_id=?1 ORDER BY live DESC, started_at",
         )?;
@@ -2616,15 +2629,19 @@ impl Activity {
                     && (m.name.eq_ignore_ascii_case(name)
                         || m.display_name
                             .as_deref()
-                            .is_some_and(|n| n.to_lowercase() == folded))),
+                            .is_some_and(|n| n.to_lowercase() == folded)))
+                    && self
+                        .given_names(thread)?
+                        .get(names::LEAD)
+                        .is_none_or(|n| n.to_lowercase() != folded),
                 "That name is already used in this conversation.",
             );
         }
         tx.execute(
             "INSERT INTO ui_state (thread_id, member_names)
-             VALUES (?1,json_patch('{}',json_object(?2,NULLIF(?3,''))))
+             VALUES (?1,json_object(?2,?3))
              ON CONFLICT(thread_id) DO UPDATE SET
-                 member_names=json_patch(ui_state.member_names,json_object(?2,NULLIF(?3,'')))",
+                 member_names=json_patch(ui_state.member_names,json_object(?2,?3))",
             params![thread, key, name],
         )?;
         tx.execute(
@@ -2677,7 +2694,7 @@ impl Activity {
             "UPDATE seats SET member=?2, continues=?3 WHERE id=?1",
             params![seat, member, continues],
         )?;
-        Ok(())
+        self.christen_seat(seat)
     }
 
     /// Where a member sits in the organization: the lead that hired it and the role.
@@ -3516,6 +3533,36 @@ impl Activity {
              WHERE id=?1 AND answer IS NULL",
             params![id, answer.unwrap_or(""), by, millis()],
         )? == 1)
+    }
+
+    /// How the conversation answers its agents' requests: what its next host starts with.
+    pub fn set_permission(&self, thread: &str, permission: &str) -> Result<()> {
+        self.connection.execute(
+            "UPDATE threads SET permission=?2 WHERE id=?1 AND permission IS NOT ?2",
+            params![thread, permission],
+        )?;
+        Ok(())
+    }
+
+    /// The agents' requests still open, answered yes once each: the person has just said they
+    /// are not to be asked. An agent's question has no such answer, and a card of Orochi's own
+    /// (no attempt behind it) is not an agent's request.
+    pub fn allow_open_requests(&self, thread: &str) -> Result<()> {
+        let open = self
+            .connection
+            .prepare(
+                "SELECT id, request FROM prompts WHERE thread_id=?1 AND answer IS NULL
+                 AND kind='permission' AND attempt_id IS NOT NULL",
+            )?
+            .query_map([thread], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<Vec<(String, String)>>>()?;
+        for (id, request) in open {
+            let request: serde_json::Value = serde_json::from_str(&request)?;
+            if let Some(option) = crate::acp::allow_once_option(&request) {
+                self.answer_prompt(&id, Some(&option), "policy")?;
+            }
+        }
+        Ok(())
     }
 
     /// What a question was answered, if it has been.

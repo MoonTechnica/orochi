@@ -189,7 +189,7 @@ describe('mentions', () => {
     ];
     expect(mentionCandidates('reviewer', members, null)).toMatchObject([
       { name: 'ミナ', member: 'reviewer', role: 'reviewer' },
-      { name: 'レン', member: 'reviewer-2', role: 'reviewer' },
+      { name: 'レン', member: 'reviewer-2', role: 'reviewer-2' },
     ]);
     const input = '@ミ';
     const [candidate] = mentionCandidates(mentionQuery(input)!.query, members, null);

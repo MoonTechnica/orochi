@@ -3,7 +3,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ScrollView, View } from 'react-native';
 import { Text } from '../../../../src/ui/Text';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { memberState, personStateOf, STATE_LABELS, whoNamed } from '@orochi/core';
+import { labelOf, memberState, personStateOf, STATE_LABELS, whoNamed } from '@orochi/core';
 import { useData } from '../../../../src/state/data';
 import { usePrefs } from '../../../../src/state/prefs';
 import { useSession } from '../../../../src/state/session';
@@ -87,7 +87,7 @@ export default function ConversationDetails() {
               members.map((m) => (
                 <DrawerItem
                   key={m.name}
-                  label={m.display_name || m.name}
+                  label={labelOf(row.names, m.name, t, m.org_role)}
                   detail={memberState(m, lang).label}
                   leading={
                     <WhoFace who={whoNamed(m.name, members, row)} state={personStateOf(m)} badge />

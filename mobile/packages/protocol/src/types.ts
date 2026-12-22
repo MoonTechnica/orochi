@@ -30,9 +30,17 @@ export interface AgentUse {
   background: boolean;
   last_at: number;
   manager?: string | null;
+  /** When it last led a turn, how many lead seats it fills now, and whether it also sat beside one. */
+  led_at?: number | null;
+  /** The role it was hired in, where that is not its name. */
+  org_role?: string | null;
+  led_live?: number;
+  beside?: boolean;
 }
 
 export interface ThreadRow {
+  /** What each agent is called, by its key (`lead`, or the member's own name). */
+  names?: Record<string, string>;
   id: string;
   project: string;
   project_id: string;
@@ -100,6 +108,8 @@ export interface ItemRow {
   key?: string | null;
   /** The member whose thread the item belongs to (team channel). */
   member?: string | null;
+  /** The seat that produced it; none for what no seat did. */
+  seat_id?: string | null;
 }
 
 export interface SeatRow {

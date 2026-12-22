@@ -28,6 +28,7 @@ import { Filters } from '../../src/ui/office/Filters';
 import { MotionProvider, MotionRoom, useMotionStore } from '../../src/ui/office/motion';
 import { RoomCard } from '../../src/ui/office/RoomCard';
 import { RoomSheet } from '../../src/ui/office/RoomSheet';
+import { nameOf } from '../../src/ui/office/Seat';
 import { SeatSheet } from '../../src/ui/office/SeatSheet';
 import { Strip } from '../../src/ui/office/Strip';
 
@@ -91,7 +92,7 @@ export default function Office() {
     const boss = p.manager
       ? room?.people.find((o) => o !== p && sameRole(o.role, p.manager))
       : room?.people.find((o) => o.lead);
-    return boss ? boss.role || t('lead') : null;
+    return boss ? nameOf(boss, t) : null;
   };
   const show = useCallback(
     (p: Person) => {

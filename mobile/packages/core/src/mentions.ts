@@ -1,5 +1,6 @@
 import type { ItemRow, Member, ThreadRow } from '@orochi/protocol';
 import { memberState } from './status';
+import { givenName } from './names';
 import { toMs } from './time';
 
 export interface Candidate {
@@ -32,7 +33,8 @@ export function mentionCandidates(
     agent: m.agent,
     provider: m.provider,
     model: m.model,
-    role: m.org_role || m.role,
+    role:
+      m.org_role && lowered(m.org_role) !== lowered(m.name) ? `${m.name} (${m.org_role})` : m.name,
     live: m.live,
     at: last(m),
     state: memberState(m).label,
@@ -41,7 +43,8 @@ export function mentionCandidates(
     const lead = (thread.thread.agents || []).find((a) => a.lead);
     const at = Math.max(0, ...thread.items.filter((i) => !i.member).map((i) => i.at || 0));
     all.push({
-      name: 'lead',
+      name: givenName(thread.thread.names, 'lead') ?? 'lead',
+      member: 'lead',
       agent: lead?.agent ?? thread.thread.agent,
       provider: lead?.provider ?? thread.thread.provider,
       model: lead?.model ?? '',

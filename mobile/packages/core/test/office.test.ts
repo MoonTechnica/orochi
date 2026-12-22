@@ -5,6 +5,7 @@ import {
   addressees,
   buildOffice,
   chart,
+  staffOf,
   hueOf,
   newTracker,
   officeSummary,
@@ -191,6 +192,39 @@ describe('the chart', () => {
       ['b', 2],
       ['c', 0],
       ['c2', 1],
+    ]);
+  });
+});
+
+describe('who a conversation is', () => {
+  it('is one lead whatever its turns were for, and one entry a member whatever it ran on', () => {
+    const row = (role: string, over: object) => ({
+      role,
+      agent: 'codex',
+      provider: 'openai',
+      model: 'luna',
+      seats: 2,
+      live: 0,
+      lead: true,
+      background: false,
+      last_at: 1,
+      led_at: 1,
+      led_live: 0,
+      beside: false,
+      ...over,
+    });
+    const beside = { lead: false, beside: true, led_at: null };
+    const th = {
+      agents: [
+        row('fixer', {}),
+        row('implement', { live: 1, led_live: 1, led_at: 9, model: 'sonnet' }),
+        row('server', { ...beside, last_at: 3 }),
+        row('server', { ...beside, last_at: 5, model: 'sol' }),
+      ],
+    } as any;
+    expect(staffOf(th).map((m) => [m.role, m.work, m.model, m.seats])).toEqual([
+      ['lead', 'implement', 'sonnet', 2],
+      ['server', null, 'sol', 4],
     ]);
   });
 });

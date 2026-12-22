@@ -136,6 +136,8 @@ struct RequestHeader<'a> {
 
 #[derive(Default)]
 struct Observation {
+    /// The conversation's approval as it stands, for a session one started.
+    standing: Standing,
     request_id: Value,
     v2_turn: Option<v2::Turn>,
     session: Value,
@@ -859,8 +861,32 @@ struct SteeringOffer {
 /// `initialize` (read 2026-12-18 in claude-agent-acp 0.77.0 and codex-acp 1.10.0): the agent
 /// takes the message into the turn in hand at a point of its own choosing. Orochi hands over
 /// what the person sends meanwhile and what other agents send it, and decides nothing more.
+/// How a conversation answers its agents' requests now. Every seat it has running reads this at
+/// each request, so a change counts from the next one and not from the next message.
+#[derive(Clone, Default)]
+pub struct Standing(Arc<std::sync::atomic::AtomicU8>);
+impl Standing {
+    pub fn set(&self, mode: PermissionMode) {
+        let value = match mode {
+            PermissionMode::Ask => 1,
+            PermissionMode::Allow => 2,
+            PermissionMode::Deny => 3,
+        };
+        self.0.store(value, std::sync::atomic::Ordering::SeqCst);
+    }
+    fn get(&self) -> Option<PermissionMode> {
+        match self.0.load(std::sync::atomic::Ordering::SeqCst) {
+            1 => Some(PermissionMode::Ask),
+            2 => Some(PermissionMode::Allow),
+            3 => Some(PermissionMode::Deny),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Steering {
+    standing: Standing,
     offered: Mutex<(u64, std::collections::VecDeque<SteeringOffer>)>,
     // Acknowledged user updates have left the queue. Retain them only for
     // this turn so that a replacement also receives the latest instructions.
@@ -871,6 +897,13 @@ pub struct Steering {
     arrived: tokio::sync::Notify,
 }
 impl Steering {
+    /// For a seat of a conversation whose approval can change while it runs.
+    pub fn under(standing: &Standing) -> Self {
+        Self {
+            standing: standing.clone(),
+            ..Self::default()
+        }
+    }
     /// Offers a message to the running turn. It is taken only by an agent that steers; the
     /// caller keeps its own copy until `Progress::Steered` names this offer.
     pub fn offer(&self, text: &str) -> u64 {
@@ -1532,14 +1565,18 @@ impl Client {
                                 RequestPermissionOutcome::Cancelled,
                             ));
                         };
-                        let (active, mailbox_approval) = {
+                        let (active, mailbox_approval, permission) = {
                             let mut state = permission_state.lock().expect("observation mutex");
                             state.waiting += 1;
                             let active = state.stream
                                 && value["sessionId"]
                                     .as_str()
                                     .is_some_and(|session| state.session_matches(session));
-                            (active, active && state.take_mailbox_approval(&wire))
+                            (
+                                active,
+                                active && state.take_mailbox_approval(&wire),
+                                state.standing.get().unwrap_or(permission),
+                            )
                         };
                         drop(wire);
                         let coordination = mailbox_approval || coordination_tool(&value);
@@ -2611,6 +2648,11 @@ impl Client {
             let mut o = self.observations.lock().expect("observation mutex");
             o.stream = true;
             o.denied = false;
+            o.standing = self
+                .steering
+                .as_ref()
+                .map(|s| s.standing.clone())
+                .unwrap_or_default();
             o.usage = Usage::default();
             o.requests = 0;
             o.reply.clear();

@@ -524,6 +524,7 @@ body.resizing { cursor: col-resize; user-select: none; -webkit-user-select: none
 .post .who.without-avatar { grid-column: 2 / -1; }
 .post .who .name { color: var(--text); font-weight: 700; font-size: 13px; }
 .post .who .to { opacity: 0.85; }
+.duty { color: var(--muted); font-size: 12px; white-space: nowrap; }
 .post .who .model { opacity: 0.65; }
 .post .who .at { font-variant-numeric: tabular-nums; opacity: 0.7; }
 .post .body {
@@ -968,8 +969,12 @@ kbd { font: 11px/1 ui-sans-serif, -apple-system, system-ui, sans-serif; color: v
 .member[data-live="false"] .state { color: var(--muted); }
 .member .role { font-weight: 600; }
 .member .model, .member .times, .member .doing { color: var(--muted); overflow: hidden; text-overflow: ellipsis; }
+.member .role, .member .duty, .member .times { flex: none; }
 .member .since { margin-left: auto; color: var(--muted); font-size: 11px; flex: none; }
 .member .state[data-icon="loader"] svg { animation: turning 1.4s linear infinite; }
+.member.resting { width: 100%; border: 0; background: none; color: var(--muted); text-align: left; cursor: pointer; border-radius: 6px; }
+.member.resting:hover { background: var(--hover, rgba(127, 127, 127, 0.12)); }
+.member.resting .role { font-weight: 500; }
 .member.task { padding-left: 18px; }
 .member.task .role { font-weight: 500; color: var(--muted); }
 .child.task { padding-left: 56px; }

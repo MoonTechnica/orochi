@@ -135,6 +135,9 @@ export function PostView({
             }}
           >
             <Text style={{ color: colors.text, fontWeight: '700', fontSize: 15 }}>{name}</Text>
+            {voice.duty ? (
+              <Text style={{ color: colors.sub, fontSize: 12 }}>{t(voice.duty)}</Text>
+            ) : null}
             {voice.to ? (
               <Text style={{ color: colors.sub, fontSize: 12 }}>
                 → {voice.to === 'everyone' ? t('everyone') : voice.to}
@@ -808,9 +811,9 @@ export function LiveView({ entry }: { entry: Extract<Entry, { type: 'live' }> })
             <WhoFace who={people.who(s.member || s.role)} size={20} badge={false} state="working" />
             <Text style={{ color: colors.sub, flexShrink: 1 }} numberOfLines={1}>
               <Text style={{ fontWeight: '700', color: colors.text }}>
-                {s.member ? people.label(s.member) : s.role}
-              </Text>{' '}
-              {AT[s.what] ? t(AT[s.what]!) : s.what}
+                {people.label(s.member || s.role)}
+              </Text>
+              {!s.member && s.duty ? ` ${t(s.duty)}` : ''} {AT[s.what] ? t(AT[s.what]!) : s.what}
             </Text>
           </View>
         ))

@@ -41,6 +41,7 @@ pub struct Env<'a> {
     pub data: &'a Path,
     pub headless: bool,
     pub permission: PermissionMode,
+    pub standing: crate::acp::Standing,
     pub workspace: std::path::PathBuf,
     /// Whether a writing helper may have a worktree in this conversation (`/worktrees`).
     pub worktrees: bool,
@@ -367,7 +368,9 @@ impl<'a> Background<'a> {
             answerer: answerer(env.permission, env.headless),
             background: true,
             persist: false,
-            steering: Some(Default::default()),
+            steering: Some(std::sync::Arc::new(crate::acp::Steering::under(
+                &env.standing,
+            ))),
             refit: true,
         };
         let workspace_id = workspace.as_ref().and_then(|root| {

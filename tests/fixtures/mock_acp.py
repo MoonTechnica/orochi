@@ -1831,9 +1831,14 @@ for line in sys.stdin:
         result(request, {"outcome": "promptRequired", "reason": "noRunningTurn"})
     elif method == "session/cancel":
         sys.exit(0)
-    elif request.get("id") == "permission-1":
+    elif request.get("id") in ("permission-1", "permission-2"):
         if request.get("result", {}).get("outcome", {}).get("optionId") == "allow":
-            finish(pending)
+            if request["id"] == "permission-1" and os.environ.get("MOCK_PERMISSIONS") == "2":
+                send({"id": "permission-2", "method": "session/request_permission", "params": {
+                    "sessionId": session, "toolCall": {"toolCallId": "call-2", "title": "Run the checks", "kind": "execute"},
+                    "options": [{"optionId": "deny", "name": "Deny", "kind": "reject_once"}, {"optionId": "allow", "name": "Allow", "kind": "allow_once"}]}})
+            else:
+                finish(pending)
         else:
             result(pending, {"stopReason": "cancelled"})
     elif "id" in request:

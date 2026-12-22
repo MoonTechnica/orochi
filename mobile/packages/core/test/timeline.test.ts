@@ -156,7 +156,7 @@ describe('timeline from the channel fixture', () => {
       role: 'reviewer',
       state: 'working',
     });
-    expect(live()).toMatchObject({ starting: false, seats: [{ role: 'reviewer' }] });
+    expect(live()).toMatchObject({ starting: false, seats: [{ role: 'lead', duty: 'reviewing' }] });
   });
 });
 

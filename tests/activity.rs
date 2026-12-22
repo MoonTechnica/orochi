@@ -2619,3 +2619,109 @@ fn project_team_recovery_distinguishes_a_pair_from_unrelated_or_background_work(
     db.turn_origin(&discussion, "project_launch").unwrap();
     assert_eq!(db.project_team_size(&other).unwrap(), Some(2));
 }
+
+fn named_thread(store: &Activity, root: &std::path::Path, text: &str) -> (String, String) {
+    store.project("proj", root).unwrap();
+    let thread = store
+        .create_thread(
+            "proj",
+            root,
+            None,
+            "repo",
+            Origin::Desktop,
+            &Default::default(),
+            "ask",
+        )
+        .unwrap();
+    let turn = store
+        .queue_turn(&thread, text, &[], "auto", "terminal")
+        .unwrap();
+    (thread, turn)
+}
+
+#[test]
+fn every_agent_of_a_conversation_is_named_once_and_keeps_its_name() {
+    use orochi::activity::names;
+    let dir = tempfile::tempdir().unwrap();
+    let store = Activity::open(dir.path(), 30).unwrap();
+    let (thread, turn) = named_thread(
+        &store,
+        dir.path(),
+        "\u{8272}\u{9b3c}\u{3092}\u{4f5c}\u{3063}\u{3066}",
+    );
+    let seat = |role: &str, lead: bool| {
+        store
+            .create_seat(&turn, 0, role, lead, false, None, None)
+            .unwrap()
+    };
+    seat("design", true);
+    seat("implement", true);
+    for member in ["server", "client", "camera"] {
+        store
+            .seat_member(&seat(member, false), member, None)
+            .unwrap();
+    }
+    let first = store.given_names(&thread).unwrap();
+    assert_eq!(
+        first.keys().collect::<Vec<_>>(),
+        ["camera", "client", "lead", "server"]
+    );
+    let distinct: std::collections::BTreeSet<_> = first.values().collect();
+    assert_eq!(distinct.len(), 4, "{first:?}");
+    assert!(
+        first.values().all(|n| !n.is_ascii()),
+        "a Japanese request gets names it can read: {first:?}"
+    );
+    // Taken up again, it is the same person.
+    store
+        .seat_member(&seat("server", false), "server", None)
+        .unwrap();
+    assert_eq!(store.given_names(&thread).unwrap(), first);
+    // The person's own name for it stands, and so does taking the name away.
+    store.rename_member(&thread, "server", "June").unwrap();
+    assert!(
+        store
+            .rename_member(&thread, "client", &first["lead"])
+            .is_err()
+    );
+    store.rename_member(&thread, "client", "client").unwrap();
+    store
+        .seat_member(&seat("client", false), "client", None)
+        .unwrap();
+    let now = store.given_names(&thread).unwrap();
+    assert_eq!(now["server"], "June");
+    assert!(!now.contains_key("client"), "{now:?}");
+    assert_eq!(
+        names::used("Juneau, then June.", &now),
+        [("server", "June")]
+    );
+    assert_eq!(names::used("Juneau", &now), []);
+    let row = store
+        .sidebar(50, false)
+        .unwrap()
+        .remove(0)
+        .threads
+        .remove(0);
+    assert_eq!(row.names, now);
+
+    let (other, turn) = named_thread(&store, dir.path(), "Build a game");
+    store
+        .create_seat(&turn, 0, "lead", true, false, None, None)
+        .unwrap();
+    assert!(store.given_names(&other).unwrap()["lead"].is_ascii());
+}
+
+#[test]
+fn a_japanese_mention_needs_no_space_after_the_name() {
+    let known = ["\u{30df}\u{30ca}".to_owned(), "server".to_owned()];
+    let found = |text: &str| orochi::mailbox::mentions_in(text, &known);
+    assert_eq!(
+        found("@\u{30df}\u{30ca}\u{3055}\u{3093}\u{3001}\u{304a}\u{9858}\u{3044}"),
+        [known[0].clone()]
+    );
+    assert!(
+        found("@\u{30df}\u{30ca}\u{30df}").is_empty(),
+        "another name"
+    );
+    assert!(found("@serverless").is_empty());
+}

@@ -201,7 +201,8 @@ impl Activity {
         if notice.action() {
             let found: Option<(String, Option<String>, Option<String>)> = db
                 .query_row(
-                    "SELECT p.request, COALESCE(s.member, s.role), p.attempt_id FROM prompts p
+                    "SELECT p.request, COALESCE(s.member, CASE WHEN s.lead THEN 'lead' ELSE s.role END),
+                            p.attempt_id FROM prompts p
                      LEFT JOIN attempts a ON a.id=p.attempt_id LEFT JOIN seats s ON s.id=a.seat_id
                      WHERE p.id=?1",
                     [&notice.target],
@@ -220,7 +221,10 @@ impl Activity {
                     )
                     .optional()?
                     .flatten();
-                detail.who = who;
+                let names = self.given_names(&notice.thread)?;
+                detail.who = who.map(|key| {
+                    super::names::label(names.get(&key.to_lowercase()).map(String::as_str), &key)
+                });
                 detail.text = asked(&request, announced);
             }
         } else if notice.brain() {

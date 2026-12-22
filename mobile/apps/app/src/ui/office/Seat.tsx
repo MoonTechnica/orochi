@@ -2,12 +2,19 @@ import React, { memo, useEffect, useState } from 'react';
 import { Pressable, View } from 'react-native';
 import { Text } from '../Text';
 import Animated, { FadeIn, FadeOut, useReducedMotion } from 'react-native-reanimated';
-import { span, type Person } from '@orochi/core';
+import { dutyOf, roleLabel, span, type Person } from '@orochi/core';
 import { usePrefs } from '../../state/prefs';
 import { Avatar, MiniAvatar } from './Avatar';
 
+/** What it is there for: its role, and what a lead is doing this turn. */
+export const roleOf = (p: Person, t: (k: string) => string) =>
+  [roleLabel(p.role || p.agent, p.org, t), p.lead && dutyOf(p.work)]
+    .filter(Boolean)
+    .map((w, i) => (i ? t(w as string) : w))
+    .join(' · ');
+/** Who it is, in one line: the name never stands without the role. */
 export const nameOf = (p: Person, t: (k: string) => string) =>
-  p.role || (p.lead ? t('lead') : p.agent);
+  [p.given, roleOf(p, t)].filter(Boolean).join(' · ');
 
 export function stateLabel(p: Person, t: (k: string) => string) {
   return t(p.state);
@@ -130,8 +137,13 @@ function SeatView({
             maxWidth: '100%',
           }}
         >
-          {name}
+          {person.given ?? name}
         </Text>
+        {person.given ? (
+          <Text numberOfLines={1} style={{ color: colors.sub, fontSize: 11, maxWidth: '100%' }}>
+            {roleOf(person, t)}
+          </Text>
+        ) : null}
         <View style={{ flexDirection: 'row', gap: 5, maxWidth: '100%' }}>
           {person.startedAt ? (
             <Clock at={person.startedAt} style={{ color: colors.text, fontSize: 10 }} />

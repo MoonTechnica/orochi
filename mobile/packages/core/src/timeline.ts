@@ -8,6 +8,7 @@ import type {
   Said,
   Thread,
 } from '@orochi/protocol';
+import { brief, dutyOf, reportsOf } from './duties';
 import { memberState, type MemberState } from './status';
 import { A2UI, surfaceOf, type Surface } from './surface';
 import { toMs } from './time';
@@ -18,6 +19,8 @@ export interface Voice {
   who: string;
   to: string | null;
   role: string | null;
+  /** What the lead was doing when it said this (`duties.ts`): the name stays `lead`. */
+  duty?: string | null;
   agent: string | null;
   provider: string | null;
   model: string | null;
@@ -105,7 +108,7 @@ export type Entry =
   | {
       type: 'live';
       key: string;
-      seats: { role: string; member?: string | null; what: string }[];
+      seats: { role: string; duty?: string | null; member?: string | null; what: string }[];
       starting: boolean;
     }
   | { type: 'ask'; key: string; prompt: Prompt }
@@ -227,6 +230,8 @@ export function buildTimeline(input: TimelineInput): Entry[] {
   const repliesInChannel = new Set(
     thread.seats.filter((s) => s.origin === 'user-channel').map((s) => `${s.turn}/${s.ordinal}`),
   );
+  const reports = reportsOf(thread);
+  let doing: string | null = null;
   let voice: string | null = null;
   const lastSaid = Math.max(
     0,
@@ -299,7 +304,8 @@ export function buildTimeline(input: TimelineInput): Entry[] {
       item.kind === 'agent_message' &&
       item.member &&
       repliesInChannel.has(`${item.turn}/${item.lane}`);
-    if (!directReply && (item.member || (item.lane != null && item.lane > 0))) continue;
+    const report = item.kind === 'agent_message' && reports.has(item.seq);
+    if (!directReply && !report && (item.member || (item.lane != null && item.lane > 0))) continue;
     if (item.kind === 'user_message') {
       flush();
       turnFirst.set(item.turn, item);
@@ -427,27 +433,30 @@ export function buildTimeline(input: TimelineInput): Entry[] {
         resumed: !!d.resumed,
       });
     } else if (item.kind === 'agent_message') {
-      const relay = ['background', 'merge', 'mail'].includes(item.turn_origin ?? '');
-      const who = (directReply ? item.member : relay ? 'lead' : item.role) || item.agent || 'agent';
+      const own = directReply || report;
+      const who = (own && item.member) || 'lead';
+      const duty = own ? null : dutyOf(item.role);
       post(
         {
           who,
           to: null,
-          role: directReply || relay ? who : item.role,
+          role: who,
+          duty,
           agent: item.agent,
           provider: item.provider,
           model: item.model,
           at: item.at,
-          text: item.text,
+          text: report ? brief(item.text) : item.text,
           mine: false,
           mentions: [],
           mentionsYou: false,
-          thread: directReply ? item.member : null,
+          thread: own ? item.member : null,
         },
-        voice === who,
+        voice === who && doing === duty && !report,
         `m${item.seq}`,
       );
       voice = who;
+      doing = duty;
     } else if (item.kind === 'checks') {
       const d = item.data || {};
       push({
@@ -517,7 +526,8 @@ export function buildTimeline(input: TimelineInput): Entry[] {
       seats: seat
         ? [
             {
-              role: seat.role,
+              role: seat.lead ? 'lead' : seat.role,
+              duty: seat.lead ? dutyOf(seat.role) : null,
               member: seat.member,
               what: seat.peer_status || seat.doing?.split('\n')[0] || seat.state,
             },

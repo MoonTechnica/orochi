@@ -86,7 +86,7 @@ export function whoNamed(
     return whoOf(
       {
         name,
-        role: lead.role || 'lead',
+        role: 'lead',
         agent: lead.agent,
         provider: lead.provider,
         model: lead.model,

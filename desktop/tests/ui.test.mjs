@@ -2181,7 +2181,7 @@ test("a conversation opens onto the agents inside it: role, agent, model, and wh
   const own = row.children.filter((c) => c.className === "face");
   assert.equal(own.length, 0, "several agents are listed under the row, not stamped on it");
   const drawn = members.map((m) => m.render()).join("\n");
-  assert.match(drawn, /facilitator[\s\S]*claude · haiku/);
+  assert.match(drawn, /span\.role lead[\s\S]*span\.duty discussing[\s\S]*claude · haiku/, "the lead by the name the chat calls it, and what it is doing");
   assert.match(drawn, /partner[\s\S]*claude · opus[\s\S]*Reading src\/router/, "what a working member is doing");
   assert.match(drawn, /spec[\s\S]*codex · gpt-6/);
   assert.deepEqual(members.map((m) => m.dataset.live), ["true", "true", "false"]);
@@ -2189,6 +2189,71 @@ test("a conversation opens onto the agents inside it: role, agent, model, and wh
   assert.match(chip.render(), /2\/3/, "the row says how many of its agents are working");
   chip.dispatch("click");
   assert.equal(el("projects").querySelectorAll(".member").length, 0, "and closes to the row alone");
+});
+
+test("the sidebar and the chat call one agent by one name: the lead is one row whatever its turns were for", async () => {
+  const projects = structuredClone(recorded.sidebar);
+  const thread = projects[0].threads[0];
+  const row = (role, over) => ({ role, agent: "codex", provider: "openai", model: "gpt-6-luna", seats: 2, live: 0, lead: true, background: false, last_at: 1, led_at: 1, led_live: 0, beside: false, ...over });
+  thread.status = "working";
+  thread.agents = [
+    row("implementer", { seats: 5 }),
+    row("fixer", {}),
+    row("implement", { seats: 1, live: 1, led_live: 1, last_at: 9, led_at: 9, agent: "claude", provider: "anthropic", model: "sonnet" }),
+    row("server", { lead: false, beside: true, led_at: null, last_at: 3, model: "gpt-6-luna" }),
+    row("server", { lead: false, beside: true, led_at: null, last_at: 5, model: "gpt-6.2-sol" }),
+  ];
+  const detail = structuredClone(recorded.thread);
+  const said = { turn_ordinal: 1, lane: 0, agent: "claude", model: "sonnet", status: null, data: null, truncated: false, patches: 0 };
+  detail.items = [
+    { ...said, seq: 1, turn: "t1", role: null, kind: "user_message", text: "build it", at: 1000 },
+    { ...said, seq: 2, turn: "t1", role: "design", kind: "agent_message", text: "here is the design", at: 2000 },
+    { ...said, seq: 3, turn: "t1", role: "implement", kind: "agent_message", text: "and now it is built", at: 3000 },
+  ];
+  const { el } = await open({ sidebar: projects, thread: detail });
+  const rows = el("projects").querySelectorAll(".member").map((m) => m.render());
+  assert.equal(rows.length, 2, `the lead and one member: ${rows.join("\n")}`);
+  assert.match(rows[0], /span\.role lead[\s\S]*span\.duty implementing[\s\S]*claude · sonnet[\s\S]*×8/);
+  assert.match(rows[1], /span\.role server[\s\S]*gpt-6\.2-sol[\s\S]*×4/, "a member is one row, on the model it ran on last");
+  const posts = el("timeline").querySelectorAll(".post").slice(1).map((p) => p.render());
+  assert.match(posts[0], /span\.name lead[\s\S]*span\.duty designing/);
+  assert.match(posts[1], /span\.name lead[\s\S]*span\.duty implementing/, "and says when it moved on to building");
+});
+
+test("an agent's name is always drawn with its role, in the sidebar, the Office and the chat", async () => {
+  const projects = structuredClone(recorded.sidebar);
+  const view = structuredClone(recorded.thread);
+  const thread = projects[0].threads.find((th) => th.id === view.thread.id) || projects[0].threads[0];
+  const row = (role, over) => ({ role, agent: "codex", provider: "openai", model: "gpt", seats: 1, live: 1, lead: false, background: true, last_at: 1, beside: true, led_live: 0, ...over });
+  thread.status = "working";
+  thread.names = { lead: "Haru", server: "Mina" };
+  thread.agents = [row("implement", { lead: true, beside: false, led_live: 1, led_at: 1 }), row("server", { org_role: "implementer" }), row("client", { live: 0 }), row("camera", { live: 0 })];
+  view.thread = thread;
+  for (const item of view.items) if (item.kind === "agent_message" && !item.member) item.role = "implement";
+  const { el } = await open({ sidebar: projects, thread: view });
+  const rows = el("projects").querySelectorAll(".team")[0].querySelectorAll(".member").map((m) => m.textContent);
+  assert.match(rows[0], /^Haru\s*lead\s*implementing/);
+  assert.match(rows[1], /^Mina\s*server \(implementer\)/);
+  const desks = el("office-body").querySelectorAll(".desk").map((d) => d.textContent);
+  assert.ok(desks.some((d) => /Haru\s*lead\s*implementing/.test(d)), desks.join("|"));
+  assert.ok(desks.some((d) => /Mina\s*server \(implementer\)/.test(d)), desks.join("|"));
+});
+
+test("members with nothing to do are one line under the lead and whoever is working, opened by a press", async () => {
+  const projects = structuredClone(recorded.sidebar);
+  const thread = projects[0].threads[0];
+  const row = (role, over) => ({ role, agent: "codex", provider: "openai", model: "gpt", seats: 1, live: 0, lead: false, background: true, last_at: 1, beside: true, led_live: 0, ...over });
+  thread.status = "working";
+  thread.agents = [row("implement", { lead: true, beside: false, live: 1, led_live: 1, led_at: 1 }), row("server"), row("client"), row("camera", { live: 1 })];
+  const { el } = await open({ sidebar: projects });
+  const names = () => el("projects").querySelectorAll(".member").map((m) => m.querySelectorAll(".role")[0].textContent);
+  assert.deepEqual(names(), ["lead", "camera", "2 idle"]);
+  const fold = () => el("projects").querySelectorAll(".resting")[0];
+  assert.match(fold().render(), /server, client/, "and says who they are");
+  fold().dispatch("click");
+  assert.deepEqual(names(), ["lead", "server", "client", "camera", "Show less"]);
+  fold().dispatch("click");
+  assert.deepEqual(names(), ["lead", "camera", "2 idle"]);
 });
 
 test("in the conversation an agent speaks as its own icon, and the person as theirs", async () => {
@@ -3972,11 +4037,12 @@ test("a member the person speaks to in the channel answers under their post, and
   assert.match(drawn, /span\.name you[\s\S]*which URL loops\?[\s\S]*span\.name reviewer[\s\S]*The redirect loops on \/ja/,
     "the person's post, then the member's answer under it");
   assert.doesNotMatch(drawn, /span\.name user\b/, "the person is drawn as themselves, not as a mailbox sender");
-  assert.doesNotMatch(drawn, /An earlier report, for the lead/, "an earlier seat of the member was not an answer to the person");
+  assert.match(drawn, /span\.name reviewer[\s\S]*An earlier report, for the lead[\s\S]*which URL loops\?/, "what it reported before stands in its own name, where it was said");
   assert.doesNotMatch(drawn, /using servers from \.mcp\.json/, "an old turn's note does not land under a later post");
   const blocks = el("timeline").querySelectorAll(".turn").filter((b) => /which URL loops/.test(b.render()));
   assert.equal(blocks.length, 1);
   assert.match(blocks[0].render(), /The redirect loops/, "the answer is in the post's own block");
+  assert.doesNotMatch(blocks[0].render(), /An earlier report/, "and an earlier seat's report is not an answer to the person");
   assert.doesNotMatch(drawn, /Worked for \d+d/, "a member continued later does not stretch the turn it sits under");
 });
 
@@ -4985,7 +5051,7 @@ test("the office draws one lead, whatever role each turn gave it, with the membe
   assert.equal(top.querySelectorAll(".desk")[0], leads[0], "the lead heads the chart");
   const kids = top.querySelectorAll(".kids")[0];
   assert.deepEqual(kids.querySelectorAll(".desk").map((d) => `${d.dataset.role}:${d.querySelectorAll(".model")[0]?.textContent}`),
-    ["reviewer:luna", "partner:luna", "reviewer:opus"], "who sat beside it hangs from it, and a hire from its hirer");
+    ["reviewer:luna", "partner:luna"], "one desk a name whatever it ran on, under the lead, and a hire under its hirer");
   const reviewer = top.querySelectorAll(".branch").find((b) => b.querySelectorAll(".desk")[0]?.dataset.role === "reviewer"
     && b.querySelectorAll(".model")[0]?.textContent === "luna");
   assert.deepEqual(reviewer.querySelectorAll(".desk").map((d) => d.dataset.role), ["reviewer", "partner"]);

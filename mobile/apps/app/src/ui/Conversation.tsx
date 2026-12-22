@@ -285,11 +285,12 @@ function ConversationBody({
     () =>
       new Set([
         'lead',
+        (thread?.thread.names?.lead ?? 'lead').toLowerCase(),
         ...members.flatMap((m) =>
           [m.name, m.display_name || m.name].map((name) => name.toLowerCase()),
         ),
       ]),
-    [members],
+    [members, thread?.thread.names?.lead],
   );
   const ctx = useMemo(
     () => ({

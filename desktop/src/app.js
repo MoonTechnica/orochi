@@ -992,6 +992,26 @@ const WORDS = {
     context: "コンテキスト",
     "from the helpers": "補助エージェントから",
     "sub-agent": "サブエージェント",
+    designing: "設計",
+    partner: "相談役",
+    reviewer: "レビュー担当",
+    implementer: "実装担当",
+    researcher: "調査担当",
+    explorer: "調査担当",
+    tester: "テスト担当",
+    designer: "設計担当",
+    architect: "設計担当",
+    editor: "編集担当",
+    fixer: "修正担当",
+    "{n} idle": "待機中 {n}人",
+    implementing: "実装",
+    reviewing: "レビュー",
+    fixing: "修正",
+    refactoring: "リファクタリング",
+    editing: "編集",
+    testing: "テスト",
+    discussing: "相談",
+    researching: "調査",
     call: "回の呼び出し",
     calls: "回の呼び出し",
     "call inside": "回の呼び出しを内包",
@@ -1713,15 +1733,76 @@ function expanded(thread) {
   return thread.id === state.thread || members(thread).some((m) => m.live > 0);
 }
 
+/// What a lead is doing under the name it keeps: a turn's lead seat is named for that turn's
+/// work, and shown alone that name read as somebody else.
+const DUTIES = {
+  design: "designing", architect: "designing", implement: "implementing", implementer: "implementing",
+  review: "reviewing", reviewer: "reviewing", fixer: "fixing", refactorer: "refactoring",
+  editor: "editing", tester: "testing", facilitator: "discussing", researcher: "researching",
+};
+function duty(role) {
+  const key = lowered(role);
+  return !key || key === "lead" ? "" : DUTIES[key] ? t(DUTIES[key]) : role;
+}
+
+/// Who the sidebar lists for a conversation: one row a name, by the names the chat uses. The
+/// lead is one person whatever its turns were for, and a member that ran on several models is
+/// still that member, shown on the one it ran on last.
+function crew(thread) {
+  const led = members(thread).filter((m) => m.lead).reduce((n, m) => n + m.seats, 0);
+  return staff(thread).map((m) => (m.lead ? { ...m, seats: led } : m));
+}
+
+/// One entry a name: a member that ran on several models is still that member, on the one it is
+/// working on now, else the one it ran on last.
+function byName(all) {
+  const rows = new Map();
+  for (const m of all) {
+    const key = lowered(m.role || m.agent);
+    const had = rows.get(key);
+    const newest = !had || m.live > had.live || (m.live === had.live && m.last_at > had.last_at) ? m : had;
+    rows.set(key, { ...newest, seats: (had?.seats || 0) + m.seats, live: (had?.live || 0) + m.live });
+  }
+  return [...rows.values()];
+}
+
+/// The members with nothing to do now, in one line: how many and who, opened by a press.
+function restingRow(thread, resting, open, toggle) {
+  const row = text("button", "member resting");
+  row.type = "button";
+  row.setAttribute("aria-expanded", String(open));
+  row.append(drawn(open ? "chevron-down" : "chevron-right", "state"));
+  row.append(text("span", "role", open ? t("Show less") : t("{n} idle").replace("{n}", resting.length)));
+  const who = resting.map((m) => labelIn(thread, m.role || m.agent, m.org_role)).join(", ");
+  row.setAttribute("title", who);
+  if (!open) row.append(text("span", "model", who));
+  row.addEventListener("click", (event) => {
+    event.stopPropagation?.();
+    toggle();
+  });
+  return row;
+}
+
+/// The seat a sidebar row stands for, where it is working.
+const seatOf = (thread, used) => state.live.find((s) =>
+  s.thread_id === thread.id && (used.lead ? s.lead : !s.lead && s.role === used.role));
+
 /// One member: what it is doing if it is working, else when it last took a seat.
 function member(thread, used) {
   const row = text("div", "member");
   row.dataset.live = String(used.live > 0);
   row.append(drawn(used.live > 0 ? "loader" : "dot", "state"));
   row.append(face(used.agent, used.provider, used.model));
-  row.append(text("span", "role", used.role || used.agent));
+  const key = used.lead ? "lead" : used.role || used.agent;
+  const given = givenIn(thread, key);
+  const role = roleLabel(key, used.org_role);
+  row.append(text("span", "role", given || role));
+  if (given) row.append(text("span", "duty", role));
+  row.setAttribute("title", labelIn(thread, key, used.org_role));
+  const work = used.lead ? duty(used.role) : "";
+  if (work) row.append(text("span", "duty", work));
   row.append(text("span", "model", [used.agent, used.model].filter(Boolean).join(" · ")));
-  const seat = state.live.find((s) => s.thread_id === thread.id && s.role === used.role);
+  const seat = seatOf(thread, used);
   const what = seat?.doing?.split("\n")[0] || seat?.title;
   if (used.live > 0 && what) row.append(text("span", "doing", what));
   if (used.seats > 1) row.append(text("span", "times", `×${used.seats}`));
@@ -1840,7 +1921,7 @@ function place(project, { cwd, threads, branch }, showFolder) {
       at.setAttribute("title", t("mentioned you"));
       row.append(at);
     }
-    const team = members(thread);
+    const team = crew(thread);
     // One agent is the conversation's own mark; several are listed under it instead, and the
     // row keeps its width for the title.
     if (team.length <= 1) row.append(face(team[0]?.agent, team[0]?.provider, team[0]?.model));
@@ -1886,11 +1967,20 @@ function place(project, { cwd, threads, branch }, showFolder) {
     card.append(row);
     if (open) {
       const list = text("div", "team");
-      for (const used of team) {
+      // The lead and whoever is working; the rest are one line until asked for.
+      const resting = team.filter((m) => !m.lead && !(m.live > 0));
+      const folds = resting.length > 1;
+      const key = `resting:${thread.id}`;
+      const all = !folds || state.expanded.get(key) === true;
+      for (const used of all ? team : team.filter((m) => !resting.includes(m))) {
         list.append(member(thread, used));
-        const live = state.live.find((s) => s.thread_id === thread.id && s.role === used.role);
+        const live = seatOf(thread, used);
         for (const item of tasksOf(live)) list.append(task(item));
       }
+      if (folds) list.append(restingRow(thread, resting, all, () => {
+        state.expanded.set(key, !all);
+        drawSidebar();
+      }));
       card.append(list);
     }
   }
@@ -3407,6 +3497,10 @@ function drawTimeline(thread, said = []) {
   const repliesInChannel = new Set(
     thread.seats.filter((s) => s.origin === "user-channel").map((s) => s.seat_id),
   );
+  // What a member given a piece of the work said at its end is its report, and it is read here
+  // in its own name; everything it said on the way is its thread's.
+  const reports = reportsOf(thread);
+  let doing = "";
   // A post of the person's that also became a turn (it named the lead too, or the host took
   // it as a note after it was queued) is drawn once, as the turn.
   const typed = thread.items.filter((i) => i.kind === "user_message");
@@ -3495,7 +3589,7 @@ function drawTimeline(thread, said = []) {
     // A member's own working notes are its thread's; what it had to say reached the channel
     // as a post or stands in its thread.
     const directReply = item.kind === "agent_message" && item.member && repliesInChannel.has(item.seat_id);
-    if (!directReply && (item.member || (item.lane != null && item.lane > 0))) continue;
+    if (!directReply && !reports.has(item) && (item.member || (item.lane != null && item.lane > 0))) continue;
     if (item.kind === "user_message") {
       flush();
       turn = text("div", "turn");
@@ -3594,14 +3688,20 @@ function drawTimeline(thread, said = []) {
     } else if (item.kind === "agent_message") {
       fresh(item);
       end();
-      const who = directReply ? item.member : "lead";
-      turn.append(
-        post(
-          { who, model: item.model, at: item.at, text: item.text, agent: item.agent, provider: item.provider },
-          voice === who,
-        ),
+      const report = reports.has(item);
+      const who = directReply || report ? item.member : "lead";
+      const work = who === "lead" ? duty(item.role) : "";
+      const node = post(
+        {
+          who, duty: work, model: item.model, at: item.at, text: report ? brief(item.text) : item.text,
+          agent: item.agent, provider: item.provider, openMember: report && item.member,
+        },
+        voice === who && doing === work && !report,
       );
+      if (report) node.dataset.report = "true";
+      turn.append(node);
       voice = who;
+      doing = work;
     }
     else if (item.kind === "checks") {
       fresh(item);
@@ -3686,6 +3786,8 @@ function drawTimeline(thread, said = []) {
         row.append(drawn("loader", "state"));
         row.append(mark(seat.role));
         row.append(text("span", "name", memberLabel(seat.member || (seat.lead ? "lead" : seat.role))));
+        const work = seat.lead && !seat.member ? duty(seat.role) : "";
+        if (work) row.append(text("span", "duty", work));
         const doing = seat.doing?.split("\n")[0];
         row.append(
           text("span", "what", seat.peer_status || doing || t(AT[seat.state] || seat.state)),
@@ -3970,6 +4072,7 @@ function post(voice, run) {
       who.append(mark(voice.who));
     }
     who.append(text("span", "name", brain ? "Orochi Brain" : voice.who === "lead" && state.resident ? state.resident.name : memberLabel(voice.who)));
+    if (voice.duty) who.append(text("span", "duty", voice.duty));
     if (voice.to) who.append(text("span", "to", voice.to));
     if (voice.model) who.append(text("span", "model", voice.model));
     if (voice.at) who.append(text("span", "at", clock(voice.at)));
@@ -3985,7 +4088,7 @@ function post(voice, run) {
     node.append(who);
   }
   const body = text("div", "body");
-  chipped = new Set((voice.mentions || []).flatMap((name) => [name, memberOf(name)?.display_name].filter(Boolean).map(lowered)));
+  chipped = new Set((voice.mentions || []).flatMap((name) => [name, memberOf(name)?.display_name, givenIn(state.view?.thread, name)].filter(Boolean).map(lowered)));
   body.append(voice.content || markdown(voice.text));
   chipped = new Set();
   node.append(body);
@@ -7143,8 +7246,17 @@ function leadOf(thread) {
 const memberOf = (name) => (state.members || []).find((m) => lowered(m.name) === lowered(name));
 function memberLabel(name) {
   const member = memberOf(name);
-  return member?.display_name ? `${member.display_name} · ${member.org_role || member.role}` : name;
+  return labelIn(state.view?.thread, name, member?.org_role, member?.display_name);
 }
+
+/// The short name Orochi (or the person) gave the agent known as `key` in a conversation.
+const givenIn = (thread, key) => thread?.names?.[lowered(key)] || "";
+/// Its role in words: the key, and the role it was hired in where that says something else.
+const roleLabel = (key, org) =>
+  org && lowered(org) !== lowered(key) ? `${t(key)} (${t(org)})` : t(key || "");
+/// A name never stands without the role it goes with.
+const labelIn = (thread, key, org, given = givenIn(thread, key)) =>
+  [given, roleLabel(key, org)].filter(Boolean).join(" · ");
 
 /// What waits on the person, in a few words.
 const NEEDS = {
@@ -7223,6 +7335,29 @@ function threadBar(thread, name, said = state.said || []) {
   if (m?.needs) node.append(text("span", "needs", t(NEEDS[m.needs] || m.needs)));
   node.addEventListener("click", () => showMember(name));
   return node;
+}
+
+/// The last words of each finished helper: its report. One the person was speaking to directly
+/// has answered already, and a look at the running work ends with a verdict for the lead.
+function reportsOf(thread) {
+  const seats = new Map(thread.seats
+    .filter((s) => s.background && s.member && s.state === "done" && !String(s.origin || "").startsWith("user-"))
+    .map((s) => [s.seat_id, s]));
+  const last = new Map();
+  for (const item of thread.items) {
+    if (item.kind === "agent_message" && item.member && !item.failed && item.text?.trim() && seats.has(item.seat_id)) last.set(item.seat_id, item);
+  }
+  return new Set([...last.values()].filter((item) => !/^\W*CHECK:/m.test(item.text)));
+}
+
+/// A report short enough for the channel, cut between paragraphs; the whole is in the thread.
+function brief(words, limit = 700) {
+  const whole = words.trim();
+  if (whole.length <= limit) return whole;
+  const cut = whole.lastIndexOf("\n\n", limit);
+  const kept = whole.slice(0, cut > limit / 3 ? cut : limit).trimEnd();
+  // A fence left open would swallow what follows it.
+  return `${kept}${(kept.match(/^```/gm) || []).length % 2 ? "\n```" : ""}\n\n…`;
 }
 
 /// What a completion turn is, in one line: whose reports it carries, each a way into that
@@ -7502,13 +7637,13 @@ function mentionCandidates(query) {
   const q = lowered(query);
   const last = (m) => Math.max((m.last_reply_at || 0) * 1000, m.ended_at || 0, m.started_at || 0);
   const all = (state.members || []).map((m) => ({
-    name: m.display_name || m.name, member: m.name, agent: m.agent, provider: m.provider, model: m.model, role: m.org_role || m.role,
+    name: m.display_name || m.name, member: m.name, agent: m.agent, provider: m.provider, model: m.model, role: roleLabel(m.name, m.org_role),
     live: m.live, at: last(m), state: memberState(m).label, finished: !m.live && m.state !== "asking",
   }));
   if (thread) {
     const lead = leadOf(thread);
     const at = Math.max(0, ...thread.items.filter((i) => !i.member).map((i) => i.at || 0));
-    all.push({ name: lead.name, agent: lead.agent, provider: lead.provider, model: lead.model, role: "lead", live: false, at, state: thread.thread.status === "working" ? t("working") : t("lead"), finished: false });
+    all.push({ name: givenIn(thread.thread, "lead") || lead.name, member: "lead", agent: lead.agent, provider: lead.provider, model: lead.model, role: "lead", live: false, at, state: thread.thread.status === "working" ? t("working") : t("lead"), finished: false });
   }
   const hits = all
     .filter((c) => [c.name, c.member, c.agent, c.role].some((word) => lowered(word).startsWith(q)))
@@ -7648,7 +7783,7 @@ function mentionedIn(value) {
   return {
     members: (state.members || []).filter((m) =>
       names.includes(lowered(m.name)) || (m.display_name && names.includes(lowered(m.display_name)))).map((m) => m.name),
-    lead: names.some((name) => ["lead", "channel", "all", "everyone"].includes(name)),
+    lead: names.some((name) => ["lead", "channel", "all", "everyone", lowered(givenIn(state.view?.thread, "lead")) || "lead"].includes(name)),
   };
 }
 
@@ -13919,7 +14054,8 @@ function desk(thread, m) {
   if (talk && !asking) {
     const to = addressees(talk)[0];
     const away = to && to.thread !== thread.id ? titleOf(to.thread) : "";
-    const who = to?.role || (talk.to && talk.to !== "channel" ? talk.to : t("everyone"));
+    const heardBy = to?.role || (talk.to && talk.to !== "channel" ? talk.to : "");
+    const who = heardBy ? labelIn(to?.thread === thread.id ? thread : null, heardBy) : t("everyone");
     bubble.append(text("span", "to", `→ ${who}${away ? ` · ${clip(away, 18)}` : ""}`));
   }
   // Orochi's own fixed wording is kept on one line; only what an agent said is wrapped.
@@ -13965,10 +14101,13 @@ function desk(thread, m) {
   badge.classList?.add?.("badge");
   avatar.append(badge);
   node.append(avatar);
-  node.append(text("div", "who", m.lead ? t("lead") : m.role || m.agent));
+  const seatName = m.lead ? "lead" : m.role || m.agent;
+  const given = givenIn(thread, seatName);
+  node.append(text("div", "who", given || roleLabel(seatName, m.org_role)));
   const meta = text("div", "meta");
+  if (given) meta.append(text("span", "role", roleLabel(seatName, m.org_role)));
   // What the lead is doing this turn is the role its seat was given.
-  if (m.lead && m.role && !sameRole(m.role, "lead")) meta.append(text("span", "role", m.role));
+  if (m.lead && duty(m.role)) meta.append(text("span", "role", duty(m.role)));
   if (working && seat?.started_at) {
     const clock = text("span", "since", span(Date.now() - seat?.started_at));
     clock.dataset.at = String(seat?.started_at);
@@ -14004,11 +14143,12 @@ function staff(thread) {
   const lead = leads.find((m) => leading(m) > 0)
     || leads.reduce((best, m) => (best && ledAt(best) >= ledAt(m) ? best : m), null);
   const out = lead ? [{ ...lead, live: leading(lead), lead: true, manager: null, key: "lead" }] : [];
+  const beside = [];
   for (const m of all) {
     if (!(m.beside ?? !m.lead)) continue;
-    out.push({ ...m, live: Math.max(0, m.live - (m.led_live ?? (m.lead ? m.live : 0))), lead: false });
+    beside.push({ ...m, live: Math.max(0, m.live - (m.led_live ?? (m.lead ? m.live : 0))), lead: false });
   }
-  return out;
+  return [...out, ...byName(beside)];
 }
 
 const deskKey = (m) => m.key || lowered(m.role);
@@ -14283,7 +14423,7 @@ function drawOffice() {
     [...state.officeLeaving.keys()],
     [...state.officeHidden],
     [...state.officeNew.keys()],
-    all.map((th) => [th.id, th.title, th.status, th.asking, th.where, members(th).map((m) => [m.role, m.agent, m.model, m.live, m.lead])]),
+    all.map((th) => [th.id, th.title, th.status, th.asking, th.where, th.names, members(th).map((m) => [m.role, m.agent, m.model, m.live, m.lead])]),
     state.live.map((s) => [s.seat_id, s.doing, s.title]),
     tasks.map((x) => [x.item_id, x.title, x.calls]),
     (state.talk || []).map((l) => l.seq),

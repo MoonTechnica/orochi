@@ -63,7 +63,19 @@ pub fn mentions_in(text: &str, known: &[String]) -> Vec<String> {
         let spelled = match name.to_lowercase().as_str() {
             "you" => Some("you".to_owned()),
             "channel" | "all" | "everyone" => Some("channel".to_owned()),
-            lower => known.iter().find(|k| k.to_lowercase() == lower).cloned(),
+            lower => known
+                .iter()
+                .find(|k| k.to_lowercase() == lower)
+                .or_else(|| {
+                    // Japanese puts no space after a name: `@ミナさん`, `@ミナに頼む`.
+                    known.iter().find(|k| {
+                        !k.is_ascii()
+                            && name.strip_prefix(k.as_str()).is_some_and(|rest| {
+                                !rest.starts_with(|c| matches!(c, '\u{30a0}'..='\u{30ff}'))
+                            })
+                    })
+                })
+                .cloned(),
         };
         if let Some(spelled) = spelled
             && !found.contains(&spelled)

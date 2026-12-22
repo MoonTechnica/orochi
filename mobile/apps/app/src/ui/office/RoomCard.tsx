@@ -20,6 +20,7 @@ import {
   type Person,
   type Room,
   type RoomLine,
+  labelOf,
 } from '@orochi/core';
 import { usePrefs } from '../../state/prefs';
 import { Icon, type IconName } from '../Icon';
@@ -70,7 +71,8 @@ function Hop({ fresh }: { fresh: boolean }) {
 
 function Line({ line }: { line: RoomLine }) {
   const { colors, t } = usePrefs();
-  const to = line.to ?? t('everyone');
+  const to = line.to ? labelOf(line.names, line.to, t) : t('everyone');
+  const from = labelOf(line.names, line.from, t);
   const where =
     line.direction === 'out'
       ? `↗ ${line.across}`
@@ -80,7 +82,7 @@ function Line({ line }: { line: RoomLine }) {
   return (
     <View
       accessible
-      accessibilityLabel={`${line.from} → ${to}${where ? ` (${where})` : ''}: ${line.text}`}
+      accessibilityLabel={`${from} → ${to}${where ? ` (${where})` : ''}: ${line.text}`}
       style={{ flexDirection: 'row', gap: 8, alignItems: 'flex-start' }}
     >
       <View style={{ paddingTop: 1 }}>
@@ -88,7 +90,7 @@ function Line({ line }: { line: RoomLine }) {
       </View>
       <View style={{ flex: 1 }}>
         <Text numberOfLines={1} style={{ color: colors.sub, fontSize: 11 }}>
-          <Text style={{ fontWeight: '700', color: colors.text }}>{line.from}</Text> → {to}
+          <Text style={{ fontWeight: '700', color: colors.text }}>{from}</Text> → {to}
           {where ? `  ${where}` : ''}
         </Text>
         <Text numberOfLines={2} style={{ color: colors.text, fontSize: 12, lineHeight: 16 }}>

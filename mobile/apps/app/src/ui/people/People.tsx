@@ -1,7 +1,9 @@
+import { usePrefs } from '../../state/prefs';
 import React, { createContext, useContext, useMemo } from 'react';
 import type { Member, ThreadRow } from '@orochi/protocol';
 import {
   isAnonymous,
+  labelOf,
   leadRoleOf,
   personStateOf,
   whoNamed,
@@ -41,6 +43,7 @@ export function PeopleProvider({
   members?: Member[];
   children: React.ReactNode;
 }) {
+  const { t } = usePrefs();
   const value = useMemo<Roster>(() => {
     const leadRole = leadRoleOf(row);
     const find = (name: string) => members.find((m) => m.name.toLowerCase() === name.toLowerCase());
@@ -48,9 +51,10 @@ export function PeopleProvider({
       who: (name) => whoNamed(name, members, row),
       label: (name) => {
         const member = find(name);
-        return member?.display_name
-          ? `${member.display_name} · ${member.org_role || member.role}`
-          : name;
+        const names = member?.display_name
+          ? { [name.toLowerCase()]: member.display_name }
+          : row?.names;
+        return labelOf(names, name, t, member?.org_role);
       },
       member: find,
       voice: (v) => {
@@ -65,7 +69,7 @@ export function PeopleProvider({
       },
       state: (name) => personStateOf(find(name)),
     };
-  }, [row, members]);
+  }, [row, members, t]);
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }
 

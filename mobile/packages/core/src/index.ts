@@ -5,6 +5,8 @@ export * from './list';
 export * from './markdown';
 export * from './mentions';
 export * from './surface';
+export * from './duties';
+export * from './names';
 export * from './timeline';
 export * from './media';
 export * from './activity';
