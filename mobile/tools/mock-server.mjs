@@ -56,6 +56,17 @@ projects[0].threads[1].status = 'working';
 projects[0].threads[1].running_since = now - 120000;
 projects[0].threads[1].doing = 'Reading src/scheduler.rs';
 projects[0].threads[1].updated_at = now - 60000;
+// What the desktop calls each agent: the lead, then whoever sat beside it.
+const CALLED = ['イブキ', 'レン', 'ミオ', 'スズ', 'ツムギ', 'ナギ', 'ユイ', 'カイ'];
+for (const th of projects.flatMap((p) => p.threads)) {
+  const keys = th.agents.map((a) => (a.lead ? 'lead' : a.role.toLowerCase()));
+  th.names = Object.fromEntries(
+    [
+      ...new Set(['lead', ...keys, ...(th.id === CH ? channel.members.map((m) => m.name) : [])]),
+    ].map((key, i) => [key, CALLED[i % CALLED.length]]),
+  );
+}
+for (const m of channel.members) m.display_name = channelRow.names[m.name];
 const mediaRow = {
   ...structuredClone(channelRow),
   id: MEDIA,
@@ -442,6 +453,18 @@ for (const p of projects)
   }
 const room = new Map([[CH, structuredClone(channel.room)]]);
 const members = new Map([[CH, structuredClone(channel.members)]]);
+// --crowd adds members nobody is waiting for, for what a long list does.
+if (process.argv.includes('--crowd'))
+  for (const name of ['camera', 'client', 'server'])
+    members.get(CH).push({
+      ...structuredClone(channel.members[0]),
+      name,
+      display_name: null,
+      live: 0,
+      state: 'completed',
+      needs: null,
+      doing: null,
+    });
 let prompts = [
   {
     id: 'prompt-1',

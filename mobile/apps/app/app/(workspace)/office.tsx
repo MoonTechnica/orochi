@@ -14,6 +14,7 @@ import {
   type OfficeItem,
   type Person,
   type Room,
+  seatLabel,
 } from '@orochi/core';
 import { useOffice } from '../../src/state/office';
 import { useOfficeFilter } from '../../src/state/officeView';
@@ -93,6 +94,11 @@ export default function Office() {
       ? room?.people.find((o) => o !== p && sameRole(o.role, p.manager))
       : room?.people.find((o) => o.lead);
     return boss ? nameOf(boss, t) : null;
+  };
+  const mailFrom = (p: Person | null) => {
+    if (!p?.mail) return '';
+    const from = rooms.find((r) => r.id === p.mail!.from_thread)?.thread;
+    return seatLabel(from, p.mail.from_role || p.mail.from, t);
   };
   const show = useCallback(
     (p: Person) => {
@@ -333,6 +339,7 @@ export default function Office() {
         person={sheet}
         icon={sheet ? icons[sheet.provider] : undefined}
         boss={bossOf(sheet)}
+        mailFrom={mailFrom(sheet)}
         canStop={!!client && !offline}
         onClose={() => setSheet(null)}
         onOpen={(p) => go(p.thread)}

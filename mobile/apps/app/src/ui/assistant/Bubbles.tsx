@@ -5,6 +5,7 @@ import { Text } from '../Text';
 import { proposalWords, scheduleWords } from '@orochi/core';
 import type { RoutineRow } from '@orochi/protocol';
 import { usePrefs } from '../../state/prefs';
+import { usePeople } from '../people/People';
 import { Icon } from '../Icon';
 import { mono, radius } from '../theme';
 
@@ -20,6 +21,7 @@ export function ProposalCard({
   onAnswer: (allow: boolean) => Promise<void>;
 }) {
   const { colors, t, lang } = usePrefs();
+  const people = usePeople();
   const [busy, setBusy] = useState(false);
   const { when, command } = proposalWords(routine);
   const answer = async (allow: boolean) => {
@@ -80,7 +82,7 @@ export function ProposalCard({
       <Text style={{ color: colors.text, fontSize: 15 }}>{scheduleWords(when, lang)}</Text>
       {routine.member ? (
         <Text style={{ color: colors.text, fontSize: 12, fontWeight: '700' }}>
-          {t('Run by {name}').replace('{name}', routine.member)}
+          {t('Run by {name}').replace('{name}', people.label(routine.member))}
         </Text>
       ) : null}
       {command ? (

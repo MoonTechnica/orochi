@@ -4109,12 +4109,12 @@ function askCard(prompt) {
   // A seat other than the lead is named, and why it is asking said: it reads only, and what
   // it wants to run can still write.
   if (prompt.lead === false && prompt.role) {
-    head.append(text("span", "from", ` · ${t("from")} ${prompt.role}`));
+    head.append(text("span", "from", ` · ${t("from")} ${seatLabel(threadRow(prompt.thread_id), prompt.role, false)}`));
   }
   node.append(head);
   if (prompt.detail) node.append(text("code", null, prompt.detail));
   if (prompt.read_only && prompt.role) {
-    node.append(text("p", "why", `${prompt.role} ${t("is read only · this command runs in your working tree")}`));
+    node.append(text("p", "why", `${seatLabel(threadRow(prompt.thread_id), prompt.role, prompt.lead)} ${t("is read only · this command runs in your working tree")}`));
   }
   const row = text("div", "row");
   for (const [id, name] of prompt.options) {
@@ -5777,7 +5777,7 @@ async function notify() {
     const inView = m.thread_id === state.thread && !away;
     if (!first && !inView) {
       mentioned.push([
-        t("{who} mentioned you").replace("{who}", m.member || m.who),
+        t("{who} mentioned you").replace("{who}", seatLabel(threadRow(m.thread_id), m.member || m.who)),
         String(m.text || "").split("\n").find((line) => line.trim()) || "",
       ]);
     }
@@ -6817,7 +6817,7 @@ function developmentRow(host, group, seatsById) {
     row.dataset.who = route.role;
     row.dataset.tone = tone(route.role);
     const who = text("div", "who");
-    who.append(mark(route.role), text("span", "name", route.role));
+    who.append(mark(route.role), text("span", "name", seatLabel(state.view?.thread, route.role, route.lead)));
     if (route.lead || route.read_only) who.append(text("span", "ro", t(route.lead ? "Lead seat" : "reads only")));
     who.append(text("span", "live", developmentState(route)));
     row.append(who);
@@ -6861,7 +6861,7 @@ function drawTeam(thread, development) {
     node.dataset.tone = tone(seat.role);
     const who = text("div", "who");
     who.append(mark(seat.role));
-    who.append(text("span", "name", seat.role));
+    who.append(text("span", "name", seatLabel(thread.thread, seat.role, seat.lead)));
     if (seat.read_only) who.append(text("span", "ro", t("reads only")));
     node.append(who);
     node.append(text("div", "what", [seat.agent, seat.model, seat.reasoning].filter(Boolean).join(" · ")));
@@ -6885,8 +6885,8 @@ function drawOrg(host) {
       row.dataset.live = String(Boolean(m.live));
       row.dataset.depth = String(depth);
       row.style.paddingLeft = `${depth * 14}px`;
-      row.append(text("span", "name", m.name));
-      if (m.org_role) row.append(text("span", "ro", m.org_role));
+      row.append(text("span", "name", labelIn(state.view?.thread, m.name, null, m.display_name)));
+      if (m.org_role) row.append(text("span", "ro", t(m.org_role)));
       const what = [m.title, m.live ? "" : m.state].filter(Boolean).join(" · ");
       if (what) row.append(text("span", "what", what));
       host.append(row);
@@ -7254,6 +7254,15 @@ const givenIn = (thread, key) => thread?.names?.[lowered(key)] || "";
 /// Its role in words: the key, and the role it was hired in where that says something else.
 const roleLabel = (key, org) =>
   org && lowered(org) !== lowered(key) ? `${t(key)} (${t(org)})` : t(key || "");
+/// The same from a row that knows only a seat's role: a turn's lead seat is named for its work,
+/// and is the lead doing it.
+function seatLabel(thread, role, lead) {
+  const rows = members(thread || {}).filter((m) => lowered(m.role) === lowered(role));
+  const leads = lead ?? (lowered(role) === "lead" || rows.some((m) => m.lead && !m.beside));
+  if (!leads) return labelIn(thread, role, rows.find((m) => m.org_role)?.org_role);
+  return [labelIn(thread, "lead"), duty(role)].filter(Boolean).join(" · ");
+}
+const threadRow = (id) => state.projects.flatMap((p) => p.threads).find((th) => th.id === id);
 /// A name never stands without the role it goes with.
 const labelIn = (thread, key, org, given = givenIn(thread, key)) =>
   [given, roleLabel(key, org)].filter(Boolean).join(" · ");
@@ -8030,6 +8039,7 @@ function workRow({ gutter: slice, key, detail, status, buttons, title, onClick }
 /// The rows of a work graph, one per event; the Work pane draws every worktree with them and a
 /// thread draws its member's one.
 function drawEvents(graph, thread, events, running, worktrees) {
+  const called = (row) => seatLabel(thread.thread, row.name, false);
   const where = (row) =>
     row.root.startsWith(thread.thread.project_root) ? row.root.slice(thread.thread.project_root.length + 1) : row.root;
   events.forEach((event, index) => {
@@ -8054,15 +8064,15 @@ function drawEvents(graph, thread, events, running, worktrees) {
       graph.append(
         workRow({
           gutter: slice,
-          key: row.name,
+          key: called(row),
           detail: row.title || t("opened"),
           status: row.state === "open" ? worktreeState(row) : { tone: "muted", label: clock(row.created_at) },
-          title: `${row.name} · ${where(row)}`,
+          title: `${called(row)} · ${where(row)}`,
         }),
       );
     } else if (event.kind === "report") {
       const detail = [row.agent, row.model, row.reasoning, row.started_at ? span(row.ended_at - row.started_at) : null].filter(Boolean).join(" · ");
-      graph.append(workRow({ gutter: slice, key: t("reported"), detail, status: { tone: "muted", label: clock(row.ended_at) }, title: `${row.name} · ${detail}` }));
+      graph.append(workRow({ gutter: slice, key: t("reported"), detail, status: { tone: "muted", label: clock(row.ended_at) }, title: `${called(row)} · ${detail}` }));
     } else if (event.kind === "trial") {
       const { trial } = event;
       const parts = trial.state === "running" ? [t("merging…")] : [files(trial.files.length), checksPhrase(trial.checks)];
@@ -8095,7 +8105,7 @@ function drawEvents(graph, thread, events, running, worktrees) {
           key: end.label,
           detail: end.detail,
           status: row.closed_at ? { tone: end.tone, label: clock(row.closed_at) } : null,
-          title: `${row.name} · ${end.label} · ${end.detail}`,
+          title: `${called(row)} · ${end.label} · ${end.detail}`,
         }),
       );
     }

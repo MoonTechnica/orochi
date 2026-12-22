@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { brief, buildTimeline, dutyOf, labelOf, whoNamed } from '../src';
+import { brief, buildTimeline, dutyOf, labelOf, seatLabel, whoNamed } from '../src';
 import { fixture } from './fixtures';
 
 const base = () => structuredClone(fixture('channel'));
@@ -16,6 +16,23 @@ describe('a given name', () => {
     expect(labelOf(names, 'server', t, 'implementer')).toBe('ミナ · server (実装担当)');
     expect(labelOf(names, 'client', t)).toBe('client');
     expect(labelOf(undefined, 'lead', t)).toBe('リード');
+  });
+});
+
+describe('a seat seen from outside its conversation', () => {
+  it("reads a lead's work as the lead doing it, and a member as itself", () => {
+    const row: any = {
+      names: { lead: 'Haru', server: 'Mina' },
+      agents: [
+        { role: 'implement', lead: true, beside: false },
+        { role: 'server', lead: false, beside: true, org_role: 'implementer' },
+      ],
+    };
+    const t = (k: string) => k;
+    expect(seatLabel(row, 'implement', t)).toBe('Haru · lead · implementing');
+    expect(seatLabel(row, 'server', t)).toBe('Mina · server (implementer)');
+    expect(seatLabel(undefined, 'design', t, true)).toBe('lead · designing');
+    expect(seatLabel(undefined, 'partner', t)).toBe('partner');
   });
 });
 

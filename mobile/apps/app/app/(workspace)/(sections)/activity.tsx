@@ -17,6 +17,7 @@ import {
   taskTitle,
   toMs,
   whoOf,
+  seatLabel,
 } from '@orochi/core';
 import { useData } from '../../../src/state/data';
 import { usePrefs } from '../../../src/state/prefs';
@@ -258,7 +259,7 @@ export default function Activity() {
                                 style={{ color: colors.text, fontWeight: '600' }}
                                 numberOfLines={1}
                               >
-                                {seat.role}
+                                {seatLabel(rows.get(seat.thread_id), seat.role, t, seat.lead)}
                                 {seat.title ? (
                                   <Text style={{ color: colors.sub, fontWeight: '400' }}>
                                     {' '}
@@ -351,7 +352,9 @@ export default function Activity() {
                           <WhoFace who={who} size={34} />
                           <View style={{ flex: 1, gap: 4 }}>
                             <Text style={{ color: colors.text, fontSize: 15 }}>
-                              <Text style={{ fontWeight: '700' }}>{m.member ?? m.who}</Text>{' '}
+                              <Text style={{ fontWeight: '700' }}>
+                                {seatLabel(th, m.member ?? m.who, t)}
+                              </Text>{' '}
                               {m.text}
                             </Text>
                             <Text style={{ color: colors.sub, fontSize: 12 }}>
@@ -384,7 +387,15 @@ export default function Activity() {
                       }}
                     >
                       <Text style={{ color: colors.sub, fontSize: 12 }}>
-                        {m.from_role || m.from} → {m.to_role || m.to} · {hhmm(m.at)}
+                        {seatLabel(rows.get(m.from_thread ?? ''), m.from_role || m.from, t)} →{' '}
+                        {m.to_role || (m.to && !['channel', 'all'].includes(m.to))
+                          ? seatLabel(
+                              rows.get(m.to_thread ?? m.from_thread ?? ''),
+                              m.to_role || m.to!,
+                              t,
+                            )
+                          : t('everyone')}{' '}
+                        · {hhmm(m.at)}
                       </Text>
                       <Text style={{ color: colors.text, fontSize: 14 }} numberOfLines={4}>
                         {m.text}

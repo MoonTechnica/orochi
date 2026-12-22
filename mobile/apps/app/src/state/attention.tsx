@@ -19,9 +19,11 @@ import {
   type Home,
   type Machine,
   type MachineSnapshot,
+  seatLabel,
 } from '@orochi/core';
 import { readLastKnown, writeLastKnown } from '../lib/cache';
 import { useData } from './data';
+import { usePrefs } from './prefs';
 import { useSession } from './session';
 
 export type MachineState = 'online' | 'connecting' | 'offline' | 'repair';
@@ -83,6 +85,7 @@ const EVERY = 20000;
  */
 export function AttentionProvider({ children }: { children: React.ReactNode }) {
   const { machines, active, revoked } = useSession();
+  const { t } = usePrefs();
   const {
     connection,
     error,
@@ -200,7 +203,8 @@ export function AttentionProvider({ children }: { children: React.ReactNode }) {
     const states: Record<string, MachineState> = {};
     const store = { machines, activeKey: active?.key ?? null };
     const waiting: Waiting[] = [];
-    const add = (m: Machine, p: Prompt[], me: Mention[]) => {
+    const add = (m: Machine, p: Prompt[], me: Mention[], at: ProjectRow[]) => {
+      const rows = new Map(at.flatMap((x) => x.threads).map((th) => [th.id, th]));
       const machineName = titleIn(store, m);
       for (const x of p)
         waiting.push({
@@ -219,7 +223,10 @@ export function AttentionProvider({ children }: { children: React.ReactNode }) {
           kind: 'mention',
           id: `m${x.message_id}`,
           thread: x.thread_id,
-          title: `${x.who} → you`,
+          title: t('{who} mentioned you').replace(
+            '{who}',
+            seatLabel(rows.get(x.thread_id), x.member ?? x.who, t),
+          ),
           body: x.text.slice(0, 140),
         });
     };
@@ -234,11 +241,11 @@ export function AttentionProvider({ children }: { children: React.ReactNode }) {
               : connection === 'connecting' || !loaded
                 ? 'connecting'
                 : 'offline';
-        if (!m.needsRepair) add(m, prompts, mentions);
+        if (!m.needsRepair) add(m, prompts, mentions, projects);
       } else {
         const seen = others[m.key];
         states[m.key] = m.needsRepair ? 'repair' : (seen?.state ?? 'connecting');
-        if (seen && !m.needsRepair) add(m, seen.prompts, seen.mentions);
+        if (seen && !m.needsRepair) add(m, seen.prompts, seen.mentions, seen.projects);
       }
     }
     const snapshots: MachineSnapshot[] = machines.map((m) => {
@@ -279,6 +286,7 @@ export function AttentionProvider({ children }: { children: React.ReactNode }) {
     tasks,
     seenAt,
     refresh,
+    t,
   ]);
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;

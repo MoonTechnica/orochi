@@ -22,6 +22,7 @@ import {
   withNewThreadLine,
   type ThreadLine,
   type Voice,
+  seatLabel,
 } from '@orochi/core';
 import { useNow } from '../../../../../src/state/now';
 import { usePrefs } from '../../../../../src/state/prefs';
@@ -227,10 +228,8 @@ function MemberBody({ data }: { data: ThreadData }) {
   return (
     <AvoidKeyboard style={{ flex: 1, backgroundColor: colors.bg }}>
       <Header
-        title={member?.display_name || name}
-        subtitle={[member?.org_role || member?.role, thread?.thread.title || t('New conversation')]
-          .filter(Boolean)
-          .join(' · ')}
+        title={people.label(name)}
+        subtitle={thread?.thread.title || t('New conversation')}
         right={
           member ? (
             <HeaderButton
@@ -361,7 +360,13 @@ function MemberBody({ data }: { data: ThreadData }) {
       )}
       <Sheet
         visible={pressed !== null}
-        title={pressed?.who}
+        title={
+          pressed
+            ? pressed.mine
+              ? t('you')
+              : seatLabel(thread?.thread, pressed.who, t)
+            : undefined
+        }
         onClose={() => setPressed(null)}
         actions={
           pressed

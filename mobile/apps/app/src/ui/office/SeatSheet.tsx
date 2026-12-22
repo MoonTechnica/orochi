@@ -14,6 +14,7 @@ export function SeatSheet({
   person,
   icon,
   boss,
+  mailFrom,
   canStop,
   onClose,
   onOpen,
@@ -22,6 +23,8 @@ export function SeatSheet({
   person: Person | null;
   icon?: string;
   boss: string | null;
+  /** Who last wrote to it, as the conversation calls them. */
+  mailFrom: string;
   canStop: boolean;
   onClose: () => void;
   onOpen: (p: Person) => void;
@@ -143,8 +146,7 @@ export function SeatSheet({
                   style={{ backgroundColor: colors.raised, borderRadius: 10, padding: 12, gap: 2 }}
                 >
                   <Text style={{ color: colors.sub, fontSize: 12 }}>
-                    {t('Said to this seat')} · {p.mail.from_role || p.mail.from} ·{' '}
-                    {since(p.mail.at)}
+                    {t('Said to this seat')} · {mailFrom} · {since(p.mail.at)}
                   </Text>
                   <Text style={{ color: colors.text, fontSize: 14 }}>{p.mail.text}</Text>
                 </View>

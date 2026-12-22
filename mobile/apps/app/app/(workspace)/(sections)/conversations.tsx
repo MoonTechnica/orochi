@@ -22,6 +22,7 @@ import {
   projectConversations,
   since,
   whoOf,
+  staffOf,
 } from '@orochi/core';
 import { useData } from '../../../src/state/data';
 import { usePrefs } from '../../../src/state/prefs';
@@ -380,7 +381,13 @@ export default function Conversations() {
             >
               {section.expandable ? (
                 <DisclosureRow
-                  icon={section.github ? 'logo-github' : isOpen(section.key) ? 'folder-open-outline' : 'folder-outline'}
+                  icon={
+                    section.github
+                      ? 'logo-github'
+                      : isOpen(section.key)
+                        ? 'folder-open-outline'
+                        : 'folder-outline'
+                  }
                   title={section.title}
                   summary={
                     isOpen(section.key)
@@ -402,7 +409,10 @@ export default function Conversations() {
               ) : (
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, padding: 12 }}>
                   {section.github ? <Icon name="logo-github" size={19} color={colors.sub} /> : null}
-                  <Text accessibilityRole="header" style={{ color: colors.sub, fontSize: 14, fontWeight: '600' }}>
+                  <Text
+                    accessibilityRole="header"
+                    style={{ color: colors.sub, fontSize: 14, fontWeight: '600' }}
+                  >
                     {section.title}
                   </Text>
                 </View>
@@ -455,7 +465,7 @@ function ThreadRowView({
   const attention = th.asking > 0 || (th.mentions ?? 0) > 0;
   const badge =
     th.asking > 0 ? '!' : (th.mentions ?? 0) > 0 ? '@' : th.unread > 99 ? '99+' : th.unread;
-  const faces = th.agents
+  const faces = staffOf(th)
     .slice(0, 3)
     .map((a) => whoOf({ name: a.role, ...a, role: a.role || 'lead' }, leadRoleOf(th)));
 

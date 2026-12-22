@@ -73,6 +73,8 @@ export interface NeedItem {
   mention?: Mention;
   /** The agent behind a mention's speaker, when the thread names one (its face). */
   from?: AgentUse;
+  /** The conversation it is in, for what its agents are called. */
+  row?: ThreadRow;
 }
 
 export interface Trail {
@@ -213,6 +215,7 @@ export function buildHome(snapshots: MachineSnapshot[], recentLimit = 10, now = 
           at: toMs(x.at) ?? 0,
           mention: x,
           from: agentNamed(known?.th, x.member ?? x.who),
+          row: known?.th,
         });
         put(
           'mention',

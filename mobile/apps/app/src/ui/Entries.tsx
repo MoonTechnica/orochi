@@ -867,7 +867,7 @@ export function AskCard({
           {prompt.lead === false && prompt.role ? (
             <Text style={{ color: colors.sub, fontWeight: '400' }}>
               {' '}
-              · {t('from')} {prompt.role}
+              · {t('from')} {people.label(prompt.role)}
             </Text>
           ) : null}
         </Text>
@@ -889,7 +889,7 @@ export function AskCard({
       ) : null}
       {prompt.read_only && prompt.role ? (
         <Text style={{ color: colors.sub, fontSize: 12 }}>
-          {prompt.role} {t('is read only · this command runs in your working tree')}
+          {people.label(prompt.role)} {t('is read only · this command runs in your working tree')}
         </Text>
       ) : null}
       {failed ? (

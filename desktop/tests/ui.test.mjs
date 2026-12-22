@@ -278,8 +278,8 @@ test("the team pane seats whoever is at the turn in hand, read-only marked", asy
   const { el } = await open();
   const drawn = el("roster").render();
   // The recorded conversation has two turns, one seat each. The room is the second one's.
-  assert.match(drawn, /tester/);
-  assert.doesNotMatch(drawn, /fixer/, "not everyone who ever sat in this conversation");
+  assert.match(drawn, /lead · testing/);
+  assert.doesNotMatch(drawn, /fixing|fixer/, "not everyone who ever sat in this conversation");
   assert.match(drawn, /sol-test/, "each seat shows the route it took");
 });
 

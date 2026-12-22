@@ -2,7 +2,7 @@ import { haptic } from '../../lib/haptics';
 import React, { useRef, useState } from 'react';
 import { Animated, PanResponder, Pressable, View } from 'react-native';
 import { Text } from '../Text';
-import { since, whoOf, type NeedItem } from '@orochi/core';
+import { since, whoOf, type NeedItem, seatLabel } from '@orochi/core';
 import { Icon } from '../Icon';
 import { usePrefs } from '../../state/prefs';
 import { WhoFace } from '../people/WhoFace';
@@ -144,7 +144,11 @@ export function NeedCard({
         onPress={() => onOpen(item)}
       >
         <Text numberOfLines={1} style={{ color: colors.sub, fontSize: 12 }}>
-          {[item.mention?.who, item.title || t('New conversation'), where]
+          {[
+            item.mention && seatLabel(item.row, item.mention.member ?? item.mention.who, t),
+            item.title || t('New conversation'),
+            where,
+          ]
             .filter(Boolean)
             .join(' · ')}
         </Text>

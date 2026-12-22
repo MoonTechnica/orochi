@@ -49,6 +49,7 @@ export const taskTitle = (title: string | null) => (title ?? '').replace(/^Task:
 export function developmentRow(
   route: import('@orochi/protocol').DevelopmentRoute,
   t: (s: string) => string,
+  who: string = route.role,
 ) {
   const parts = (values: (string | null)[]) => values.filter(Boolean).join(' · ');
   const result = () => {
@@ -65,7 +66,7 @@ export function developmentRow(
   };
   return {
     label: parts([
-      route.role,
+      who,
       route.lead ? t('Lead seat') : route.read_only ? t('Read only') : null,
       result(),
     ]),

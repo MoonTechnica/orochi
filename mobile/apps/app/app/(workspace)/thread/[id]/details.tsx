@@ -3,11 +3,20 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ScrollView, View } from 'react-native';
 import { Text } from '../../../../src/ui/Text';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { labelOf, memberState, personStateOf, STATE_LABELS, whoNamed } from '@orochi/core';
+import {
+  labelOf,
+  memberState,
+  personStateOf,
+  STATE_LABELS,
+  whoNamed,
+  seatLabel,
+  staffOf,
+} from '@orochi/core';
 import { useData } from '../../../../src/state/data';
 import { usePrefs } from '../../../../src/state/prefs';
 import { useSession } from '../../../../src/state/session';
 import { useThreadData } from '../../../../src/state/thread';
+import { DisclosureRow } from '../../../../src/ui/Disclosure';
 import { DrawerItem, DrawerSection } from '../../../../src/ui/Drawer';
 import { WhoFace } from '../../../../src/ui/people/WhoFace';
 import { Empty, Header, useWide } from '../../../../src/ui/Screen';
@@ -27,6 +36,12 @@ export default function ConversationDetails() {
   const router = useRouter();
   const [renaming, setRenaming] = useState(false);
   const row = thread?.thread ?? null;
+  const lead = row ? staffOf(row).find((m) => m.lead) : undefined;
+  // Whoever is working or needs the person, then the rest in one line, as in the window's list.
+  const [allMembers, setAllMembers] = useState(false);
+  const busy = (m: (typeof members)[number]) => m.live || Boolean(m.needs) || m.state === 'asking';
+  const working = members.filter(busy);
+  const resting = members.filter((m) => !busy(m));
   const refreshControl = useRefresh(reload);
   const wide = useWide();
   const done = async (work: Promise<unknown> | undefined) => {
@@ -72,6 +87,14 @@ export default function ConversationDetails() {
             </Text>
           </View>
           <DrawerSection title={t('Members')}>
+            {lead ? (
+              <DrawerItem
+                label={seatLabel(row, lead.work ?? 'lead', t, true)}
+                detail={[lead.agent, lead.model].filter(Boolean).join(' · ')}
+                leading={<WhoFace who={whoNamed('lead', members, row)} badge />}
+                onPress={() => router.back()}
+              />
+            ) : null}
             {members.length === 0 ? (
               <Text
                 style={{
@@ -84,7 +107,7 @@ export default function ConversationDetails() {
                 {t('No members yet.')}
               </Text>
             ) : (
-              members.map((m) => (
+              [...working, ...(resting.length < 2 || allMembers ? resting : [])].map((m) => (
                 <DrawerItem
                   key={m.name}
                   label={labelOf(row.names, m.name, t, m.org_role)}
@@ -101,6 +124,21 @@ export default function ConversationDetails() {
                 />
               ))
             )}
+            {resting.length > 1 ? (
+              <DisclosureRow
+                testID="members-idle"
+                title={
+                  allMembers ? t('Show less') : t('{n} idle').replace('{n}', String(resting.length))
+                }
+                summary={
+                  allMembers
+                    ? undefined
+                    : resting.map((m) => labelOf(row.names, m.name, t, m.org_role)).join(', ')
+                }
+                expanded={allMembers}
+                onPress={() => setAllMembers(!allMembers)}
+              />
+            ) : null}
           </DrawerSection>
           {cachedAt !== null ? (
             <Text style={{ color: colors.sub, fontSize: 13, padding: 18 }}>

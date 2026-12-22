@@ -3,7 +3,7 @@ import { Pressable, ScrollView, View } from 'react-native';
 import { Text } from '../../../../../src/ui/Text';
 import { useRouter } from 'expo-router';
 import { useConversationId } from '../../../../../src/state/conversationId';
-import { developmentRow, developmentSummary } from '@orochi/core';
+import { developmentRow, developmentSummary, seatLabel } from '@orochi/core';
 import type { BoardPart, Team } from '@orochi/protocol';
 import { usePrefs } from '../../../../../src/state/prefs';
 import { useSession } from '../../../../../src/state/session';
@@ -18,7 +18,8 @@ export default function Work() {
   const id = useConversationId();
   const { api } = useSession();
   const { colors, t } = usePrefs();
-  const { onChanged, prompts } = useData();
+  const { onChanged, prompts, projects } = useData();
+  const conversation = projects.flatMap((p) => p.threads).find((th) => th.id === id);
   const router = useRouter();
   const wide = useWide();
   const [team, setTeam] = useState<Team | null>(null);
@@ -124,7 +125,7 @@ export default function Work() {
           </Text>
         ) : null}
         {team?.development?.routes.map((route, index) => {
-          const row = developmentRow(route, t);
+          const row = developmentRow(route, t, seatLabel(conversation, route.role, t, route.lead));
           return card(
             `${team.development?.turn}-${index}`,
             <>
@@ -142,7 +143,7 @@ export default function Work() {
             w.id,
             <>
               <Text style={{ color: colors.text, fontWeight: '700' }}>
-                {w.name} · {w.state}
+                {seatLabel(conversation, w.name, t, false)} · {t(w.state)}
               </Text>
               {w.title ? <Text style={{ color: colors.sub, fontSize: 13 }}>{w.title}</Text> : null}
               <Text style={{ color: colors.sub, fontSize: 12 }}>
@@ -163,7 +164,7 @@ export default function Work() {
             m.id,
             <>
               <Text style={{ color: colors.text, fontWeight: '700' }}>
-                {m.workspace} #{m.n} · {m.state}
+                {seatLabel(conversation, m.workspace, t, false)} #{m.n} · {t(m.state)}
               </Text>
               <Text style={{ color: colors.sub, fontSize: 12 }}>
                 {m.files.length} {t('files')}

@@ -30,6 +30,7 @@ import {
   type Entry,
   type Voice,
   type AppLink,
+  seatLabel,
 } from '@orochi/core';
 import type { ResidentRow, RoutineRow, WorkNotice } from '@orochi/protocol';
 import * as Clipboard from 'expo-clipboard';
@@ -850,7 +851,15 @@ function ConversationBody({
       <EdgeOpen onOpen={() => setMenu(true)} />
       <Sheet
         visible={pressed !== null}
-        title={pressed?.who}
+        title={
+          pressed
+            ? pressed.mine
+              ? t('you')
+              : me && pressed.who === 'lead'
+                ? me.name
+                : seatLabel(thread?.thread, pressed.who, t)
+            : undefined
+        }
         onClose={() => setPressed(null)}
         actions={
           pressed
