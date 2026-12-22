@@ -1443,6 +1443,9 @@ const WORDS = {
     "queued": "待機中",
     "budget": "予算超過",
     "quota": "クォータ不足",
+    "Credits": "残クレジット",
+    "credits": "クレジット",
+    "Unknown": "不明",
     "late": "遅れすぎ",
     "gate": "判断で見送り",
     "unchanged": "変化なし",
@@ -1535,7 +1538,7 @@ function drawSidebar() {
     });
 
     const summary = document.createElement("summary");
-    summary.append(drawn("folder", "icon"));
+    summary.append(drawn(project.github ? "github" : "folder", "icon"));
     if (renaming("project", project.id)) {
       // Typed over in place. A click in the field must not fold the project it is naming.
       const field = renameField(project.name, (name) =>
@@ -1661,7 +1664,7 @@ const STATES = {
 /// Who is working, drawn as the agent it is: Orochi runs several, and which one took a
 /// conversation is the first thing to tell apart. A letter on the provider's colour rather than
 /// a vendor's logo, which is theirs to draw.
-const BRANDS = new Set(["anthropic", "openai", "google", "qwen", "deepseek", "meta", "mistral", "xai", "nvidia"]);
+const BRANDS = new Set(["anthropic", "openai", "google", "qwen", "deepseek", "meta", "mistral", "xai", "nvidia", "cursor"]);
 // opencode and its kind are one agent in front of many makers: the mark follows the model.
 const MODEL_BRANDS = [[/qwen|qwq/i, "qwen"], [/claude/i, "anthropic"], [/gpt|\bo[134]\b/i, "openai"], [/gemini|gemma/i, "google"], [/deepseek/i, "deepseek"], [/llama/i, "meta"], [/mistral|mixtral|codestral|devstral|magistral/i, "mistral"], [/grok/i, "xai"], [/nemotron/i, "nvidia"]];
 function brandOf(provider, model) {
@@ -1680,7 +1683,8 @@ function face(agent, provider, model) {
   node.dataset.provider = provider || "other";
   node.setAttribute("title", agent);
   // The vendor's own icon where its app is installed here; a letter on its colour otherwise.
-  const brand = brandOf(provider, model);
+  const name = String(agent).toLowerCase();
+  const brand = name === "antigravity" ? "antigravity" : name === "cursor" ? "cursor" : name === "grok-build" ? "xai" : name === "muse" || name === "muse-code" ? "meta" : brandOf(provider, model);
   const icon = brand ? `vendor/brands/${brand}.svg` : state.icons?.[provider];
   if (brand) node.dataset.provider = brand;
   if (icon) {
@@ -3837,6 +3841,7 @@ const ICONS = {
   message: ["M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"],
   bot: ["M12 8V4H8", "rect:4,8,16,12", "M2 14h2", "M20 14h2", "M15 13v2", "M9 13v2"],
   folder: ["M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2z"],
+  github: ["M9 19c-5 1.5-5-2.5-7-3m14 6v-3.87a3.37 3.37 0 0 0-.94-2.61c3.14-.35 6.44-1.54 6.44-7A5.44 5.44 0 0 0 20 4.77 5.07 5.07 0 0 0 19.91 1S18.73.65 16 2.48a13.38 13.38 0 0 0-7 0C6.27.65 5.09 1 5.09 1A5.07 5.07 0 0 0 5 4.77a5.44 5.44 0 0 0-1.5 3.78c0 5.42 3.3 6.61 6.44 7A3.37 3.37 0 0 0 9 18.13V22"],
   "chevron-up": ["m18 15-6-6-6 6"],
   "chevron-right": ["m9 18 6-6-6-6"],
   "chevron-down": ["m6 9 6 6 6-6"],
@@ -6104,6 +6109,8 @@ function accountProvider(agent) {
   const name = String(agent || "").toLowerCase();
   if (/claude|anthropic/.test(name)) return "anthropic";
   if (/codex|openai|gpt/.test(name)) return "openai";
+  if (/grok/.test(name)) return "xai";
+  if (name === "cursor") return "cursor";
   if (/gemini|antigravity|google/.test(name)) return "google";
   if (name === "muse-code" || name === "muse") return "meta";
   for (const project of state.projects || []) {
@@ -6151,13 +6158,14 @@ function drawStatus() {
   host.replaceChildren();
   const byAgent = new Map();
   for (const row of state.agents) {
-    const known = byAgent.get(row.agent) || { agent: row.agent, cooling: 0, window: null, own: [], tiers: [] };
+    const known = byAgent.get(row.agent) || { agent: row.agent, cooling: 0, window: null, own: [], tiers: [], credits: [] };
     if (row.model === "*" && row.cooling > known.cooling) known.cooling = row.cooling;
     // The first meter is the account's own allowance. A window that does not route (Claude's Fable
     // week) is one tier's pool: it has a meter of its own beside it, named for the tier, and is
     // never taken for the account's.
     known.own = [];
     known.tiers = [];
+    known.credits = row.credits || [];
     for (const [bucket, remaining, reset, routes] of row.windows || []) {
       if (!routes) {
         known.own.push(`${bucket} ${Math.round((1 - remaining) * 100)}%`);
@@ -6202,6 +6210,10 @@ function drawStatus() {
       for (const [tier, remaining, reset] of known.tiers) {
         meterOf(remaining, reset, tier.charAt(0).toUpperCase() + tier.slice(1));
       }
+    }
+    if (known.window?.[0] <= 0) {
+      const credit = known.credits.find(([bucket, balance]) => bucket === "codex/credits" && balance !== "0");
+      if (credit) node.append(text("span", "reset", `· ${credit[1] === "unknown" ? t("Unknown") : credit[1]} ${t("credits")}`));
     }
     if (known.own.length) node.title = known.own.join(" · ");
     node.addEventListener("click", () => openPanel("agents"));

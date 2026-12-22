@@ -344,6 +344,7 @@ export default function Conversations() {
           sections={filtered.map((s) => ({
             key: s.id,
             title: s.kind === 'pinned' ? t('Pinned') : s.title,
+            github: !!s.project?.github,
             expandable: !showMatches && s.kind === 'project' && s.threads.length > 0,
             count: s.threads.length,
             data: showMatches || s.kind === 'pinned' || isOpen(s.id) ? s.threads : [],
@@ -379,7 +380,7 @@ export default function Conversations() {
             >
               {section.expandable ? (
                 <DisclosureRow
-                  icon={isOpen(section.key) ? 'folder-open-outline' : 'folder-outline'}
+                  icon={section.github ? 'logo-github' : isOpen(section.key) ? 'folder-open-outline' : 'folder-outline'}
                   title={section.title}
                   summary={
                     isOpen(section.key)
@@ -399,12 +400,12 @@ export default function Conversations() {
                   }
                 />
               ) : (
-                <Text
-                  accessibilityRole="header"
-                  style={{ padding: 12, color: colors.sub, fontSize: 14, fontWeight: '600' }}
-                >
-                  {section.title}
-                </Text>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, padding: 12 }}>
+                  {section.github ? <Icon name="logo-github" size={19} color={colors.sub} /> : null}
+                  <Text accessibilityRole="header" style={{ color: colors.sub, fontSize: 14, fontWeight: '600' }}>
+                    {section.title}
+                  </Text>
+                </View>
               )}
             </View>
           )}

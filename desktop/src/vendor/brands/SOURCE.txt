@@ -1,1 +1,4 @@
 Marks from simple-icons 13.21.0 (CC0; qwen, deepseek, meta, mistral, xai (the X mark) and nvidia from 16.20.0); the logos are trademarks of their owners.
+
+Antigravity icon: https://antigravity.google/press (official full-color icon).
+Cursor icon: simple-icons develop (CC0).
