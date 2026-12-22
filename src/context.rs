@@ -1,9 +1,13 @@
 use crate::types::CheckResult;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::ffi::{CString, OsStr};
+#[cfg(unix)]
+use std::ffi::CString;
+use std::ffi::OsStr;
 use std::fs::File;
+#[cfg(unix)]
 use std::os::fd::{AsRawFd, FromRawFd, RawFd};
+#[cfg(unix)]
 use std::os::unix::{ffi::OsStrExt, fs::FileExt};
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -135,6 +139,7 @@ const PROGRESS_FILE_BYTES: usize = 64 * 1024;
 /// Workspace state for the persistent wake loop. Never uses write times as progress.
 /// Read small files in full and sample large files within a fixed per-round I/O budget.
 /// An oversized listing leaves workspace progress unknown, so the plan can still advance.
+#[cfg(unix)]
 pub(crate) fn progress_fingerprint(root: &Path) -> Option<String> {
     let mut paths = progress_paths(root)?;
     paths.sort_unstable();
@@ -160,6 +165,59 @@ pub(crate) fn progress_fingerprint(root: &Path) -> Option<String> {
                 digest.update(progress_entry(directory.as_raw_fd(), &name, &mut buffer)?);
             }
             None => digest.update(b"missing parent"),
+        }
+    }
+    Some(format!("{:x}", digest.finalize()))
+}
+
+/// Windows counterpart: hash bounded file contents and symlink targets without relying on
+/// Unix file descriptors. Git emits UTF-8 paths on Windows, which is also what Cargo uses.
+#[cfg(windows)]
+pub(crate) fn progress_fingerprint(root: &Path) -> Option<String> {
+    let mut paths = progress_paths(root)?;
+    paths.sort_unstable();
+    paths.dedup();
+    let quota = (PROGRESS_CONTENT_BYTES / paths.len().max(1)).min(PROGRESS_FILE_BYTES);
+    let mut buffer = vec![0; quota];
+    let mut digest = Sha256::new();
+    for path in paths {
+        let encoded = path.as_os_str().as_encoded_bytes();
+        digest.update(encoded.len().to_le_bytes());
+        digest.update(encoded);
+        let full = root.join(&path);
+        let metadata = match std::fs::symlink_metadata(&full) {
+            Ok(metadata) => metadata,
+            Err(_) => {
+                digest.update(b"missing or unreadable");
+                continue;
+            }
+        };
+        if metadata.file_type().is_symlink() {
+            digest.update(b"symlink");
+            if let Ok(target) = std::fs::read_link(&full) {
+                digest.update(target.as_os_str().as_encoded_bytes());
+            }
+            continue;
+        }
+        if !metadata.is_file() {
+            digest.update(b"not a file");
+            continue;
+        }
+        digest.update(metadata.len().to_le_bytes());
+        let mut file = File::open(full).ok()?;
+        if metadata.len() <= buffer.len() as u64 {
+            file.read_exact(&mut buffer[..metadata.len() as usize])
+                .ok()?;
+            digest.update(&buffer[..metadata.len() as usize]);
+        } else {
+            use std::io::{Seek, SeekFrom};
+            let width = buffer.len() / 3;
+            let last = metadata.len() - width as u64;
+            for offset in [0, last / 2, last] {
+                file.seek(SeekFrom::Start(offset)).ok()?;
+                file.read_exact(&mut buffer[..width]).ok()?;
+                digest.update(&buffer[..width]);
+            }
         }
     }
     Some(format!("{:x}", digest.finalize()))
@@ -197,7 +255,7 @@ fn progress_paths(root: &Path) -> Option<Vec<PathBuf>> {
                 .split(|byte| *byte == 0)
                 .filter(|path| !path.is_empty())
                 .take(PROGRESS_ENTRIES + 1)
-                .map(|path| PathBuf::from(OsStr::from_bytes(path)))
+                .map(path_from_git_bytes)
                 .collect();
             return (paths.len() <= PROGRESS_ENTRIES).then_some(paths);
         }
@@ -220,7 +278,7 @@ fn progress_paths(root: &Path) -> Option<Vec<PathBuf>> {
         let entry = entry.ok()?;
         if !entry.file_type().is_dir() {
             let path = entry.path().strip_prefix(root).ok()?;
-            path_bytes += path.as_os_str().as_bytes().len() as u64;
+            path_bytes += path.as_os_str().as_encoded_bytes().len() as u64;
             if path_bytes > PROGRESS_PATH_BYTES {
                 return None;
             }
@@ -230,6 +288,17 @@ fn progress_paths(root: &Path) -> Option<Vec<PathBuf>> {
     Some(paths)
 }
 
+#[cfg(unix)]
+fn path_from_git_bytes(path: &[u8]) -> PathBuf {
+    PathBuf::from(OsStr::from_bytes(path))
+}
+
+#[cfg(windows)]
+fn path_from_git_bytes(path: &[u8]) -> PathBuf {
+    PathBuf::from(String::from_utf8_lossy(path).into_owned())
+}
+
+#[cfg(unix)]
 fn progress_directory(root: &File, path: &Path) -> Option<File> {
     let mut directory = root.try_clone().ok()?;
     for component in path.components() {
@@ -242,6 +311,7 @@ fn progress_directory(root: &File, path: &Path) -> Option<File> {
     Some(directory)
 }
 
+#[cfg(unix)]
 fn progress_open_at(directory: RawFd, name: &CString, flags: libc::c_int) -> Option<File> {
     // Relative to an already open directory. Never follow replaced directory entries.
     let fd = unsafe {
@@ -254,6 +324,7 @@ fn progress_open_at(directory: RawFd, name: &CString, flags: libc::c_int) -> Opt
     (fd >= 0).then(|| unsafe { File::from_raw_fd(fd) })
 }
 
+#[cfg(unix)]
 fn progress_entry(directory: RawFd, name: &CString, buffer: &mut [u8]) -> Option<[u8; 32]> {
     let mut metadata = std::mem::MaybeUninit::<libc::stat>::uninit();
     let result = unsafe {
