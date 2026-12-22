@@ -537,33 +537,64 @@ pub fn antigravity_supports_acp(exe: &Path) -> bool {
         .arg("--help")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
     else {
         return false;
     };
-    let stdout = child.stdout.take();
-    let reader = stdout.map(|mut out| {
+    fn read_output<R: std::io::Read + Send + 'static>(
+        mut out: R,
+    ) -> std::thread::JoinHandle<Vec<u8>> {
         std::thread::spawn(move || {
             use std::io::Read;
             let mut buf = Vec::new();
             let _ = out.by_ref().take(64 * 1024).read_to_end(&mut buf);
             buf
         })
-    });
+    }
+    let readers = [
+        child.stdout.take().map(read_output),
+        child.stderr.take().map(read_output),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>();
     let Some(status) = wait_bounded(&mut child, PROBE_TIMEOUT) else {
-        drop(reader);
+        drop(readers);
         return false;
     };
     if !status.success() {
         return false;
     }
-    let Some(out) = reader.and_then(|h| h.join().ok()) else {
-        return false;
-    };
-    String::from_utf8_lossy(&out)
-        .lines()
-        .any(|line| line.split_whitespace().next() == Some("acp"))
+    readers
+        .into_iter()
+        .filter_map(|h| h.join().ok())
+        .any(|out| {
+            String::from_utf8_lossy(&out)
+                .lines()
+                .any(|line| line.split_whitespace().next() == Some("acp"))
+        })
+}
+
+#[cfg(all(test, unix))]
+mod antigravity_acp_tests {
+    use super::antigravity_supports_acp;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn detects_subcommand_when_help_is_written_to_stderr() {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let cli = dir.path().join("agy");
+        std::fs::write(
+            &cli,
+            "#!/bin/sh\nprintf 'Available subcommands:\\n  acp  Start ACP\\n' >&2\n",
+        )
+        .expect("write fake CLI");
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755))
+            .expect("make CLI executable");
+
+        assert!(antigravity_supports_acp(&cli));
+    }
 }
 
 /// Switch default enabled Antigravity entries from the legacy standalone `agy_acp_server.par`
