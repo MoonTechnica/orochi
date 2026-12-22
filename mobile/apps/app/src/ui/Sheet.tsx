@@ -1,15 +1,27 @@
 import React, { useEffect, useState } from 'react';
-import { KeyboardAvoidingView, Modal, Platform, Pressable, View } from 'react-native';
+import {
+  KeyboardAvoidingView,
+  Modal,
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  View,
+} from 'react-native';
 import { Text, TextInput } from './Text';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { usePrefs } from '../state/prefs';
 import { DismissKeyboardOnTap, KeepKeyboard } from './keyboard';
-import { scrim } from './theme';
+import { Icon } from './Icon';
+import { radius, scrim, space, type } from './theme';
 
 export interface SheetAction {
   label: string;
+  /** What choosing it means, under the label. */
+  detail?: string;
   onPress: () => void;
   danger?: boolean;
+  /** Set on every row of a choice: the one in force carries the check. */
   selected?: boolean;
   id?: string;
 }
@@ -43,9 +55,10 @@ export function Sheet({
         <View
           style={{
             backgroundColor: colors.card,
-            borderTopLeftRadius: 12,
-            borderTopRightRadius: 12,
-            paddingBottom: insets.bottom + 8,
+            borderTopLeftRadius: 20,
+            borderTopRightRadius: 20,
+            paddingTop: space.lg,
+            paddingBottom: insets.bottom + space.sm,
             marginLeft: insets.left,
             marginRight: insets.right,
             maxHeight: '80%',
@@ -53,53 +66,101 @@ export function Sheet({
         >
           {title ? (
             <Text
-              numberOfLines={1}
-              style={{ color: colors.sub, fontSize: 13, padding: 16, paddingBottom: 6 }}
+              numberOfLines={2}
+              style={{
+                color: colors.sub,
+                fontSize: 13,
+                fontWeight: '600',
+                paddingHorizontal: space.lg + space.xs,
+                paddingBottom: space.md,
+              }}
             >
               {title}
             </Text>
           ) : null}
-          {actions.map((a, i) => (
-            <Pressable
-              key={a.id ?? `${i}-${a.label}`}
-              accessibilityRole="button"
-              accessibilityLabel={a.label}
-              onPress={() => {
-                onClose();
-                a.onPress();
-              }}
+          <ScrollView
+            style={{ flexGrow: 0, flexShrink: 1 }}
+            contentContainerStyle={{ paddingHorizontal: space.lg }}
+            alwaysBounceVertical={false}
+          >
+            <View
               style={{
-                minHeight: 52,
-                paddingHorizontal: 20,
-                justifyContent: 'center',
-                borderTopWidth: 1,
-                borderTopColor: colors.line,
+                backgroundColor: colors.raised,
+                borderRadius: radius.card,
+                overflow: 'hidden',
               }}
             >
-              <Text
-                style={{
-                  color: a.danger ? colors.dangerInk : colors.text,
-                  fontSize: 17,
-                  fontWeight: a.selected ? '700' : '400',
-                }}
-              >
-                {a.selected ? '✓ ' : ''}
-                {a.label}
-              </Text>
-            </Pressable>
-          ))}
+              {actions.map((a, i) => (
+                <Pressable
+                  key={a.id ?? `${i}-${a.label}`}
+                  accessibilityRole="button"
+                  accessibilityLabel={a.detail ? `${a.label}, ${a.detail}` : a.label}
+                  accessibilityState={
+                    a.selected === undefined ? undefined : { selected: a.selected }
+                  }
+                  onPress={() => {
+                    onClose();
+                    a.onPress();
+                  }}
+                  style={({ pressed }) => ({
+                    backgroundColor: pressed ? colors.mark : undefined,
+                  })}
+                >
+                  <View
+                    style={{
+                      minHeight: 52,
+                      marginLeft: space.lg,
+                      paddingRight: space.lg,
+                      paddingVertical: space.md,
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      gap: space.md,
+                      borderTopWidth: i ? StyleSheet.hairlineWidth : 0,
+                      borderTopColor: colors.line,
+                    }}
+                  >
+                    <View style={{ flex: 1, gap: 3 }}>
+                      <Text
+                        style={{
+                          color: a.danger ? colors.dangerInk : colors.text,
+                          fontSize: type.title,
+                          fontWeight: a.detail || a.selected ? '600' : '400',
+                        }}
+                      >
+                        {a.label}
+                      </Text>
+                      {a.detail ? (
+                        <Text style={{ color: colors.sub, fontSize: 13, lineHeight: 19 }}>
+                          {a.detail}
+                        </Text>
+                      ) : null}
+                    </View>
+                    {a.selected === undefined ? null : (
+                      <View style={{ width: 22 }}>
+                        {a.selected ? <Icon name="checkmark" color={colors.text} /> : null}
+                      </View>
+                    )}
+                  </View>
+                </Pressable>
+              ))}
+            </View>
+          </ScrollView>
           <Pressable
             onPress={onClose}
             accessibilityRole="button"
-            style={{
+            style={({ pressed }) => ({
               minHeight: 52,
+              marginTop: space.sm,
+              marginHorizontal: space.lg,
+              borderRadius: radius.card,
+              alignItems: 'center',
               justifyContent: 'center',
-              paddingHorizontal: 20,
-              borderTopWidth: 1,
-              borderTopColor: colors.line,
-            }}
+              backgroundColor: pressed ? colors.mark : colors.raised,
+            })}
           >
-            <Text style={{ color: colors.sub, fontSize: 17 }}>{t('Cancel')}</Text>
+            <Text style={{ color: colors.text, fontSize: type.title, fontWeight: '600' }}>
+              {t('Cancel')}
+            </Text>
           </Pressable>
         </View>
       </View>

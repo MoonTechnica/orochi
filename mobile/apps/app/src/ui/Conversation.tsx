@@ -789,7 +789,11 @@ function ConversationBody({
               accessibilityLabel={t('Stop everyone on this request')}
               accessibilityState={{ busy: stoppingRequest, disabled: stoppingRequest }}
               testID="stop-request"
-              style={{ minHeight: 44, justifyContent: 'center', opacity: stoppingRequest ? 0.5 : 1 }}
+              style={{
+                minHeight: 44,
+                justifyContent: 'center',
+                opacity: stoppingRequest ? 0.5 : 1,
+              }}
             >
               <Text style={{ color: colors.danger, fontSize: 13, fontWeight: '600' }}>
                 {t('Stop everyone on this request')}
@@ -802,8 +806,9 @@ function ConversationBody({
         visible={levels}
         title={t('How far should Orochi take each request?')}
         onClose={() => setLevels(false)}
-        actions={LEVELS.map((level, index) => ({
-          label: `${index + 1}. ${level.name[lang]} · ${t(level.describe)}`,
+        actions={LEVELS.map((level) => ({
+          label: level.name[lang],
+          detail: t(level.describe),
           selected: level.key === levelOf(chosenLevel ?? thread?.level).key,
           onPress: () => {
             setLevels(false);
