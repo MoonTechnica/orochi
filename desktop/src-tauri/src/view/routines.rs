@@ -300,6 +300,19 @@ impl Client {
         self.activity.work_notices()
     }
 
+    pub fn work_presentation(
+        &self,
+        notice: &orochi::activity::work_notices::WorkNotice,
+        japanese: bool,
+    ) -> Result<(String, String)> {
+        let detail = self.activity.work_detail(notice)?;
+        Ok(orochi::notify::work::presentation(
+            notice,
+            Some(&detail),
+            japanese,
+        ))
+    }
+
     pub fn work_notice(
         &self,
         id: i64,

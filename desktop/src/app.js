@@ -966,7 +966,7 @@ const WORDS = {
     "Unread notifications": "未読の通知",
     "Desktop notifications": "デスクトップ通知",
     "Wait for this many minutes while the desktop is in use": "デスクトップ使用中に待つ時間（分）",
-    "Include conversation names in work notifications": "作業通知に会話名を含める",
+    "Include task details in work notifications": "作業通知にタスクの内容を含める",
     "Work completed notifications": "作業完了の通知",
     "Needs you": "対応が必要",
     Working: "作業中",

@@ -218,7 +218,7 @@ async function drawNotifySettings(host, ctx) {
     row(t("Wait for this many minutes while the desktop is in use"), away),
     row(t("Quiet hours"), quiet, t("Nothing is pushed then; it is sent when they end.")),
     row(t("Wake me for approvals"), wake),
-    row(t("Include conversation names in work notifications"), preview),
+    row(t("Include task details in work notifications"), preview),
     row(t("Work completed notifications"), completed),
     row(t("Orochi Brain report notifications"), brain),
   );

@@ -1,6 +1,9 @@
 //! Dispatch for interactive work. This worker runs independently of the routine keeper.
 use crate::{
-    activity::{Activity, millis, work_notices::WorkNotice},
+    activity::{
+        Activity, millis,
+        work_notices::{WorkDetail, WorkNotice},
+    },
     config::Config,
     routines::{Zone, now},
 };
@@ -179,8 +182,9 @@ async fn run(config: &Path, data: &Path) -> Result<()> {
             {
                 waiting = true;
             } else if activity.claim_work_desktop(notice.id, "attempted")? {
-                let (title, body) = presentation(&notice, true);
-                let status = if super::mac(title, body).is_ok() {
+                let detail = activity.work_detail(&notice)?;
+                let (title, body) = presentation(&notice, Some(&detail), false);
+                let status = if super::mac(&title, &body).is_ok() {
                     "sent"
                 } else {
                     "failed"
@@ -223,13 +227,86 @@ pub fn heading(notice: &WorkNotice, japanese: bool) -> &'static str {
     }
 }
 
-pub fn presentation(notice: &WorkNotice, preview: bool) -> (&'static str, &str) {
-    let body = if preview {
-        &notice.title
-    } else {
-        "Open Orochi to view the conversation."
+/// At most this much of a reply or a question: a push is 4 KiB in all, and Japanese takes
+/// three bytes a character.
+const DETAIL_CHARS: usize = 500;
+
+/// `text` as a notification can show it: no Markdown marks, no empty lines, bounded.
+fn plain(text: &str, limit: usize) -> String {
+    let lines: Vec<String> = text
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("```"))
+        .map(|line| {
+            let line = line.trim().trim_start_matches('#').trim_start();
+            let line = line.replace("**", "").replace('`', "");
+            line.chars().filter(|c| !c.is_control()).collect::<String>()
+        })
+        .filter(|line| !line.is_empty())
+        .collect();
+    let text = lines.join("\n");
+    if text.chars().count() <= limit {
+        return text;
+    }
+    let cut: String = text.chars().take(limit.saturating_sub(1)).collect();
+    format!("{}…", cut.trim_end())
+}
+
+fn took(ms: i64, japanese: bool) -> Option<String> {
+    let minutes = ms / 60_000;
+    Some(match (minutes, japanese) {
+        (..1, _) => return None,
+        (1..60, true) => format!("{minutes}分"),
+        (1..60, false) => format!("{minutes} min"),
+        (_, true) => format!("{}時間{}分", minutes / 60, minutes % 60),
+        (_, false) => format!("{} h {} min", minutes / 60, minutes % 60),
+    })
+}
+
+/// A notification's title and body. Without `detail` it says only what kind of thing happened.
+/// The first lines carry the most: a phone shows about four until the notice is opened up.
+pub fn presentation(
+    notice: &WorkNotice,
+    detail: Option<&WorkDetail>,
+    japanese: bool,
+) -> (String, String) {
+    let title = heading(notice, japanese).to_owned();
+    let Some(detail) = detail else {
+        let body = if japanese {
+            "Orochi で会話を開けます。"
+        } else {
+            "Open Orochi to view the conversation."
+        };
+        return (title, body.into());
     };
-    (heading(notice, false), body)
+    let mut title = vec![title];
+    if !notice.brain() && !detail.project.is_empty() {
+        title.push(plain(&detail.project, 40));
+    }
+    title.extend(detail.took_ms.and_then(|ms| took(ms, japanese)));
+
+    let conversation = plain(&notice.title.replace('\n', " "), 60);
+    let mut body = Vec::new();
+    if !notice.brain() {
+        // The first request names the conversation, so it is not said twice.
+        let request = detail
+            .request
+            .as_deref()
+            .map(|r| plain(&r.replace('\n', " "), 80));
+        let same = conversation.trim_end_matches('…');
+        let repeated = request.as_deref().is_none_or(|r| r.starts_with(same));
+        body.push(conversation);
+        if !repeated {
+            body.extend(request.map(|r| format!("› {r}")));
+        }
+    }
+    let text = plain(&detail.text, DETAIL_CHARS);
+    if !text.is_empty() {
+        body.push(match &detail.who {
+            Some(who) => format!("{}: {text}", plain(who, 40)),
+            None => text,
+        });
+    }
+    (title.join(" · "), body.join("\n"))
 }
 
 async fn deliver_phone(
@@ -278,7 +355,12 @@ async fn deliver_phone(
             ],
         )?;
     }
-    let (title, text) = presentation(notice, notify.work_preview);
+    let detail = notify
+        .work_preview
+        .then(|| activity.work_detail(notice))
+        .transpose()?;
+    let (title, text) = presentation(notice, detail.as_ref(), false);
+    let (title_ja, text_ja) = presentation(notice, detail.as_ref(), true);
     let mut waiting = false;
     for target in &subscriptions {
         let id = target.id.to_string();
@@ -306,8 +388,11 @@ async fn deliver_phone(
         let body = serde_json::json!({
             "app_id": target.app_id,
             "include_subscription_ids": [target.id],
-            "headings": { "en": title, "ja": heading(notice, true) },
-            "contents": { "en": text, "ja": if notify.work_preview { text } else { "Orochi で会話を開けます。" } },
+            "headings": { "en": title, "ja": title_ja },
+            "contents": { "en": text, "ja": text_ja },
+            // One stack for each conversation. The id is random and names nothing.
+            "thread_id": notice.thread,
+            "android_group": notice.thread,
             "data": { "v": 1, "machine": machine, "notice": notice.id },
             "ttl": ((notice.expires_at - millis()) / 1000).clamp(1, 86_400),
             "idempotency_key": request,
@@ -418,6 +503,64 @@ mod tests {
     use crate::activity::{Origin, TurnState};
     use serde_json::json;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[test]
+    fn a_preview_says_what_is_asked_and_what_was_done() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let activity = Activity::open(dir.path(), 60)?;
+        activity.project("p", dir.path())?;
+        let thread = activity.create_thread(
+            "p",
+            dir.path(),
+            None,
+            "repo",
+            Origin::Desktop,
+            &Default::default(),
+            "ask",
+        )?;
+        let turn = activity.queue_turn(&thread, "Fix the login page", &[], "solo", "desktop")?;
+        activity.turn_state(&turn, TurnState::Running)?;
+        let shown = |request: serde_json::Value| -> Result<String> {
+            activity.open_prompt(
+                &thread,
+                &turn,
+                None,
+                None,
+                "permission",
+                &request.to_string(),
+            )?;
+            let notice = activity.work_notices()?.remove(0);
+            let detail = activity.work_detail(&notice)?;
+            Ok(presentation(&notice, Some(&detail), true).1)
+        };
+        let command = shown(json!({"toolCall": {
+            "title": "Run the tests", "rawInput": {"command": "npm test"}}}))?;
+        assert!(command.ends_with("Run the tests\nnpm test"), "{command}");
+        let question = shown(json!({
+            "toolCall": {"title": "Which database?"},
+            "options": [{"name": "Postgres"}, {"name": "SQLite"}],
+            "orochi": {"question": true}}))?;
+        assert!(
+            question.ends_with("Which database?\nPostgres\nSQLite"),
+            "{question}"
+        );
+
+        activity.turn_state(&turn, TurnState::Completed)?;
+        let notice = activity.work_notices()?.remove(0);
+        let mut detail = activity.work_detail(&notice)?;
+        assert_eq!(detail.request.as_deref(), Some("Fix the login page"));
+        detail.project = "shop".into();
+        detail.took_ms = Some(12 * 60_000);
+        detail.text = format!("## Done\n\n**Login** works.\n```\n{}", "長".repeat(2000));
+        let (title, body) = presentation(&notice, Some(&detail), true);
+        assert_eq!(title, "作業が完了しました · shop · 12分");
+        assert!(body.contains("Done\nLogin works.\n長"), "{body}");
+        assert!(body.len() < 2_500, "{}", body.len());
+        let (title, body) = presentation(&notice, None, true);
+        assert_eq!(title, "作業が完了しました");
+        assert!(!body.contains("Login"), "{body}");
+        Ok(())
+    }
 
     #[tokio::test]
     async fn work_push_retries_with_the_same_key_and_only_opaque_ids() -> Result<()> {

@@ -1045,8 +1045,9 @@ fn desktop_work_notifications(
         )
         .map_err(fail)?;
     for notice in notices {
-        let (_, body) = orochi::notify::work::presentation(&notice, true);
-        let title = orochi::notify::work::heading(&notice, view.japanese);
+        let (title, body) = client
+            .work_presentation(&notice, view.japanese)
+            .map_err(fail)?;
         let mut builder = app
             .notification()
             .builder()
