@@ -2339,6 +2339,12 @@ impl<'a> Session<'a> {
                 efforts: strings(&value["efforts"]),
                 kept: value["kept"].as_bool().unwrap_or(false),
             });
+            if value["mode_chosen"] == true && !self.approval.chosen {
+                self.approval.mode = value["mode"].as_str().map(str::to_owned);
+                self.approval.modes = strings(&value["modes"]);
+                self.approval.route = Some(format!("{agent}/{model}"));
+                self.approval.chosen = true;
+            }
         }
         if self.conversation.turns.is_empty()
             && let Ok(turns) = store.transcript(thread)
@@ -4194,6 +4200,7 @@ impl Session<'_> {
                 "session_id": c.session.session_id, "run_id": c.run_id,
                 "loadable": c.loadable, "modes": c.modes, "efforts": c.efforts,
                 "kept": c.kept,
+                "mode_chosen": self.approval.chosen && self.approval.mode.is_some(),
             })
             .to_string()
         });
@@ -5982,7 +5989,10 @@ impl Session<'_> {
                 } else {
                     self.options.overrides.reasoning.clone()
                 },
-                mode: session.mode.clone(),
+                // Only a mode the person chose is carried on (below, and `--mode`). Any other
+                // is chosen again for the approval now in force: one kept from before would
+                // go on in full access after `/confirm ask`.
+                mode: self.options.overrides.mode.clone(),
             };
             refit = !pinned;
             if current.loadable {
@@ -6076,6 +6086,7 @@ impl Session<'_> {
             .map(|(agent, model)| format!("{agent}/{model}"));
         if !spent
             && !guest
+            && self.approval.chosen
             && self.approval.mode.is_some()
             && (route.is_none() || route == self.approval.route)
         {
@@ -7020,7 +7031,11 @@ impl Session<'_> {
             self.approval.modes = continuation.modes.clone();
             let session = &continuation.session;
             let route = format!("{}/{}", session.agent, session.model);
-            if !self.approval.chosen || self.approval.route.as_ref() != Some(&route) {
+            let moved = self.approval.route.as_ref() != Some(&route);
+            // The model may change with each message; a mode that went along is still chosen.
+            if !self.approval.chosen
+                || moved && self.approval.mode.is_some() && self.approval.mode != session.mode
+            {
                 self.approval.mode = session.mode.clone();
                 self.approval.chosen = false;
             }

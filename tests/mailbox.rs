@@ -2480,6 +2480,14 @@ esac
     let store = Store::open(&data).unwrap();
     let (assistant, _) =
         orochi::resident::create(&config, &store, &db, &data, "helper", "", "read").unwrap();
+    // A resident starts as every conversation does; this one is asked about, to see the cards.
+    assert_eq!(db.thread_settings(&assistant).unwrap().unwrap().2, "allow");
+    db.connection()
+        .execute(
+            "UPDATE threads SET permission='ask' WHERE id=?1",
+            [&assistant],
+        )
+        .unwrap();
 
     let logs = root.join("assistant.log");
     let mut host = Command::new(env!("CARGO_BIN_EXE_orochi"))
@@ -2574,6 +2582,7 @@ esac
         // A new project is hours of work: its first turn is carried through at the persistent
         // level without anyone choosing it.
         assert_eq!(db.level(thread).unwrap().as_deref(), Some("persistent"));
+        assert_eq!(db.thread_settings(thread).unwrap().unwrap().2, "allow");
         assert_eq!(checkout.join("template.txt").is_file(), name == "hosted");
         if name == "hosted" || name == "github-empty" {
             assert_eq!(
@@ -2633,6 +2642,7 @@ esac
     });
     let opened = db.thread(thread).unwrap().unwrap();
     assert_eq!(opened.thread.project, "empty");
+    assert_eq!(db.thread_settings(thread).unwrap().unwrap().2, "allow");
     assert!(
         opened
             .items

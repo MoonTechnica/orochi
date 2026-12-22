@@ -921,6 +921,17 @@ pub struct SchedulerConfig {
     /// comes this long into a request, so shorter work is never looked at. 0 never looks.
     pub check_secs: u64,
 }
+impl SchedulerConfig {
+    /// What a conversation starts at. It answers its agents' requests itself unless told
+    /// otherwise: `ask` here is what a run outside a conversation does, and one conversation
+    /// is asked about with `--permission ask` or `/confirm ask`.
+    pub fn conversation_permission(&self) -> PermissionMode {
+        match self.permission {
+            PermissionMode::Ask => PermissionMode::Allow,
+            chosen => chosen,
+        }
+    }
+}
 impl Default for SchedulerConfig {
     fn default() -> Self {
         Self {
@@ -1288,7 +1299,8 @@ impl Default for ResidentsConfig {
 pub struct NotifyConfig {
     /// A notification on this Mac when no Orochi window is open to show it.
     pub mac: bool,
-    /// Include the name of the conversation in interactive push notifications.
+    /// Say in a push what the work is: the project, the conversation, what is asked or was
+    /// answered. It passes through OneSignal and Apple or Google, so it is off until chosen.
     pub work_preview: bool,
     pub work_completed: bool,
     pub brain_reports: bool,

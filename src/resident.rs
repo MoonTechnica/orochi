@@ -126,7 +126,7 @@ pub fn create(
         &store.repository_id(&home)?,
         crate::activity::Origin::Desktop,
         &crate::types::Overrides::default(),
-        "ask",
+        config.scheduler.conversation_permission().key(),
     )?;
     activity.pin_thread(&thread, true)?;
     activity.add_resident(

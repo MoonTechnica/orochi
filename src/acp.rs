@@ -170,7 +170,7 @@ struct Observation {
     /// any is open: the harness has its own limit on a tool, and the whole budget is the last.
     calls: tool_calls::Calls,
     /// Set only after a v1 session opens with the mailbox server Orochi generated for it.
-    builtin_mailbox: bool,
+    mailbox_calls: tool_calls::MailboxCalls,
 }
 
 impl Observation {
@@ -198,9 +198,23 @@ struct WireUpdate {
 #[serde(transparent)]
 struct WirePermission(Value);
 
-fn codex_mailbox_approval_supported(advertised: &Value) -> bool {
-    advertised["agentInfo"]["name"] == "@agentclientprotocol/codex-acp"
-        && advertised["agentInfo"]["version"] == "1.10.0"
+/// How this adapter's calls to the attached mailbox can be told from any other tool's.
+fn mailbox_calls(
+    attached: bool,
+    codex_local: bool,
+    advertised: &Value,
+) -> tool_calls::MailboxCalls {
+    use tool_calls::MailboxCalls;
+    let agent = &advertised["agentInfo"];
+    match agent["name"].as_str() {
+        _ if !attached => MailboxCalls::Unknown,
+        Some("@agentclientprotocol/codex-acp") if codex_local && agent["version"] == "1.10.0" => {
+            MailboxCalls::Codex
+        }
+        // The servers Orochi passes replace the person's own of the same name in this adapter.
+        Some("@agentclientprotocol/claude-agent-acp") => MailboxCalls::Claude,
+        _ => MailboxCalls::Unknown,
+    }
 }
 
 impl Observation {
@@ -241,7 +255,7 @@ impl Observation {
             if update["sessionUpdate"] == "tool_call" {
                 self.answer_start = self.reply.len();
             }
-            self.calls.observe(id, update, self.builtin_mailbox);
+            self.calls.observe(id, update, self.mailbox_calls);
         }
         if update["sessionUpdate"] == "config_option_update" {
             self.session["configOptions"] = update["configOptions"].clone();
@@ -294,11 +308,12 @@ impl Observation {
 
     fn take_mailbox_approval(&mut self, request: &Value) -> bool {
         self.stream
-            && self.builtin_mailbox
             && request["sessionId"]
                 .as_str()
                 .is_some_and(|session| self.session_matches(session))
-            && self.calls.take_mailbox_approval(request)
+            && self
+                .calls
+                .take_mailbox_approval(request, self.mailbox_calls)
     }
 }
 
@@ -1013,6 +1028,8 @@ pub struct Client {
     /// What the agent answered `initialize` with, as it sent it: the part of an agent that a
     /// conformance check reads and nothing else needs whole.
     pub advertised: Value,
+    /// A Codex on this machine, launched so that it keeps the mailbox server it is given.
+    codex_mailbox: bool,
     loaded: bool,
     timeout: Duration,
     /// Set for a turn that keeps going (the persistent level): the prompt is stopped once the
@@ -1522,10 +1539,7 @@ impl Client {
                                 && value["sessionId"]
                                     .as_str()
                                     .is_some_and(|session| state.session_matches(session));
-                            (
-                                active,
-                                active && codex_mailbox && state.take_mailbox_approval(&wire),
-                            )
+                            (active, active && state.take_mailbox_approval(&wire))
                         };
                         drop(wire);
                         let coordination = mailbox_approval || coordination_tool(&value);
@@ -1739,6 +1753,7 @@ impl Client {
             lifecycle,
             shutdown: Some(shutdown_tx),
             advertised: Value::Null,
+            codex_mailbox,
             loaded: false,
             quiet: None,
             local_prompt_timeout: false,
@@ -2161,7 +2176,7 @@ impl Client {
         self.observations
             .lock()
             .expect("observation mutex")
-            .builtin_mailbox = false;
+            .mailbox_calls = Default::default();
         let request = NewSessionRequest::new(root)
             .mcp_servers(servers)
             .meta(self.session_meta.clone());
@@ -2182,8 +2197,7 @@ impl Client {
         self.observations
             .lock()
             .expect("observation mutex")
-            .builtin_mailbox =
-            builtin_mailbox && codex_mailbox_approval_supported(&self.advertised);
+            .mailbox_calls = mailbox_calls(builtin_mailbox, self.codex_mailbox, &self.advertised);
         self.loaded = false;
         // Raw response retained by the SDK observer also preserves legacy model fields.
         self.discover().await
@@ -2198,7 +2212,7 @@ impl Client {
         {
             let mut observed = self.observations.lock().expect("observation mutex");
             observed.session = json!({"sessionId": session});
-            observed.builtin_mailbox = false;
+            observed.mailbox_calls = Default::default();
         }
         // A reloaded session needs the mailbox server again; it is not carried over.
         let (servers, builtin_mailbox) = self.coordination();
@@ -2221,8 +2235,8 @@ impl Client {
                 state["models"] = models.clone();
             }
             observed.session = state;
-            observed.builtin_mailbox =
-                builtin_mailbox && codex_mailbox_approval_supported(&self.advertised);
+            observed.mailbox_calls =
+                mailbox_calls(builtin_mailbox, self.codex_mailbox, &self.advertised);
         }
         self.capabilities.session_id = session.into();
         self.loaded = true;
@@ -3071,7 +3085,7 @@ mod tests {
     fn codex_mailbox_approval_matches_the_active_session_and_turn() {
         let mut observation = Observation {
             session: json!({"sessionId": "current"}),
-            builtin_mailbox: true,
+            mailbox_calls: tool_calls::MailboxCalls::Codex,
             ..Default::default()
         };
         let update = json!({

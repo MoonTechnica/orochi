@@ -194,17 +194,17 @@ pub(crate) fn for_execution(
             continue;
         }
         let policy = cx.policies.get(agent.provider);
-        let unattended =
-            (!read_only && permission == PermissionMode::Allow && overrides.mode.is_none())
-                .then(|| {
-                    cx.config
-                        .agents
-                        .iter()
-                        .find(|a| a.id == agent.id)
-                        .and_then(crate::harness::of)
-                        .and_then(|harness| harness.unattended_mode.clone())
-                })
-                .flatten();
+        let full_access = cx
+            .config
+            .agents
+            .iter()
+            .find(|a| a.id == agent.id)
+            .and_then(crate::harness::of)
+            .and_then(|harness| harness.unattended_mode.clone());
+        let unattended = full_access
+            .as_ref()
+            .filter(|_| !read_only && permission == PermissionMode::Allow)
+            .filter(|_| overrides.mode.is_none());
         let floors = cx.store.session_floors(&agent.id, 64)?;
         // Check only names actually required by a matching model, once per agent.
         let mut availability = BTreeMap::new();
@@ -315,10 +315,28 @@ pub(crate) fn for_execution(
                     mode = Some(value.clone());
                     mode_reason =
                         Some("a seat that only reads takes the agent's own read-only mode");
-                } else if let Some(value) = unattended.as_ref().filter(|v| modes.values.contains(v))
-                {
+                } else if let Some(value) = unattended.filter(|v| modes.values.contains(v)) {
                     mode = Some(value.clone());
                     mode_reason = Some("YOLO uses the agent's advertised full-access mode");
+                } else if overrides.mode.is_none()
+                    && permission != PermissionMode::Allow
+                    && mode.is_some()
+                    && mode == full_access
+                {
+                    // A session left in full access, or an agent whose own settings start
+                    // there, would never ask what the person wants to be asked.
+                    mode = modes
+                        .values
+                        .iter()
+                        .find(|value| {
+                            let name = value.to_ascii_lowercase().replace(['-', '_', ' '], "");
+                            Some(*value) != full_access.as_ref()
+                                && !name.contains("readonly")
+                                && !name.contains("plan")
+                        })
+                        .cloned()
+                        .or(mode);
+                    mode_reason = Some("full access is only for work nobody is asked about");
                 }
             }
             let evidence = |level: Option<&str>| {

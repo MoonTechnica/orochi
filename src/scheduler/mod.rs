@@ -712,8 +712,18 @@ async fn run_recorded(
             {
                 options.overrides.reasoning = record.reasoning.clone();
             }
-            if options.overrides.mode.is_none() {
-                options.overrides.mode = record.mode.clone();
+            // The console carries a mode the person chose itself; any other follows from the
+            // approval in force now, not from what an earlier turn ran in.
+            if options.overrides.mode.is_none() && !options.interactive {
+                let full = config
+                    .agents
+                    .iter()
+                    .find(|a| a.id == record.agent)
+                    .and_then(crate::harness::of)
+                    .and_then(|harness| harness.unattended_mode.clone());
+                options.overrides.mode = record.mode.clone().filter(|mode| {
+                    options.permission == PermissionMode::Allow || Some(mode) != full.as_ref()
+                });
             }
         }
     }

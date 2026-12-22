@@ -319,6 +319,9 @@ async fn launch(db: &Shared, data: &Path, config: &Path, id: i64, job: &mut Job)
     };
     job.root = root;
     let store = Store::open(data)?;
+    let permission = crate::config::Config::load(config)?
+        .scheduler
+        .conversation_permission();
     let branch = crate::context::git(&job.root, &["branch", "--show-current"]);
     let thread = {
         let db = db.lock().expect("activity store");
@@ -331,7 +334,7 @@ async fn launch(db: &Shared, data: &Path, config: &Path, id: i64, job: &mut Job)
             &store.repository_id(&job.root)?,
             Origin::Desktop,
             &Default::default(),
-            "ask",
+            permission.key(),
         )?;
         db.title(&thread, &format!("Develop {}", job.launch.name), false)?;
         let turn =

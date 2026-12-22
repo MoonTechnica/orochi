@@ -256,10 +256,14 @@ Details that matter:
 - `orochi agents check` reports it under `steering`.
 
 The seat beside the lead honors the user's permission mode. For local Codex ACP
-1.10.0, Orochi can grant `allow_once` for its own mailbox's `read_messages`,
-`list_peers` and `set_status`. The approval must match a known call in the same
-active session by ID and MCP metadata. A title alone cannot authorize a call.
-Integration tools and third-party servers still follow the usual permission rules.
+1.10.0 and for Claude's adapter, Orochi grants `allow_once` for the tools of its own
+mailbox that only talk to the team, look at its work or note the agent's plan:
+`list_peers`, `send_message`, `read_messages`, `set_status`, `post`, `read_channel`,
+`read_thread`, `list_roles`, `list_work` and `set_plan`. The approval must match a
+known call in the same active session by ID and by the adapter's own metadata
+(`is_mcp_tool_call` for Codex, `claudeCode.toolName` for Claude). A title alone cannot
+authorize a call. Mailbox tools that start, stop, merge, schedule or install something,
+integration tools and third-party servers still follow the usual permission rules.
 
 Explicit skill exclusions and MCP restrictions narrow automatic selection. If a
 required server is excluded, the affected route is unavailable. Orochi's built-in

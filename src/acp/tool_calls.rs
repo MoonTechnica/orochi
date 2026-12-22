@@ -16,6 +16,32 @@ enum State {
     Failed,
 }
 
+/// How the connected adapter identifies a call to Orochi's own mailbox. Each names the tool in
+/// metadata of its own on the `tool_call` it sends before it asks.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(super) enum MailboxCalls {
+    /// No mailbox attached, or an adapter whose calls cannot be identified: every call is asked.
+    #[default]
+    Unknown,
+    Codex,
+    Claude,
+}
+
+/// The mailbox tools that only talk to the team, look at its work or note the agent's own plan.
+/// One that starts, stops, merges, schedules or installs something is asked about as any tool.
+const QUIET_TOOLS: [&str; 10] = [
+    "list_peers",
+    "send_message",
+    "read_messages",
+    "set_status",
+    "post",
+    "read_channel",
+    "read_thread",
+    "list_roles",
+    "list_work",
+    "set_plan",
+];
+
 #[derive(Default)]
 struct Call {
     state: State,
@@ -30,7 +56,7 @@ pub(super) struct Calls {
 }
 
 impl Calls {
-    pub(super) fn observe(&mut self, id: &str, update: &Value, builtin_mailbox: bool) {
+    pub(super) fn observe(&mut self, id: &str, update: &Value, mailbox: MailboxCalls) {
         // Keep accepting terminal updates for existing calls at the bound.
         if id.is_empty()
             || id.len() > 512
@@ -52,7 +78,16 @@ impl Calls {
             _ => call.state,
         };
         if start {
-            call.mailbox_approval = new && builtin_mailbox && builtin_mailbox_call(update);
+            call.mailbox_approval = new
+                && match mailbox {
+                    MailboxCalls::Unknown => false,
+                    MailboxCalls::Codex => codex_mailbox_call(update),
+                    MailboxCalls::Claude => claude_mailbox_call(update),
+                };
+        } else if mailbox == MailboxCalls::Claude {
+            // Claude's adapter fills in the input as it streams, so only a changed name counts.
+            let name = &update["_meta"]["claudeCode"]["toolName"];
+            call.mailbox_approval &= name.is_null() || claude_mailbox_call(update);
         } else if ["title", "kind", "rawInput"]
             .iter()
             .any(|key| update.get(*key).is_some())
@@ -66,7 +101,18 @@ impl Calls {
         call.state = next;
     }
 
-    pub(super) fn take_mailbox_approval(&mut self, request: &Value) -> bool {
+    pub(super) fn take_mailbox_approval(&mut self, request: &Value, mailbox: MailboxCalls) -> bool {
+        match mailbox {
+            MailboxCalls::Unknown => return false,
+            MailboxCalls::Claude => {
+                let call = &request["toolCall"];
+                return call.get("name").is_none_or(quiet_claude_tool)
+                    && call["title"] != Value::Null
+                    && quiet_claude_tool(&call["title"])
+                    && self.take(&call["toolCallId"]);
+            }
+            MailboxCalls::Codex => {}
+        }
         if request["_meta"]["is_mcp_tool_approval"] != true {
             return false;
         }
@@ -80,8 +126,12 @@ impl Calls {
         {
             return false;
         }
-        call.get("toolCallId")
-            .and_then(Value::as_str)
+        self.take(&request["toolCall"]["toolCallId"])
+    }
+
+    /// One approval for each call: asked again about the same one, the person decides.
+    fn take(&mut self, id: &Value) -> bool {
+        id.as_str()
             .and_then(|id| self.calls.get_mut(id))
             .is_some_and(|call| std::mem::take(&mut call.mailbox_approval))
     }
@@ -106,7 +156,20 @@ impl Calls {
     }
 }
 
-fn builtin_mailbox_call(update: &Value) -> bool {
+fn quiet_claude_tool(name: &Value) -> bool {
+    name.as_str()
+        .and_then(|name| name.strip_prefix("mcp__")?.strip_prefix(SERVER_NAME))
+        .and_then(|rest| rest.strip_prefix("__"))
+        .is_some_and(|tool| QUIET_TOOLS.contains(&tool))
+}
+
+/// `toolName` is the SDK's own name for the tool. The title is not proof by itself: for a shell
+/// command it is whatever description the model wrote.
+fn claude_mailbox_call(update: &Value) -> bool {
+    quiet_claude_tool(&update["_meta"]["claudeCode"]["toolName"])
+}
+
+fn codex_mailbox_call(update: &Value) -> bool {
     if update["_meta"]["is_mcp_tool_call"] != true
         || update.get("kind").is_some_and(|kind| kind != "execute")
         || update
@@ -116,16 +179,13 @@ fn builtin_mailbox_call(update: &Value) -> bool {
         return false;
     }
     let input = &update["rawInput"];
-    let exact_title = match input["tool"].as_str() {
-        Some("read_messages") => "mcp.orochi-mailbox.read_messages",
-        Some("set_status") => "mcp.orochi-mailbox.set_status",
-        Some("list_peers") => "mcp.orochi-mailbox.list_peers",
-        _ => return false,
+    let Some(tool) = input["tool"].as_str().filter(|t| QUIET_TOOLS.contains(t)) else {
+        return false;
     };
     input.as_object().is_some_and(|input| input.len() == 3)
         && input["server"] == SERVER_NAME
         && input["arguments"].is_object()
-        && update["title"] == exact_title
+        && update["title"] == format!("mcp.{SERVER_NAME}.{tool}")
 }
 
 #[cfg(test)]
@@ -155,12 +215,22 @@ mod tests {
 
     #[test]
     fn builtin_mailbox_approval_requires_exact_identity_and_is_consumed_once() {
-        for tool in ["read_messages", "set_status", "list_peers"] {
+        for tool in QUIET_TOOLS {
             let mut calls = Calls::default();
-            calls.observe("call", &start(SERVER_NAME, tool), true);
-            calls.observe("call", &json!({"sessionUpdate": "tool_call_update"}), true);
-            assert!(calls.take_mailbox_approval(&approval()), "{tool}");
-            assert!(!calls.take_mailbox_approval(&approval()), "{tool}");
+            calls.observe("call", &start(SERVER_NAME, tool), MailboxCalls::Codex);
+            calls.observe(
+                "call",
+                &json!({"sessionUpdate": "tool_call_update"}),
+                MailboxCalls::Codex,
+            );
+            assert!(
+                calls.take_mailbox_approval(&approval(), MailboxCalls::Codex),
+                "{tool}"
+            );
+            assert!(
+                !calls.take_mailbox_approval(&approval(), MailboxCalls::Codex),
+                "{tool}"
+            );
         }
 
         let mut mismatched = start(SERVER_NAME, "read_messages");
@@ -185,11 +255,15 @@ mod tests {
             start("third-party.orochi-mailbox", "read_messages"),
             start(SERVER_NAME, "read_messages_extra"),
             start(SERVER_NAME, "finish_team"),
-            start(SERVER_NAME, "send_message"),
+            start(SERVER_NAME, "start_agent"),
+            start(SERVER_NAME, "apply_merge"),
         ] {
             let mut calls = Calls::default();
-            calls.observe("call", &update, true);
-            assert!(!calls.take_mailbox_approval(&approval()), "{update}");
+            calls.observe("call", &update, MailboxCalls::Codex);
+            assert!(
+                !calls.take_mailbox_approval(&approval(), MailboxCalls::Codex),
+                "{update}"
+            );
         }
     }
 
@@ -197,12 +271,12 @@ mod tests {
     fn builtin_mailbox_approval_expires_with_the_call_and_rejects_other_request_shapes() {
         let start = start(SERVER_NAME, "read_messages");
         let mut calls = Calls::default();
-        assert!(!calls.take_mailbox_approval(&approval()));
-        calls.observe("call", &start, false);
-        assert!(!calls.take_mailbox_approval(&approval()));
+        assert!(!calls.take_mailbox_approval(&approval(), MailboxCalls::Codex));
+        calls.observe("call", &start, MailboxCalls::Unknown);
+        assert!(!calls.take_mailbox_approval(&approval(), MailboxCalls::Codex));
 
         let mut calls = Calls::default();
-        calls.observe("call", &start, true);
+        calls.observe("call", &start, MailboxCalls::Codex);
         for (field, value) in [
             ("title", json!("mcp.orochi-mailbox.read_messages")),
             ("rawInput", json!({"command": "orochi peers"})),
@@ -212,11 +286,14 @@ mod tests {
         ] {
             let mut request = approval();
             request["toolCall"][field] = value;
-            assert!(!calls.take_mailbox_approval(&request), "{request}");
+            assert!(
+                !calls.take_mailbox_approval(&request, MailboxCalls::Codex),
+                "{request}"
+            );
         }
         let mut unmarked = approval();
         unmarked["_meta"] = json!({});
-        assert!(!calls.take_mailbox_approval(&unmarked));
+        assert!(!calls.take_mailbox_approval(&unmarked, MailboxCalls::Codex));
 
         for update in [
             start.clone(),
@@ -225,10 +302,85 @@ mod tests {
             json!({"sessionUpdate": "tool_call_update", "title": "other tool"}),
         ] {
             let mut calls = Calls::default();
-            calls.observe("call", &start, true);
-            calls.observe("call", &update, true);
-            assert!(!calls.take_mailbox_approval(&approval()), "{update}");
+            calls.observe("call", &start, MailboxCalls::Codex);
+            calls.observe("call", &update, MailboxCalls::Codex);
+            assert!(
+                !calls.take_mailbox_approval(&approval(), MailboxCalls::Codex),
+                "{update}"
+            );
         }
+    }
+
+    #[test]
+    fn claude_mailbox_calls_are_matched_by_the_sdks_tool_name_and_the_call_id() {
+        const MODE: MailboxCalls = MailboxCalls::Claude;
+        let start = |tool: &str, title: &str| {
+            json!({
+                "sessionUpdate": "tool_call", "toolCallId": "call", "status": "pending",
+                "kind": "other", "title": title, "rawInput": {},
+                "_meta": {"claudeCode": {"toolName": tool}},
+            })
+        };
+        let ask = |title: &str| {
+            json!({"toolCall": {
+                "toolCallId": "call", "name": title, "title": title, "kind": "other",
+                "status": "pending", "rawInput": {},
+            }})
+        };
+        for tool in QUIET_TOOLS {
+            let name = format!("mcp__orochi-mailbox__{tool}");
+            let mut calls = Calls::default();
+            calls.observe("call", &start(&name, &name), MODE);
+            let refined = json!({
+                "sessionUpdate": "tool_call_update", "title": name, "rawInput": {"text": "hi"},
+                "_meta": {"claudeCode": {"toolName": name}},
+            });
+            calls.observe("call", &refined, MODE);
+            assert!(calls.take_mailbox_approval(&ask(&name), MODE), "{tool}");
+            assert!(!calls.take_mailbox_approval(&ask(&name), MODE), "{tool}");
+        }
+
+        let read = "mcp__orochi-mailbox__read_messages";
+        // A shell command described as a mailbox call, other tools and other servers.
+        for (tool, title) in [
+            ("Bash", read),
+            (read, "rm -rf build"),
+            (
+                "mcp__orochi-mailbox__start_agent",
+                "mcp__orochi-mailbox__start_agent",
+            ),
+            (
+                "mcp__orochi-mailbox__apply_merge",
+                "mcp__orochi-mailbox__apply_merge",
+            ),
+            (
+                "mcp__orochi-mailbox-x__read_messages",
+                "mcp__orochi-mailbox-x__read_messages",
+            ),
+            ("mcp__other__read_messages", "mcp__other__read_messages"),
+        ] {
+            let mut calls = Calls::default();
+            calls.observe("call", &start(tool, title), MODE);
+            assert!(
+                !calls.take_mailbox_approval(&ask(title), MODE),
+                "{tool}: {title}"
+            );
+        }
+
+        // Never announced, no longer running, renamed since, or no mailbox attached.
+        assert!(!Calls::default().take_mailbox_approval(&ask(read), MODE));
+        for update in [
+            json!({"sessionUpdate": "tool_call_update", "status": "completed"}),
+            json!({"sessionUpdate": "tool_call_update", "_meta": {"claudeCode": {"toolName": "Bash"}}}),
+        ] {
+            let mut calls = Calls::default();
+            calls.observe("call", &start(read, read), MODE);
+            calls.observe("call", &update, MODE);
+            assert!(!calls.take_mailbox_approval(&ask(read), MODE), "{update}");
+        }
+        let mut calls = Calls::default();
+        calls.observe("call", &start(read, read), MailboxCalls::Unknown);
+        assert!(!calls.take_mailbox_approval(&ask(read), MODE));
     }
 
     #[test]
@@ -237,16 +389,20 @@ mod tests {
         let in_progress = json!({"sessionUpdate": "tool_call_update", "status": "in_progress"});
         let completed = json!({"sessionUpdate": "tool_call", "status": "completed"});
         let failed = json!({"sessionUpdate": "tool_call_update", "status": "failed"});
-        calls.observe("0", &in_progress, false);
+        calls.observe("0", &in_progress, MailboxCalls::Unknown);
         assert!(calls.busy());
         for n in 1..=MAX_CALLS {
-            calls.observe(&n.to_string(), &completed, false);
+            calls.observe(&n.to_string(), &completed, MailboxCalls::Unknown);
         }
-        calls.observe("0", &failed, false);
-        calls.observe("0", &failed, false);
-        calls.observe("0", &in_progress, false);
-        calls.observe("0", &json!({"sessionUpdate": "tool_call_update"}), false);
-        calls.observe(&"x".repeat(513), &completed, false);
+        calls.observe("0", &failed, MailboxCalls::Unknown);
+        calls.observe("0", &failed, MailboxCalls::Unknown);
+        calls.observe("0", &in_progress, MailboxCalls::Unknown);
+        calls.observe(
+            "0",
+            &json!({"sessionUpdate": "tool_call_update"}),
+            MailboxCalls::Unknown,
+        );
+        calls.observe(&"x".repeat(513), &completed, MailboxCalls::Unknown);
         assert!(!calls.busy());
         assert_eq!(
             calls.summary(),

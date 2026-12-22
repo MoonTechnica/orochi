@@ -1365,10 +1365,9 @@ pub async fn execute(mut cli: Cli) -> Result<u8> {
                     config_path: Some(paths.config.clone()),
                     // The chat answers permission requests itself unless asked to stop and
                     // ask; Shift-Tab and /confirm change it while it runs.
-                    permission: cli.permission.unwrap_or(match config.scheduler.permission {
-                        PermissionMode::Ask => PermissionMode::Allow,
-                        chosen => chosen,
-                    }),
+                    permission: cli
+                        .permission
+                        .unwrap_or(config.scheduler.conversation_permission()),
                     thread: continued_thread,
                     level: cli.level,
                     request: None,
@@ -2156,10 +2155,7 @@ pub async fn execute(mut cli: Cli) -> Result<u8> {
                         },
                         // A thread is a console's, which starts on auto unless told to ask.
                         cli.permission
-                            .unwrap_or(match config.scheduler.permission {
-                                PermissionMode::Ask => PermissionMode::Allow,
-                                chosen => chosen,
-                            })
+                            .unwrap_or(config.scheduler.conversation_permission())
                             .key(),
                     )?;
                     if let Some(mode) = cli.sandbox {
@@ -2781,10 +2777,9 @@ pub async fn execute(mut cli: Cli) -> Result<u8> {
                         },
                         resume: cli.resume,
                         config_path: Some(paths.config.clone()),
-                        permission: cli.permission.unwrap_or(match config.scheduler.permission {
-                            PermissionMode::Ask => PermissionMode::Allow,
-                            chosen => chosen,
-                        }),
+                        permission: cli
+                            .permission
+                            .unwrap_or(config.scheduler.conversation_permission()),
                         thread: None,
                         level: Some(crate::types::Level::Persistent),
                         request: Some(task),
@@ -2803,10 +2798,9 @@ pub async fn execute(mut cli: Cli) -> Result<u8> {
                 reasoning: cli.reasoning,
                 mode: cli.mode,
             };
-            let permission = cli.permission.unwrap_or(match config.scheduler.permission {
-                PermissionMode::Ask => PermissionMode::Allow,
-                chosen => chosen,
-            });
+            let permission = cli
+                .permission
+                .unwrap_or(config.scheduler.conversation_permission());
             // A one-shot run is a thread of one turn, so it appears beside conversations in a
             // client rather than being invisible to it. A dry run decides nothing and records
             // nothing.

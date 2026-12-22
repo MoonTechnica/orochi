@@ -267,6 +267,33 @@ fn yolo_selects_the_agents_advertised_full_access_mode() {
     );
 }
 
+/// The mode follows the approval in force at each message, both ways, in one conversation.
+#[test]
+fn a_conversation_leaves_full_access_when_asked_to_ask_and_takes_it_back() {
+    let mut w = Workspace::new();
+    w.config.agents[0]
+        .env
+        .insert("MOCK_FULL_ACCESS".into(), "1".into());
+    w.config.agents[0].harness = Some("codex".into());
+    // Each in a process of its own: lines piped in together are all read before the first ends.
+    success(&chat_with(&w, &[], "Implement a small endpoint\n"));
+    let ask = ["--continue", "--permission", "ask"];
+    success(&chat_with(&w, &ask, "Implement another endpoint\n"));
+    success(&chat_with(
+        &w,
+        &["--continue"],
+        "Implement a third endpoint\n",
+    ));
+    let runs = w.store().recent_runs(10).unwrap();
+    let mut modes: Vec<_> = runs
+        .iter()
+        .filter(|run| run.purpose == "execution")
+        .map(|run| run.candidate.mode.clone().unwrap_or_default())
+        .collect();
+    modes.reverse();
+    assert_eq!(modes, ["agent-full-access", "ask", "agent-full-access"]);
+}
+
 #[test]
 fn single_model_can_retry_an_unfinished_turn_within_attempt_budget() {
     let mut w = Workspace::new();

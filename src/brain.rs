@@ -598,6 +598,9 @@ fn apply(
                     root
                 };
                 let store = Store::open(data)?;
+                let permission = crate::config::Config::load(config)?
+                    .scheduler
+                    .conversation_permission();
                 let branch = crate::context::git(&root, &["branch", "--show-current"]);
                 db.create_thread(
                     project_id,
@@ -606,7 +609,7 @@ fn apply(
                     &store.repository_id(&root)?,
                     Origin::Desktop,
                     &Default::default(),
-                    "ask",
+                    permission.key(),
                 )?
             };
             let turn = db.queue_turn_in_transaction(&thread, brief.trim(), &[], "auto", "acp")?;

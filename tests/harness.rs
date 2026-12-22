@@ -1442,6 +1442,10 @@ fn what_a_harness_keeps_on_a_machine_is_in_its_descriptor_and_the_sandbox_image_
         Some("agent-full-access")
     );
     assert_eq!(
+        set.get("claude").unwrap().unattended_mode.as_deref(),
+        Some("bypassPermissions")
+    );
+    assert_eq!(
         set.get("claude").unwrap().skills.as_deref(),
         Some(".claude/skills")
     );

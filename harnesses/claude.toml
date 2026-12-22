@@ -9,6 +9,8 @@ web = true
 color = 209
 skills = ".claude/skills"
 reads = ["CLAUDE.md", ".claude/settings.json"]
+# What `--dangerously-skip-permissions` selects. The adapter offers it except as root.
+unattended_mode = "bypassPermissions"
 sources = [
     "https://code.claude.com/docs/en/setup",
     "https://code.claude.com/docs/en/iam",
