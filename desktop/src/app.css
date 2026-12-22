@@ -923,7 +923,7 @@ kbd { font: 11px/1 ui-sans-serif, -apple-system, system-ui, sans-serif; color: v
 .shortcut { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 6px 0; border-top: 1px solid var(--line); }
 .shortcut-list .shortcut:first-child { border-top: 0; }
 :root[data-theme="light"] .avatar { background: hsl(var(--hue, 210) 60% 90%); } :root[data-theme="light"] .desk { --tint: hsl(var(--hue) 55% 42%); --deep: hsl(var(--hue) 45% 28%); }
-:root[data-theme="light"] .face:is([data-provider="openai"], [data-provider="xai"])[data-icon="vendor"] img { filter: none; }
+:root[data-theme="light"] .face:is([data-provider="openai"], [data-provider="xai"], [data-provider="cursor"])[data-icon="vendor"] img { filter: none; }
 
 /* Agent faces: the provider's colour and a letter. */
 :root {
@@ -2085,9 +2085,9 @@ table.data .n { color: var(--muted); text-align: right; cursor: default; }
 .orgmember[data-live="false"] .name { color: var(--muted); }
 @media (prefers-color-scheme: light) { :root:not([data-theme="dark"]) .avatar { background: hsl(var(--hue, 210) 60% 90%); } :root:not([data-theme="dark"]) .desk { --tint: hsl(var(--hue) 55% 42%); --deep: hsl(var(--hue) 45% 28%); } }
 /* The OpenAI mark is black: on the dark ground it is drawn white, and on a badge's white disc as it is. */
-.face:is([data-provider="openai"], [data-provider="xai"])[data-icon="vendor"] img { filter: invert(1); }
+.face:is([data-provider="openai"], [data-provider="xai"], [data-provider="cursor"])[data-icon="vendor"] img { filter: invert(1); }
 .avatar .badge:is([data-provider="openai"], [data-provider="xai"]) img { filter: none; }
-@media (prefers-color-scheme: light) { :root:not([data-theme="dark"]) .face:is([data-provider="openai"], [data-provider="xai"])[data-icon="vendor"] img { filter: none; } }
+@media (prefers-color-scheme: light) { :root:not([data-theme="dark"]) .face:is([data-provider="openai"], [data-provider="xai"], [data-provider="cursor"])[data-icon="vendor"] img { filter: none; } }
 .account .face { width: 18px; height: 18px; }
 .account .face[data-icon="vendor"] img { width: 18px; height: 18px; }
 

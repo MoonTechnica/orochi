@@ -75,6 +75,7 @@ export interface ProjectRow {
   collapsed: boolean;
   missing: boolean;
   branch?: string;
+  github?: string;
   threads: ThreadRow[];
 }
 
