@@ -52,6 +52,14 @@ export function reportsOf(thread: Pick<Thread, 'seats' | 'items'>): Set<number> 
   return new Set([...last.values()].filter((i) => !/^\W*CHECK:/m.test(i.text)).map((i) => i.seq));
 }
 
+/** A reply without its closing `STATUS: done`, which is for Orochi and not for the person. */
+export function withoutStatus(words: string): string {
+  return words.replace(
+    /(^|\n)\s*[`*_]*STATUS:[`*_]*\s*(done|completed?|finished|blocked)[`*_.]*\s*$/i,
+    '',
+  );
+}
+
 /** A report short enough for the channel, cut between paragraphs; the whole is in the thread. */
 export function brief(words: string, limit = 700): string {
   const whole = words.trim();

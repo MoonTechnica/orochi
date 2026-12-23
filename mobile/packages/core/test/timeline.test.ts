@@ -114,6 +114,35 @@ describe('timeline from the channel fixture', () => {
     ]);
   });
 
+  it("hides Orochi's own wake and the status word a lead ends on", () => {
+    const data = input();
+    const item = data.thread.items[0];
+    const row = (seq: number, kind: string, text: string, origin: string | null) => ({
+      ...item,
+      seq,
+      kind,
+      text,
+      turn: origin ?? 'asked',
+      turn_origin: origin,
+      lane: 0,
+      member: null,
+      failed: false,
+    });
+    const thread = {
+      ...data.thread,
+      items: [
+        row(1, 'user_message', 'how many keys?', null),
+        row(2, 'agent_message', 'Two keys.\n\nSTATUS: blocked', null),
+        row(3, 'user_message', 'Orochi (persistent level): not finished yet', 'persist'),
+      ],
+    };
+    const posts = buildTimeline({ ...data, said: [], thread }).filter((e) => e.type === 'post');
+    expect(posts.map((post) => [post.voice.who, post.voice.text])).toEqual([
+      ['you', 'how many keys?'],
+      ['lead', 'Two keys.'],
+    ]);
+  });
+
   it('shows the live line while working and open prompts for this thread', () => {
     const live = entries.find((e) => e.type === 'live');
     expect(live).toBeTruthy();

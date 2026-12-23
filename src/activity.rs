@@ -2862,6 +2862,20 @@ impl Activity {
         rows.map(|row| Ok(row?)).collect()
     }
 
+    /// Whether anything of a conversation is under way: a turn, an agent, a held request or a
+    /// question waiting for its answer.
+    pub fn occupied(&self, thread: &str) -> Result<bool> {
+        let running: bool = self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM turns WHERE thread_id=?1 AND state='running')",
+            [thread],
+            |r| r.get(0),
+        )?;
+        Ok(running
+            || self.hold_since(thread)?.is_some()
+            || self.has_open_prompt(thread)?
+            || self.live_seats()?.iter().any(|s| s.thread_id == thread))
+    }
+
     /// The newest `limit` things said in a conversation, oldest first, each as `who: text`
     /// on one bounded line: what the person and the agents said, in the channel and in the
     /// members' threads, without the text Orochi wrote to hand results back. What a decision

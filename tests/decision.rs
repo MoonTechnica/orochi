@@ -1259,6 +1259,15 @@ async fn real_decision_model_reads_scale() {
             "鬼の数とか勝敗は似たゲームをベンチマークしてください",
         ),
         (false, "ログインしたよ。"),
+        (false, "え、antigravityとかgrokやmuseは？"),
+        (
+            false,
+            "いやそうじゃないよ。。。。 antigravityとかgrokやmuseのハーネスをこのサービス内で使えるようにしてないのかって聞いてる。",
+        ),
+        (
+            false,
+            "直接契約というかAPIキーだと思うんだけど幾つ必要になる想定？",
+        ),
         (false, "続けて"),
         (false, "この設計書をレビューして、危ない点を教えて"),
         (false, "競合3社を比べた短いレポートを書いて"),

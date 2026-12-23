@@ -35,6 +35,7 @@ pub async fn run(
     peer_name: Option<&str>,
 ) -> Result<u8> {
     crate::keeper::remember_config(config_path);
+    let program = Program::running();
     let store = Store::open(data)?;
     crate::activity::recorder::ASK_SECS.store(
         config.routines.ask_secs,
@@ -85,7 +86,7 @@ pub async fn run(
         .expect("activity store")
         .register_host(Some(thread), "headless")
         .context("this thread is already running in another process")?;
-    let _guard = Release {
+    let guard = Release {
         activity: activity.clone(),
         host: host.clone(),
     };
@@ -133,7 +134,10 @@ pub async fn run(
         thread.to_owned(),
         host.clone(),
         keys,
-        Duration::from_secs(config.activity.host_idle_secs),
+        Stay {
+            idle: Duration::from_secs(config.activity.host_idle_secs),
+            program: program.clone(),
+        },
         project_launches,
     ));
     let code = crate::chat::run_with(
@@ -155,7 +159,55 @@ pub async fn run(
     )
     .await;
     typist.abort();
+    drop(guard);
+    // Sent while this host was leaving for a newer program: whoever sent it saw a host.
+    if let Some(program) = program.filter(Program::replaced) {
+        let waiting = activity
+            .lock()
+            .expect("activity store")
+            .next_queued(thread)?
+            .is_some();
+        if waiting {
+            let global = [
+                "--config".into(),
+                config_path.into(),
+                "--data-dir".into(),
+                data.into(),
+            ];
+            spawn(&program.path, &global, data, thread)?;
+        }
+    }
     code
+}
+
+/// How long a host with nothing to do stays: `idle`, or until its program is replaced.
+struct Stay {
+    idle: Duration,
+    program: Option<Program>,
+}
+
+/// The program file this process was started from. An update puts another in its place, and
+/// a host that stays keeps the old behaviour; on macOS it also loses the app's permission to
+/// read the project's folder, so every agent it starts fails there (measured 2026-12-23).
+#[derive(Clone)]
+struct Program {
+    path: PathBuf,
+    built: (std::time::SystemTime, u64),
+}
+impl Program {
+    fn running() -> Option<Self> {
+        let path = std::env::current_exe().ok()?;
+        let built = Self::stamp(&path)?;
+        Some(Self { path, built })
+    }
+    fn stamp(path: &Path) -> Option<(std::time::SystemTime, u64)> {
+        let meta = std::fs::metadata(path).ok()?;
+        Some((meta.modified().ok()?, meta.len()))
+    }
+    /// A path with nothing at it is an update half way through.
+    fn replaced(&self) -> bool {
+        Self::stamp(&self.path).is_some_and(|now| now != self.built)
+    }
 }
 
 /// Types what the client wrote. A queued turn is a message; a control is the key or the
@@ -167,12 +219,14 @@ async fn feed(
     thread: String,
     host: String,
     keys: tokio::sync::mpsc::UnboundedSender<Key>,
-    idle: Duration,
+    stay: Stay,
     project_launches: Option<(PathBuf, PathBuf)>,
 ) {
+    let Stay { idle, program } = stay;
     let mut launches = tokio::task::JoinSet::new();
     let mut actions = tokio::task::JoinSet::new();
     let mut last = Instant::now();
+    let (mut looked, mut still) = (Instant::now(), 0);
     let line = |keys: &tokio::sync::mpsc::UnboundedSender<Key>, text: &str| {
         keys.send(Key::Paste(text.to_owned())).is_ok() && keys.send(Key::Enter).is_ok()
     };
@@ -259,6 +313,23 @@ async fn feed(
                 crate::brain::advance(&mut actions, &activity, &thread, data, config)
         {
             tracing::warn!(%error, "could not process Orochi Brain actions");
+        }
+        // Between two turns of one request nothing runs for a moment, so it is looked at twice.
+        if looked.elapsed() >= Duration::from_secs(1) {
+            looked = Instant::now();
+            let leaving = program.as_ref().is_some_and(Program::replaced)
+                && actions.is_empty()
+                && launches.is_empty()
+                && !crate::chat::holding()
+                && !activity
+                    .lock()
+                    .expect("activity store")
+                    .occupied(&thread)
+                    .unwrap_or(true);
+            still = if leaving { still + 1 } else { 0 };
+            if still >= 2 {
+                return;
+            }
         }
         let queued = activity
             .lock()
@@ -498,7 +569,10 @@ mod tests {
                 thread.clone(),
                 host,
                 keys,
-                Duration::from_secs(1),
+                Stay {
+                    idle: Duration::from_secs(1),
+                    program: None,
+                },
                 None,
             ),
         )

@@ -3459,6 +3459,73 @@ fn an_agents_question_waits_for_the_person_and_their_pick_goes_back_as_the_forms
 /// R2 and R7: a client queues a message, a headless host runs it, and the question it raises
 /// waits for that client rather than being guessed at. This is the whole control path of the
 /// desktop app, and it is testable without a GUI because every step is a row.
+/// An update puts another program in the place of the one an open conversation runs on. The old
+/// one kept answering for up to ten minutes, without the app's permission to read the project.
+#[test]
+fn an_idle_host_leaves_once_its_program_is_replaced() {
+    let mut workspace = Workspace::new();
+    workspace.config.activity.host_idle_secs = 600;
+    let data = workspace.dir.path().join("data");
+    let new = workspace.run(&["threads", "new", "--json"]);
+    success(&new);
+    let thread = serde_json::from_slice::<serde_json::Value>(&new.stdout).unwrap()["thread"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let binary = workspace.command().get_program().to_owned();
+    let installed = workspace.dir.path().join("orochi-installed");
+    std::fs::copy(&binary, &installed).unwrap();
+    let template = workspace.command();
+    let mut command = std::process::Command::new(&installed);
+    command
+        .args(template.get_args())
+        .args(["host", "--thread", &thread]);
+    for (key, value) in template.get_envs() {
+        match value {
+            Some(value) => command.env(key, value),
+            None => command.env_remove(key),
+        };
+    }
+    if let Some(dir) = template.get_current_dir() {
+        command.current_dir(dir);
+    }
+    let mut host = command
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let hosted = || {
+        let activity = orochi::activity::Activity::attach(&data, 30).unwrap();
+        orochi::chat::host::running(&activity, &thread).unwrap()
+    };
+    let until = |wanted: bool| {
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while hosted() != wanted {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "hosted is not {wanted}"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    until(true);
+    std::thread::sleep(Duration::from_secs(4));
+    assert!(hosted(), "nothing was replaced, so it stays");
+
+    let next = workspace.dir.path().join("orochi-next");
+    std::fs::copy(&binary, &next).unwrap();
+    std::fs::File::options()
+        .append(true)
+        .open(&next)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() + Duration::from_secs(5))
+        .unwrap();
+    std::fs::rename(&next, &installed).unwrap();
+    until(false);
+    assert!(host.wait().unwrap().success());
+}
+
 #[test]
 fn a_headless_host_runs_queued_turns_and_leaves_its_questions_for_a_client() {
     let mut workspace = Workspace::new();

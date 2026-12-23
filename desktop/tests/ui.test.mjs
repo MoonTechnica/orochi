@@ -2019,6 +2019,24 @@ test("a finished turn says how long it took, when it ended, what it changed and 
   assert.doesNotMatch(drawn, /Background agent/, "and its text is not drawn as a post");
 });
 
+test("Orochi's own wake and the status word a lead ends on are not shown as anyone's words", async () => {
+  const thread = structuredClone(recorded.thread);
+  thread.thread.status = "idle";
+  const item = thread.items[0];
+  thread.items = [
+    { ...item, kind: "user_message", text: "how many keys?", at: 1_000_000 },
+    { ...item, seq: 91, kind: "agent_message", text: "Two keys.\n\nSTATUS: blocked", at: 1_016_000 },
+    { ...item, seq: 92, turn: "t2", turn_origin: "persist", kind: "user_message", text: "Orochi (persistent level): not finished yet", at: 1_100_000 },
+    { ...item, seq: 93, turn: "t2", turn_origin: "persist", kind: "agent_message", text: "The STATUS: done line is explained here.", at: 1_110_000 },
+  ];
+  const { el } = await open({ thread });
+  const drawn = el("timeline").render();
+  assert.match(drawn, /Two keys\./);
+  assert.doesNotMatch(drawn, /STATUS: blocked/);
+  assert.doesNotMatch(drawn, /persistent level/);
+  assert.match(drawn, /The STATUS: done line is explained here/);
+});
+
 test("a conversation's helpers are listed where it is read, each with a way to stop it", async () => {
   const thread = structuredClone(recorded.thread);
   const live_seats = [

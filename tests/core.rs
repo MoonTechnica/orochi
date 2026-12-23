@@ -6249,6 +6249,34 @@ fn the_persistent_level_carries_a_request_on_until_its_plan_is_done_and_stops_by
         ["gather pricing and features", "write the report"]
     );
 
+    // A question is over once it is answered, whatever the conversation's level; a product that
+    // is still to be built, or a turn that broke off, is not.
+    let mut question = task.clone();
+    question.long_horizon = false;
+    let ask = |task: &_| Persisting::new("How many API keys do we need?", task, dir.path());
+    assert!(matches!(
+        ask(&question).next(None, None, hour),
+        Round::Stop(_)
+    ));
+    assert!(matches!(
+        ask(&question).next(Some(&p), None, hour),
+        Round::Go(_)
+    ));
+    let mut broke = ask(&question);
+    broke.failed = true;
+    assert!(matches!(broke.next(None, None, hour), Round::Go(_)));
+    question.whole = true;
+    assert!(matches!(
+        ask(&question).next(None, None, hour),
+        Round::Go(_)
+    ));
+    use orochi::chat::persist::spoken;
+    assert_eq!(spoken("Two keys.\n\n**STATUS: blocked**\n"), "Two keys.");
+    assert_eq!(
+        spoken("The STATUS: done line ends it."),
+        "The STATUS: done line ends it."
+    );
+
     // Open steps after the first turn: the lead is woken with them and the request.
     let mut persisting = Persisting::new(request, &task, dir.path());
     let Round::Go(text) = persisting.next(Some(&p), None, hour) else {

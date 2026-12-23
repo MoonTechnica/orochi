@@ -104,6 +104,18 @@ impl Persisting {
         let tree_moved =
             matches!((&self.mark.1, &tree), (Some(before), Some(now)) if before != now);
         let moved = plan_mark != self.mark.0 || tree_moved;
+        // A reply that left no plan and changed nothing was the answer to a question. Told from
+        // what happened: the decision model read one of three such questions as one (2026-12-23).
+        if self.rounds == 0
+            && planned.is_none()
+            && !moved
+            && !self.failed
+            && self.corrections.is_empty()
+            && !self.descriptor.whole
+            && !self.descriptor.long_horizon
+        {
+            return Round::Stop("persistent level · answered".into());
+        }
         let mark = (plan_mark, tree.or_else(|| self.mark.1.clone()));
         let repeated = self.prior.as_ref() == Some(&mark);
         // The first wake comes after the request's own turn, which is measured against the
@@ -147,6 +159,17 @@ impl Persisting {
         text.push_str(" When everything is done or blocked, end your reply with a last line `STATUS: done` or `STATUS: blocked`.");
         text.push_str(&format!("\n\nThe person's request:\n{}", self.request()));
         text
+    }
+}
+
+/// The reply without the closing word that is for Orochi and not for the person.
+pub fn spoken(reply: &str) -> &str {
+    match status_line(reply) {
+        Some(_) => {
+            let kept = reply.trim_end();
+            kept[..kept.rfind('\n').unwrap_or(0)].trim_end()
+        }
+        None => reply,
     }
 }
 
@@ -209,6 +232,8 @@ mod tests {
         rewrite(100);
         let metadata_mark = crate::context::tree_fingerprint(root.path()).unwrap();
         let mut run = request("update app", root.path());
+        // Not a question that its first reply answered.
+        run.descriptor.whole = true;
         rewrite(200);
         assert_ne!(
             crate::context::tree_fingerprint(root.path()).as_ref(),

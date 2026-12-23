@@ -3601,7 +3601,7 @@ function drawTimeline(thread, said = []) {
       const origin = item.turn_origin;
       // A routine's wake, or the greeting asked of an assistant just turned on, is Orochi's
       // text, not something anyone said: what it produced is the reply under it.
-      if (origin === "routine" || origin === "greeting") {
+      if (origin === "routine" || origin === "greeting" || origin === "persist") {
         host.append(turn);
         voice = null;
         continue;
@@ -3694,7 +3694,7 @@ function drawTimeline(thread, said = []) {
       const work = who === "lead" ? duty(item.role) : "";
       const node = post(
         {
-          who, duty: work, model: item.model, at: item.at, text: report ? brief(item.text) : item.text,
+          who, duty: work, model: item.model, at: item.at, text: report ? brief(withoutStatus(item.text)) : withoutStatus(item.text),
           agent: item.agent, provider: item.provider, openMember: report && item.member,
         },
         voice === who && doing === work && !report,
@@ -7360,6 +7360,11 @@ function reportsOf(thread) {
     if (item.kind === "agent_message" && item.member && !item.failed && item.text?.trim() && seats.has(item.seat_id)) last.set(item.seat_id, item);
   }
   return new Set([...last.values()].filter((item) => !/^\W*CHECK:/m.test(item.text)));
+}
+
+/// A reply without its closing `STATUS: done`, which is for Orochi and not for the person.
+function withoutStatus(words) {
+  return words.replace(/(^|\n)\s*[`*_]*STATUS:[`*_]*\s*(done|completed?|finished|blocked)[`*_.]*\s*$/i, "");
 }
 
 /// A report short enough for the channel, cut between paragraphs; the whole is in the thread.

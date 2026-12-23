@@ -299,7 +299,7 @@ pub fn presentation(
             body.extend(request.map(|r| format!("› {r}")));
         }
     }
-    let text = plain(&detail.text, DETAIL_CHARS);
+    let text = plain(crate::chat::persist::spoken(&detail.text), DETAIL_CHARS);
     if !text.is_empty() {
         body.push(match &detail.who {
             Some(who) => format!("{}: {text}", plain(who, 40)),

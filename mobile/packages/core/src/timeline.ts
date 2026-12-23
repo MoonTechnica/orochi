@@ -8,7 +8,7 @@ import type {
   Said,
   Thread,
 } from '@orochi/protocol';
-import { brief, dutyOf, reportsOf } from './duties';
+import { brief, dutyOf, reportsOf, withoutStatus } from './duties';
 import { memberState, type MemberState } from './status';
 import { A2UI, surfaceOf, type Surface } from './surface';
 import { toMs } from './time';
@@ -312,7 +312,7 @@ export function buildTimeline(input: TimelineInput): Entry[] {
       const origin = item.turn_origin;
       // A routine's wake, or the greeting asked of an assistant just turned on, is Orochi's
       // text, not something anyone said: what it produced is the reply under it.
-      if (origin === 'routine' || origin === 'greeting') {
+      if (origin === 'routine' || origin === 'greeting' || origin === 'persist') {
         voice = null;
         continue;
       }
@@ -446,7 +446,7 @@ export function buildTimeline(input: TimelineInput): Entry[] {
           provider: item.provider,
           model: item.model,
           at: item.at,
-          text: report ? brief(item.text) : item.text,
+          text: report ? brief(withoutStatus(item.text)) : withoutStatus(item.text),
           mine: false,
           mentions: [],
           mentionsYou: false,
