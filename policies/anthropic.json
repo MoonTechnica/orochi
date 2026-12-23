@@ -8,7 +8,7 @@
     "https://platform.claude.com/docs/en/about-claude/models/overview",
     "https://platform.claude.com/docs/en/about-claude/models/choosing-a-model"
   ],
-  "updated_at": "2026-09-24",
+  "updated_at": "2026-12-23",
   "models": [
     {
       "pattern": "haiku",
@@ -32,7 +32,7 @@
         0.91,
         0.85
       ],
-      "price_premium": 2.5,
+      "price_premium": 2.0,
       "use_for": "The highest available capability: agent sessions that run for hours, multistep deep research, analysis carried through to a finished artefact. Where a frontier model at high effort falls short."
     },
     {
@@ -45,7 +45,7 @@
         0.91,
         0.85
       ],
-      "use_for": "Complex agentic coding and enterprise work: multihour autonomous coding agents, large-scale refactoring, complex systems engineering. Most workloads start here."
+      "use_for": "Complex agentic coding and enterprise work: multihour autonomous coding agents, large-scale refactoring, complex systems engineering, vision-heavy work, computer use. Most workloads start here."
     },
     {
       "pattern": "sonnet",
@@ -57,7 +57,7 @@
         0.73,
         0.55
       ],
-      "use_for": "Speed and capability for everyday coding, agent and enterprise workloads: code generation, data analysis, agentic tool use."
+      "use_for": "Speed and capability for well-scoped coding, agent and enterprise workloads: bug fixes, targeted code generation, data analysis, content, agentic tool use."
     },
     {
       "pattern": "*",

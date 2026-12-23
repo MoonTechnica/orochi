@@ -746,6 +746,13 @@ impl<'a> Background<'a> {
         true
     }
 
+    /// Whether everyone still running only looks over the work, and there is someone.
+    pub fn only_checks(&self) -> bool {
+        !self.helpers.is_empty()
+            && self.waiting.is_empty()
+            && self.helpers.iter().all(|h| h.post.check)
+    }
+
     /// Cancel the background helpers belonging to the interrupted request.
     pub fn stop_request(&mut self, request: u64) {
         for helper in &self.helpers {

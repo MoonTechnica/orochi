@@ -147,12 +147,16 @@ def antigravity_pools(text):
 def parse_screen(kind, text, now):
     windows = []
     if kind == 'claude_usage':
-        # The Fable week is its own pool on the page, but the page names no model ID for it, so
+        # A family's week (Fable's) is its own pool on the page, but the page names no model ID for it, so
         # it is shown and never routed on: an agent-wide window would block every model at once.
+        # A label may carry a note after a dot (`Current week (all models) · 2x`, December 2026).
+        # A pool of one family is read under whatever name the page gives it, so the next family
+        # to get one needs no change here.
+        pools = [(f'Current week ({name})', f'seven_day_{name.lower()}', False)
+            for name in dict.fromkeys(re.findall(r'Current week \(([A-Za-z]+)\)', text))]
         for label, bucket, routes in [('Current session','five_hour',True),
-                ('Current week (all models)','seven_day',True),
-                ('Current week (Fable)','seven_day_fable',False)]:
-            m = re.search(re.escape(label) + r'\s*\n([^\n]+)\n([^\n]*)', text)
+                ('Current week (all models)','seven_day',True)] + pools:
+            m = re.search(re.escape(label) + r'(?:[ \t]+·[^\n]*)?[ \t]*\n([^\n]+)\n([^\n]*)', text)
             if not m: continue
             percent = re.search(r'(?<![\d.])(\d+(?:\.\d+)?)%\s+used', m[1])
             if percent and 0 <= float(percent[1]) <= 100:

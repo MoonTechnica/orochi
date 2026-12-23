@@ -348,6 +348,14 @@ pub struct TaskDescriptor {
     pub level: Option<Level>,
 }
 impl TaskDescriptor {
+    /// Work read as needing ordinary care, however much of it there is: nothing subtle, nothing
+    /// structural to decide and little left to guess. Unread work is not plain.
+    pub fn plain(&self) -> bool {
+        self.effort.is_some_and(|e| e < Complexity::Complex)
+            && !self.requires_architecture_change
+            && self.ambiguity < 0.5
+    }
+
     /// A descriptor for a decision that is not a task: what an adviser's or a proposal's own
     /// session is recorded under. Nothing in it is read from a repository.
     pub fn synthetic(task_type: &str, complexity: Complexity) -> Self {

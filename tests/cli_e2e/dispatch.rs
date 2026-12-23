@@ -430,3 +430,51 @@ fn retry_reuses_live_capabilities_and_never_probes_models_outside_the_roster() {
         2
     );
 }
+
+/// Antigravity says its account is spent as an ordinary reply and ends the turn normally. Taken
+/// for an answer, it left a helper's part undone and the account marked as working.
+#[test]
+fn a_reply_that_is_only_a_spent_account_goes_to_another_agent() {
+    let notice = "\n\u{26a0} Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 154h17m53s.\n";
+    for (reply, moved) in [
+        (notice.to_owned(), true),
+        // An answer that is about quotas is an answer.
+        (
+            format!("The page shows this when it runs out:{notice}"),
+            false,
+        ),
+    ] {
+        let mut w = Workspace::new();
+        let log = w.dir.path().join("requests.jsonl");
+        let mut spent = super::fixture("spent", "limit_said", "sol-test", &log);
+        spent.provider = super::Provider::GOOGLE;
+        spent.env.insert("MOCK_REPLY".into(), reply);
+        w.config.agents = vec![spent, super::fixture("other", "success", "sol-test", &log)];
+        w.config.profiles = vec![profile_from(
+            r#"
+            name = "first"
+            agents = ["spent"]
+            prefer = true
+            "#,
+        )];
+        w.config.scheduler.max_attempts = 2;
+        let output = super::chat(&w, "Implement endpoint\n");
+        success(&output);
+        let runs = w.store().recent_runs(10).unwrap();
+        let state = w.store().runtime().unwrap();
+        let account = &state[&("spent".to_owned(), "*".to_owned())];
+        let asked = runs.iter().any(|r| r.candidate.agent == "spent");
+        assert!(asked, "{runs:?}");
+        assert_eq!(
+            runs.iter().any(|r| r.candidate.agent == "other"),
+            moved,
+            "{runs:?}"
+        );
+        if moved {
+            let left = account.cooldown_until.unwrap() - orochi::types::now();
+            assert!((500_000..=556_000).contains(&left), "{left}");
+        } else {
+            assert!(account.cooldown_until.is_none());
+        }
+    }
+}

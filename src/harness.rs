@@ -217,6 +217,9 @@ pub struct Errors {
     /// Its provider's own wording for an account with nothing left, lowercase.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub limit: Vec<String>,
+    /// How it says so as the whole of a reply that ends normally, for one that does.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub reply: Vec<String>,
     /// A failure is the model's and never the agent's: one agent in front of many upstreams.
     #[serde(skip_serializing_if = "is_false")]
     pub model_scoped: bool,
@@ -609,7 +612,7 @@ impl Harness {
                 self.id
             );
         }
-        for phrase in &self.errors.limit {
+        for phrase in self.errors.limit.iter().chain(&self.errors.reply) {
             ensure!(
                 !phrase.trim().is_empty() && *phrase == phrase.to_lowercase(),
                 "{}: limit phrases are lowercase and not empty",
@@ -853,6 +856,16 @@ impl Set {
             .iter()
             .flat_map(|h| h.errors.limit.iter().map(String::as_str))
             .collect()
+    }
+    /// Whether a finished reply opens with this provider's words for a spent account, among those
+    /// known to give them as a reply.
+    pub fn says_spent(&self, provider: Provider, reply: &str) -> bool {
+        let reply = reply.to_lowercase();
+        self.harnesses
+            .iter()
+            .filter(|h| h.provider == provider)
+            .flat_map(|h| &h.errors.reply)
+            .any(|phrase| reply.starts_with(phrase.as_str()))
     }
     /// Reads a tool update's `_meta` in every harness's words. The paths are each harness's
     /// own namespace, so reading all of them cannot take one harness's field for another's,

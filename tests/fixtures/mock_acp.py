@@ -397,6 +397,11 @@ def silent_lead(request):
             assert actual in row["report"] and name + ".txt" in row["new"]
             reviewed.append({"name": name, "workspace_id": row["workspace_id"]})
         (proof / "reviews.json").write_text(json.dumps(rows))
+        # As a real agent does: an open tool call is not silence, however long the merge takes.
+        def call(kind, status):
+            send({"method": "session/update", "params": {"sessionId": session, "update": {
+                "sessionUpdate": kind, "toolCallId": "finish", "title": "finish_team", "status": status}}})
+        call("tool_call", "in_progress")
         outcome = tool("finish_team", workspaces=reviewed)
         (proof / "integrated.json").write_text(json.dumps(outcome))
         if case == "early":
@@ -404,6 +409,7 @@ def silent_lead(request):
             assert (root / "early.txt").read_text() == "prior"
             (root / "early.txt").write_text("BETA-29")
         assert not tool("list_work")["workspaces"]
+        call("tool_call_update", "completed")
         close_mailbox(proc)
         complete("Reviewed and integrated both reports.")
 
@@ -415,7 +421,8 @@ def parallel_implementation(text, count):
         name = re.search(r"You are `([a-z0-9-]+)`", text)[1]
         assert "Only change the assigned paths" in text
         assert "Cargo checks are centralized." in text
-        assert "PRIVATE_ROOT_MESSAGE" not in text
+        # The person's message reaches a helper only where the lead chose to attach it.
+        assert ("PRIVATE_ROOT_MESSAGE" in text) == bool(os.environ.get("MOCK_ATTACH")), text
         assert f"helper-{name}.txt" in text
         base = subprocess.check_output(["git","rev-parse","HEAD"], cwd=root).decode().strip()
         assert (root / "staged").read_text() == "staged user data"
@@ -459,8 +466,11 @@ def parallel_implementation(text, count):
     if (evidence / "started.json").exists():
         return
     proc, tool = mailbox_tools()
-    started_team = tool("start_team", constraints="Cargo checks are centralized.", assignments=[
+    attach = bool(os.environ.get("MOCK_ATTACH"))
+    started_team = tool("start_team", constraints="Cargo checks are centralized.",
+                        **({"attach_request": True} if attach else {}), assignments=[
         {"name":f"unit-{i}", "title":f"Implement module {i}", "task":f"Implement the independent part {i} in helper-unit-{i}.txt",
+         **({"difficulty": "hard" if i else "routine"} if attach else {}),
          "role":"engineer", "paths":[f"helper-unit-{i}.txt"]} for i in range(count)])
     (evidence / "started.json").write_text(json.dumps(started_team))
     expected = len(started_team["started"])
@@ -1161,6 +1171,8 @@ def finish(request):
     if behavior == "live_e2e":
         (root / "result.txt").write_text("OROCHI_E2E_OK\n")
     elif not os.environ.get("MOCK_READ_ONLY") and not os.environ.get("MOCK_PERSIST_STALL"):
+        if os.environ.get("MOCK_WRITES_LINES"):
+            (root / "large.txt").write_text("line\n" * int(os.environ["MOCK_WRITES_LINES"]))
         (root / "completed.txt").write_text("mock success\n")
     for i in range(int(os.environ.get("MOCK_LINES", "0"))):
         for part in (f"line {i + 1}: ", "the fixture keeps talking", "\n"):
@@ -1578,6 +1590,11 @@ for line in sys.stdin:
             # Refused with a rate limit (agent scope) on the prompts that contain MOCK_RATE_ON.
             send({"id": request["id"], "error": {"code": 429, "message": "rate limit exceeded", "data": {
                 "resetAt": int(time.time()) + int(os.environ.get("MOCK_RESET_IN", "3600")), "scope": "agent"}}})
+        elif behavior == "limit_said":
+            # Antigravity: the notice is the whole reply of a turn that ends normally.
+            send({"method": "session/update", "params": {"sessionId": session, "update": {
+                "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": os.environ["MOCK_REPLY"]}}}})
+            send({"id": request["id"], "result": {"stopReason": "end_turn"}})
         elif behavior in ("limit_text", "limit_details"):
             # Says when the limit lifts in its reply, and refuses with no reset in the error, as
             # Codex's usage limit does.

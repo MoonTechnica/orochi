@@ -47,7 +47,8 @@ pub struct Model {
     pub cloud: Option<Cloud>,
     /// Where a `complexity` score between 0 and 3 is cut into the four levels. A model's
     /// scores have its own spread, so the cuts are the model's, read from measurements.
-    pub cuts: [f64; 3],
+    /// The fourth is where its `effort` answer says the work is subtle (`read_effort`).
+    pub cuts: [f64; 4],
     /// What a model needs in memory to run locally, roughly, for the recommendation.
     pub memory_gb: u64,
     /// What was measured here on the 30 requests of `docs/real-validation-20261108.md`, as
@@ -136,7 +137,7 @@ pub const MODELS: &[Model] = &[
             bytes: 3_032_093_632,
         }),
         cloud: None,
-        cuts: [0.5, 1.5, 2.5],
+        cuts: [0.5, 1.5, 2.5, 1.5],
         memory_gb: 8,
         measured: Some((26, 30)),
         english_only: false,
@@ -152,7 +153,7 @@ pub const MODELS: &[Model] = &[
             bytes: 3_033_489_824,
         }),
         cloud: None,
-        cuts: [0.6, 1.4, 2.2],
+        cuts: [0.6, 1.4, 2.2, EFFORT_DEEP],
         memory_gb: 8,
         measured: Some((25, 30)),
         english_only: false,
@@ -168,7 +169,7 @@ pub const MODELS: &[Model] = &[
             bytes: 356_866_496,
         }),
         cloud: None,
-        cuts: [0.5, 1.5, 2.5],
+        cuts: [0.5, 1.5, 2.5, EFFORT_DEEP],
         memory_gb: 2,
         measured: Some((11, 30)),
         english_only: false,
@@ -184,7 +185,7 @@ pub const MODELS: &[Model] = &[
             bytes: 449_397_600,
         }),
         cloud: None,
-        cuts: [0.5, 1.5, 2.5],
+        cuts: [0.5, 1.5, 2.5, EFFORT_DEEP],
         memory_gb: 2,
         measured: Some((18, 30)),
         english_only: true,
@@ -200,7 +201,7 @@ pub const MODELS: &[Model] = &[
             bytes: 168_166_496,
         }),
         cloud: None,
-        cuts: [0.5, 1.5, 2.5],
+        cuts: [0.5, 1.5, 2.5, EFFORT_DEEP],
         memory_gb: 1,
         measured: Some((12, 30)),
         english_only: false,
@@ -214,7 +215,7 @@ pub const MODELS: &[Model] = &[
             provider: "typesafe",
             id: "jev-1.14.0",
         }),
-        cuts: [0.5, 1.5, 2.5],
+        cuts: [0.5, 1.5, 2.5, EFFORT_DEEP],
         memory_gb: 0,
         measured: None,
         english_only: false,
@@ -228,7 +229,7 @@ pub const MODELS: &[Model] = &[
             provider: "openai",
             id: "gpt-6-luna",
         }),
-        cuts: [0.5, 1.5, 2.5],
+        cuts: [0.5, 1.5, 2.5, EFFORT_DEEP],
         memory_gb: 0,
         measured: None,
         english_only: false,
@@ -278,7 +279,11 @@ const EFFORT_DEEP: f64 = 1.0;
 /// takes only where the work's size is no more than `Normal`.
 const EFFORT_LIGHT: f64 = 0.6;
 
-fn read_effort(answers: &Value) -> Option<Complexity> {
+/// `Complex` for work read as subtle, `Simple` for routine work, `Normal` for what needs
+/// ordinary care however much of it there is. Measured on lev (2026-12-23, eighteen requests in
+/// Japanese and English): plain work, a six-module package included, read 0.17 to 1.45 and
+/// subtle work 1.59 to 1.93, so its own cut is 1.5; at 1.0 every sizeable request read as subtle.
+fn read_effort(answers: &Value, deep: f64) -> Option<Complexity> {
     let p = |k: &str| {
         answers["effort"]["probabilities"][k]
             .as_f64()
@@ -289,12 +294,12 @@ fn read_effort(answers: &Value) -> Option<Complexity> {
         return None;
     }
     let depth = (p("moderate") + 2.0 * p("deep")) / total;
-    if depth >= EFFORT_DEEP {
+    if depth >= deep {
         Some(Complexity::Complex)
     } else if depth <= EFFORT_LIGHT {
         Some(Complexity::Simple)
     } else {
-        None
+        Some(Complexity::Normal)
     }
 }
 
@@ -334,6 +339,11 @@ const MAX_TASK_CHARS: usize = 4000;
 const RAISE: f64 = 0.8;
 /// A name in `suited`, `prefer` or `avoid` is taken only where the model is this sure of it.
 const NAME: f64 = 0.6;
+/// For large work the leader in `suited` is also taken when it is this likely and twice as
+/// likely as any other. The probability is shared between every model on the roster, so with
+/// twelve of them "build this whole game" gave Fable 0.28 and the next 0.14, and in 124
+/// recorded runs no name had ever reached `NAME` (measured 2026-12-23).
+const LEADS: f64 = 0.25;
 const NONE: &str = "none";
 
 /// Whether the request says how far to take it (`types::Level`), apart from what it asks.
@@ -652,7 +662,7 @@ pub fn state(task: &str, remembered: Option<&Value>) -> Value {
     Value::Array(state)
 }
 
-fn level(score: f64, cuts: &[f64; 3]) -> Complexity {
+fn level(score: f64, cuts: &[f64; 4]) -> Complexity {
     if score < cuts[0] {
         Complexity::Simple
     } else if score < cuts[1] {
@@ -669,7 +679,7 @@ fn level(score: f64, cuts: &[f64; 3]) -> Complexity {
 /// where an unsure decision model goes, and measured it was wrong every time it went there.
 pub fn interpret(
     answers: &Value,
-    cuts: &[f64; 3],
+    cuts: &[f64; 4],
     heuristic: &TaskDescriptor,
 ) -> Option<Classification> {
     let choice = |name: &str| -> Option<(String, f64)> {
@@ -715,11 +725,20 @@ pub fn interpret(
     c.requires_web = noul("requires_web");
     c.requires_image = noul("requires_image");
     c.collaborative = noul("collaborative");
-    c.suited = named("suited");
+    c.suited = named("suited").or_else(|| {
+        let (name, p) = choice("suited").filter(|(n, _)| n != NONE)?;
+        let next = answers["suited"]["probabilities"]
+            .as_object()?
+            .iter()
+            .filter(|(other, _)| **other != name)
+            .filter_map(|(_, p)| p.as_f64())
+            .fold(0.0, f64::max);
+        (complexity >= Complexity::Complex && p >= LEADS && p >= 2.0 * next).then_some(name)
+    });
     c.prefer = named("prefer");
     c.avoid = named("avoid");
     c.pace = read_pace(answers, "pace");
-    c.effort = read_effort(answers);
+    c.effort = read_effort(answers, cuts[3]);
     c.level = read_level(answers);
     Some(c)
 }
@@ -730,7 +749,7 @@ pub struct Target {
     pub api: Api,
     pub model: String,
     pub key: Option<String>,
-    pub cuts: [f64; 3],
+    pub cuts: [f64; 4],
     pub english_only: bool,
 }
 
@@ -773,7 +792,9 @@ pub async fn warm(config: &DecisionConfig, data: &Path) {
 
 pub async fn target(config: &DecisionConfig, data: &Path) -> Result<Target> {
     let known = model(&config.model);
-    let cuts = known.map(|m| m.cuts).unwrap_or([0.5, 1.5, 2.5]);
+    let cuts = known
+        .map(|m| m.cuts)
+        .unwrap_or([0.5, 1.5, 2.5, EFFORT_DEEP]);
     let english_only = known.is_some_and(|m| m.english_only);
     match config.backend {
         Some(DecisionBackend::Local) => {

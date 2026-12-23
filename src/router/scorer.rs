@@ -27,6 +27,10 @@ const SUITED: f64 = 0.35;
 /// does the reverse, by less. An Orochi heuristic, not measured.
 const SCARCE_TILT: f64 = 0.5;
 const PLENTY_TILT: f64 = 0.15;
+/// The same for work asked for as complex or beyond: Anthropic and OpenAI both say to begin such
+/// work on the stronger model, and 0.15 never reached past the cheaper one (2026-12-22: a game's
+/// design ran on Sonnet with 98% of the week left). An Orochi heuristic, not measured.
+const PLENTY_TILT_HARD: f64 = 0.45;
 
 /// Cost multiplier from what the account has left (`quota::headroom`) and the model's tier. With
 /// room the stronger model is worth its price, and short of it the faster one is. It reorders
@@ -49,7 +53,12 @@ pub fn headroom_tilt(tier: &str, headroom: f64, difficulty: Complexity) -> f64 {
     } else {
         SCARCE_TILT * scarce
     };
-    1.0 + rank * (scarce_side - PLENTY_TILT * plenty)
+    let room = if fits_small || rank < 0.0 {
+        PLENTY_TILT
+    } else {
+        PLENTY_TILT_HARD
+    };
+    1.0 + rank * (scarce_side - room * plenty)
 }
 
 pub struct ScoringContext<'a> {
@@ -141,16 +150,34 @@ pub(crate) fn for_execution(
     } else {
         Vec::new()
     };
-    let difficulty = cx.difficulty.unwrap_or(task.complexity);
-    // The reasoning rung: a phase's or a pace's difficulty where one is given, else the work's
-    // size, raised where the decision model read it as needing deep thought. The price is read
-    // from the same ladder, so choosing it here prices it too.
-    // Read as routine, ordinary-sized work is asked of the lowest rung; larger work keeps the
-    // rung its size asks for, whatever was read.
+    // Large is not deep. Plain work is more steps, not harder ones, so however large it is a
+    // model is asked for no more than complex work.
+    let plain = cx.difficulty.is_none() && task.plain();
+    let difficulty = cx.difficulty.unwrap_or(if plain {
+        task.complexity.min(Complexity::Complex)
+    } else {
+        task.complexity
+    });
+    // The reasoning rung: a phase's or a pace's difficulty where one is given, else how subtle
+    // the work was read to be, and only where nothing read it its size. The rung above `high` is
+    // for whoever asks for more thought and for work carried through to its end. The price is read from the same ladder, so choosing it
+    // here prices it too. Measured 2026-12-23 on one 300-line job read as `extreme`: Opus took
+    // 353 s at `xhigh`, 256 s at `high` and 153 and 237 s at its own default (`medium`, where
+    // its maker says to start).
     let task_thought = cx.difficulty.unwrap_or(match task.effort {
+        // Routine, ordinary-sized work is asked of the lowest rung.
         Some(Complexity::Simple) if task.complexity == Complexity::Normal => Complexity::Simple,
-        Some(effort) => effort.max(task.complexity),
-        None => task.complexity,
+        // Long work is known to be long at the persistent level (a new project's first turn is at
+        // it), never from how a request reads: there subtle work is worth the rung above, which
+        // Anthropic keeps for coding of over half an hour.
+        Some(effort) if effort >= Complexity::Complex && cx.persist => Complexity::Extreme,
+        Some(effort) if effort >= Complexity::Complex => Complexity::Complex,
+        Some(_) => task.complexity.min(Complexity::Normal),
+        None => match task.complexity {
+            Complexity::Extreme => Complexity::Complex,
+            Complexity::Complex => Complexity::Normal,
+            smaller => smaller,
+        },
     });
     let overrides = cx.overrides;
     // ACP advertises nothing about browsing, web access or image generation, so what is known
@@ -354,7 +381,7 @@ pub(crate) fn for_execution(
                 && effort_rule.is_none()
                 && !cx.persist
                 && cx.difficulty.is_none()
-                && task.effort.is_none()
+                && task.effort.is_none_or(|e| e == Complexity::Normal)
                 && task.pace.is_none()
                 && let Some(selector) = &model.reasoning
                 && let Some(current) = reasoning.as_deref()
@@ -720,18 +747,29 @@ pub(crate) fn for_execution(
     // The most capable models are for the work that needs them. For simple and normal work they
     // are set aside while another capable candidate is there, and kept when nothing else is.
     // A seat at a level that keeps working is not: the person chose the persistent level, and
-    // the model that offers one is what it asks for.
-    if matches!(task.complexity, Complexity::Simple | Complexity::Normal) {
+    // the model that offers one is what it asks for. Plain work is set aside from them at any
+    // size: measured 2026-12-23 on a six-module package, Sonnet took 221 and 315 s and Opus 532,
+    // and both passed every hidden check.
+    if plain || matches!(task.complexity, Complexity::Simple | Complexity::Normal) {
+        // For work carried through to its end, the one it was read as being for is not held
+        // back: hours of work are what the dearest models say they are for.
+        let long_fit = |c: &ExecutionCandidate| {
+            cx.persist
+                && task
+                    .suited
+                    .as_ref()
+                    .is_some_and(|name| c.model.to_lowercase().contains(name.as_str()))
+        };
         let reserved = |c: &ExecutionCandidate| {
-            cx.policies.get(c.provider).model_rule(&c.model).tier == "frontier"
-                // Nor one the person wrote a note for, where the work was read as that: their
-                // word for the route is what the reserve would otherwise overrule (measured
-                // 2026-12-18: "polish the lobby's graphics" named Astra and ran on Luna).
-                && !c.spoken_for
-                && !c
-                    .reasoning_level
-                    .as_deref()
-                    .is_some_and(crate::effort::persists)
+            let frontier = cx.policies.get(c.provider).model_rule(&c.model).tier == "frontier";
+            let persists = c
+                .reasoning_level
+                .as_deref()
+                .is_some_and(crate::effort::persists);
+            // Nor one the person wrote a note for, where the work was read as that: their
+            // word for the route is what the reserve would otherwise overrule (measured
+            // 2026-12-18: "polish the lobby's graphics" named Astra and ran on Luna).
+            frontier && !(c.spoken_for || persists || long_fit(c))
         };
         if candidates.iter().any(|c| !reserved(c)) {
             candidates.retain(|c| !reserved(c));

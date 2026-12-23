@@ -183,6 +183,30 @@ fn an_unsure_general_never_replaces_a_specific_heuristic_label_and_flags_need_co
     assert!(decision::interpret(&invented, &cuts, &heuristic).is_none());
 }
 
+/// The roster shares one probability, so a clear leader is enough for large work; small work and
+/// a close second keep price and difficulty in charge.
+#[test]
+fn large_work_takes_the_model_that_clearly_leads_and_small_work_needs_conviction() {
+    let root = tempfile::tempdir().unwrap();
+    let heuristic = profiler::profile("Build the game", root.path());
+    let cuts = decision::model("lev").unwrap().cuts;
+    let suited = |complexity: f64, probabilities: serde_json::Value| {
+        let answers = json!({
+            "task_type": {"choice": "implementation"},
+            "complexity": {"score": complexity},
+            "suited": {"choice": "fable", "probabilities": probabilities},
+        });
+        decision::interpret(&answers, &cuts, &heuristic)
+            .unwrap()
+            .suited
+    };
+    let leads = json!({"fable": 0.28, "pro": 0.14, "none": 0.08});
+    assert_eq!(suited(2.57, leads.clone()).as_deref(), Some("fable"));
+    assert_eq!(suited(0.3, leads), None);
+    assert_eq!(suited(2.57, json!({"fable": 0.30, "sonnet": 0.23})), None);
+    assert_eq!(suited(2.57, json!({"fable": 0.12, "sonnet": 0.03})), None);
+}
+
 #[test]
 fn a_team_the_user_asked_for_in_words_no_keyword_knows_is_read_from_the_decision_model_only_when_sure()
  {
@@ -500,7 +524,7 @@ async fn a_model_whose_download_does_not_match_its_pinned_checksum_is_never_kept
             bytes: 13,
         }),
         cloud: None,
-        cuts: [0.5, 1.5, 2.5],
+        cuts: [0.5, 1.5, 2.5, 1.0],
         memory_gb: 0,
     }));
     let data = tempfile::tempdir().unwrap();
@@ -568,7 +592,7 @@ async fn a_local_model_downloads_resumes_after_a_cut_starts_one_shared_server_an
             bytes: gguf.len() as u64,
         }),
         cloud: None,
-        cuts: [0.5, 1.5, 2.5],
+        cuts: [0.5, 1.5, 2.5, 1.0],
         memory_gb: 0,
     }));
     let data = tempfile::tempdir().unwrap();
@@ -1058,7 +1082,7 @@ fn the_decision_model_reads_how_hard_to_think_and_its_model_list_fits_its_contex
         decision::interpret(&routine, &cuts, &heuristic)
             .unwrap()
             .effort,
-        None
+        Some(Complexity::Normal)
     );
     // A typo, as lev read it: plainly routine, which asks for the lowest rung.
     let light = json!({
@@ -1071,6 +1095,21 @@ fn the_decision_model_reads_how_hard_to_think_and_its_model_list_fits_its_contex
             .effort,
         Some(Complexity::Simple)
     );
+    // Sizeable plain work as lev read it is not subtle by lev's own cut; a race is.
+    let lev = decision::model("lev").unwrap().cuts;
+    for (light, moderate, deep, expected) in [
+        (0.18, 0.19, 0.63, Complexity::Normal),
+        (0.07, 0.11, 0.82, Complexity::Complex),
+    ] {
+        let read = json!({
+            "task_type": {"choice": "implementation", "probabilities": {"implementation": 0.9}},
+            "effort": {"choice": "deep", "probabilities": {"light": light, "moderate": moderate, "deep": deep}},
+        });
+        assert_eq!(
+            decision::interpret(&read, &lev, &heuristic).unwrap().effort,
+            Some(expected)
+        );
+    }
     let questions = decision::questions(&json!({}), &[], false);
     assert_eq!(questions["effort"]["type"], "choice");
 

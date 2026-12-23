@@ -1209,6 +1209,9 @@ pub struct ManagerConfig {
     /// split; `lead` hands the lead the whole request and lets it divide and delegate
     /// (`docs/org-design.md`).
     pub drive: String,
+    /// At the standard level a complex coding request is read once by an independent reviewer
+    /// when it changed at least this many lines. 0 never does.
+    pub review_lines: usize,
 }
 impl Default for ManagerConfig {
     fn default() -> Self {
@@ -1216,6 +1219,7 @@ impl Default for ManagerConfig {
             enabled: true,
             apply: "ask".into(),
             drive: "phases".into(),
+            review_lines: 400,
         }
     }
 }

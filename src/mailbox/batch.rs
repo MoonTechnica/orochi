@@ -8,6 +8,8 @@ use crate::{collaboration::graph::overlap, router::roles::MAX_TEAM};
 struct Team {
     assignments: Vec<Assignment>,
     constraints: Option<String>,
+    #[serde(default)]
+    attach_request: bool,
 }
 
 #[derive(serde::Deserialize)]
@@ -18,17 +20,29 @@ struct Assignment {
     task: String,
     paths: Vec<String>,
     role: Option<String>,
+    difficulty: Option<Difficulty>,
+}
+
+/// How hard the lead, who has seen the work, says a part is. It chooses the part's model and
+/// reasoning; how much there is of it does not.
+#[derive(serde::Deserialize, serde::Serialize, Clone, Copy)]
+#[serde(rename_all = "lowercase")]
+enum Difficulty {
+    Routine,
+    Ordinary,
+    Hard,
 }
 
 pub(super) fn tool() -> Value {
-    json!({"name":"start_team","description":"Delegate independent implementation as one batch. Each accepted writer starts from the same Git snapshot in its own worktree. Give each a unique name, a self-contained task, and disjoint project-relative files or folders. Omit shared files and dependent work. Put only short, relevant, non-secret constraints shared by all assignments in constraints. Relay later corrections directly to affected teammates with send_message, without expanding their assigned paths. Check the started and deferred lists. Integrate only after each report arrives.",
+    json!({"name":"start_team","description":"Delegate independent implementation as one batch. Each accepted writer starts from the same Git snapshot in its own worktree. Give each a unique name, a task, and disjoint project-relative files or folders. Where the request already states a part's requirements, set attach_request and Orochi gives every assignment the user's message word for word: then name the part in a line or two and add only what the message does not say (interfaces you settled, facts from the code). Do not attach a message that holds a secret; write a self-contained task instead. Omit shared files and dependent work. Put only short, relevant, non-secret constraints shared by all assignments in constraints. Relay later corrections directly to affected teammates with send_message, without expanding their assigned paths. Check the started and deferred lists. Integrate only after each report arrives.",
         "inputSchema":{"type":"object","required":["assignments"],"additionalProperties":false,
-            "properties":{"constraints":{"type":"string","maxLength":1000,"description":"Optional shared requirements or user corrections relevant to every assignment. Summarize them without secrets or conversation history."},"assignments":{"type":"array","minItems":1,"maxItems":MAX_TEAM-1,"items":{
+            "properties":{"attach_request":{"type":"boolean","description":"Give every assignment the user's message word for word, instead of copying requirements into each task."},"constraints":{"type":"string","maxLength":1000,"description":"Optional shared requirements or user corrections relevant to every assignment. Summarize them without secrets or conversation history."},"assignments":{"type":"array","minItems":1,"maxItems":MAX_TEAM-1,"items":{
                 "type":"object","additionalProperties":false,"required":["name","title","task","paths"],
                 "properties":{
                     "name":{"type":"string","pattern":"^[a-z0-9-]{1,24}$"},
                     "title":{"type":"string","minLength":1,"maxLength":MAX_TITLE},
                     "task":{"type":"string","minLength":1,"maxLength":MAX_TASK},
+                    "difficulty":{"type":"string","enum":["routine","ordinary","hard"],"description":"Chooses the model for this part. routine: mechanical edits. ordinary: work whose result can be checked by running it, however much or intricate. hard: only where a mistake would not show when it is run (races, security, a design with no clear right answer)."},
                     "role":{"type":"string","pattern":"^[a-z0-9-]{1,24}$","description":"Optional writing role, for example engineer or a subteam lead."},
                     "paths":{"type":"array","minItems":1,"maxItems":32,"items":{"type":"string","maxLength":512}}
                 }
@@ -131,8 +145,7 @@ impl Mailbox {
         )?;
         for a in team.assignments {
             let id = self.request_agent_workspace(peer, &a.name, &a.title, &a.task, true)?;
-            let payload =
-                json!({"batch":batch,"paths":a.paths,"role":a.role,"constraints":team.constraints});
+            let payload = json!({"batch":batch,"paths":a.paths,"role":a.role,"difficulty":a.difficulty,"attach_request":team.attach_request,"constraints":team.constraints});
             transaction.execute(
                 "UPDATE agent_requests SET payload=?2 WHERE id=?1",
                 params![id, payload.to_string()],

@@ -1101,25 +1101,67 @@ fn changing_roles_between_turns_updates_the_resumed_leads_brief() {
     );
 }
 
+/// One session does a request however large it reads; only its result, measured in lines, adds
+/// one independent reading, and what that finds goes back to the session that wrote it.
 #[test]
-fn chat_splits_only_the_work_that_needs_more_than_one_agent() {
-    let w = Workspace::new();
-    // A small request stays one turn; a whole-system rewrite is planned first.
-    success(&chat(
-        &w,
-        "fix the typo in the header\nrewrite the entire architecture from scratch\n",
-    ));
-    // The implementation gets a read-only seat beside it; only the steps themselves count here.
-    let prompts: Vec<_> = session_requests(&w)
-        .into_iter()
-        .filter(|r| r.0 == "session/prompt" && !r.2.contains("you cannot, every write tool"))
-        .map(|r| r.2)
-        .collect();
-    assert_eq!(prompts.len(), 4);
-    assert!(prompts[0].ends_with("fix the typo in the header"));
-    assert!(prompts[1].contains("Plan the work first"));
-    assert!(prompts[2].contains("following the plan above"));
-    assert!(prompts[3].contains("Review"));
+fn a_large_change_is_reviewed_once_and_corrected_in_the_session_that_made_it() {
+    let run = |lines: &str, review: &str, setup: &dyn Fn(&mut Workspace)| {
+        let mut w = Workspace::new();
+        for args in [
+            &["init", "-q"][..],
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.com",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "base",
+            ][..],
+        ] {
+            assert!(
+                Command::new("git")
+                    .args(args)
+                    .current_dir(w.dir.path().join("repo"))
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        for (key, value) in [("MOCK_WRITES_LINES", lines), ("MOCK_REVIEW_REPLY", review)] {
+            w.config.agents[0].env.insert(key.into(), value.into());
+        }
+        setup(&mut w);
+        success(&chat(&w, "rewrite the entire architecture from scratch\n"));
+        session_requests(&w)
+            .into_iter()
+            .filter(|r| r.0 == "session/prompt")
+            .collect::<Vec<_>>()
+    };
+    let small = run("10", "VERDICT: fix", &|_| {});
+    assert_eq!(small.len(), 1, "{small:?}");
+    assert!(!small[0].2.contains("Plan the work first"));
+    assert!(small[0].2.contains("in this one session"), "{}", small[0].2);
+
+    let sound = run("500", "Nothing wrong.\nVERDICT: ok", &|_| {});
+    assert_eq!(sound.len(), 2, "{sound:?}");
+    assert!(sound[1].2.contains("git diff"), "{}", sound[1].2);
+    assert_ne!(
+        sound[0].1, sound[1].1,
+        "the reader starts with a clean context"
+    );
+
+    let wrong = run("500", "Orders race.\nVERDICT: fix", &|_| {});
+    assert_eq!(wrong.len(), 3, "{wrong:?}");
+    assert!(wrong[2].2.contains("Orders race."));
+    assert_eq!(wrong[2].1, wrong[0].1, "the correction left its session");
+
+    let off = run("500", "VERDICT: fix", &|w| {
+        w.config.manager.review_lines = 0
+    });
+    assert_eq!(off.len(), 1, "{off:?}");
 }
 
 #[test]
@@ -1147,7 +1189,7 @@ fn chat_plans_and_checks_complex_non_coding_deliverables() {
         ),
     ] {
         let w = Workspace::new();
-        let output = chat(&w, &format!("{task}\n"));
+        let output = chat(&w, &format!("/team {task}\n"));
         success(&output);
         let prompts: Vec<_> = session_requests(&w)
             .into_iter()
@@ -1232,7 +1274,7 @@ fn a_staged_discussion_continues_with_its_panel_after_review() {
 
 /// The design step may divide the work into parts for Orochi to order. That answer is for
 /// Orochi: it never reaches the transcript or the next step's handover. Off a terminal, where
-/// nobody can be asked before several agents start writing, the work stays one turn.
+/// nobody can be asked first, the lead is given the parts to hand out within its own turn.
 #[test]
 fn a_divided_design_stays_one_turn_off_a_terminal_and_its_parts_stay_out_of_sight() {
     let mut w = Workspace::new();
@@ -1241,7 +1283,7 @@ fn a_divided_design_stays_one_turn_off_a_terminal_and_its_parts_stay_out_of_sigh
         "MOCK_DESIGN_REPLY".into(),
         format!("Build alpha and beta side by side.\n```json\n{parts}\n```\n"),
     );
-    let output = chat(&w, "rewrite the entire architecture from scratch\n");
+    let output = chat(&w, "/team rewrite the entire architecture from scratch\n");
     success(&output);
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
@@ -1262,6 +1304,19 @@ fn a_divided_design_stays_one_turn_off_a_terminal_and_its_parts_stay_out_of_sigh
     assert!(prompts[0].contains("\"parts\""), "{}", prompts[0]);
     assert!(prompts[1].contains("From the previous step:\nBuild alpha and beta side by side."));
     assert!(!prompts[1].contains("\"parts\""), "{}", prompts[1]);
+    // The lead that carries it out is told what divides, and to hand it out.
+    assert!(
+        prompts[1].contains("alpha ‖ beta")
+            && prompts[1].contains("- beta: build beta · writes beta")
+            && prompts[1].contains("start them together with start_team"),
+        "{}",
+        prompts[1]
+    );
+    assert!(
+        !prompts[2].contains("start them together with start_team"),
+        "{}",
+        prompts[2]
+    );
     assert!(!w.dir.path().join("data/collaborations").exists());
 
     // JSON that is not the division of the work is part of the answer, and stays in it.
@@ -1270,7 +1325,10 @@ fn a_divided_design_stays_one_turn_off_a_terminal_and_its_parts_stay_out_of_sigh
         "MOCK_DESIGN_REPLY".into(),
         "Keep the config as:\n```json\n{\"partsList\": 1}\n```\n{\"particle\": true}\n".into(),
     );
-    let output = chat(&plain, "rewrite the entire architecture from scratch\n");
+    let output = chat(
+        &plain,
+        "/team rewrite the entire architecture from scratch\n",
+    );
     success(&output);
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(

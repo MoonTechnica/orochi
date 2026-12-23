@@ -72,6 +72,27 @@ fn workers_snapshot_dirty_files_without_changing_the_source_index_and_keep_resul
     assert_ne!(resumed.directory, other.directory);
     assert!(other.workspaces.is_empty());
 }
+/// What running the work leaves behind is no edit: in a repository with no `.gitignore` for it,
+/// a helper's `__pycache__` was refused as outside its assignment, and its result with it.
+#[test]
+fn caches_left_by_running_the_work_are_neither_merged_nor_held_against_a_helper() {
+    let repo = repository();
+    let root = repo.path().canonicalize().unwrap();
+    let directory = directory(&Default::default(), &root, "one");
+    let mut state = Workspaces::open(&root, &directory).unwrap();
+    let work = state.create("worker").unwrap();
+    state.workspaces[0].paths = vec!["kit/a.py".to_owned()];
+    std::fs::create_dir_all(work.join("kit/__pycache__")).unwrap();
+    std::fs::write(work.join("kit/a.py"), "a = 1\n").unwrap();
+    std::fs::write(work.join("kit/__pycache__/a.cpython-313.pyc"), "x").unwrap();
+    let closed = state
+        .close("worker", Finish::Merge, &Tools::default(), "part")
+        .unwrap();
+    assert_eq!(closed.error, None);
+    assert_eq!(closed.merged, ["kit/a.py"]);
+    assert!(root.join("kit/a.py").exists());
+    assert!(!root.join("kit/__pycache__").exists());
+}
 #[test]
 fn invalid_names_and_non_git_sources_fail_without_modifying_source() {
     let dir = tempfile::tempdir().unwrap();

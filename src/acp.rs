@@ -1969,6 +1969,16 @@ impl Client {
         }
         classified.for_agent(&self.config)
     }
+    /// A finished turn that was only the provider's notice of a spent account.
+    fn spent(&self) -> Option<AgentError> {
+        let observed = self.observations.lock().expect("observation mutex");
+        if !observed.calls.summary().empty() {
+            return None;
+        }
+        ProviderAdapter(self.config.provider)
+            .spent_reply(&observed.reply, crate::types::now())
+            .map(|error| error.for_agent(&self.config))
+    }
     pub(crate) fn answer_tail(&self) -> String {
         let observed = self.observations.lock().expect("observation mutex");
         observed.reply[observed.answer_start..].to_string()
@@ -2726,7 +2736,7 @@ impl Client {
             Ok(()) = malformed => Err(self.classify("ACP prompt failed", true)),
             result = tokio::time::timeout(timeout, turn) => match result {
                 Ok(Ok(reason)) => match reason {
-                    StopReason::EndTurn => Ok(true),
+                    StopReason::EndTurn => self.spent().map_or(Ok(true), Err),
                     StopReason::MaxTokens => Ok(false),
                     StopReason::MaxTurnRequests => Err(AgentError::new(ErrorKind::TurnLimit, "agent reached its request limit for this turn")),
                     StopReason::Refusal => Err(AgentError::new(ErrorKind::Refusal, "agent declined the request")),

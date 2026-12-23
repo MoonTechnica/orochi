@@ -5,7 +5,7 @@ use super::{profiler, roles};
 use crate::{
     config::{Config, OrgConfig},
     storage::Store,
-    types::{Complexity, Level, RuntimeStatus, TaskDescriptor, now},
+    types::{Complexity, Level, RuntimeState, RuntimeStatus, TaskDescriptor, now},
 };
 use serde::Serialize;
 use std::{collections::BTreeSet, path::Path};
@@ -34,6 +34,12 @@ pub struct Staffing {
     pub requested: Option<usize>,
     pub reason: &'static str,
     pub base: Option<String>,
+    /// See [`Self::lead_first`].
+    #[serde(skip)]
+    lead_first: bool,
+    /// The person asked for the work to be done side by side.
+    #[serde(skip)]
+    divide: bool,
 }
 
 /// Account-level pressure only. A single model in cooldown must not close all the other lanes.
@@ -87,6 +93,25 @@ pub fn capacity(
     (cap, reason)
 }
 
+/// How long an answer from an account stands for the account working.
+const ANSWERED_SECS: i64 = 7 * 86_400;
+
+fn working(state: &RuntimeState, at: i64) -> bool {
+    state.effective_status(at) == RuntimeStatus::Available
+        && state.last_success_at.is_some_and(|good| {
+            at - good < ANSWERED_SECS && state.last_failure_at.is_none_or(|bad| good > bad)
+        })
+}
+
+fn low_until_reset(snapshot: &crate::quota_sources::Snapshot, at: i64) -> bool {
+    snapshot.windows.iter().any(|window| {
+        window.affects_routing
+            && window.model.is_none()
+            && window.remaining < 0.15
+            && window.reset_at.is_some_and(|reset| reset > at)
+    })
+}
+
 pub(crate) fn account_limit(config: &Config, store: &Store) -> Option<(usize, &'static str)> {
     let runtime = store.runtime().ok()?;
     let logins = store.login_requests().ok()?;
@@ -135,6 +160,16 @@ pub(crate) fn account_limit(config: &Config, store: &Store) -> Option<(usize, &'
                 recent_low_snapshot = true;
             }
         }
+        // An account nobody has a reading for is not a short one. One that has answered since it
+        // last failed is working, and another vendor's empty week says nothing about it: measured
+        // 2026-12-22, a spent Codex and an unreadable Claude page left every team at one agent.
+        if account.is_some_and(|s| s.quota_estimate.is_none() && working(s, at))
+            && expired_snapshot
+                .as_ref()
+                .is_none_or(|snapshot| !low_until_reset(snapshot, at))
+        {
+            comfortable.insert(agent.provider);
+        }
         let Some(account) = account.filter(|s| s.reset_at.is_none_or(|reset| reset > at)) else {
             continue;
         };
@@ -169,6 +204,11 @@ pub(crate) fn account_limit(config: &Config, store: &Store) -> Option<(usize, &'
         Some((1, "quota"))
     }
 }
+
+/// When to stop checking. Measured 2026-12-23 on eight modules of about 8,000 lines: they were
+/// written in eleven minutes and scored 99.9 of 100 on some 6,000 hidden checks, and the agents
+/// then went on comparing random inputs for as long again and more, whatever their model.
+pub(crate) const ENOUGH: &str = "Check in proportion: cover each stated requirement once with a test, compare against a reference where there is one in a single run of a minute at most, fix what the task calls for, run the checks again and stop. A clean run is the end; do not widen the search, try further versions or chase inputs the task does not mention, and say in a line what you left unchecked.";
 
 impl Staffing {
     pub fn assess(
@@ -216,6 +256,8 @@ impl Staffing {
             requested: asked,
             reason: why,
             base: None,
+            lead_first: false,
+            divide: false,
         };
         if single
             || profiler::status_only(request)
@@ -346,12 +388,58 @@ impl Staffing {
         self.writers = writers;
     }
 
+    /// One session has the whole request and divides it only on what it finds in the code; the
+    /// counts read from the request's wording are not put to it.
+    pub(crate) fn lead_first(&mut self, divide: bool) {
+        self.lead_first = true;
+        self.divide = divide;
+        self.readers = 0;
+        self.writers = 0;
+        self.branches.clear();
+        self.direct_writers = 0;
+        self.direct_writing_leads = 0;
+        self.depth = 0;
+        self.suggested = 1;
+    }
+
+    /// When dividing pays, and how: the parts of the published practice that measured true here
+    /// (`docs/adaptive-routing.md`).
+    fn lead_first_brief(&self) -> String {
+        let mut brief = "This whole request is yours: read what you need, decide, build it and check it in this one session. Make related reads and edits together in one step, and do not write plans, status or reports nobody asked for. ".to_owned();
+        brief.push_str(ENOUGH);
+        if self.limit > 1 && !matches!(self.reason, "worktrees_off" | "no_git_base") {
+            brief.push_str(if self.divide {
+                " The user asked for it to be worked on side by side, so divide it into parts of about equal length that write different files."
+            } else {
+                " Divide it only if, having seen the work, all of this holds: there are two or more parts writing different files; each can be finished without waiting for another, beyond an interface you can state in a few lines; and the whole is several thousand lines to write, or over half an hour (eight independent modules of real size: divide; a handful of small ones, or steps that follow from one another: do not, since briefing and integrating cost more than writing them). If it holds, divide into parts of about equal length."
+            });
+            brief.push_str(&format!(
+                " Settle any shared interface first, then make one start_team call before you write anything (up to {} more session(s)), and do one part of the same length yourself meanwhile. Where the user's message already says what each part must do, set attach_request rather than copying it out, and name each part in a line or two. While they work, do your own part and what is shared; do not poll them. As soon as your part is done wait for their reports in read_messages, take them all in with one finish_team call, then run the whole check once and correct what it shows. Read closely only where a report or a check gives you a reason.",
+                self.limit - 1
+            ));
+        }
+        brief
+    }
+
     pub fn instructions(&self) -> String {
+        if self.lead_first {
+            return self.lead_first_brief();
+        }
         if self.base.is_none() || self.writers == 0 {
-            return format!(
+            let mut brief = format!(
                 "Plan for {} session(s) in this turn ({}). Work in the current checkout with the peers already present. Do not duplicate their tasks.",
                 self.suggested, self.reason
             );
+            // The estimate is made from the request alone. Whoever has read the code knows better.
+            if self.limit > self.suggested
+                && !matches!(self.reason, "worktrees_off" | "no_git_base" | "discussion")
+            {
+                brief.push_str(&format!(
+                    " This is an estimate from the request alone. If reading the code shows two or more sizeable parts that write different files, do not work through them alone one after another: hand them out with start_team (up to {} more session(s)), keep one for yourself, and integrate them before you finish.",
+                    self.limit - self.suggested
+                ));
+            }
+            return brief;
         }
         let mut brief = format!(
             "Orochi estimates {} sessions including you and {} read-only peer(s), up to {} live ({}) and {} suggested writing assignments. Check current files and the latest request before trusting an older plan. For independent implementation, use start_team at each parent with disjoint outputs (name, title, task, paths, role). Each writer gets a separate worktree from its parent's snapshot. Give writers the relevant request constraints without copying secrets or history. Relay later user corrections only to affected direct reports and have them do the same. Keep shared interfaces and dependent changes in sequence. Each parent integrates reviewed work with finish_team and verifies it before reporting up. Report actual staffing and deferred work. Never run a second harness.",
@@ -575,7 +663,7 @@ fn economical(request: &str) -> bool {
     .any(|phrase| lower.contains(phrase))
 }
 
-fn parallel_writing(task: &TaskDescriptor, request: &str) -> bool {
+pub(crate) fn parallel_writing(task: &TaskDescriptor, request: &str) -> bool {
     let prose = profiler::request_prose(&request.to_lowercase());
     matches!(
         task.task_type.as_str(),
@@ -992,6 +1080,41 @@ mod tests {
             account_limit(&config, &store),
             Some((1, "quota_low_until_reset"))
         );
+    }
+
+    #[test]
+    fn an_account_that_answers_is_not_short_because_another_vendor_is_spent() {
+        use crate::{
+            config::AgentConfig,
+            types::{Provider, RuntimeState},
+        };
+        let data = tempfile::tempdir().unwrap();
+        let store = Store::open(data.path()).unwrap();
+        let config = Config {
+            agents: [("codex", Provider::OPENAI), ("claude", Provider::ANTHROPIC)]
+                .map(|(name, provider)| AgentConfig::preset(name, provider, "/usr/bin/true", &[]))
+                .into(),
+            ..Config::default()
+        };
+        let mut spent = RuntimeState::new("codex", "*");
+        spent.quota_estimate = Some(0.0);
+        spent.status = RuntimeStatus::Cooldown;
+        spent.cooldown_until = Some(now() + 5 * 86_400);
+        spent.reset_at = spent.cooldown_until;
+        store.save_runtime(&spent).unwrap();
+        // No reading, and nothing it has answered: still no evidence.
+        let mut claude = RuntimeState::new("claude", "*");
+        store.save_runtime(&claude).unwrap();
+        assert!(account_limit(&config, &store).is_some());
+        // No reading, but it answered an hour ago.
+        claude.last_failure_at = Some(now() - 7_200);
+        claude.last_success_at = Some(now() - 3_600);
+        store.save_runtime(&claude).unwrap();
+        assert_eq!(account_limit(&config, &store), None);
+        // It failed since.
+        claude.last_failure_at = Some(now() - 60);
+        store.save_runtime(&claude).unwrap();
+        assert!(account_limit(&config, &store).is_some());
     }
 
     #[test]

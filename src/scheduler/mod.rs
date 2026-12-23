@@ -167,6 +167,14 @@ async fn discover_agents(
             configs.push(agent.clone());
         }
     }
+    // With nobody else to hand the work to, a slow start is waited out rather than failing the
+    // request: Claude Code alone took 20 to 54 s to answer one word when its servers were slow
+    // (measured 2026-12-23), and every request died at the usual limit.
+    let timeout = if configs.len() == 1 {
+        timeout * 3
+    } else {
+        timeout
+    };
     let mut results = stream::iter(configs.into_iter().map(|agent| {
         let events = events.clone();
         let mut mcp = mcp.to_vec();
@@ -965,8 +973,14 @@ async fn run_recorded(
                 _ = since.wait() => return Ok(130),
             }
         }
-        let taken = crate::mailbox::busy_routes(options.peer.as_deref());
+        let mut taken = crate::mailbox::busy_routes(options.peer.as_deref());
         let busy: Vec<String> = taken.iter().map(|(agent, _)| agent.clone()).collect();
+        // Another model is another pair of eyes for a seat that reads. Parts written side by side
+        // each take the model that fits: spread for variety, one batch of four ran on two Opus
+        // and a Fable where Sonnet scored the same (measured 2026-12-23).
+        if turn.isolated_worktree {
+            taken.clear();
+        }
         let mut profile_blocks = BTreeSet::new();
         let mut score = |overrides: &Overrides| {
             scorer::for_execution(

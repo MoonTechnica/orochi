@@ -105,6 +105,10 @@ pub fn reset_in_text(text: &str, time: i64) -> Option<i64> {
     let mut words = text.split_whitespace();
     words.find(|word| word.eq_ignore_ascii_case("resets"))?;
     let first = words.next()?;
+    // Antigravity counts down: `Resets in 154h17m53s.`
+    if first.eq_ignore_ascii_case("in") {
+        return countdown(words.next()?).map(|left| time + left);
+    }
     let (date, clock) = if let Some(month) = month_number(first) {
         let day = words.next()?.parse::<i8>().ok()?;
         if !words.next()?.eq_ignore_ascii_case("at") {
@@ -134,6 +138,26 @@ pub fn reset_in_text(text: &str, time: i64) -> Option<i64> {
     // A yearless reset is at most one monthly window away. A stale day in
     // yesterday's message must never put the account on hold for a year.
     (at > time && at - time <= 32 * 86_400).then_some(at)
+}
+
+fn countdown(text: &str) -> Option<i64> {
+    let (mut total, mut digits) = (0i64, String::new());
+    for c in text.trim_end_matches(['.', ',', ')']).chars() {
+        if c.is_ascii_digit() {
+            digits.push(c);
+            continue;
+        }
+        let unit = match c.to_ascii_lowercase() {
+            'd' => 86_400,
+            'h' => 3_600,
+            'm' => 60,
+            's' => 1,
+            _ => return None,
+        };
+        let count = std::mem::take(&mut digits).parse::<i64>().ok()?;
+        total = total.checked_add(count.checked_mul(unit)?)?;
+    }
+    (digits.is_empty() && total > 0 && total <= 32 * 86_400).then_some(total)
 }
 
 fn month_number(name: &str) -> Option<i8> {
@@ -403,6 +427,26 @@ impl ProviderAdapter {
             .join("\n")
             .trim()
             .to_string()
+    }
+
+    /// A turn that ended normally having said only that the account is spent. Antigravity ends
+    /// one so, and taken for an answer it left the work undone, the seat `done` and the account
+    /// working (measured 2026-12-23). The notice must be the whole reply, one short line, so an
+    /// answer about quotas is never read as one; the caller checks that no tool was used.
+    pub(crate) fn spent_reply(&self, reply: &str, time: i64) -> Option<AgentError> {
+        let line = reply
+            .trim()
+            .trim_start_matches(|c: char| !c.is_alphanumeric());
+        if line.is_empty() || line.lines().count() > 1 || line.chars().count() > 300 {
+            return None;
+        }
+        let known = crate::harness::known();
+        known.says_spent(self.0, line).then(|| {
+            let mut error = AgentError::new(ErrorKind::RateLimit, "usage limit reached");
+            error.reset_at = reset_in_text(line, time);
+            error.model_scoped = known.model_scoped(self.0);
+            error
+        })
     }
 
     /// Some ACP bridges only stream the provider's notice and then return

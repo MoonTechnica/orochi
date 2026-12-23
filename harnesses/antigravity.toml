@@ -17,7 +17,9 @@ command = "agy"
 acp_args = ["acp"]
 
 [errors]
-limit = ["resource_exhausted", "quota exceeded"]
+limit = ["resource_exhausted", "quota exceeded", "individual quota reached"]
+# Said as the whole of an ordinary reply that ends normally (read 2026-12-23).
+reply = ["individual quota reached"]
 
 [quota]
 probe = "antigravity_usage"

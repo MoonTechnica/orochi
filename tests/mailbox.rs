@@ -708,7 +708,7 @@ fn a_heavy_turn_seats_a_read_only_agent_beside_the_one_doing_the_work() {
     chat.stdin
         .take()
         .unwrap()
-        .write_all(b"redesign the architecture of the storage layer so every caller goes through one interface\n")
+        .write_all(b"redesign the architecture of the storage layer so every caller goes through one interface, with a read-only partner\n")
         .unwrap();
     let output = chat.wait_with_output().unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -750,7 +750,7 @@ fn a_heavy_turn_seats_a_read_only_agent_beside_the_one_doing_the_work() {
     assert!(
         prompts
             .iter()
-            .filter(|p| p.contains("language the user used"))
+            .filter(|p| p.contains("language the user"))
             .count()
             >= 2,
         "{prompts:?}"
@@ -766,16 +766,16 @@ fn a_heavy_turn_seats_a_read_only_agent_beside_the_one_doing_the_work() {
     }
     let aside = prompts
         .iter()
-        .find(|p| p.contains("one of"))
+        .find(|p| p.contains("you cannot, every write tool"))
         .expect("the seat beside the lead");
     assert!(
         aside.contains("empty read is not the end"),
         "and that an empty room means the others are still working: {aside}"
     );
     for expected in [
-        "● 1 agent beside implement · read only, talking over the mailbox",
+        "● 1 agent beside architect · read only, talking over the mailbox",
         "└ reviewer",
-        "✉ implement",
+        "✉ architect",
         "▎ watch the error path, it is unhandled",
         "⎿ reviewer",
     ] {
@@ -794,7 +794,7 @@ fn a_heavy_turn_seats_a_read_only_agent_beside_the_one_doing_the_work() {
         "{log}"
     );
     // Both seats are this process's own, so neither is singled out as "this session".
-    assert!(!stderr.contains("implement (this session)"), "{stderr}");
+    assert!(!stderr.contains("architect (this session)"), "{stderr}");
 }
 
 /// Asking for a table of agents seats a table of agents: one Orochi process, one working tree,
@@ -861,10 +861,10 @@ fn a_request_for_several_agents_seats_all_of_them_in_one_process() {
 
 /// The console path has its own profile and its own seat decision, so the classifier being
 /// wired into `scheduler` proves nothing about it. A task the local heuristic reads as an
-/// ordinary one-agent change must actually get the heavier treatment when the classifier
-/// says so — and the phase split and the seats must agree on the original task's difficulty.
+/// ordinary change must be labelled as the classifier says, and the reviewer the request asks
+/// for must be seated beside it.
 #[test]
-fn a_chat_turn_is_seated_by_the_classifier_not_by_the_keyword_profile() {
+fn a_chat_turn_is_labelled_by_the_classifier_and_its_mate_is_seated_when_asked_for() {
     let dir = tempfile::tempdir().unwrap();
     let repo = dir.path().join("repo");
     std::fs::create_dir(&repo).unwrap();
@@ -922,7 +922,7 @@ fn a_chat_turn_is_seated_by_the_classifier_not_by_the_keyword_profile() {
     chat.stdin
         .take()
         .unwrap()
-        .write_all("CIが赤いので直してください\n".as_bytes())
+        .write_all("CIが赤いので直してください (read-only reviewer)\n".as_bytes())
         .unwrap();
     let output = chat.wait_with_output().unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -940,22 +940,17 @@ fn a_chat_turn_is_seated_by_the_classifier_not_by_the_keyword_profile() {
             .is_empty(),
         "a complex turn was left with one seat: {stderr}"
     );
-    // One classification of the original request, then one per phase to choose its model.
-    // Complex reviews now split too; announcements arrive before each phase's route.
+    // One classification, and one session led by it: difficulty alone splits nothing.
     let log = std::fs::read_to_string(dir.path().join("agent.jsonl")).unwrap_or_default();
     assert_eq!(
         log.lines()
             .filter(|l| l.contains("You are a task classifier"))
             .count(),
-        3,
+        1,
         "{log}"
     );
-    assert_eq!(
-        stderr.matches("classified as").count(),
-        3,
-        "expected the task and its two phases to be classified: {stderr}"
-    );
-    assert!(stderr.contains("complex task · plan → analyze"), "{stderr}");
+    assert_eq!(stderr.matches("classified as").count(), 1, "{stderr}");
+    assert!(!stderr.contains(" step 1/"), "{stderr}");
 
     // The same reply said what was worth keeping; nothing extra was asked for it. It is shown
     // when it is kept, lives outside telemetry, and reaches the next fresh session.
@@ -1620,11 +1615,9 @@ fn the_room_an_agent_reaches_is_the_one_orochi_is_in_whatever_its_working_direct
     );
 }
 
-/// The same heavy turn, against a data directory that has measured work like it finishing for
-/// about what a bare session costs: there is too little work for a second reading to pay for
-/// another whole session, so the seat is not taken and the user is told why.
+/// The same heavy turn with nobody else asked for: one session does it, however large it reads.
 #[test]
-fn a_heavy_turn_seats_one_agent_where_work_like_it_has_measured_small() {
+fn a_heavy_turn_is_led_by_one_agent_unless_another_is_asked_for() {
     use orochi::{
         storage::Store,
         types::{Complexity, ExecutionCandidate, Outcome, Provider, RunRecord, Usage},
@@ -1704,10 +1697,6 @@ fn a_heavy_turn_seats_one_agent_where_work_like_it_has_measured_small() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{stderr}");
     assert!(
-        stderr.contains("would cost more than work like this has"),
-        "the user was not told the seat was dropped: {stderr}"
-    );
-    assert!(
         !repo.join("asked.txt").exists(),
         "a second seat ran anyway: {stderr}"
     );
@@ -1749,7 +1738,7 @@ fn a_host_seats_a_heavy_turn_the_way_the_console_does() {
         "send",
         "--no-host",
         &thread,
-        "redesign the architecture of the storage layer so every caller goes through one interface",
+        "redesign the architecture of the storage layer so every caller goes through one interface, with a read-only partner",
     ])
     .output()
     .unwrap();
@@ -1793,7 +1782,7 @@ fn a_host_seats_a_heavy_turn_the_way_the_console_does() {
     );
 
     // The window reads seats from the store, so every one of them has to be there to be
-    // shown: the design step alone, then the implement step with the reviewer beside it.
+    // shown: the lead, and the reader the request asked for beside it.
     let activity = orochi::activity::Activity::attach(&dir.path().join("data"), 30).unwrap();
     let mut statement = activity
         .connection()
@@ -1808,7 +1797,7 @@ fn a_host_seats_a_heavy_turn_the_way_the_console_does() {
         roles.iter().any(|role| role == "reviewer"),
         "the seat beside the work is recorded for the window to show: {roles:?}"
     );
-    assert!(roles.len() >= 3, "{roles:?}");
+    assert_eq!(roles.len(), 2, "{roles:?}");
 }
 
 /// The manager's tools are listed only beside `start_agent` for a session marked manager, each
@@ -3415,7 +3404,13 @@ fn a_lead_at_work_for_long_is_looked_over_by_another_seat_while_it_is_still_at_i
         assert!(!looks.is_empty(), "{level}: {stderr}");
         assert!(
             stderr.contains("look 1 by another agent started")
-                && stderr.contains("check · on course"),
+                // A look begun at two seconds outlasts a lead that is done at six: it ends
+                // with the work, and is heard out only where the lead will be woken again.
+                && stderr.contains(if level == "standard" {
+                    "check · stopped, the work is done"
+                } else {
+                    "check · on course"
+                }),
             "{level}: {stderr}"
         );
         assert!(
@@ -3533,6 +3528,7 @@ fn batch_rejects_partial_unsafe_or_overlapping_assignments_before_starting_any()
         assignment("b", "C:\\root"),
         assignment("b", "src//file"),
         json!({"name":"b","task":"bad","title":"bad","paths":["elsewhere"],"user":true}),
+        json!({"name":"b","task":"bad","title":"bad","paths":["elsewhere"],"difficulty":"extreme"}),
     ] {
         let proposal = json!({"assignments":[first,bad]});
         assert!(

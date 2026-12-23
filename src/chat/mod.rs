@@ -487,6 +487,8 @@ struct Session<'a> {
     level: Level,
     /// The request the persistent level is carrying through, while it is.
     persisting: Option<Persisting>,
+    /// What the current request started from, until its change is measured for a review.
+    baseline: Option<workflow::Baseline>,
     corrections: String,
     /// Kept between scheduler rounds so an interrupt cannot be lost before the next wake.
     interrupt: crate::interrupt::Since,
@@ -755,6 +757,7 @@ pub async fn run_with(
         reporting_previous: false,
         level,
         persisting: None,
+        baseline: None,
         corrections: String::new(),
         interrupt: crate::interrupt::mark(),
         level_menu: false,
@@ -3779,6 +3782,22 @@ impl Session<'_> {
                 Persisting::new(&message.text, &descriptor, self.root)
             });
             self.background.watch = None;
+            self.baseline = (steps.is_empty()
+                && message.steps == Steps::Auto
+                && message.origin.is_none()
+                && self.level == Level::Standard
+                && self.config.manager.review_lines > 0
+                && workflow::measured(&task)
+                && !crate::router::profiler::solo_request(&message.text)
+                && !crate::router::profiler::read_only_request(&message.text))
+            .then(|| crate::context::mark_tree(self.root))
+            .flatten()
+            .map(|tree| workflow::Baseline {
+                request: self.background.request,
+                tree,
+                task: task.clone(),
+                text: message.text.clone(),
+            });
         }
         // One user message is one turn, whatever it takes to answer: the phases and seats
         // below are places at that turn's table, not turns of their own.
@@ -3840,6 +3859,28 @@ impl Session<'_> {
                 .await
                 .inspect_err(|error| self.view.result(ERR, &format!("✗ {error:#}")))
         };
+        if matches!(result, Ok(0 | 1))
+            && turn.interruption.is_none()
+            && !turn.user_interrupted
+            && !turn.user_followup_pending
+            && !turn.pause_reports
+            && !self.quit
+            && !self.interrupt.interrupted()
+        {
+            // A look at how the work is going has nobody left to tell once it is done. Left
+            // running, it held the end of a finished request for 220 s and kept the second
+            // reading below from starting (measured 2026-12-23). Work that is carried on
+            // keeps it: its lead is woken again.
+            if self.persisting.is_none() && self.background.only_checks() {
+                self.background.stop_all();
+                while self.background.only_checks() {
+                    let event = self.background.next().await;
+                    self.helper_event(event);
+                }
+            }
+            let before = result.as_ref().copied().unwrap_or(0);
+            result = self.review_change(before, &mut turn).await;
+        }
         if !turn.retired.is_empty() {
             self.retired_routes
                 .insert(self.background.request, std::mem::take(&mut turn.retired));
@@ -4957,6 +4998,48 @@ impl Session<'_> {
         }
     }
 
+    /// The design's division, for the lead that carries it out where there is no terminal to ask
+    /// at (`divide`): a window or a phone. It used to be dropped there, and one agent worked
+    /// through every part in turn (measured 2026-12-22: four parts, 80 minutes, one seat).
+    fn assignments(&self, message: &Message, task: &TaskDescriptor, parts: &[Part]) -> String {
+        if self.tty
+            || self.feed.is_none()
+            || !self.worktrees
+            || !self.config.adaptive.project_team
+            || task.seats == Some(1)
+            || crate::router::profiler::solo_request(&message.text)
+        {
+            return String::new();
+        }
+        let limit = self
+            .config
+            .org
+            .max_members
+            .saturating_sub(self.background.occupied());
+        let Some(waves) = crate::collaboration::plan::with_parts_limit(task, parts.to_vec(), limit)
+            .filter(|plan| plan.validate(&self.config).is_ok())
+            .and_then(|plan| plan.waves())
+        else {
+            return String::new();
+        };
+        let mut text = format!(
+            "\n\nThe plan divides into parts, in this order (‖ means side by side): {}\n",
+            crate::collaboration::graph::summary(&waves)
+        );
+        for part in parts {
+            text.push_str(&format!("- {}: {}", part.id, part.brief));
+            if !part.paths.is_empty() {
+                text.push_str(&format!(" · writes {}", part.paths.join(", ")));
+            }
+            if !part.after.is_empty() {
+                text.push_str(&format!(" · after {}", part.after.join(", ")));
+            }
+            text.push('\n');
+        }
+        text.push_str("Do not carry these out alone one after another. Do a part that nothing can run beside yourself. As soon as two or more are ready, start them together with start_team, one part each under its own name, keeping at most one for yourself. Wait for their reports with read_messages, integrate them with finish_team, then go on to what depended on them. Finish only when every part is integrated and checked. If a start is refused, say why in your reply and do that part yourself.");
+        text
+    }
+
     /// Work the design step divided into parts that can run side by side is past what a console
     /// turn does in the user's tree. It is also the only escalation that starts several agents
     /// at once and writes back, so it is the one thing the console asks about first — showing
@@ -5370,7 +5453,7 @@ impl Session<'_> {
             (Steps::Auto, Level::Thorough) => Steps::Team,
             (mode, _) => mode,
         };
-        let steps = workflow::steps(mode, task);
+        let steps = workflow::steps(mode);
         if !steps.is_empty() && message.steps == Steps::Auto {
             let names: Vec<_> = steps.iter().map(|i| Phase::new(*i, task).name).collect();
             self.view.note(&format!(
@@ -5380,6 +5463,88 @@ impl Session<'_> {
             ));
         }
         steps
+    }
+
+    /// Once a request's work is all in, a change large enough gets one reading by an agent that
+    /// did not write it, and what that finds goes back to the session that did, which still has
+    /// the work in its context. The size is the change's own, never a guess from the request.
+    async fn review_change(&mut self, code: u8, turn: &mut scheduler::Turn) -> Result<u8> {
+        if self.team_working()
+            || self
+                .baseline
+                .as_ref()
+                .is_none_or(|b| b.request != self.background.request)
+        {
+            return Ok(code);
+        }
+        let Some(baseline) = self.baseline.take() else {
+            return Ok(code);
+        };
+        // Plain work is settled by its own checks: measured 2026-12-23, three plain jobs of 500 to
+        // 9,000 lines passed the hidden checks as well without a second reading as with one.
+        if baseline.task.plain() {
+            return Ok(code);
+        }
+        let lines = baseline.tree.lines_since(self.root);
+        if lines < self.config.manager.review_lines {
+            return Ok(code);
+        }
+        let line = format!("{lines} lines changed · one independent review");
+        self.view.note(&line);
+        self.note_in_thread(&line);
+        let phase = Phase::new(REVIEW, &baseline.task);
+        let message = |text: String| Message {
+            checkpoint: None,
+            queued: None,
+            steering_offer: None,
+            prequeued: false,
+            text,
+            attachments: vec![],
+            steps: Steps::Solo,
+            from_helpers: false,
+            origin: None,
+        };
+        let request = with_corrections(&baseline.text, &self.corrections);
+        let step = message(format!(
+            "{}\n\nThe change is everything since commit {} in this checkout: read `git diff {}` and the untracked files `git status --short` lists. Read other files only where the change depends on them. Look for what fails in the use the task describes: wrong results, races, a requirement not met. Prove a finding by running it where that is quick, give the three that matter most at most, and leave out style, hardening nobody asked for and unusual environments. Answer VERDICT: fix only when one of them would stop the person from relying on this; otherwise VERDICT: ok.\n\nTask:\n{request}",
+            phase.instruction,
+            baseline.tree.head(),
+            baseline.tree.head(),
+        ));
+        let mut reading = scheduler::Turn {
+            retired: turn.retired.clone(),
+            ..Default::default()
+        };
+        // Finding what the writer missed is where the stronger model is worth its price.
+        let mut reader = phase.profile(&baseline.task);
+        reader.complexity = crate::types::Complexity::Complex;
+        reader.effort = Some(crate::types::Complexity::Complex);
+        let reviewed = self
+            .execute(step, Some(&phase), Some(reader), &mut reading)
+            .await;
+        turn.user_interrupted |= reading.user_interrupted;
+        turn.user_followup_pending |= reading.user_followup_pending;
+        let findings = match reviewed {
+            Ok((130, _)) => return Ok(130),
+            Ok((0, reply)) if reading.interruption.is_none() => reply,
+            // The work stands whether or not somebody could be found to read it.
+            _ => {
+                self.view.note("the review could not be finished");
+                return Ok(code);
+            }
+        };
+        if turn.user_followup_pending || !findings.to_lowercase().contains("verdict: fix") {
+            return Ok(code);
+        }
+        self.view
+            .note("the review found something · back to the agent that wrote it");
+        let fix = message(format!(
+            "An agent that did not write your change has reviewed it. Check each finding against the code, fix the ones that are real with the smallest change that does it, run the checks once, and then answer the user with the final state of the work, including any finding you rejected and why.\n\nReview:\n{}",
+            bounded(&findings, AGENT_CHARS)
+        ));
+        self.execute(fix, None, Some(baseline.task), turn)
+            .await
+            .map(|(code, _)| code)
     }
 
     /// Each step is routed on its own and hands its reply to the next one. A design that
@@ -5401,6 +5566,7 @@ impl Session<'_> {
         let mut plan = saved.plan;
         let mut deliverable = saved.deliverable;
         let mut last_stage = None;
+        let mut division = String::new();
         let mut steps = steps;
         let mut index = saved.index;
         let mut last_code = 0;
@@ -5416,6 +5582,9 @@ impl Session<'_> {
                     format!("\n\nFrom the previous step:\n{handover}")
                 }
             );
+            if phase.stage == IMPLEMENT {
+                text.push_str(&std::mem::take(&mut division));
+            }
             if index > 1 && !plan.is_empty() {
                 text.push_str(&format!("\n\nPlan and acceptance criteria:\n{plan}"));
             }
@@ -5506,8 +5675,13 @@ impl Session<'_> {
             if designed
                 && code == 0
                 && let Some(parts) = parts
-                && let Some(proceed) = self.divide(message, descriptor, parts).await
             {
+                division = self.assignments(message, descriptor, &parts);
+                let Some(proceed) = self.divide(message, descriptor, parts).await else {
+                    index += 1;
+                    continue;
+                };
+                division.clear();
                 match proceed {
                     Proceed::Team(plan) => {
                         let team = Message {
@@ -5820,6 +5994,7 @@ impl Session<'_> {
         if message.origin == Some("project_launch") {
             profile.long_horizon = true;
             profile.complexity = profile.complexity.max(crate::types::Complexity::Complex);
+            profile.effort = Some(crate::types::Complexity::Complex);
         }
         let routine = message.origin == Some("routine");
         let routine_team = routine && !message.from_helpers;
@@ -5863,6 +6038,22 @@ impl Session<'_> {
             && phase.is_none_or(|p| p.stage == IMPLEMENT)
         {
             seats.push(crate::router::roles::PARTNER);
+        }
+        let divide = crate::router::staffing::parallel_writing(&profile, request);
+        // One session first: a mate reading along was a second session's cost for work the lead
+        // had not even begun. Asked for in words, or by the level, it is still seated.
+        if self.level == Level::Standard
+            && phase.is_none()
+            && !routine
+            && message.origin.is_none()
+            && !profile.collaborative
+            && profile.task_type != "discussion"
+            && seats[0].writes
+            && !crate::router::staffing::explicit_reader(request)
+            && !(divide && profile.seats.is_some())
+        {
+            seats.truncate(1);
+            staffing.lead_first(divide);
         }
         if let Some(phase) = phase {
             seats[0].name = phase.name;
@@ -8271,7 +8462,7 @@ fn grant<'a>(
         } else {
             format!("The user wrote to you in your thread: {}", request.task)
         };
-        let task = match (&previous, &resume) {
+        let mut task = match (&previous, &resume) {
             (None, _) => request.task.clone(),
             (Some(_), Some(_)) => asked,
             (Some(_), None) => {
@@ -8512,8 +8703,9 @@ fn grant<'a>(
         }
         if batch.is_some() {
             post.brief.push_str(&format!(
-                "\n\nOnly change the assigned paths {}. Other agents own the rest. Read your mailbox before editing and before reporting. Coordinate dependencies directly with the responsible teammates and tell your lead about changes that affect integration. Follow the lead's relevant corrections within this assignment. Report checks and their results.",
+                "\n\nOnly change the assigned paths {}. Other agents own the rest, each in a directory of its own, so there is nothing to claim or announce: start with the work, and use the coordination tools only when you cannot go on without an answer, or when an interface others rely on changes. Follow the lead's corrections within this assignment. {} Report briefly: what differs from the request, the checks you ran and what is open.",
                 serde_json::json!(paths),
+                crate::router::staffing::ENOUGH,
             ));
             if let Some(constraints) = request.payload["constraints"]
                 .as_str()
@@ -8529,6 +8721,31 @@ fn grant<'a>(
                 assignment.push_str(constraints);
             }
             post.assignment = Some(assignment);
+            use crate::types::Complexity;
+            match request.payload["difficulty"].as_str() {
+                Some("routine") => {
+                    descriptor.complexity = descriptor.complexity.min(Complexity::Normal);
+                    descriptor.effort = Some(Complexity::Simple);
+                }
+                Some("ordinary") => {
+                    descriptor.complexity = Complexity::Complex;
+                    descriptor.effort = Some(Complexity::Normal);
+                }
+                Some("hard") => {
+                    descriptor.complexity = descriptor.complexity.max(Complexity::Complex);
+                    descriptor.effort = Some(Complexity::Complex);
+                }
+                _ => {}
+            }
+            // The requirements in the person's own words, only where the lead chose to share them
+            // (a message can hold what a helper must not see). Copying them out took a lead a
+            // minute before anybody began (measured 2026-12-23).
+            if request.payload["attach_request"] == true && !parent_request.trim().is_empty() {
+                task.push_str(&format!(
+                    "\n\nThe user's whole request, for the exact requirements. Only the part above is yours:\n{}",
+                    crate::context::bounded(parent_request, 40_000)
+                ));
+            }
         }
         // A member taken up again is told something by someone: the person, the lead or
         // another agent. Whether it asks for more thought or more speed is read before it starts.
@@ -10086,7 +10303,14 @@ fn on_helper(
                             .lines()
                             .rev()
                             .find_map(|line| line.trim().strip_prefix("CHECK:"))
-                            .map_or("ended without a verdict", str::trim);
+                            .map_or(
+                                if matches!(finished.ending, background::Ending::Stopped) {
+                                    "stopped, the work is done"
+                                } else {
+                                    "ended without a verdict"
+                                },
+                                str::trim,
+                            );
                         lines.push(
                             view.paint(MUTED, &format!("  ⎿ check · {}", bounded(verdict, 200))),
                         );

@@ -1111,6 +1111,10 @@ fn headroom_tilts_the_cost_toward_the_tier_the_account_can_afford() {
     // Plenty of room: the same tiers the other way, and by less.
     assert!((headroom_tilt("frontier", 1.0, Complexity::Normal) - 0.85).abs() < 1e-9);
     assert!((headroom_tilt("small", 1.0, Complexity::Normal) - 1.15).abs() < 1e-9);
+    // Work asked for as complex begins on the stronger model while there is room for it.
+    assert!((headroom_tilt("frontier", 1.0, Complexity::Complex) - 0.55).abs() < 1e-9);
+    assert_eq!(headroom_tilt("frontier", 0.5, Complexity::Complex), 1.0);
+    assert_eq!(headroom_tilt("standard", 1.0, Complexity::Complex), 1.0);
     // Between the two, the tilt is continuous and monotonic in headroom.
     assert!(
         headroom_tilt("small", 0.2, Complexity::Normal)

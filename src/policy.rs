@@ -11,6 +11,11 @@ pub struct ProviderPolicy {
     pub source: Vec<String>,
     pub updated_at: String,
     pub models: Vec<ModelRule>,
+    /// What was looked up about a model by its whole ID (`research::learned`). Never part of a
+    /// policy file: it is laid over one when the registry is loaded, so a model released after
+    /// the file was written is priced and tiered without anyone editing it.
+    #[serde(skip)]
+    pub learned: BTreeMap<String, ModelRule>,
     /// Retired: it listed task types per complexity, and nothing ever read it. Still accepted, so
     /// an installed or published registry that carries it keeps loading.
     #[serde(default, skip_serializing, rename = "task_profiles")]
@@ -125,6 +130,22 @@ impl Registry {
             Self::bundled()?
         };
         Self::validate(&registry)?;
+        let mut registry = registry;
+        for (provider, model, rule) in crate::research::learned(data, &registry) {
+            if !registry.policies.iter().any(|p| p.provider == provider) {
+                registry.policies.push(ProviderPolicy {
+                    provider,
+                    ..ProviderPolicy::generic().clone()
+                });
+            }
+            if let Some(policy) = registry
+                .policies
+                .iter_mut()
+                .find(|p| p.provider == provider)
+            {
+                policy.learned.insert(model, rule);
+            }
+        }
         Ok(registry)
     }
     pub fn validate(&self) -> Result<()> {
@@ -251,6 +272,7 @@ impl ProviderPolicy {
                     price_premium: None,
                     use_for: None,
                 }],
+                learned: BTreeMap::new(),
                 _task_profiles: None,
                 reasoning_rules: [
                     ("simple", ["low", "minimal", "medium"]),
@@ -290,6 +312,12 @@ pub(crate) fn matches(pattern: &str, model: &str) -> bool {
 }
 impl ProviderPolicy {
     pub fn model_rule(&self, model: &str) -> &ModelRule {
+        self.learned
+            .get(&model.to_lowercase())
+            .unwrap_or_else(|| self.written_rule(model))
+    }
+    /// The policy file's own rule for a model, whatever was looked up since.
+    pub fn written_rule(&self, model: &str) -> &ModelRule {
         self.models
             .iter()
             .filter(|r| r.pattern != "*" && matches(&r.pattern, model))

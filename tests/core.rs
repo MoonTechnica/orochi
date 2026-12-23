@@ -467,7 +467,8 @@ fn frontier_selected_first_for_extreme_work_and_overrides_obey_hard_constraints(
     };
     let ranked = route(&registry, &overrides);
     assert_eq!(ranked[0].model, "gpt-astra");
-    assert_eq!(ranked[0].reasoning_level.as_deref(), Some("xhigh"));
+    // Large is not deep: the top rungs are for work read as subtle.
+    assert_eq!(ranked[0].reasoning_level.as_deref(), Some("high"));
     // An account another run in this repository is using costs more, but stays eligible.
     let shared = route_busy(&registry, &overrides, &["codex".into()]);
     assert_eq!(shared.len(), ranked.len());
@@ -2797,7 +2798,8 @@ mod fit {
                 .clone()
                 .unwrap()
         };
-        assert_eq!(level(&deciding, "claude-opus"), "high");
+        // Neither is read as subtle, so both are asked at the ordinary rung.
+        assert_eq!(level(&deciding, "claude-opus"), "medium");
         assert_eq!(level(&carrying_out, "claude-opus"), "medium");
         assert!(carrying_out.iter().all(|c| {
             c.reasons
@@ -2854,7 +2856,7 @@ mod fit {
         );
         // Priced apart, so the cheaper of the two leads.
         let ratio = fable.expected_cost / opus.expected_cost;
-        assert!((2.4..=2.6).contains(&ratio), "price ratio was {ratio}");
+        assert!((1.9..=2.1).contains(&ratio), "price ratio was {ratio}");
         assert_eq!(ranked.first().unwrap().model, "claude-opus");
     }
 
@@ -2871,6 +2873,7 @@ mod fit {
         );
         let route = |suited: Option<&str>, complexity: Complexity| {
             let mut task = profiler::profile("Implement a function", dir.path());
+
             task.complexity = complexity;
             task.suited = suited.map(str::to_owned);
             scorer::candidates(
@@ -2912,6 +2915,41 @@ mod fit {
                 .iter()
                 .any(|c| c.model == "claude-haiku")
         );
+        // Plain work stays off the dearest models even where one is named, unless it is
+        // carried through to its end, which is what they say they are for.
+        let (_, _, agent, capabilities) =
+            seat(&["claude-fable-5-1", "claude-opus", "claude-sonnet"]);
+        let lead = |persist: bool| {
+            let mut task = profiler::profile("Implement a function", dir.path());
+            task.complexity = Complexity::Complex;
+            task.effort = Some(Complexity::Normal);
+            task.ambiguity = 0.0;
+            task.suited = Some("fable".into());
+            scorer::candidates(
+                &[(&agent, &capabilities)],
+                &ScoringContext {
+                    task: &task,
+                    overrides: &Overrides::default(),
+                    config: &config,
+                    policies: &registry,
+                    store: &store,
+                    runtime: &runtime,
+                    sessions: &[],
+                    busy: &[],
+                    taken: &[],
+                    difficulty: None,
+                    persist,
+                    held: None,
+                    root: dir.path(),
+                    time: now(),
+                },
+            )
+            .unwrap()
+            .remove(0)
+            .model
+        };
+        assert_eq!(lead(false), "claude-sonnet");
+        assert_eq!(lead(true), "claude-fable-5-1");
     }
 
     /// New models arrive faster than anyone writes about them. A rule that says nothing about
@@ -5663,6 +5701,104 @@ fn a_model_no_policy_names_is_described_to_the_classifier_in_the_agents_own_word
     assert!(catalog.get("astra").is_some() && catalog.get("opus").is_some());
 }
 
+/// A model released after the policy files were written is tiered and priced from what was
+/// looked up about it, and a price that moved replaces the written one, with no file edited.
+#[test]
+fn a_new_model_and_a_new_price_reach_routing_without_a_policy_edit() {
+    use orochi::research;
+    let dir = tempfile::tempdir().unwrap();
+    let model = |id: &str, name: &str| ModelCapabilities {
+        model: id.into(),
+        name: Some(name.into()),
+        description: None,
+        reasoning: None,
+        modes: None,
+    };
+    let known = [
+        model("opus", "Opus 7"),
+        model("fable", "Fable 7"),
+        model("novella", "Novella 1"),
+        model("sketch", "Sketch 1"),
+    ];
+    orochi::discovery::remember(dir.path(), "claude", &known, now()).unwrap();
+    let note = |id: &str, tier: &str, price: &str| {
+        let mut note = research::parse(&format!(
+            r#"{{"summary":"A model.","tier":"{tier}","price":{price}}}"#
+        ))
+        .unwrap();
+        note.agent = "claude".into();
+        note.model = id.into();
+        note.provider = Some(Provider::ANTHROPIC);
+        note.researched_at = now();
+        note.attempted_at = now();
+        (format!("claude/{id}"), note)
+    };
+    let write = |notes: Vec<(String, research::Note)>| {
+        std::fs::create_dir_all(dir.path().join("models")).unwrap();
+        std::fs::write(
+            dir.path().join("models/research.json"),
+            serde_json::to_vec(
+                &notes
+                    .into_iter()
+                    .collect::<std::collections::BTreeMap<_, _>>(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    };
+    write(vec![
+        note("opus", "frontier", r#"{"input":4,"output":20}"#),
+        note("fable", "frontier", r#"{"input":12,"output":60}"#),
+        note("novella", "frontier", r#"{"input":6,"output":30}"#),
+        note("sketch", "small", "null"),
+        // No longer advertised: prices nothing.
+        note("gone", "frontier", r#"{"input":0.1,"output":0.1}"#),
+    ]);
+    let written = Registry::bundled().unwrap();
+    let registry = Registry::load(dir.path()).unwrap();
+    let (before, policy) = (
+        written.get(Provider::ANTHROPIC),
+        registry.get(Provider::ANTHROPIC),
+    );
+    assert_eq!(before.model_rule("novella").tier, "unknown");
+    let novella = policy.model_rule("novella");
+    assert_eq!(novella.tier, "frontier");
+    assert_eq!(
+        novella.success_prior,
+        before.model_rule("opus").success_prior
+    );
+    assert!((novella.price() - 1.5).abs() < 1e-9);
+    assert!((policy.model_rule("fable").price() - 3.0).abs() < 1e-9);
+    assert!((policy.model_rule("opus").price() - 1.0).abs() < 1e-9);
+    assert_eq!(policy.model_rule("sketch").tier, "small");
+    assert_eq!(
+        policy.model_rule("sonnet").price(),
+        before.model_rule("sonnet").price()
+    );
+
+    // One price alone compares with nothing, and nonsense is not a price or a tier.
+    write(vec![
+        note("fable", "frontier", r#"{"input":12,"output":60}"#),
+        note("novella", "best model ever", r#"{"input":-1,"output":1e9}"#),
+    ]);
+    let registry = Registry::load(dir.path()).unwrap();
+    let policy = registry.get(Provider::ANTHROPIC);
+    assert_eq!(
+        policy.model_rule("fable").price(),
+        before.model_rule("fable").price()
+    );
+    assert_eq!(policy.model_rule("novella").tier, "unknown");
+
+    // A note from before prices were asked for is due again, though not right after a try.
+    let (key, mut old) = note("opus", "frontier", "null");
+    old.facts = 0;
+    old.name = Some("Opus 7".into());
+    old.attempted_at = now() - 2 * 86_400;
+    write(vec![(key, old)]);
+    let due = research::pending(&Config::default(), dir.path(), now());
+    assert!(due.iter().any(|(_, m, ..)| m == "opus"), "{due:?}");
+}
+
 /// What a web look-up brought back is reduced before it can stand in front of the classifier:
 /// bounded fields, https sources only, task types only from the classifier's own labels. A
 /// model is due when it has no note — the newest number of its family only — and a failed
@@ -5715,6 +5851,7 @@ fn a_model_with_no_note_is_looked_up_once_and_what_the_web_said_is_bounded() {
     let mut note = note;
     note.agent = "codex".into();
     note.model = "gpt-6.1-terra".into();
+    note.name = Some("GPT-6.1 Terra".into());
     note.researched_at = now();
     note.attempted_at = now();
     std::fs::create_dir_all(dir.path().join("models")).unwrap();
@@ -5726,6 +5863,25 @@ fn a_model_with_no_note_is_looked_up_once_and_what_the_web_said_is_bounded() {
     assert!(research::pending(&config, dir.path(), now()).is_empty());
     let later = now() + 31 * 86_400;
     assert_eq!(research::pending(&config, dir.path(), later).len(), 1);
+    // The same ID shown under a new name is a new model, looked up without waiting for the note
+    // to age, though not again right after a failed try.
+    orochi::discovery::remember(
+        dir.path(),
+        "codex",
+        &[shown("gpt-6.1-terra", "GPT-6.4 Terra")],
+        now(),
+    )
+    .unwrap();
+    assert!(research::pending(&config, dir.path(), now()).is_empty());
+    let tomorrow = now() + 2 * 86_400;
+    assert_eq!(research::pending(&config, dir.path(), tomorrow).len(), 1);
+    orochi::discovery::remember(
+        dir.path(),
+        "codex",
+        &[shown("gpt-6.1-terra", "GPT-6.1 Terra")],
+        now(),
+    )
+    .unwrap();
     let catalog = classifier::catalog(&config, &Registry::bundled().unwrap(), Some(dir.path()));
     let line = catalog["gpt-6.1-terra"].as_str().unwrap();
     assert!(
@@ -5787,11 +5943,12 @@ fn the_effort_the_decision_model_read_chooses_the_reasoning_level_and_its_price(
     // Extreme work is ranked below the floor on this model; the floor is not what is tested.
     config.scheduler.required_success = 0.01;
     let runtime = RuntimeMap::new();
+    let persist = std::cell::Cell::new(false);
     let rank = |task: &TaskDescriptor, difficulty: Option<Complexity>| {
         scorer::candidates(
             &[(&agent, &capabilities)],
             &ScoringContext {
-                persist: false,
+                persist: persist.get(),
                 held: None,
                 task,
                 difficulty,
@@ -5833,14 +5990,36 @@ fn the_effort_the_decision_model_read_chooses_the_reasoning_level_and_its_price(
         plain.reasoning_level,
         "a phase's own difficulty decides over the read effort"
     );
-    // It raises and never lowers: extreme work read as light keeps its rung.
+    // Large work is more steps, not harder ones, so size never reaches the rung above `high`.
     let mut big = task.clone();
     big.complexity = Complexity::Extreme;
-    let mut big_read_light = big.clone();
-    big_read_light.effort = Some(Complexity::Complex);
+    let mut big_and_deep = big.clone();
+    big_and_deep.effort = Some(Complexity::Complex);
+    assert_eq!(rank(&big, None).reasoning_level.as_deref(), Some("high"));
     assert_eq!(
-        rank(&big, None).reasoning_level,
-        rank(&big_read_light, None).reasoning_level
+        rank(&big_and_deep, None).reasoning_level.as_deref(),
+        Some("high")
+    );
+    // Carried through to its end, work is known to be long: subtle work is worth more thought
+    // there, and plain work still is not.
+    persist.set(true);
+    assert_eq!(
+        rank(&big_and_deep, None).reasoning_level.as_deref(),
+        Some("xhigh")
+    );
+    let mut long_and_plain = big.clone();
+    long_and_plain.effort = Some(Complexity::Normal);
+    assert_eq!(
+        rank(&long_and_plain, None).reasoning_level.as_deref(),
+        Some("medium")
+    );
+    persist.set(false);
+    // Read as needing ordinary care, the largest work is asked of the ordinary rung.
+    let mut big_and_plain = big.clone();
+    big_and_plain.effort = Some(Complexity::Normal);
+    assert_eq!(
+        rank(&big_and_plain, None).reasoning_level.as_deref(),
+        Some("medium")
     );
     // Read as routine, ordinary-sized work is asked of the lowest rung and priced there; work
     // any larger keeps the rung its size asks for.

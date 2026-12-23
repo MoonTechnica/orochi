@@ -259,6 +259,7 @@ enabled = false
 [mailbox]
 enabled = false
 [scheduler]
+level = "thorough"
 discovery_timeout_secs = 20
 prompt_timeout_secs = 40
 [[agents]]
@@ -766,9 +767,9 @@ host_idle_secs = 60
         listed = json.loads(subprocess.run([*common, "threads", "--json"], check=True,
                                            capture_output=True, text=True).stdout)
         thread = listed["projects"][0]["threads"][0]["id"]
-        # A request the classifier reads as complex, so it runs as a team: design, then implement.
+        # Asked for as a team: design, then implement.
         subprocess.run([*common, "threads", "send", "--no-host", thread,
-                        "Rewrite the entire architecture from scratch across the repository"],
+                        "/team Rewrite the entire architecture from scratch across the repository"],
                        check=True, capture_output=True)
         text = _answered_host(common, thread, work, after="resuming the request held", timeout=240)
         self.assertIn("implement step", text, text)
@@ -1156,7 +1157,7 @@ class FailedTurns(unittest.TestCase):
             c.close()
 
     def test_a_team_phase_is_given_to_the_agent_the_decision_model_picks(self):
-        # A request the classifier reads as complex runs as a team; the decision model (a fake one
+        # A request made with /team runs in phases; the decision model (a fake one
         # here) names the backup for the first phase, and the log shows it was asked.
         work = scratch()
         answers = work / "answers.json"
@@ -1170,7 +1171,7 @@ class FailedTurns(unittest.TestCase):
             url = ready.readline().strip() + "/v1/systemone"
         c = Console(behavior="success", backup=True, decision_endpoint=url)
         try:
-            c.type("Rewrite the entire architecture from scratch across the repository")
+            c.type("/team Rewrite the entire architecture from scratch across the repository")
             c.key(b"\r")
             c.wait("the decision model picks zz-backup for this work", seconds=TURN * 4)
             c.wait("Fixture completed", seconds=TURN * 4)

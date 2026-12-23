@@ -66,6 +66,26 @@ class QuotaTerminal(unittest.TestCase):
         self.assertTrue(w['seven_day']['affects_routing'])
         self.assertFalse(w['seven_day_fable']['affects_routing'])
         self.assertTrue(all(x['model'] is None for x in w.values()))
+    def test_a_note_after_a_label_does_not_hide_the_week(self):
+        # As drawn on 2026-12-23, with twice the usual week for the holidays.
+        page = (
+            "Current week (all models) · 2x\n"
+            "█┃                      ▌                          2% used\n"
+            "Resets Dec 29 at 9pm (Asia/Tokyo) · day 1 of 7\n"
+            "Up to 2x usage until Jan 3, 4pm PT · Terms apply: clau.de/2x-terms\n"
+            "Current week (Fable)\n"
+            " ┃                                                 0% used\n"
+            "Resets Dec 29 at 9pm (Asia/Tokyo)\n"
+        )
+        w = {x['bucket']: x for x in m.parse_screen('claude_usage', page, 1797955443)}
+        self.assertAlmostEqual(w['seven_day']['remaining'], 0.98)
+        self.assertTrue(w['seven_day']['affects_routing'])
+        self.assertEqual(w['seven_day']['reset_at'], 1798545600)
+        self.assertAlmostEqual(w['seven_day_fable']['remaining'], 1.0)
+    def test_a_family_that_gets_a_week_of_its_own_later_is_read_too(self):
+        page = "Current week (Novella)\n██ 40% used\nResets Dec 29 at 9pm (Asia/Tokyo)\n"
+        w = m.parse_screen('claude_usage', page, 1797955443)
+        self.assertEqual([(x['bucket'], x['affects_routing']) for x in w], [('seven_day_novella', False)])
     def test_split_escape_and_stale_text_clearing(self):
         s=m.Screen();s.feed('Current session\r\n42% used\x1b[');s.feed('2J\x1b[HContext 90% used')
         self.assertEqual(m.parse_screen('claude_usage',s.text(),0),[])

@@ -299,7 +299,16 @@ const IDENTITY: [&str; 4] = [
     "-c",
     "user.email=orochi@localhost",
 ];
-const SNAPSHOT_EXCLUDES: [&str; 2] = [":(glob,exclude)**/.orochi", ":(glob,exclude)**/.orochi/**"];
+const SNAPSHOT_EXCLUDES: [&str; 5] = [
+    ":(glob,exclude)**/.orochi",
+    ":(glob,exclude)**/.orochi/**",
+    // What running the work leaves behind and no one wrote. In a repository with no
+    // `.gitignore` a helper's `__pycache__` counted as an edit outside its assignment, and its
+    // whole result was refused (measured 2026-12-23).
+    ":(glob,exclude)**/__pycache__/**",
+    ":(glob,exclude)**/.pytest_cache/**",
+    ":(glob,exclude)**/.DS_Store",
+];
 
 /// The sign that a conversation is still using its session directory: a lock on `live` in
 /// it, held for as long as the process is. `prune` closes only what nobody holds.

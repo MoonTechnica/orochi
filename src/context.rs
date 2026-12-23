@@ -33,6 +33,59 @@ pub fn git(root: &Path, args: &[&str]) -> Option<String> {
         .success()
         .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
 }
+/// Where a tree stood: its commit, and the lines already changed or untracked then.
+#[derive(Debug, Clone)]
+pub struct TreeMark {
+    head: String,
+    lines: usize,
+}
+
+/// Lines added or removed since `head`, with new files counted whole. Lock files are written by
+/// tools and nobody reviews them.
+fn changed_lines(root: &Path, head: &str) -> Option<usize> {
+    let generated = |path: &str| path.ends_with(".lock") || path.ends_with("package-lock.json");
+    let tracked: usize = git(root, &["diff", "--numstat", head, "--", "."])?
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.splitn(3, '\t');
+            let added = fields.next()?.parse::<usize>().ok()?;
+            let removed = fields.next()?.parse::<usize>().ok()?;
+            (!generated(fields.next()?)).then_some(added + removed)
+        })
+        .sum();
+    let untracked: usize = git(root, &["ls-files", "-z", "--others", "--exclude-standard"])?
+        .split('\0')
+        .filter(|path| !path.is_empty() && !generated(path) && !path.starts_with(".orochi/"))
+        .take(2_000)
+        .filter_map(|path| {
+            let path = root.join(path);
+            let small = std::fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() < 1 << 20);
+            let text = small.then(|| std::fs::read_to_string(&path).ok())??;
+            Some(text.lines().count())
+        })
+        .sum();
+    Some(tracked + untracked)
+}
+
+/// Marks a Git tree; `None` where there is no commit to measure from.
+pub fn mark_tree(root: &Path) -> Option<TreeMark> {
+    let head = git(root, &["rev-parse", "--verify", "HEAD^{commit}"])?
+        .trim()
+        .to_owned();
+    let lines = changed_lines(root, &head)?;
+    Some(TreeMark { head, lines })
+}
+
+impl TreeMark {
+    pub fn head(&self) -> &str {
+        &self.head
+    }
+    /// How many more lines differ from the marked commit than did then, committed or not.
+    pub fn lines_since(&self, root: &Path) -> usize {
+        changed_lines(root, &self.head).map_or(0, |now| now.saturating_sub(self.lines))
+    }
+}
+
 /// One schema-valid JSON object at the end of `text` (optionally fenced). Some ACP bridges
 /// stream local CLI notices first; an object embedded mid-response is not accepted.
 pub fn trailing_json<T: serde::de::DeserializeOwned>(text: &str) -> Option<T> {

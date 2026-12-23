@@ -325,6 +325,39 @@ fn a_completion_report_exposes_the_workspace_uuid_on_its_own_line() {
     uuid::Uuid::parse_str(id).unwrap();
 }
 
+/// The lead may hand every part the person's message instead of copying it out, and says how
+/// hard each part is, which is what its model is chosen by.
+#[test]
+fn a_lead_attaches_the_request_and_rates_each_part() {
+    let mut w = project();
+    let env = &mut w.config.agents[0].env;
+    env.insert("MOCK_ATTACH".into(), "1".into());
+    env.insert("MOCK_BATCH_COUNT".into(), "2".into());
+    batch(&w, 2, None);
+    let db = orochi::activity::Activity::open(&w.dir.path().join("data"), 30).unwrap();
+    let rated = |member: &str| {
+        let run: String = db
+            .connection()
+            .query_row(
+                "SELECT a.run_id FROM attempts a JOIN seats s ON s.id=a.seat_id WHERE s.member=?1",
+                [member],
+                |row| row.get(0),
+            )
+            .unwrap();
+        w.store()
+            .recent_runs(1_000)
+            .unwrap()
+            .into_iter()
+            .find(|r| r.id == run)
+            .unwrap()
+            .complexity
+            .unwrap()
+    };
+    use orochi::types::Complexity;
+    assert!(rated("unit-0") <= Complexity::Normal);
+    assert!(rated("unit-1") >= Complexity::Complex);
+}
+
 #[test]
 fn a_direct_report_limit_applies_to_preview_and_batch_admission() {
     let mut w = project();
@@ -617,8 +650,9 @@ fn check_silent_lead(case: &str) {
     for file in fs::read_dir(&proof).unwrap().flatten() {
         if file.file_name().to_string_lossy().starts_with("failure-") {
             panic!(
-                "{case}: {}\n{log}",
-                fs::read_to_string(file.path()).unwrap()
+                "{case}: {}\nintegrated: {}\n{log}",
+                fs::read_to_string(file.path()).unwrap(),
+                fs::read_to_string(proof.join("integrated.json")).unwrap_or_default(),
             );
         }
     }

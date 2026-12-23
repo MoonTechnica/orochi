@@ -28,17 +28,28 @@ impl Checkpoint {
     }
 }
 
-pub(super) fn steps(mode: Steps, task: &TaskDescriptor) -> Vec<usize> {
+pub(super) fn steps(mode: Steps) -> Vec<usize> {
     match mode {
         Steps::Solo => vec![],
         Steps::Team => vec![DESIGN, IMPLEMENT, REVIEW],
-        Steps::Auto => match task.complexity {
-            Complexity::Extreme => vec![DESIGN, IMPLEMENT, REVIEW],
-            Complexity::Complex => vec![DESIGN, IMPLEMENT],
-            _ if task.requires_architecture_change => vec![DESIGN, IMPLEMENT],
-            _ => vec![],
-        },
+        // Planning, doing and checking share one context, so one session does them. Measured
+        // 2026-12-23 on one 300-line job: split into sessions it took 5 to 8 times as long and
+        // cost 4 to 8 times as much. What the change turned out to be adds a review afterwards.
+        Steps::Auto => vec![],
     }
+}
+
+/// What a request started from, so that its result can be measured rather than guessed.
+pub(super) struct Baseline {
+    pub request: u64,
+    pub tree: crate::context::TreeMark,
+    pub task: TaskDescriptor,
+    pub text: String,
+}
+
+/// Whether a request is one whose change is measured for a review once it is done.
+pub(super) fn measured(task: &TaskDescriptor) -> bool {
+    task.is_coding() && task.complexity >= Complexity::Complex
 }
 
 pub(super) struct Phase {
@@ -114,24 +125,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn difficulty_controls_splitting_for_every_kind_of_deliverable() {
-        let root = tempfile::tempdir().unwrap();
-        for kind in crate::router::classifier::TASK_TYPES {
-            let mut task = crate::router::profiler::profile("task", root.path());
-            task.task_type = (*kind).into();
-            task.requires_architecture_change = false;
-            for (difficulty, expected) in [
-                (Complexity::Simple, vec![]),
-                (Complexity::Normal, vec![]),
-                (Complexity::Complex, vec![DESIGN, IMPLEMENT]),
-                (Complexity::Extreme, vec![DESIGN, IMPLEMENT, REVIEW]),
-            ] {
-                task.complexity = difficulty;
-                assert_eq!(steps(Steps::Auto, &task), expected, "{kind}/{difficulty:?}");
-                assert!(steps(Steps::Solo, &task).is_empty());
-                assert_eq!(steps(Steps::Team, &task), [DESIGN, IMPLEMENT, REVIEW]);
-            }
-        }
+    fn one_session_does_the_work_unless_a_team_is_asked_for() {
+        assert!(steps(Steps::Auto).is_empty());
+        assert!(steps(Steps::Solo).is_empty());
+        assert_eq!(steps(Steps::Team), [DESIGN, IMPLEMENT, REVIEW]);
     }
 
     #[test]
