@@ -8213,6 +8213,64 @@ fn the_roster_is_set_by_hand_or_proposed_and_a_proposal_names_only_models_that_e
     assert_eq!(proposed["yours"], false);
 }
 
+/// Nobody has to choose a level: a whole product asked for in a conversation is carried through
+/// to its end, and the next small request is taken as usual again.
+#[test]
+fn a_whole_product_is_carried_through_without_anyone_choosing_a_level() {
+    let run = |scale: serde_json::Value, args: &[&str], words: &str| {
+        let mut w = Workspace::new();
+        let root = committed_repository(&w);
+        w.config.mailbox.enabled = true;
+        w.config.agents[0]
+            .env
+            .insert("MOCK_BEHAVIOR".into(), "persist".into());
+        w.config.scheduler.prompt_timeout_secs = 40;
+        w.config.scheduler.discovery_timeout_secs = 20;
+        let decisions = Decisions::start(&mut w);
+        decisions.answer(json!({"task_type": "implementation", "complexity": 2.5, "scale": scale}));
+        let output = chat_with(&w, args, words);
+        success(&output);
+        let db = orochi::activity::Activity::open(&w.dir.path().join("data"), 30).unwrap();
+        let thread: String = db
+            .connection()
+            .query_row("SELECT id FROM threads", [], |row| row.get(0))
+            .unwrap();
+        (
+            std::fs::read_to_string(root.join(".orochi/persist-log.txt")).unwrap_or_default(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+            db.level(&thread).unwrap(),
+            session_requests(&w).last().unwrap().2.clone(),
+        )
+    };
+    let ask = "Build a household budget app from nothing\n";
+    let (log, stderr, level, _) = run(json!("whole"), &[], ask);
+    assert_eq!(log, "FIRST\nWAKE\nWAKE\nWAKE\n", "{stderr}");
+    assert!(stderr.contains("level: Persistent"), "{stderr}");
+    assert_ne!(
+        level.as_deref(),
+        Some("persistent"),
+        "it ends with the work"
+    );
+
+    let (log, stderr, ..) = run(json!("feature"), &[], "Add a sort button to the list\n");
+    assert_eq!(log, "", "{stderr}");
+    assert!(!stderr.contains("level: Persistent"), "{stderr}");
+
+    // What is said before it is done is added to it, whatever its own size.
+    let (log, stderr, _, last) = run(
+        json!(["whole", "change"]),
+        &[],
+        &format!("{ask}Make the header blue\n"),
+    );
+    assert!(log.ends_with("WAKE\n"), "{log}\n{stderr}");
+    assert!(last.contains("household budget app"), "{last}");
+    assert!(last.contains("Make the header blue"), "{last}");
+
+    // A level the person chose stands.
+    let (log, stderr, ..) = run(json!("whole"), &["--level", "light"], ask);
+    assert_eq!(log, "", "{stderr}");
+}
+
 /// The persistent level, chosen with `--level`: the lead is told to keep a plan, and each time
 /// it ends a turn with steps still open Orochi wakes it again — for any kind of work, here a
 /// report — until the plan is done; a lead that stops moving is let go after two rounds.

@@ -520,7 +520,7 @@ With a mock ACP fixture and a pseudo-terminal (pty), the following were confirme
 
 ### Work that takes hours
 
-`/level persistent` (or `--level persistent`, or saying "carry this through to the end") keeps the team at a request until everything asked is done: the lead keeps a plan, Orochi wakes it while a step is open, and a model's own level for long work is used where it has one (Codex's `persistent`). A new project's first turn is taken this way without being asked; the level goes back to standard with your next message.
+`/level persistent` (or `--level persistent`, or saying "carry this through to the end") keeps the team at a request until everything asked is done: the lead keeps a plan, Orochi wakes it while a step is open, and a model's own level for long work is used where it has one (Codex's `persistent`). You do not have to choose it. At `Auto` (`standard`, the default) a request for a whole product, app or system — built from nothing, or grown from a prototype into a finished one — is taken this way by itself, as is a new project's first turn, where a decision model is chosen to read requests; a fix, a feature or a question is not. The level goes back to `Auto` when that work ends, what you say before then is added to it, and "continue" after a stop carries it on. A level you choose stands.
 
 Any request that runs long is watched while it runs, at every level but `light` — "long" is the time it has taken, so work that ends within the wait is never looked at:
 

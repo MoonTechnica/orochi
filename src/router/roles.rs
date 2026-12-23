@@ -29,6 +29,7 @@ pub fn beside_profile(role: &Role, parent: &TaskDescriptor, short_review: bool) 
         task.estimated_context = 2_000;
         task.pace = None;
         task.level = None;
+        task.whole = false;
     } else if role.name == "reviewer" {
         task.task_type = "review".into();
     }

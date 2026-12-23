@@ -733,6 +733,7 @@ fn an_older_binarys_writes_still_work_after_the_telemetry_migration() {
         pace: None,
         effort: None,
         level: None,
+        whole: false,
     };
     let runs = store
         .learning_runs(&candidate("claude", "opus"), &task)

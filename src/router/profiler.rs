@@ -1093,6 +1093,7 @@ fn describe(task: &str, lower: &str) -> TaskDescriptor {
         pace: None,
         effort: None,
         level: None,
+        whole: false,
         task_type: task_type.into(),
         language: "unknown".into(),
         framework: None,

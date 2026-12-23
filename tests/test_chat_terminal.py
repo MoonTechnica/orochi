@@ -1798,7 +1798,7 @@ class ConsoleKeys(unittest.TestCase):
             c.key(b"\r")
             c.wait("How far should Orochi take each request?")
             screen = c.rows()
-            for label in ["Light", "Standard (current)", "Thorough", "Persistent"]:
+            for label in ["Light", "Auto (current)", "Thorough", "Persistent"]:
                 self.assertIn(label, screen, screen)
             self.assertIn("Keep the team working until everything asked is done", screen, screen)
             for _ in range(2):
@@ -1808,7 +1808,7 @@ class ConsoleKeys(unittest.TestCase):
             self.assertIn("Persistent · /level", c.rows(), c.rows())
             c.type("/level standard")
             c.key(b"\r")
-            c.wait("level: Standard")
+            c.wait("level: Auto")
             c.pump(0.3)
             self.assertNotIn("Persistent · /level", c.rows(), c.rows())
         finally:

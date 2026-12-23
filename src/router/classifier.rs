@@ -94,6 +94,9 @@ pub struct Classification {
     /// How far the request says to take the work, as the decision model screened it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub level: Option<crate::types::Level>,
+    /// A whole product or system is asked for: the decision model's `scale` answer.
+    #[serde(default)]
+    pub whole: bool,
     /// Text the user said, so it must not follow the labels into the telemetry cache. Kept as
     /// loose values: a malformed entry here must not cost the classification itself.
     #[serde(default, skip_serializing)]
@@ -357,6 +360,7 @@ pub fn apply(descriptor: &mut TaskDescriptor, classification: &Classification) {
     descriptor.pace = classification.pace;
     descriptor.effort = classification.effort;
     descriptor.level = classification.level;
+    descriptor.whole = classification.whole;
     descriptor.complexity = descriptor.complexity.max(classification.complexity);
     descriptor.requires_architecture_change |= classification.requires_architecture_change;
     descriptor.long_horizon |= classification.long_horizon;

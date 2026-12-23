@@ -452,6 +452,8 @@ struct Session<'a> {
     /// The persistent level was Orochi's reading of one request, not the person's choice: the
     /// next thing they say is taken at the standard level again.
     carried: bool,
+    /// The last request was carried on that way, so "continue" carries it on again.
+    carried_last: bool,
     /// `/roster suggest`, held for the loop like `/mcp`: it starts an agent.
     roster: bool,
     /// `/usage`, held for the loop like `/mcp`: it runs the quota probes, which start the CLIs.
@@ -742,6 +744,7 @@ pub async fn run_with(
         mcp: None,
         signins: BTreeSet::new(),
         carried: false,
+        carried_last: false,
         roster: false,
         usage: false,
         headless,
@@ -852,6 +855,9 @@ impl<'a> Session<'a> {
                 }
                 if self.interrupt.interrupted() {
                     self.stop_current_request();
+                }
+                if self.waiting.is_none() && !self.team_working() {
+                    self.settle_level();
                 }
                 if let Some(recorded) = &mut self.recorded
                     && let (Some(thread), Some(previous)) =
@@ -3621,11 +3627,19 @@ impl Session<'_> {
         .await;
         // A level Orochi raised for the last request ends with it: a question asked afterwards
         // is not the hours-long work that was.
-        if !message.from_helpers && message.origin.is_none() && self.carried {
-            self.carried = false;
-            if self.level == Level::Persistent {
-                self.set_level(Level::Standard);
-            }
+        // What is said while that work is still open belongs to it, and so does "continue".
+        let own = !message.from_helpers && message.origin.is_none();
+        let goes_on = own
+            && is_bare_continuation(&written)
+            && (self.carried_last
+                || self
+                    .manager
+                    .plan
+                    .as_ref()
+                    .is_some_and(|plan| !plan.open().is_empty()));
+        if own {
+            self.settle_level();
+            self.carried_last = false;
         }
         // "Carry this through to the end", "just a quick look": the decision model screens what
         // the request says about how far to take it, an agent confirms it, and the conversation
@@ -3687,14 +3701,26 @@ impl Session<'_> {
         }
         // A new project is hours of work and is carried through without being asked to be (the
         // user's direction 2026-12-18: a game is built with the model's own way of keeping at
-        // it, Codex's `persistent`, not answered in one pass). For that turn only, and only
-        // from the standard level, so a level the person chose stands. A request in a
-        // conversation under way is not raised this way: read as long and of the largest size
-        // it is designed first and offered a team, which the persistent level replaces.
-        if message.origin == Some("project_launch") && self.level == Level::Standard {
+        // it, Codex's `persistent`, not answered in one pass), and so is a whole product asked
+        // for in a conversation, as the decision model reads it (2026-12-23: nobody should have
+        // to think of a level). For that request only, and only from the standard level, so a
+        // level the person chose stands.
+        let whole = own
+            && message.steps == Steps::Auto
+            && !self.is_resident()
+            && (task.whole || goes_on)
+            && !crate::router::profiler::read_only_request(&message.text);
+        if (whole || message.origin == Some("project_launch")) && self.level == Level::Standard {
             self.set_level(Level::Persistent);
             self.carried = true;
         }
+        if self.carried {
+            self.carried_last = true;
+        }
+        // Said while the work Orochi carries on is still open: added to it, not in its place.
+        let carrying = (own && self.carried)
+            .then(|| self.persisting.take())
+            .flatten();
         // A routine reads only, so a design → implement → review split would be three
         // read-only sessions in a row; its team sits beside it in one turn instead.
         let project_kickoff = matches!(message.origin, Some("project_launch" | "brain_team"));
@@ -3758,6 +3784,7 @@ impl Session<'_> {
                 );
             }
             if resumed_request.is_none()
+                && carrying.is_none()
                 && message.checkpoint.is_none()
                 && !is_bare_continuation(&written)
             {
@@ -3782,7 +3809,13 @@ impl Session<'_> {
                 if message.steps == Steps::Solo {
                     descriptor.seats = Some(1);
                 }
-                Persisting::new(&message.text, &descriptor, self.root)
+                match carrying {
+                    Some(mut open) => {
+                        open.steered(&message.text);
+                        open
+                    }
+                    None => Persisting::new(&message.text, &descriptor, self.root),
+                }
             });
             self.background.watch = None;
             self.baseline = (steps.is_empty()
@@ -4072,6 +4105,26 @@ impl Session<'_> {
     }
 
     fn set_level(&mut self, level: Level) {
+        self.carried = false;
+        self.record_level(level);
+        self.view
+            .note(&format!("level: {} · {}", level.label(), level.describe()));
+        self.refresh_status(None);
+    }
+
+    /// A level Orochi raised itself ends with the work it was raised for. Left in the thread, a
+    /// host started later would take it for the person's choice.
+    fn settle_level(&mut self) {
+        if self.carried && self.persisting.is_none() {
+            self.carried = false;
+            if self.level == Level::Persistent {
+                self.record_level(Level::Standard);
+                self.refresh_status(None);
+            }
+        }
+    }
+
+    fn record_level(&mut self, level: Level) {
         self.level = level;
         if let Some(recorded) = &self.recorded
             && let Some(thread) = &recorded.thread
@@ -4082,9 +4135,6 @@ impl Session<'_> {
         if level != Level::Persistent {
             self.persisting = None;
         }
-        self.view
-            .note(&format!("level: {} · {}", level.label(), level.describe()));
-        self.refresh_status(None);
     }
 
     /// `/level`: Codex's reasoning picker, for how far Orochi takes a request.

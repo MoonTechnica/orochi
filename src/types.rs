@@ -191,7 +191,7 @@ impl Level {
     pub fn label(self) -> &'static str {
         match self {
             Self::Light => "Light",
-            Self::Standard => "Standard",
+            Self::Standard => "Auto",
             Self::Thorough => "Thorough",
             Self::Persistent => "Persistent",
         }
@@ -199,7 +199,7 @@ impl Level {
     pub fn describe(self) -> &'static str {
         match self {
             Self::Light => "One agent, one pass: quick answers and small changes",
-            Self::Standard => "As much as the request calls for",
+            Self::Standard => "What the request calls for, to its end if large",
             Self::Thorough => "Always plan, do and review, with a reviewer alongside",
             Self::Persistent => "Keep the team working until everything asked is done",
         }
@@ -209,7 +209,9 @@ impl Level {
         if let Ok(n) = text.parse::<usize>() {
             return Self::ALL.get(n.checked_sub(1)?).copied();
         }
-        Self::ALL.into_iter().find(|l| l.key() == text)
+        Self::ALL
+            .into_iter()
+            .find(|l| l.key() == text || l.label().eq_ignore_ascii_case(&text))
     }
 }
 
@@ -346,6 +348,10 @@ pub struct TaskDescriptor {
     /// console has an agent confirm it before the conversation's level moves.
     #[serde(default, skip_serializing)]
     pub level: Option<Level>,
+    /// A whole product or system to build, or to grow into a finished one, as the decision model
+    /// read it: hours of work, carried through to its end without anyone choosing that.
+    #[serde(default, skip_serializing)]
+    pub whole: bool,
 }
 impl TaskDescriptor {
     /// Work read as needing ordinary care, however much of it there is: nothing subtle, nothing
@@ -364,6 +370,7 @@ impl TaskDescriptor {
             pace: None,
             effort: None,
             level: None,
+            whole: false,
             task_type: task_type.into(),
             language: "none".into(),
             framework: None,

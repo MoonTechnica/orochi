@@ -1,7 +1,7 @@
 /**
  * How far Orochi takes each request in a conversation (`types::Level`), in the shape of Codex's
  * own reasoning picker: the console's `/level`, the window's picker beside the composer. Its
- * names stay English in every language, as Codex's own picker keeps them, and out of the
+ * names stay English in every language, as Codex's own picker keeps them (but for `Auto`), and out of the
  * dictionary, where "Light" is a theme.
  */
 export const LEVELS = [
@@ -12,8 +12,8 @@ export const LEVELS = [
   },
   {
     key: 'standard',
-    name: { en: 'Standard', ja: 'Standard' },
-    describe: 'As much as the request calls for',
+    name: { en: 'Auto', ja: 'おまかせ' },
+    describe: 'What the request calls for, to its end if large',
   },
   {
     key: 'thorough',

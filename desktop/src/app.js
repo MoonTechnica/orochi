@@ -159,6 +159,7 @@ const LABELS = {
 /// has no words for gets English; nothing is half-translated.
 const WORDS = {
   ja: {
+    "Auto": "おまかせ",
     "Sign in and select the agents you want to use. Refresh models reads the model list from each enabled agent.": "使用するエージェントにサインインしてチェックを入れます。「モデルを更新」で有効なエージェントからモデル一覧を取得できます。",
     "what you want it for…": "何に使いたいか…",
     "Orochi selects checked models by cost and past results. Notes beside a model guide which tasks it gets. Propose a roster uses a model to select and save a list you can edit.": "チェックを入れたモデルから、コストと過去の実績に応じて選びます。モデルの横に用途を書くと、その作業で優先されます。「AIで候補を提案」はモデルを使って選択内容を保存します。後から変更できます。",
@@ -636,7 +637,7 @@ const WORDS = {
     "Message…": "メッセージ…",
     "How far should Orochi take each request?": "Orochi が各依頼をどこまで進めるか",
     "One agent, one pass: quick answers and small changes": "一人で一回。すぐ答える質問や小さな変更に",
-    "As much as the request calls for": "依頼の規模に合わせて自動",
+    "What the request calls for, to its end if large": "依頼に合わせて自動。丸ごとの開発は最後まで続ける",
     "Always plan, do and review, with a reviewer alongside": "必ず設計・実装・レビュー。レビュー役も付ける",
     "Keep the team working until everything asked is done": "頼んだことが全部終わるまでチームが続ける",
     "Message the team…": "チームにメモ…",
@@ -4154,15 +4155,15 @@ function folderLabel() {
 }
 
 /// How far the conversation takes each request (`types::Level`): the console's `/level`.
-/// Its names stay English in every language, as Codex's own picker keeps them; what each one
-/// does is said in the window's language.
+/// Its names stay English in every language, as Codex's own picker keeps them, but for the one
+/// nobody has to think about; what each one does is said in the window's language.
 const LEVELS = [
   ["light", "Light", "One agent, one pass: quick answers and small changes"],
-  ["standard", "Standard", "As much as the request calls for"],
+  ["standard", "Auto", "What the request calls for, to its end if large"],
   ["thorough", "Thorough", "Always plan, do and review, with a reviewer alongside"],
   ["persistent", "Persistent", "Keep the team working until everything asked is done"],
 ];
-const levelName = (name) => name;
+const levelName = (name) => (name === "Auto" ? t(name) : name);
 
 function showLevel(level) {
   const [key, label] = LEVELS.find(([k]) => k === level) || LEVELS[1];

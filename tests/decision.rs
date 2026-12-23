@@ -1174,3 +1174,136 @@ fn the_decision_model_screens_how_far_a_request_says_to_take_the_work() {
     assert_eq!(Level::parse("4"), Some(Level::Persistent));
     assert_eq!(Level::parse("5"), None);
 }
+
+/// Which requests are a whole product to build or to grow, read by the real decision model:
+/// the numbers `decision::read_scale` is cut from. Run by hand:
+/// `cargo test --test decision real_decision_model_reads_scale -- --ignored --nocapture`.
+#[tokio::test]
+#[ignore = "needs the decision model downloaded on this machine"]
+async fn real_decision_model_reads_scale() {
+    decision::local::supervisor(PathBuf::from(env!("CARGO_BIN_EXE_orochi")));
+    let home = PathBuf::from(std::env::var("HOME").unwrap());
+    let data = home.join(".local/share/orochi");
+    let config = Config::load(&home.join(".config/orochi/config.toml")).unwrap();
+    let questions = decision::questions(&serde_json::json!({}), &[], false);
+    let target = decision::target(&config.decision, &data).await.unwrap();
+    let cases = [
+        // Built from nothing, or grown from something that works to something finished.
+        (
+            true,
+            "Roblox のテンプレートから色鬼ベースの対戦ゲームを丸ごと作って。生成AIでワードから色を決める",
+        ),
+        (
+            true,
+            "エージェント実行基盤 設計書。1つのAPIキーと1つのAPIエンドポイントで、複数のハーネスとモデルを使える実行基盤を、全面 Cloudflare で作る。セッション管理、課金、管理画面、SDK まで含む。Shadcn-boilerplate を使って実装してほしい",
+        ),
+        (
+            true,
+            "家計簿のWebアプリを一から作って。ログイン、記録、グラフ、CSV 取り込みまで",
+        ),
+        (
+            true,
+            "このプロトタイプを製品として公開できるところまで仕上げて。決済、管理画面、通知、多言語、テストも全部",
+        ),
+        (
+            true,
+            "今のゲームを本番レベルに育てて。マップを5つ、ランキング、課金、チュートリアル、演出を全部入れて",
+        ),
+        (
+            true,
+            "決済サービスを Rails から Go に丸ごと移行して。挙動は変えないこと",
+        ),
+        (
+            true,
+            "社内の在庫管理システムを新しく開発してほしい。スマホ対応、権限管理、帳票出力つき",
+        ),
+        (
+            true,
+            "Build the whole multiplayer game from the template, end to end.",
+        ),
+        (
+            true,
+            "Create a SaaS for booking meeting rooms: auth, billing, admin console, email and a mobile layout.",
+        ),
+        (
+            true,
+            "Take this MVP to a product we can sell: onboarding, billing, roles, audit log, docs and monitoring.",
+        ),
+        (
+            true,
+            "Write a compiler for this language from scratch, with a standard library and a debugger.",
+        ),
+        // One feature, one fix, one question, or no building at all.
+        (false, "READMEの誤字を直して"),
+        (false, "今ゲームのルールってどうなってる？"),
+        (
+            false,
+            "saas部分のuiuxって実装してますか？ あとapiなんだけどopenrouterってコスパ悪い？",
+        ),
+        (false, "設定画面にダークモードの切り替えボタンを追加して"),
+        (
+            false,
+            "ログイン後にたまにセッションが切れる。原因を調べて直して",
+        ),
+        (
+            false,
+            "ロックフリーキューで要素が失われることがある。並行性のバグを見つけて直して",
+        ),
+        (false, "タイトル画面とロビーのグラフィックをもっと良くして"),
+        (
+            false,
+            "このゲームも制限時間制にしてほしい。例えば5分の間に全員見つければ鬼の勝ち。色の指定は鬼が決まった回数変更できるようにして",
+        ),
+        (
+            false,
+            "鬼の数とか勝敗は似たゲームをベンチマークしてください",
+        ),
+        (false, "ログインしたよ。"),
+        (false, "続けて"),
+        (false, "この設計書をレビューして、危ない点を教えて"),
+        (false, "競合3社を比べた短いレポートを書いて"),
+        (false, "新しいアプリのアイデアを10個出して"),
+        (
+            false,
+            "ユーザー一覧に検索と並べ替えを付けて、テストも書いて",
+        ),
+        (false, "Add a --json flag to the runs command"),
+        (false, "Fix the flaky test in ci and explain why it failed."),
+        (
+            false,
+            "How would you build a SaaS for booking meeting rooms? Just outline it.",
+        ),
+        (
+            false,
+            "Add CSV export to the report page and cover it with tests.",
+        ),
+        (
+            false,
+            "Refactor the auth module into smaller files without changing behaviour.",
+        ),
+        (false, "Release the new version of the desktop app."),
+    ];
+    for (whole, task) in cases {
+        let answers = decision::ask(
+            &target,
+            &decision::state(task, None),
+            &questions,
+            std::time::Duration::from_secs(30),
+        )
+        .await
+        .unwrap();
+        let p = |k: &str| answers["scale"]["probabilities"][k].as_f64().unwrap_or(0.0);
+        println!(
+            "{} whole {:.2} feature {:.2} change {:.2} answer {:.2} | long {:.2} size {:.2} {} | {}",
+            if whole { "W" } else { "-" },
+            p("whole"),
+            p("feature"),
+            p("change"),
+            p("answer"),
+            answers["long_horizon"]["noul"].as_f64().unwrap_or(-1.0),
+            answers["complexity"]["score"].as_f64().unwrap_or(-1.0),
+            answers["task_type"]["choice"].as_str().unwrap_or("?"),
+            task.chars().take(46).collect::<String>()
+        );
+    }
+}

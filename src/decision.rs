@@ -249,7 +249,7 @@ pub fn chosen(config: &DecisionConfig) -> bool {
 }
 
 /// Bumped whenever the questions change, so a cached answer to other questions is not reused.
-const QUESTIONS_VERSION: u32 = 8;
+const QUESTIONS_VERSION: u32 = 9;
 
 /// What the model list may take of a decision model's context. A local model runs at
 /// llama-server's default, 8,192 tokens a slot (read from `server.log`, 2026-12-17), which the
@@ -349,6 +349,13 @@ const NONE: &str = "none";
 /// Whether the request says how far to take it (`types::Level`), apart from what it asks.
 const LEVEL_QUESTION: &str =
     "Besides what is asked, does the message say how far the work should be taken?";
+
+/// How much is to be built, which is what decides whether a request is carried through to its
+/// end without being asked to be (`types::Level::Persistent`). Apart from how hard it is.
+/// Measured on lev 2026-12-23 with 32 labelled requests in Japanese and English: every whole
+/// product read 0.91 or more, everything else 0.30 or less; `long_horizon` could not tell them
+/// apart (a game to build whole read 0.11), and `complexity` runs into hard small work.
+const SCALE_QUESTION: &str = "How much does this request ask to be built?";
 
 /// The decision model only screens a level, as it does a pace: a level it reads as more likely
 /// than not goes to an agent (`confirm_level`), whose answer decides. One level must reach
@@ -618,6 +625,11 @@ pub fn questions(models: &Value, agents: &[String], remembered: bool) -> Value {
             "quick": "only something quick: a fast answer or a small change, nothing more",
             "thorough": "extra care over it: plan it, review it, double-check it",
             "until_done": "carry it all the way through without stopping or checking in, until everything is done"}},
+        "scale": {"type": "choice", "instructions": SCALE_QUESTION, "criteria": {
+            "answer": "words only: a question, an opinion, an explanation, a review, an idea or a report",
+            "change": "a fix, an adjustment or a small change to something that exists",
+            "feature": "one feature, one improvement or one bounded piece of work",
+            "whole": "a whole product, app, game or system: built from nothing, taken from a prototype to a finished product, or moved over entirely, with many parts to build"}},
         "effort": {"type": "choice", "instructions": EFFORT_QUESTION, "criteria": {
             "light": "routine, obvious, mechanical",
             "moderate": "ordinary care",
@@ -740,6 +752,9 @@ pub fn interpret(
     c.pace = read_pace(answers, "pace");
     c.effort = read_effort(answers, cuts[3]);
     c.level = read_level(answers);
+    c.whole = answers["scale"]["probabilities"]["whole"]
+        .as_f64()
+        .is_some_and(|p| p >= RAISE);
     Some(c)
 }
 

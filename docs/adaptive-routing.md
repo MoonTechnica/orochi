@@ -362,6 +362,8 @@ Measured 2026-12-23, Claude only, hidden checks run afterwards. **One trial per 
 - **The lead rates each part** (`difficulty`: `routine`, `ordinary`, `hard`), which chooses its model, and may attach the request word for word (`attach_request`) instead of copying it out.
 - **The dearest models are for the work they are named for.** What each model is good at is looked up; for large work the clear leader in the decision model's answer is taken (at least 0.25 and twice the next, since one probability is shared by the whole roster), and at the `persistent` level it is not set aside for plain work. Whether it then does better there is not measured.
 
+How much is to be built decides the level, where nobody chose one. The decision model's `scale` question (`answer`, `change`, `feature`, `whole`) raises a request read as `whole` (0.8 or more) from `standard` to `persistent` for that work only. Measured 2026-12-23 on lev with 32 labelled requests in Japanese and English: the eleven whole products read 0.91 to 0.98, the other twenty-one 0.00 to 0.30. `long_horizon` could not separate them (a whole game read 0.11, a plain question 0.53). Without a decision model nothing is raised but a new project's first turn.
+
 What published studies found, and what Orochi does with it (read 2026-12-23; most are preprints, and none tested Orochi):
 
 | Finding | Source | Here |
