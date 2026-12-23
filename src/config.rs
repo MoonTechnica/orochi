@@ -920,6 +920,9 @@ pub struct SchedulerConfig {
     /// `light`, and where the work stands is written into the conversation: the first look
     /// comes this long into a request, so shorter work is never looked at. 0 never looks.
     pub check_secs: u64,
+    /// How long a conversation's agent is kept running after its turn, so that the next
+    /// message does not wait for it and its MCP servers to start again. 0 ends it at once.
+    pub keep_warm_secs: u64,
 }
 impl SchedulerConfig {
     /// What a conversation starts at. It answers its agents' requests itself unless told
@@ -948,6 +951,7 @@ impl Default for SchedulerConfig {
             persist_idle_secs: 900,
             persist_total_secs: 8 * 3600,
             check_secs: 1200,
+            keep_warm_secs: 600,
         }
     }
 }

@@ -430,14 +430,19 @@ const PACE_IN_REQUEST: &str = "What does this message ask the agent for?";
 /// pace, goes on to an agent (`confirm_pace`), which says which way or that it is work after
 /// all. The decision model only screens: it tells work from the rest well and the direction
 /// badly (measured on lev, 2026-12-11: "you are overthinking it" read as more thought, 0.94),
-/// so a low bar here costs an agent's question, never a wrong move.
+/// so what passes here costs an agent's question, never a wrong move.
 const SCREEN: f64 = 0.5;
+/// A pace needs more: asking an agent holds the message for 6 to 28 s. Measured on lev
+/// 2026-12-23: all seventeen labelled changes of pace read 0.96 or more, while 17 of the 71
+/// messages one person had really sent, none of them about pace, read 0.5 or more ("なんで？",
+/// "ログインしたよ。") and two read 0.95.
+const PACE_SCREEN: f64 = 0.95;
 
 fn read_pace(answers: &Value, name: &str) -> Option<Pace> {
     let probabilities = &answers[name]["probabilities"];
     let p = |choice: &str| probabilities[choice].as_f64().unwrap_or(0.0);
     let (thought, speed) = (p("more_thought"), p("more_speed"));
-    if thought + speed < SCREEN {
+    if thought + speed < PACE_SCREEN {
         return None;
     }
     Some(if thought >= speed {

@@ -110,6 +110,35 @@ export interface ItemRow {
   member?: string | null;
   /** The seat that produced it; none for what no seat did. */
   seat_id?: string | null;
+  /** The text, title or detail was given cut (`conversation`); `item` has them in full. */
+  clipped?: boolean;
+}
+
+/** One item's words in full (`item`). */
+export interface ItemFull {
+  text: string;
+  title: string | null;
+  detail: string | null;
+  truncated: boolean;
+}
+
+/**
+ * What `conversation` answers: the whole conversation, or, with `base`, what changed since that
+ * version. A part that did not change is null; `said` follows the first `said_kept` lines held.
+ */
+export interface ConversationUpdate {
+  version: string;
+  base: string | null;
+  thread: ThreadRow;
+  running_turn: string | null;
+  level: string | null;
+  items: ItemRow[];
+  gone: number[];
+  said_kept: number;
+  said: Said[];
+  seats: SeatRow[] | null;
+  files: FileRow[] | null;
+  members: Member[] | null;
 }
 
 export interface SeatRow {

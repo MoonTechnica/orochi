@@ -1,0 +1,96 @@
+import { describe, expect, it } from 'vitest';
+import type { ConversationUpdate } from '@orochi/protocol';
+import { applyUpdate, keepRows, toolRows } from '../src';
+
+const item = (seq: number, text = `t${seq}`) => ({ seq, text, kind: 'agent_message' }) as any;
+const said = (seq: number) => ({ seq, kind: 'message', text: `s${seq}` }) as any;
+const whole = (over: Partial<ConversationUpdate> = {}): ConversationUpdate => ({
+  version: 'v1',
+  base: null,
+  thread: { id: 'c', status: 'working' } as any,
+  running_turn: 't1',
+  level: null,
+  items: [item(1), item(2), item(4)],
+  gone: [],
+  said_kept: 0,
+  said: [said(1), said(2)],
+  seats: [{ seat_id: 'a' } as any],
+  files: [],
+  members: [{ name: 'eve' } as any],
+  ...over,
+});
+
+describe('a conversation kept up with by what changed', () => {
+  it('takes a whole answer, and puts changes into it in order', () => {
+    const first = applyUpdate(null, whole())!;
+    const next = applyUpdate(
+      first,
+      whole({
+        version: 'v2',
+        base: 'v1',
+        thread: { id: 'c', status: 'idle' } as any,
+        running_turn: null,
+        items: [item(5), item(2, 'done')],
+        gone: [4],
+        said_kept: 2,
+        said: [said(3)],
+        seats: null,
+        files: null,
+        members: null,
+      }),
+    )!;
+    expect(next.version).toBe('v2');
+    expect(next.thread.items.map((i) => [i.seq, i.text])).toEqual([
+      [1, 't1'],
+      [2, 'done'],
+      [5, 't5'],
+    ]);
+    expect(next.thread.items[0]).toBe(first.thread.items[0]);
+    expect(next.thread.thread.status).toBe('idle');
+    expect(next.said.map((s) => s.seq)).toEqual([1, 2, 3]);
+    expect(next.thread.seats).toBe(first.thread.seats);
+    expect(next.members).toBe(first.members);
+  });
+
+  it('keeps the very same lists when only the row changed', () => {
+    const first = applyUpdate(null, whole())!;
+    const next = applyUpdate(
+      first,
+      whole({ base: 'v1', items: [], said_kept: 2, said: [], members: null }),
+    )!;
+    expect(next.thread.items).toBe(first.thread.items);
+    expect(next.said).toBe(first.said);
+  });
+
+  it('refuses an answer built on something it does not hold, and replaces on a whole one', () => {
+    const first = applyUpdate(null, whole())!;
+    expect(applyUpdate(null, whole({ base: 'v1' }))).toBeNull();
+    expect(applyUpdate(first, whole({ base: 'v0' }))).toBeNull();
+    expect(applyUpdate(first, whole({ items: [item(9)], said: [] }))).toMatchObject({
+      thread: { items: [{ seq: 9 }] },
+      said: [],
+    });
+  });
+
+  it('keeps a row that says the same thing, so it is not drawn again', () => {
+    const before = [
+      { key: 'a', voice: { text: 'x', mentions: [] } },
+      { key: 'b', voice: { text: 'y', mentions: [] } },
+    ];
+    const next = keepRows(before, [
+      { key: 'a', voice: { text: 'x', mentions: [] } },
+      { key: 'b', voice: { text: 'y!', mentions: [] } },
+    ]);
+    expect(next[0]).toBe(before[0]);
+    expect(next[1]).not.toBe(before[1]);
+    expect(next[1]!.voice.text).toBe('y!');
+  });
+
+  it('says which rows were given cut, so the rest is asked for when one is opened', () => {
+    const call = { ...item(1), kind: 'tool_call', data: { title: 'Bash' } };
+    expect(toolRows([{ ...call, clipped: true }, call]).map((r) => r.clipped)).toEqual([
+      true,
+      false,
+    ]);
+  });
+});

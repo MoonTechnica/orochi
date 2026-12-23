@@ -164,7 +164,77 @@ pub fn shareable(asked: &str, cwd: &Path) -> Result<PathBuf> {
 /// resolved — lies under `cwd` or one of `roots` (the temporary directory, Orochi's data). A
 /// path anywhere else stays a plain word: an agent's reply must not make Orochi read `/etc`.
 pub fn find_paths(text: &str, cwd: &Path, roots: &[PathBuf]) -> Vec<PathBuf> {
-    let cwd = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+    let mut within = vec![cwd.to_path_buf()];
+    within.extend_from_slice(roots);
+    named(text, cwd, &within, |_| true)
+}
+
+/// Pictures and recordings a command made: files its own words or its output name, written
+/// since it began (`since`, milliseconds). A screenshot taken from a shell is seen this way
+/// even where the command prints nothing, and a listing that names old pictures shows none. A
+/// relative name is read against `cwd` and any folder the command moved to; where the file may
+/// be is `roots` alone.
+pub fn made_by(
+    command: &str,
+    output: &str,
+    cwd: &Path,
+    roots: &[PathBuf],
+    since: i64,
+) -> Vec<PathBuf> {
+    let mut command = command.to_owned();
+    let mut bases = vec![cwd.to_path_buf()];
+    let split = |text: &str| -> Vec<String> {
+        text.split(|c: char| c.is_whitespace() || ";&|()".contains(c))
+            .filter(|word| !word.is_empty())
+            .map(|word| word.trim_matches(['"', '\'']).to_owned())
+            .collect()
+    };
+    // `S=/tmp/shots; tool $S/a.png`: the simplest of what a shell would fill in.
+    let set: Vec<(String, String)> = split(&command)
+        .iter()
+        .filter_map(|word| {
+            let (name, value) = word.split_once('=')?;
+            let plain = !name.is_empty()
+                && !name.starts_with(|c: char| c.is_ascii_digit())
+                && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+            (plain && !value.contains('$'))
+                .then(|| (name.to_owned(), value.trim_matches(['"', '\'']).to_owned()))
+        })
+        .take(PATHS_PER_TEXT)
+        .collect();
+    for (name, value) in set {
+        command = command.replace(&format!("${{{name}}}"), &value);
+        command = command.replace(&format!("${name}/"), &format!("{value}/"));
+    }
+    for pair in split(&command).windows(2).filter(|pair| pair[0] == "cd") {
+        if bases.len() <= PATHS_PER_TEXT {
+            let from = bases.last().expect("starts with one").clone();
+            bases.push(from.join(&pair[1]));
+        }
+    }
+    let new = |path: &Path| {
+        path.metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+            // Some file systems keep whole seconds.
+            .is_some_and(|at| at.as_millis() as i64 >= since - 1_000)
+    };
+    let mut found = Vec::new();
+    for base in &bases {
+        for text in [command.as_str(), output] {
+            for path in named(text, base, roots, new) {
+                if !found.contains(&path) && found.len() < PATHS_PER_TEXT {
+                    found.push(path);
+                }
+            }
+        }
+    }
+    found
+}
+
+/// Media files `text` names, relative ones against `base`, that lie in `roots` and pass `take`.
+fn named(text: &str, base: &Path, roots: &[PathBuf], take: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
     let roots: Vec<PathBuf> = roots
         .iter()
         .filter_map(|root| std::fs::canonicalize(root).ok())
@@ -184,13 +254,12 @@ pub fn find_paths(text: &str, cwd: &Path, roots: &[PathBuf]) -> Vec<PathBuf> {
         let candidate = if path.is_absolute() {
             path.to_path_buf()
         } else {
-            cwd.join(path)
+            base.join(path)
         };
         let Ok(real) = std::fs::canonicalize(&candidate) else {
             continue;
         };
-        if !real.is_file() || !(real.starts_with(&cwd) || roots.iter().any(|r| real.starts_with(r)))
-        {
+        if !real.is_file() || !roots.iter().any(|r| real.starts_with(r)) || !take(&real) {
             continue;
         }
         if !found.contains(&real) {

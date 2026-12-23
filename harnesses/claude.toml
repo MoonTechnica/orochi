@@ -66,6 +66,8 @@ probe = "claude_usage"
 env = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL"]
 hint = "Use your Anthropic API key or a supported cloud provider in the sandbox. A Claude Code login stays on this machine."
 login = "claude auth login"
+# An expired login still opens a session; only the prompt is refused (read 2026-12-23).
+refused_at_prompt = true
 here = [".claude/.credentials.json"]
 keychain = "Claude Code-credentials"
 sandbox_dir = ".claude"

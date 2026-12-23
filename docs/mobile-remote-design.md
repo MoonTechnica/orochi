@@ -58,7 +58,16 @@ test data on both sides.
 | `GET /media/<thread>/<sha256>` | the `orochi-media` answer (`media::serve`), `Range` honoured |
 | `GET /file?thread=<id>&path=<rel>` | a file of the thread's working folder (bounded 16 MiB, `Range` honoured, mime from bytes/extension) — for relative image/video links in messages |
 
-Whitelisted RPC commands (read): `sidebar`, `thread`, `patch`, `room`, `chatter`, `members`,
+A phone reads a conversation with `conversation` `{id, have?}` (2026-12-23), not `thread`/`room`/`members`,
+which stay for older phones: on real conversations those were up to 10 MB, sent whole on every change.
+The answer leaves out what no phone draws (a call's raw input and output, an agent's command list), cuts a
+long output (`clipped`; `item` `{thread, seq}` has it in full, asked for when the row is opened), and with
+`have` holds only what changed since that version (`base`; null means it is the whole). The desktop keeps
+hashes of the last 32 versions it told, no content. Any `/rpc` answer over 1,400 bytes is gzipped where the
+request takes it. A phone that gets a 404 for `conversation` reads the old way and tries again in five minutes.
+Measured on seven copied conversations: 0.8–10 MB became 42–431 KB on opening, and 1–2 KB for one changed item.
+
+Whitelisted RPC commands (read): `sidebar`, `conversation`, `item`, `thread`, `patch`, `room`, `chatter`, `members`,
 `mentions`, `team`, `board`, `open_prompts`, `live_seats`, `live_tasks`, `search`, `agents`,
 `insights`, `folders`, `git_overview`, `git_show`, `tree_files`, `tree_patch`, `tree_list`,
 `tree_read`, `tree_media`, `tree_find`, `watch`, `agent_icons`.

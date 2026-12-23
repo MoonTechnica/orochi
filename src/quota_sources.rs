@@ -421,6 +421,70 @@ pub(crate) async fn refresh_for_run(
     refresh_agents(config, store, false, only).await
 }
 
+/// The oldest reading a run goes by while a newer one is fetched.
+const LEND_SECS: i64 = 6 * 3600;
+
+/// Before a message of a conversation: the accounts are read again without holding it. A
+/// reading takes about ten seconds and was due whenever five minutes had passed, so it was most
+/// of what the person waited for (measured 2026-12-23). The run goes by the last reading, and an
+/// account that has run out since answers so and is passed over, as with any limit met on the
+/// way. `false` where an account has never been read, which is worth waiting for once.
+pub(crate) fn refresh_behind(config: &Config, store: &Store, only: Option<&str>) -> Result<bool> {
+    let time = now();
+    let retry = config.quota.max_age_secs.min(30);
+    let mut due = Vec::new();
+    for agent in config
+        .agents
+        .iter()
+        .filter(|a| a.enabled && only.is_none_or(|id| a.id == id))
+    {
+        if cached(store, &agent.id)?.is_some() || source(config, store, agent).is_none() {
+            continue;
+        }
+        let empty = store.last_empty_probe(&agent.id)?;
+        match store.quota_state(&agent.id)?.1 {
+            // Lent for a minute, which also keeps other runs from reading the same account.
+            Some(mut last) if (0..LEND_SECS).contains(&time.saturating_sub(last.observed_at)) => {
+                last.valid_until = time.saturating_add(60);
+                store.save_quota_snapshot(&last)?;
+            }
+            Some(_) => {}
+            None if empty.is_some() => {}
+            None => return Ok(false),
+        }
+        if empty.is_none_or(|at| !(0..retry).contains(&time.saturating_sub(at))) {
+            due.push(agent.id.clone());
+        }
+    }
+    if due.is_empty() {
+        return Ok(true);
+    }
+    let (config, data) = (config.clone(), store.data_dir().to_path_buf());
+    std::thread::spawn(move || {
+        let read = || -> Result<()> {
+            let store = Store::open(&data)?;
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?
+                .block_on(async {
+                    futures::future::join_all(
+                        config
+                            .agents
+                            .iter()
+                            .filter(|a| due.contains(&a.id))
+                            .map(|agent| refresh_agent(&config, &store, agent, true)),
+                    )
+                    .await;
+                });
+            Ok(())
+        };
+        if let Err(error) = read() {
+            tracing::debug!(%error, "accounts were not read again");
+        }
+    });
+    Ok(true)
+}
+
 async fn refresh_agents(
     config: &Config,
     store: &Store,

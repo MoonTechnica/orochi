@@ -1,7 +1,7 @@
 use super::profiler::request_prose;
 
 /// Turn-local restrictions on the tools already eligible for a session.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq)]
 pub(crate) struct Restrictions {
     deny_all: bool,
     denied: Vec<String>,

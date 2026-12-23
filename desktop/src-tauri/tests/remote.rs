@@ -1767,3 +1767,124 @@ async fn work_notice_and_push_registration_belong_to_the_paired_machine() {
         401
     );
 }
+
+fn gunzip(body: &[u8]) -> Value {
+    let mut text = String::new();
+    std::io::Read::read_to_string(&mut flate2::read::GzDecoder::new(body), &mut text).unwrap();
+    serde_json::from_str(&text).unwrap()
+}
+
+#[tokio::test]
+async fn a_phone_reads_a_conversation_light_once_and_then_only_what_changed() {
+    let door = door().await;
+    let token = paired(&door).await;
+    let activity = orochi::activity::Activity::attach(&door.data, 30).unwrap();
+    let turn = activity
+        .queue_turn(&door.thread, "Build it", &[], "auto", "desktop")
+        .unwrap();
+    let output = "x".repeat(50_000);
+    let add = |kind: &str, text: &str, data: Value| {
+        activity
+            .connection()
+            .execute(
+                "INSERT INTO items (thread_id, turn_id, kind, status, text, data, created_at, updated_at)
+                 VALUES (?1,?2,?3,'completed',?4,?5,1,1)",
+                rusqlite::params![door.thread, turn, kind, text, data.to_string()],
+            )
+            .unwrap();
+        activity.connection().last_insert_rowid()
+    };
+    let commands = add(
+        "commands",
+        "",
+        json!([{"name": "review", "description": output}]),
+    );
+    let call = add(
+        "tool_call",
+        &output,
+        json!({"title": "Bash", "detail": "cargo test", "raw_output": output,
+               "raw_input": {"command": output, "file_path": "src/a.rs"}}),
+    );
+    let short = add("agent_message", "Done.", Value::Null);
+
+    let ask = |body: Value| {
+        let (addr, token) = (door.addr, token.clone());
+        async move {
+            let gzip = [("Accept-Encoding", "gzip, deflate")];
+            request(
+                addr,
+                "POST",
+                "/rpc/conversation",
+                Some(&token),
+                &gzip,
+                Some(&body),
+            )
+            .await
+        }
+    };
+    let answer = ask(json!({"id": door.thread})).await;
+    assert_eq!(answer.header("content-encoding"), Some("gzip"));
+    assert!(answer.body.len() < 5_000, "{}", answer.body.len());
+    let whole = gunzip(&answer.body);
+    assert!(whole["base"].is_null());
+    let item = |seq: i64| {
+        let items = whole["items"].as_array().unwrap();
+        items.iter().find(|i| i["seq"] == seq).unwrap().clone()
+    };
+    assert!(item(commands)["data"].is_null());
+    let cut = item(call);
+    assert_eq!(cut["clipped"], true);
+    assert_eq!(cut["text"].as_str().unwrap().len(), 2_000);
+    assert_eq!(
+        cut["data"],
+        json!({"title": "Bash", "detail": "cargo test", "raw_input": {"file_path": "src/a.rs"}})
+    );
+    assert!(item(short).get("clipped").is_none());
+    // What was cut is there for the asking, in this conversation only.
+    let full = rpc(
+        &door,
+        &token,
+        "item",
+        json!({"thread": door.thread, "seq": call}),
+    )
+    .await;
+    assert_eq!(full.header("content-encoding"), None);
+    assert_eq!(full.json()["text"], output);
+    let other = rpc(
+        &door,
+        &token,
+        "item",
+        json!({"thread": "other", "seq": call}),
+    )
+    .await;
+    assert!(other.json().is_null());
+
+    let version = whole["version"].clone();
+    let read = |answer: Answer| match answer.header("content-encoding") {
+        Some(_) => gunzip(&answer.body),
+        None => answer.json(),
+    };
+    let same = read(ask(json!({"id": door.thread, "have": version})).await);
+    assert_eq!((&same["base"], &same["version"]), (&version, &version));
+    assert_eq!((&same["items"], &same["gone"]), (&json!([]), &json!([])));
+    assert!(same["seats"].is_null() && same["members"].is_null());
+
+    let connection = activity.connection();
+    connection
+        .execute("UPDATE items SET text='Done!' WHERE id=?1", [short])
+        .unwrap();
+    connection
+        .execute("DELETE FROM items WHERE id=?1", [commands])
+        .unwrap();
+    let next = read(ask(json!({"id": door.thread, "have": version})).await);
+    assert_eq!(next["base"], version);
+    assert_eq!(next["gone"], json!([commands]));
+    assert_eq!(next["items"].as_array().unwrap().len(), 1);
+    assert_eq!(next["items"][0]["text"], "Done!");
+    // A version this desktop does not know, as after a restart, is answered whole.
+    let unknown = read(ask(json!({"id": door.thread, "have": "gone"})).await);
+    assert!(unknown["base"].is_null());
+    assert!(unknown["items"].as_array().unwrap().len() >= 2);
+    let none = ask(json!({"id": "no-such-thread"})).await;
+    assert!(none.json().is_null());
+}

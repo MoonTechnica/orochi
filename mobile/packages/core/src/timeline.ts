@@ -8,7 +8,7 @@ import type {
   Said,
   Thread,
 } from '@orochi/protocol';
-import { brief, dutyOf, reportsOf, withoutStatus } from './duties';
+import { asidesOf, brief, dutyOf, reportsOf, withoutStatus } from './duties';
 import { memberState, type MemberState } from './status';
 import { A2UI, surfaceOf, type Surface } from './surface';
 import { toMs } from './time';
@@ -125,12 +125,40 @@ export interface TimelineInput {
 
 export const named = (line: { role?: string | null; who: string }) => line.role || line.who;
 
-function barFor(name: string, said: Said[], members: Member[]): BarData {
+/** What the lead said to `name` as it worked, as replies in that member's thread. */
+function asidesTo(name: string, thread: Thread, members: Member[]): Said[] {
+  const asides = asidesOf(thread, members);
+  return thread.items.flatMap((i) =>
+    (asides.get(i.seq)?.to ?? [])
+      .filter((a) => a.whom.includes(lowered(name)))
+      .map((a, n) => ({
+        // Two paragraphs of one message are two lines, each with a key of its own.
+        seq: i.seq + n / 100,
+        kind: 'message',
+        who: 'lead',
+        whom: null,
+        via: 'lead',
+        text: withoutStatus(a.text),
+        at: i.at,
+        role: 'lead',
+        model: i.model,
+        agent: i.agent,
+        provider: i.provider,
+        parent: null,
+        member: name,
+        mentions: a.whom,
+        broadcast: false,
+      })),
+  );
+}
+
+function barFor(name: string, said: Said[], members: Member[], thread: Thread): BarData {
   const key = lowered(name);
   const m = members.find((x) => lowered(x.name) === key);
   const rows = said.filter(
     (l) => l.kind === 'message' && lowered(l.member) === key && l.via !== 'handoff',
   );
+  const asides = asidesTo(name, thread, members);
   const faces: BarData['faces'] = [];
   const seen = new Set<string>();
   if (m?.agent) {
@@ -148,8 +176,12 @@ function barFor(name: string, said: Said[], members: Member[]): BarData {
     agent: m?.agent ?? null,
     provider: m?.provider ?? null,
     faces,
-    replies: m ? m.replies : rows.length,
-    lastAt: m?.last_reply_at ? toMs(m.last_reply_at) : (rows.at(-1)?.at ?? null),
+    replies: (m ? m.replies : rows.length) + asides.length,
+    lastAt:
+      Math.max(
+        (m?.last_reply_at ? toMs(m.last_reply_at) : rows.at(-1)?.at) ?? 0,
+        asides.at(-1)?.at ?? 0,
+      ) || null,
     state: memberState(m),
     needs: m?.needs ?? null,
   };
@@ -220,7 +252,7 @@ export function buildTimeline(input: TimelineInput): Entry[] {
   const bar = (name: string) => {
     if (barred.has(lowered(name))) return;
     barred.add(lowered(name));
-    push({ type: 'bar', key: `bar-${lowered(name)}`, bar: barFor(name, said, members) });
+    push({ type: 'bar', key: `bar-${lowered(name)}`, bar: barFor(name, said, members, thread) });
   };
 
   const stream = [...thread.items.map((i) => ({ ...i, k: 'item' as const })), ...spoken].sort(
@@ -231,6 +263,7 @@ export function buildTimeline(input: TimelineInput): Entry[] {
     thread.seats.filter((s) => s.origin === 'user-channel').map((s) => `${s.turn}/${s.ordinal}`),
   );
   const reports = reportsOf(thread);
+  const asides = asidesOf(thread, members);
   let doing: string | null = null;
   let voice: string | null = null;
   const lastSaid = Math.max(
@@ -306,6 +339,9 @@ export function buildTimeline(input: TimelineInput): Entry[] {
       repliesInChannel.has(`${item.turn}/${item.lane}`);
     const report = item.kind === 'agent_message' && reports.has(item.seq);
     if (!directReply && !report && (item.member || (item.lane != null && item.lane > 0))) continue;
+    // What the lead said to a member is a reply in that member's thread.
+    const aside = item.kind === 'agent_message' ? asides.get(item.seq) : undefined;
+    if (aside && !aside.rest) continue;
     if (item.kind === 'user_message') {
       flush();
       turnFirst.set(item.turn, item);
@@ -446,7 +482,7 @@ export function buildTimeline(input: TimelineInput): Entry[] {
           provider: item.provider,
           model: item.model,
           at: item.at,
-          text: report ? brief(withoutStatus(item.text)) : withoutStatus(item.text),
+          text: report ? brief(withoutStatus(item.text)) : withoutStatus(aside?.rest || item.text),
           mine: false,
           mentions: [],
           mentionsYou: false,
@@ -628,6 +664,7 @@ export function buildMemberThread(input: TimelineInput & { name: string }): {
     ...messages
       .filter((l) => mine(l) && l.via !== 'handoff')
       .map((l) => ({ ...l, k: 'said' as const })),
+    ...asidesTo(name, thread, members).map((l) => ({ ...l, k: 'said' as const })),
     ...handoffs.slice(1).map((l) => ({ ...l, k: 'again' as const })),
     ...thread.items.filter((i) => mine(i)).map((i) => ({ ...i, k: 'item' as const })),
   ].sort((a, b) => (a.at ?? 0) - (b.at ?? 0) || (a.seq ?? 0) - (b.seq ?? 0));
@@ -676,7 +713,7 @@ export function buildMemberThread(input: TimelineInput & { name: string }): {
       const who = named(line);
       lines.push({
         type: 'post',
-        key: `s${line.seq}`,
+        key: `${line.via === 'lead' ? 'l' : 's'}${line.seq}`,
         voice: asVoice(line),
         run: voice === who,
         report: false,
@@ -722,7 +759,7 @@ export function buildMemberThread(input: TimelineInput & { name: string }): {
     }
   }
   flush();
-  return { head: barFor(name, said, members), lines };
+  return { head: barFor(name, said, members, thread), lines };
 }
 
 /** Threads (members) that are running or have something waiting on the person. */

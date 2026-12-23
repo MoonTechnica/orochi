@@ -875,6 +875,41 @@ pub struct Thread {
 /// ever opened or closed while agents are running.
 pub type Shared = std::sync::Arc<std::sync::Mutex<Activity>>;
 
+/// A project folder's branch and its GitHub repository. The sidebar asks this of every project
+/// on every change, and two `git` processes each held the store for 140 ms, so an answer stands
+/// while `HEAD` and `config` are the files they were, for a minute at most (what else `git`
+/// reads, such as the user's own configuration, is not looked at).
+fn checkout(root: &str) -> (Option<String>, Option<String>) {
+    type Stamp = [Option<std::time::SystemTime>; 2];
+    type Answers = std::collections::HashMap<
+        String,
+        (Stamp, std::time::Instant, (Option<String>, Option<String>)),
+    >;
+    static KNOWN: std::sync::LazyLock<std::sync::Mutex<Answers>> =
+        std::sync::LazyLock::new(Default::default);
+    let git = Path::new(root).join(".git");
+    let stamp =
+        ["HEAD", "config"].map(|name| git.join(name).metadata().and_then(|m| m.modified()).ok());
+    // A linked worktree's `.git` is a file, and a reftable repository's HEAD never changes.
+    let told = stamp.iter().all(Option::is_some) && !git.join("reftable").exists();
+    let lock = || KNOWN.lock().unwrap_or_else(|e| e.into_inner());
+    if told
+        && let Some((was, at, answer)) = lock().get(root)
+        && *was == stamp
+        && at.elapsed() < std::time::Duration::from_secs(60)
+    {
+        return answer.clone();
+    }
+    let answer = (checkout_branch(root), checkout_github(root));
+    if told {
+        lock().insert(
+            root.to_owned(),
+            (stamp, std::time::Instant::now(), answer.clone()),
+        );
+    }
+    answer
+}
+
 /// The branch a project's own checkout is on now, as `git` says it; none when the folder is
 /// gone or HEAD is detached.
 fn checkout_branch(root: &str) -> Option<String> {
@@ -1277,6 +1312,73 @@ impl Activity {
         archived: bool,
         hidden: bool,
     ) -> Result<Vec<ProjectRow>> {
+        let mut projects: Vec<ProjectRow> = Vec::new();
+        for (id, name, root, pinned, collapsed, thread) in self.rows(None, archived, hidden)? {
+            let project = match projects.iter_mut().find(|p| p.id == id) {
+                Some(project) => project,
+                None => {
+                    let (branch, github) = checkout(&root);
+                    projects.push(ProjectRow {
+                        id,
+                        name,
+                        missing: !Path::new(&root).is_dir(),
+                        branch,
+                        github,
+                        root,
+                        pinned,
+                        collapsed,
+                        threads: vec![],
+                    });
+                    projects.last_mut().expect("just pushed")
+                }
+            };
+            if project.threads.len() < limit {
+                project.threads.push(thread);
+            }
+        }
+        // A project with every thread archived or deleted keeps its place, so the list of
+        // projects is stable between visits.
+        let mut statement = self.connection.prepare(
+            "SELECT id, name, root, pinned, collapsed FROM projects WHERE ?1 OR hidden_at IS NULL",
+        )?;
+        let empty = statement.query_map(params![hidden], |r| {
+            let root: String = r.get(2)?;
+            let (branch, github) = checkout(&root);
+            Ok(ProjectRow {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                missing: !Path::new(&root).is_dir(),
+                branch,
+                github,
+                root,
+                pinned: r.get::<_, i64>(3)? != 0,
+                collapsed: r.get::<_, i64>(4)? != 0,
+                threads: vec![],
+            })
+        })?;
+        for project in empty {
+            let project = project?;
+            if !projects.iter().any(|p| p.id == project.id) {
+                projects.push(project);
+            }
+        }
+        projects.sort_by(|a, b| {
+            b.pinned
+                .cmp(&a.pinned)
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        });
+        Ok(projects)
+    }
+
+    /// The conversations, each with its project (id, name, root, pinned, collapsed), in the
+    /// sidebar's order; with `only`, that one, and nothing asked about any project's folder.
+    #[allow(clippy::type_complexity)]
+    fn rows(
+        &self,
+        only: Option<&str>,
+        archived: bool,
+        hidden: bool,
+    ) -> Result<Vec<(String, String, String, bool, bool, ThreadRow)>> {
         self.reap_hosts()?;
         let mut statement = self.connection.prepare(
             "SELECT id, project, project_id, project_root, project_pinned, project_collapsed,
@@ -1293,10 +1395,10 @@ impl Activity {
                     (SELECT created_at FROM holds WHERE holds.thread_id = v_sidebar.id)
              FROM v_sidebar WHERE (?1 OR archived_at IS NULL)
                AND (?2 OR project_id IN (SELECT id FROM projects WHERE hidden_at IS NULL))
+               AND (?3 IS NULL OR id=?3)
              ORDER BY project_pinned DESC, project_sort, pinned DESC, updated_at DESC",
         )?;
-        let mut projects: Vec<ProjectRow> = Vec::new();
-        let rows = statement.query_map(params![archived, hidden], |r| {
+        let rows = statement.query_map(params![archived, hidden, only], |r| {
             let running: i64 = r.get(14)?;
             let queued: i64 = r.get(15)?;
             let asking: i64 = r.get(16)?;
@@ -1384,6 +1486,7 @@ impl Activity {
         })?;
         let mut agents = self.agents_by_thread()?;
         let mut names = self.names_by_thread()?;
+        let mut found = Vec::new();
         for row in rows {
             let (id, name, root, pinned, collapsed, mut thread) = row?;
             thread.agents = agents.remove(&thread.id).unwrap_or_default();
@@ -1394,59 +1497,9 @@ impl Activity {
                     agent.live = 0;
                 }
             }
-            let project = match projects.iter_mut().find(|p| p.id == id) {
-                Some(project) => project,
-                None => {
-                    projects.push(ProjectRow {
-                        id,
-                        name,
-                        missing: !Path::new(&root).is_dir(),
-                        branch: checkout_branch(&root),
-                        github: checkout_github(&root),
-                        root,
-                        pinned,
-                        collapsed,
-                        threads: vec![],
-                    });
-                    projects.last_mut().expect("just pushed")
-                }
-            };
-            if project.threads.len() < limit {
-                project.threads.push(thread);
-            }
+            found.push((id, name, root, pinned, collapsed, thread));
         }
-        // A project with every thread archived or deleted keeps its place, so the list of
-        // projects is stable between visits.
-        let mut statement = self.connection.prepare(
-            "SELECT id, name, root, pinned, collapsed FROM projects WHERE ?1 OR hidden_at IS NULL",
-        )?;
-        let empty = statement.query_map(params![hidden], |r| {
-            let root: String = r.get(2)?;
-            let branch = checkout_branch(&root);
-            Ok(ProjectRow {
-                id: r.get(0)?,
-                name: r.get(1)?,
-                missing: !Path::new(&root).is_dir(),
-                branch,
-                github: checkout_github(&root),
-                root,
-                pinned: r.get::<_, i64>(3)? != 0,
-                collapsed: r.get::<_, i64>(4)? != 0,
-                threads: vec![],
-            })
-        })?;
-        for project in empty {
-            let project = project?;
-            if !projects.iter().any(|p| p.id == project.id) {
-                projects.push(project);
-            }
-        }
-        projects.sort_by(|a, b| {
-            b.pinned
-                .cmp(&a.pinned)
-                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-        });
-        Ok(projects)
+        Ok(found)
     }
 
     /// Which agents each conversation has had, from the latest attempt of every seat.
@@ -1512,10 +1565,10 @@ impl Activity {
     /// Everything one thread's screens need, in one read.
     pub fn thread(&self, id: &str) -> Result<Option<Thread>> {
         let Some(thread) = self
-            .listing(usize::MAX, true, true)?
+            .rows(Some(id), true, true)?
             .into_iter()
-            .flat_map(|p| p.threads)
-            .find(|t| t.id == id)
+            .map(|(.., thread)| thread)
+            .next()
         else {
             return Ok(None);
         };
@@ -3320,6 +3373,32 @@ impl Activity {
                 |r| r.get(0),
             )
             .optional()?)
+    }
+
+    /// The shell command a call ran, where it ran and when it began; none for any other call.
+    pub fn command_of(&self, item: i64) -> Result<Option<(String, Option<String>, i64)>> {
+        let (data, began): (Option<String>, i64) = self.connection.query_row(
+            "SELECT json_extract(data,'$.raw_input'), created_at FROM items WHERE id=?1",
+            [item],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let input: serde_json::Value = data
+            .and_then(|d| serde_json::from_str(&d).ok())
+            .unwrap_or_default();
+        let command = match &input["command"] {
+            serde_json::Value::String(command) => command.clone(),
+            serde_json::Value::Array(words) => words
+                .iter()
+                .filter_map(|word| word.as_str())
+                .collect::<Vec<_>>()
+                .join(" "),
+            _ => return Ok(None),
+        };
+        Ok(Some((
+            command,
+            input["cwd"].as_str().map(str::to_owned),
+            began,
+        )))
     }
 
     /// Merges an ACP `tool_call_update` into the call it belongs to. The protocol says a field

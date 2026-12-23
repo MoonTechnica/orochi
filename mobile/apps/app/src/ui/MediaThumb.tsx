@@ -11,13 +11,62 @@ import { Icon } from './Icon';
 import { AudioRow } from './Players';
 import { stage } from './theme';
 
+/**
+ * Every picture and recording in a conversation is this one size, whatever its own shape; a tap
+ * opens it whole. The window's tile (app.css) is the same.
+ */
+function Tile({
+  url,
+  video,
+  name,
+  onOpen,
+  onError,
+}: {
+  url: string;
+  video: boolean;
+  name: string;
+  onOpen: () => void;
+  onError?: () => void;
+}) {
+  const { colors } = usePrefs();
+  return (
+    <Pressable
+      onPress={onOpen}
+      accessibilityRole={video ? 'button' : 'imagebutton'}
+      accessibilityLabel={name}
+      style={{
+        width: 280,
+        maxWidth: '100%',
+        aspectRatio: 1.5,
+        borderRadius: 10,
+        borderWidth: 1,
+        borderColor: colors.line,
+        overflow: 'hidden',
+        backgroundColor: video ? stage.tile : colors.code,
+        alignItems: 'center',
+        justifyContent: 'center',
+      }}
+    >
+      {video ? (
+        <Icon name="play-circle" size={52} color={stage.ink} />
+      ) : (
+        <Image
+          source={{ uri: url }}
+          style={{ width: '100%', height: '100%' }}
+          contentFit="cover"
+          onError={onError}
+        />
+      )}
+    </Pressable>
+  );
+}
+
 /** One media link in a message: an inline image, a video tile or an audio row. */
 export function MediaThumb({ resolved, thread }: { resolved: Resolved; thread: string | null }) {
   const { client } = useSession();
   const { colors, t } = usePrefs();
   const router = useRouter();
   const [failed, setFailed] = useState(false);
-  const [ratio, setRatio] = useState(1.5);
   if (!resolved.source || !resolved.media) return null;
   const url = sourceUrl(client, resolved.source, thread ?? '');
   const open = () =>
@@ -32,53 +81,13 @@ export function MediaThumb({ resolved, thread }: { resolved: Resolved; thread: s
         {name} · {t('Preview unavailable')}
       </Text>
     );
-  if (resolved.media === 'image')
-    return (
-      <Pressable
-        onPress={open}
-        accessibilityRole="imagebutton"
-        accessibilityLabel={name}
-        style={{ alignSelf: 'flex-start', maxWidth: '100%' }}
-      >
-        <Image
-          source={{ uri: url }}
-          style={{
-            width: 280,
-            maxWidth: '100%',
-            aspectRatio: ratio,
-            borderRadius: 10,
-            backgroundColor: colors.code,
-          }}
-          contentFit="cover"
-          onLoad={(e) =>
-            e.source.width &&
-            setRatio(Math.min(2.5, Math.max(0.5, e.source.width / e.source.height)))
-          }
-          onError={() => setFailed(true)}
-        />
-      </Pressable>
-    );
   if (resolved.media === 'audio') return <AudioRow url={url} name={name} />;
+  const video = resolved.media !== 'image';
   return (
-    <Pressable
-      onPress={open}
-      accessibilityRole="button"
-      accessibilityLabel={name}
-      style={{
-        width: 280,
-        maxWidth: '100%',
-        height: 158,
-        borderRadius: 10,
-        backgroundColor: stage.tile,
-        alignItems: 'center',
-        justifyContent: 'center',
-      }}
-    >
-      <Icon name="play-circle" size={52} color={stage.ink} />
-      <Text style={{ color: stage.soft, marginTop: 6, fontSize: 12 }} numberOfLines={1}>
-        {name}
-      </Text>
-    </Pressable>
+    <View>
+      <Tile url={url} video={video} name={name} onOpen={open} onError={() => setFailed(true)} />
+      {video ? <Text style={{ color: colors.sub, fontSize: 12, marginTop: 3 }}>{name}</Text> : null}
+    </View>
   );
 }
 
@@ -99,39 +108,9 @@ export function MediaCard({
   if (!kept) return <Text style={{ color: colors.sub }}>{t('no longer kept')}</Text>;
   if (kind === 'audio') return <AudioRow url={url} name={name} />;
   return (
-    <Pressable
-      accessibilityRole="button"
-      onPress={onOpen}
-      style={{ alignSelf: 'flex-start' }}
-      accessibilityLabel={name}
-    >
-      {kind === 'image' ? (
-        <Image
-          source={{ uri: url }}
-          style={{
-            width: 280,
-            maxWidth: '100%',
-            aspectRatio: 1.5,
-            borderRadius: 10,
-            backgroundColor: colors.code,
-          }}
-          contentFit="cover"
-        />
-      ) : (
-        <View
-          style={{
-            width: 280,
-            height: 158,
-            borderRadius: 10,
-            backgroundColor: stage.tile,
-            alignItems: 'center',
-            justifyContent: 'center',
-          }}
-        >
-          <Icon name="play-circle" size={52} color={stage.ink} />
-        </View>
-      )}
+    <View>
+      <Tile url={url} video={kind !== 'image'} name={name} onOpen={onOpen} />
       <Text style={{ color: colors.sub, fontSize: 12, marginTop: 3 }}>{name}</Text>
-    </Pressable>
+    </View>
   );
 }

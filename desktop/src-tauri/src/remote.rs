@@ -43,6 +43,9 @@ const FILE_LIMIT: u64 = crate::files::MEDIA_LIMIT;
 const READS: &[&str] = &[
     "sidebar",
     "thread",
+    // The same conversation as a phone draws it, and only what changed since it last asked.
+    "conversation",
+    "item",
     "patch",
     "room",
     "chatter",
@@ -503,6 +506,8 @@ struct Shared {
     devices: Mutex<Devices>,
     pairing: Mutex<Option<Code>>,
     events: broadcast::Sender<String>,
+    /// What each phone was last told of a conversation, so the next answer is what changed.
+    told: Mutex<crate::conversation::Told>,
     /// Shells the phones opened; the window's own are not these.
     terminals: crate::term::Terminals,
 }
@@ -564,6 +569,7 @@ impl Remote {
                 devices: Mutex::new(Devices::load(data)),
                 pairing: Mutex::new(None),
                 events: broadcast::channel(256).0,
+                told: Default::default(),
                 terminals: crate::term::Terminals::default(),
             }),
             running: Mutex::new(None),
@@ -1250,6 +1256,13 @@ fn call(
             flag(args, "archived"),
         )),
         "thread" => value(client.thread(&text(args, "id")?)),
+        "conversation" => value(crate::conversation::read(
+            client,
+            &mut locked(&shared.told),
+            &text(args, "id")?,
+            maybe(args, "have").as_deref(),
+        )),
+        "item" => value(client.item(&thread()?, number(args, "seq")?)),
         "patch" => value(client.patch(number(args, "id")?)),
         "room" => value(client.room(&thread()?)),
         "chatter" => value(client.chatter(number(args, "since").unwrap_or(0), 60)),
@@ -1414,6 +1427,53 @@ fn call(
     }
 }
 
+/// Below this a compressed answer saves nothing worth the work.
+const COMPRESS_FROM: usize = 1_400;
+
+/// The result as JSON, compressed where the phone takes it (its HTTP stack asks by itself).
+async fn answer(headers: &HeaderMap, result: Value) -> Response {
+    let takes = headers
+        .get(header::ACCEPT_ENCODING)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| {
+            v.split(',').any(|one| {
+                let mut parts = one.split(';').map(str::trim);
+                parts.next() == Some("gzip") && parts.next() != Some("q=0")
+            })
+        });
+    let packed = blocking(move || -> Result<(Vec<u8>, bool)> {
+        let plain = serde_json::to_vec(&result)?;
+        if !takes || plain.len() < COMPRESS_FROM {
+            return Ok((plain, false));
+        }
+        let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::new(4));
+        std::io::Write::write_all(&mut gzip, &plain)?;
+        Ok((gzip.finish()?, true))
+    })
+    .await
+    .and_then(|packed| packed);
+    match packed {
+        Ok((body, gzip)) => {
+            let mut response = (
+                [
+                    (header::CONTENT_TYPE, "application/json"),
+                    (header::VARY, "Accept-Encoding"),
+                ],
+                body,
+            )
+                .into_response();
+            if gzip {
+                response.headers_mut().insert(
+                    header::CONTENT_ENCODING,
+                    axum::http::HeaderValue::from_static("gzip"),
+                );
+            }
+            response
+        }
+        Err(error) => failure(StatusCode::INTERNAL_SERVER_ERROR, &error.to_string()),
+    }
+}
+
 async fn rpc(
     State(app): State<App>,
     UrlPath(command): UrlPath<String>,
@@ -1442,7 +1502,7 @@ async fn rpc(
                     .events
                     .send(json!({"type": "prompts"}).to_string());
             }
-            axum::Json(result).into_response()
+            answer(&headers, result).await
         }
         Err(Failure(status, message)) => failure(status, &message),
     }

@@ -2,7 +2,7 @@
  * A turn's lead seat is named for that turn's work (`design`, `implement`, `fixer`…). The lead is
  * one person and keeps one name, as in the desktop's window; the work is said beside it.
  */
-import type { Thread } from '@orochi/protocol';
+import type { Member, Thread } from '@orochi/protocol';
 
 const DUTIES: Record<string, string> = {
   design: 'designing',
@@ -22,6 +22,59 @@ const DUTIES: Record<string, string> = {
 export function dutyOf(role: string | null | undefined): string | null {
   const key = (role ?? '').toLowerCase();
   return !key || key === 'lead' ? null : (DUTIES[key] ?? role!);
+}
+
+export interface Aside {
+  to: { whom: string[]; text: string }[];
+  rest: string;
+}
+
+/**
+ * What the lead said to members as it worked, by `seq`: a paragraph beginning with `@name` is a
+ * reply in that member's thread (`to`), and what is left of the message is the channel's
+ * (`rest`). A turn that has ended on nothing but such a reply keeps it in the channel as well, so
+ * its last words are never out of sight. As the desktop's `asidesOf`.
+ */
+export function asidesOf(
+  thread: Pick<Thread, 'thread' | 'running_turn' | 'seats' | 'items'>,
+  members: Pick<Member, 'name' | 'display_name'>[],
+): Map<number, Aside> {
+  const lowered = (s: string) => s.toLowerCase();
+  const names = new Map<string, string>();
+  for (const s of thread.seats) if (s.member) names.set(lowered(s.member), lowered(s.member));
+  for (const m of members)
+    for (const n of [m.name, m.display_name]) if (n) names.set(lowered(n), lowered(m.name));
+  const running =
+    thread.running_turn === undefined
+      ? thread.thread.status === 'working'
+        ? thread.items.at(-1)?.turn
+        : null
+      : thread.running_turn;
+  const asides = new Map<number, Aside>();
+  const last = new Map<string, { seq: number; text: string }>();
+  for (const i of thread.items) {
+    if (i.kind !== 'agent_message' || i.member || (i.lane ?? 0) > 0 || i.failed || !i.text?.trim())
+      continue;
+    last.set(i.turn, i);
+    const to: Aside['to'] = [];
+    const rest: string[] = [];
+    let fenced = false;
+    for (const part of i.text.split(/\n[ \t]*\n/)) {
+      const opening = fenced ? '' : (part.match(/^\s*(?:@[^\s@,:、：]+[\s,:、：]*)+/)?.[0] ?? '');
+      const whom = [...opening.matchAll(/@([^\s@,:、：]+)/g)]
+        .map((x) => names.get(lowered(x[1]!)))
+        .filter((n): n is string => !!n);
+      if ((part.match(/^\s*```/gm) ?? []).length % 2) fenced = !fenced;
+      if (whom.length) to.push({ whom, text: part.trim() });
+      else rest.push(part);
+    }
+    if (to.length) asides.set(i.seq, { to, rest: withoutStatus(rest.join('\n\n')).trim() });
+  }
+  for (const [turn, item] of last) {
+    const aside = asides.get(item.seq);
+    if (aside && !aside.rest && turn !== running) aside.rest = item.text;
+  }
+  return asides;
 }
 
 /**

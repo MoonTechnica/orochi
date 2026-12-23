@@ -870,7 +870,10 @@ impl Mailbox {
         self.connection.execute(
             "INSERT INTO peers (id, project_id, name, worktree, branch, route, status,
                 owner_pid, owner_start, last_read, started_at)
-             VALUES (?1,?2,?3,?4,?5,NULL,'',?6,?7,?9,?8)",
+             VALUES (?1,?2,?3,?4,?5,NULL,'',?6,?7,?9,?8)
+             ON CONFLICT(id) DO UPDATE SET name=excluded.name, branch=excluded.branch,
+                route=NULL, status='', owner_pid=excluded.owner_pid,
+                owner_start=excluded.owner_start, last_read=excluded.last_read, left_at=NULL",
             params![
                 id,
                 channel,
@@ -1830,16 +1833,23 @@ impl SessionPeer {
             .insert(self.name.clone());
     }
 }
-impl Drop for SessionPeer {
-    fn drop(&mut self) {
+impl SessionPeer {
+    /// Leaves the room, to join it again with the next `activate`: an agent between two turns
+    /// is nobody there, and the name it had is held by the console's inbox.
+    pub fn leave(&mut self) {
         let Some(active) = ACTIVE.get() else { return };
-        if !self.registered {
+        if !std::mem::take(&mut self.registered) {
             return;
         }
         active.peers.lock().expect("peer registry").remove(&self.id);
         if let Ok(mailbox) = Mailbox::open(&active.data, &active.config) {
             let _ = mailbox.unregister(&self.id);
         }
+    }
+}
+impl Drop for SessionPeer {
+    fn drop(&mut self) {
+        self.leave();
     }
 }
 
@@ -1986,6 +1996,13 @@ pub struct Tier {
     pub schedule: bool,
     pub project: bool,
     pub project_read: bool,
+}
+
+/// What a session started under this name now would be offered.
+pub(crate) fn tier(hint: Option<&str>) -> Option<Tier> {
+    let active = ACTIVE.get()?;
+    let hint = hint.unwrap_or(&active.prefix);
+    DELEGATES.lock().expect("delegates").get(hint).copied()
 }
 
 pub struct Delegation(String);

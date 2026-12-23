@@ -316,6 +316,20 @@ pub fn wrap(command: &mut String, args: &mut Vec<String>) -> Option<PathBuf> {
     Some(lease)
 }
 
+/// What runs under a supervised agent now, the ones that left its tree included.
+pub fn under(lease: &Path) -> BTreeSet<Identity> {
+    let Some(lease) = read(lease) else {
+        return BTreeSet::new();
+    };
+    let Some(agent) = lease.agent else {
+        return BTreeSet::new();
+    };
+    let mut found = family(&snapshot(), &[agent.pid], None);
+    found.extend(lease.descendants.into_iter().filter(|id| alive(*id)));
+    found.remove(&agent);
+    found
+}
+
 /// Called after the ACP connection (and with it the agent's process group) was dropped.
 pub fn release(lease: &Path) {
     if let Some(lease) = read(lease) {

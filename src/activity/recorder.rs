@@ -9,7 +9,7 @@ use super::{Activity, ItemKind, SeatState, Shared};
 use crate::acp::{EventSink, ExecutionEvent, Progress, ToolUpdate};
 use serde_json::{Value, json};
 use std::{
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -374,7 +374,18 @@ impl Recorder {
         }
         // What the call returned as pictures, and the media files it touched or named.
         let mut references = update.media.clone();
-        if update.status.as_deref() == Some("completed") {
+        let ended = matches!(update.status.as_deref(), Some("completed" | "failed"));
+        let ran = if ended { db.command_of(item)? } else { None };
+        if let Some((command, cwd, began)) = ran {
+            // A call that both began and ended here says nothing of when it began.
+            let since = if existing.is_some() {
+                began
+            } else {
+                began - 60_000
+            };
+            let output = update.output.as_deref().unwrap_or_default();
+            references.extend(self.made_files(db, &command, output, cwd.as_deref(), since));
+        } else if update.status.as_deref() == Some("completed") {
             let mut words = update.output.clone().unwrap_or_default();
             for (path, _) in &update.locations {
                 words.push(' ');
@@ -447,6 +458,25 @@ impl Recorder {
         Ok(())
     }
 
+    /// Pictures and recordings a command made (`media::made_by`), in the same places.
+    fn made_files(
+        &self,
+        db: &Activity,
+        command: &str,
+        output: &str,
+        cwd: Option<&str>,
+        since: i64,
+    ) -> Vec<crate::media::MediaRef> {
+        let Some(home) = db.thread_cwd(&self.place.thread) else {
+            return Vec::new();
+        };
+        let mut roots = crate::media::temp_roots();
+        roots.push(db.data_dir().to_path_buf());
+        roots.push(PathBuf::from(&home));
+        let cwd = Path::new(cwd.unwrap_or(&home));
+        as_references(crate::media::made_by(command, output, cwd, &roots, since))
+    }
+
     /// Media files a piece of text names, inside the places an agent's words may point.
     fn named_files(&self, db: &Activity, text: &str) -> Vec<crate::media::MediaRef> {
         let Some(cwd) = db.thread_cwd(&self.place.thread) else {
@@ -454,15 +484,7 @@ impl Recorder {
         };
         let mut roots = crate::media::temp_roots();
         roots.push(db.data_dir().to_path_buf());
-        crate::media::find_paths(text, Path::new(&cwd), &roots)
-            .into_iter()
-            .map(|path| crate::media::MediaRef {
-                name: path
-                    .file_name()
-                    .map_or_else(|| "file".into(), |n| n.to_string_lossy().into_owned()),
-                source: crate::media::Source::Path(path),
-            })
-            .collect()
+        as_references(crate::media::find_paths(text, Path::new(&cwd), &roots))
     }
 
     /// Keeps each reference that is media and writes one `media` row for it under the turn.
@@ -593,6 +615,18 @@ impl Recorder {
             }
         }
     }
+}
+
+fn as_references(paths: Vec<PathBuf>) -> Vec<crate::media::MediaRef> {
+    paths
+        .into_iter()
+        .map(|path| crate::media::MediaRef {
+            name: path
+                .file_name()
+                .map_or_else(|| "file".into(), |n| n.to_string_lossy().into_owned()),
+            source: crate::media::Source::Path(path),
+        })
+        .collect()
 }
 
 impl Drop for Recorder {

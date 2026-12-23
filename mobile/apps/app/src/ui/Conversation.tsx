@@ -14,6 +14,7 @@ import { useIsFocused, useRouter } from 'expo-router';
 import {
   STATE_LABELS,
   buildTimeline,
+  keepRows,
   draftKey,
   explainError,
   galleryOf,
@@ -204,11 +205,13 @@ function ConversationBody({
     cached,
   ]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const entries = useMemo(
-    () =>
-      thread ? withNewLine(withDays(buildTimeline({ thread, said, members, prompts })), since) : [],
-    [thread, said, members, prompts, since],
-  );
+  const drawn = useRef<Entry[]>([]);
+  const entries = useMemo(() => {
+    const next = thread
+      ? withNewLine(withDays(buildTimeline({ thread, said, members, prompts })), since)
+      : [];
+    return (drawn.current = keepRows(drawn.current, next));
+  }, [thread, said, members, prompts, since]);
   // The list is drawn upside down, so the newest end, offset 0, is the bottom of the screen.
   const rows = useMemo(() => [...entries].reverse(), [entries]);
 
@@ -359,8 +362,10 @@ function ConversationBody({
         ? thread.items.at(-1)?.turn
         : null;
 
-  const member = (name: string) =>
-    router.push({ pathname: '/thread/[id]/member/[name]', params: { id, name } });
+  const member = useCallback(
+    (name: string) => router.push({ pathname: '/thread/[id]/member/[name]', params: { id, name } }),
+    [router, id],
+  );
   const openMedia = (mid: string) =>
     router.push({ pathname: '/viewer/media', params: { thread: id, id: mid } });
   const answer = useCallback(

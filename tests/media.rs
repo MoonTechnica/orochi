@@ -509,3 +509,105 @@ fn a_resource_link_to_a_file_is_kept_when_it_points_inside_the_tree_and_ignored_
         "only a resource_link is a link"
     );
 }
+
+/// A screenshot taken from a shell is shown though the command says nothing about it, wherever
+/// the command put it; a listing that names pictures already there shows none of them.
+#[test]
+fn a_picture_a_command_made_is_shown_without_being_named_and_an_old_one_it_lists_is_not() {
+    let data = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let shots = tempfile::tempdir().unwrap();
+    let home = std::env::current_dir().unwrap();
+    std::fs::create_dir(work.path().join("app")).unwrap();
+    let write = |path: &Path, tail: &[u8]| std::fs::write(path, [PNG, tail].concat()).unwrap();
+    let old = work.path().join("logo.png");
+    write(&old, b"old");
+    let past = std::time::SystemTime::now() - std::time::Duration::from_secs(3_600);
+    std::fs::File::options()
+        .write(true)
+        .open(&old)
+        .unwrap()
+        .set_modified(past)
+        .unwrap();
+    let activity = Activity::open(data.path(), 30).unwrap();
+    let (thread, turn, seat, attempt) = thread_in(&activity, work.path());
+    let mut recorder = Recorder::new(
+        orochi::activity::share(Activity::open(data.path(), 30).unwrap()),
+        Seat {
+            thread: thread.clone(),
+            turn,
+            seat,
+            attempt: Some(attempt),
+        },
+        true,
+    );
+    let mut call = |id: &str, command: String, output: &str, end: &str, made: &dyn Fn()| {
+        let mut say = |update: ToolUpdate| {
+            recorder.record(&ExecutionEvent::Progress(Progress::Tool(Box::new(update))));
+        };
+        say(ToolUpdate {
+            id: id.into(),
+            status: Some("in_progress".into()),
+            raw_input: Some(serde_json::json!({ "command": command })),
+            ..Default::default()
+        });
+        made();
+        say(ToolUpdate {
+            id: id.into(),
+            status: Some(end.into()),
+            output: Some(output.into()),
+            ..Default::default()
+        });
+    };
+    let shot = shots.path().display().to_string();
+    call("list", "ls".into(), "app\nlogo.png", "completed", &|| {});
+    call(
+        "quiet",
+        format!("screencapture -x {shot}/one.png"),
+        "",
+        "completed",
+        &|| {
+            write(&shots.path().join("one.png"), b"1");
+        },
+    );
+    call(
+        "variable",
+        format!("S={shot}; adb exec-out screencap -p > \"$S/two.png\""),
+        "",
+        "completed",
+        &|| write(&shots.path().join("two.png"), b"2"),
+    );
+    call(
+        "moved",
+        "cd app && shoot three.png && false".into(),
+        "Exit code 1",
+        "failed",
+        &|| write(&work.path().join("app/three.png"), b"3"),
+    );
+    // A folder the command moves to does not become a place Orochi may read.
+    call(
+        "outside",
+        format!("cd {} && ls assets/brand/orochi.png", home.display()),
+        "",
+        "completed",
+        &|| {},
+    );
+    let names: Vec<String> = activity
+        .media(&thread)
+        .unwrap()
+        .into_iter()
+        .map(|m| m.name)
+        .collect();
+    assert_eq!(names, ["one.png", "two.png", "three.png"]);
+    // The rule for where a file may be, with one that is new and outside.
+    let beyond = tempfile::tempdir().unwrap();
+    write(&beyond.path().join("new.png"), b"x");
+    let found = media::made_by(
+        &format!("cd {} && shoot new.png", beyond.path().display()),
+        "",
+        work.path(),
+        &[work.path().to_path_buf()],
+        0,
+    );
+    assert!(found.is_empty(), "{found:?}");
+}

@@ -171,6 +171,12 @@ struct Observation {
     /// of the agent's own that reports nothing until it is done, so a turn is not quiet while
     /// any is open: the harness has its own limit on a tool, and the whole budget is the last.
     calls: tool_calls::Calls,
+    #[cfg_attr(not(unix), allow(dead_code))]
+    lease: Option<std::path::PathBuf>,
+    /// The agent's own processes as they were before its first tool call: what it runs to be
+    /// itself, its MCP servers among them. Anything under it later is something a tool started.
+    #[cfg(unix)]
+    own: Option<std::collections::BTreeSet<crate::process::Identity>>,
     /// Set only after a v1 session opens with the mailbox server Orochi generated for it.
     mailbox_calls: tool_calls::MailboxCalls,
 }
@@ -256,6 +262,10 @@ impl Observation {
         {
             if update["sessionUpdate"] == "tool_call" {
                 self.answer_start = self.reply.len();
+                #[cfg(unix)]
+                if self.own.is_none() {
+                    self.own = self.lease.as_deref().map(crate::process::under);
+                }
             }
             self.calls.observe(id, update, self.mailbox_calls);
         }
@@ -1031,8 +1041,21 @@ enum Purpose {
     Registration,
 }
 
+/// Where a session's events go. An agent kept between two turns is given the next one's, and
+/// none while it waits: a recorder is done only once nobody can send to it.
+#[derive(Clone)]
+struct Outlet(Arc<Mutex<Option<EventSink>>>);
+impl Outlet {
+    fn get(&self) -> Option<EventSink> {
+        self.0.lock().expect("event outlet").clone()
+    }
+    fn set(&self, events: Option<EventSink>) {
+        *self.0.lock().expect("event outlet") = events;
+    }
+}
+
 pub struct Client {
-    events: Option<EventSink>,
+    events: Outlet,
     /// This session's mailbox identity; agents in one process are separate peers.
     peer: Option<crate::mailbox::SessionPeer>,
     /// The MCP servers this session is given beyond the mailbox, and the ones this agent
@@ -1426,6 +1449,7 @@ impl Client {
             && !config.sandboxed
             && crate::harness::of(&config).is_some_and(|harness| harness.id == "codex");
         let observations = Arc::new(Mutex::new(Observation::default()));
+        let begun = observations.clone();
         let debug_state = observations.clone();
         let provider = config.provider;
         let (command, args) = (config.command.clone(), config.args.clone());
@@ -1434,7 +1458,8 @@ impl Client {
         #[cfg(unix)]
         let lease = crate::process::wrap(&mut command, &mut args);
         #[cfg(not(unix))]
-        let lease = None;
+        let lease: Option<std::path::PathBuf> = None;
+        begun.lock().expect("observation mutex").lease = lease.clone();
         let agent = AcpAgent::new(
             AcpAgentConfig::new(command)
                 .args(args)
@@ -1527,12 +1552,13 @@ impl Client {
                 }
             }
         });
+        let asks = events.is_some() && !isolated;
+        let events = Outlet(Arc::new(Mutex::new(events)));
         let notification_events = events.clone();
-        let permission_events = events.clone();
+        let permission_outlet = events.clone();
         let notification_state = observations.clone();
         let permission_state = observations.clone();
-        let question_events = events.clone();
-        let asks = events.is_some() && !isolated;
+        let question_outlet = events.clone();
         let question_state = observations.clone();
         let (ready_tx, ready_rx) = oneshot::channel();
         let (shutdown_tx, shutdown_rx) = oneshot::channel();
@@ -1545,13 +1571,19 @@ impl Client {
                 .on_receive_notification(
                     async move |notification: WireUpdate, _cx| {
                         let mut state = notification_state.lock().expect("observation mutex");
-                        state.receive_update(notification, &notification_events, provider, version);
+                        state.receive_update(
+                            notification,
+                            &notification_events.get(),
+                            provider,
+                            version,
+                        );
                         Ok(())
                     },
                     agent_client_protocol::on_receive_notification!(),
                 )
                 .on_receive_request(
                     async move |request: WirePermission, responder, _connection| {
+                        let permission_events = permission_outlet.get();
                         let mut wire = request.0;
                         let value = match version {
                             AcpVersion::V1 => RequestPermissionRequest::deserialize(&wire)
@@ -1676,6 +1708,7 @@ impl Client {
                 )
                 .on_receive_request(
                     async move |request: Elicitation, responder, _connection| {
+                        let question_events = question_outlet.get();
                         let request = request.0;
                         let active = {
                             let mut state = question_state.lock().expect("observation mutex");
@@ -2767,7 +2800,7 @@ impl Client {
             state.v2_turn = None;
             state.denied
         };
-        if let Some(events) = &self.events {
+        if let Some(events) = self.events.get() {
             // Let a consumer polling in this task close the stream before callers report on it.
             if events.send(ExecutionEvent::Finished).is_ok() {
                 tokio::task::yield_now().await;
@@ -2850,7 +2883,7 @@ impl Client {
         let supported = self.steers();
         let connection = self.connection.clone();
         let session = self.capabilities.session_id.to_string();
-        let events = self.events.clone();
+        let events = self.events.get();
         let offered = self.steering.clone();
         let peer = self.peer.as_ref().map(|peer| peer.id.clone());
         let delivery = async move {
@@ -2892,10 +2925,24 @@ impl Client {
                             .iter()
                             .map(|m| format!("From {}:\n{}", m.from, m.body))
                             .collect();
-                        let text = format!(
+                        // What Orochi itself passes on is nobody's to answer.
+                        let named: Vec<String> = from
+                            .iter()
+                            .filter(|name| **name != "orochi")
+                            .map(|name| format!("\"@{name} \""))
+                            .collect();
+                        let mut text = format!(
                             "While you work, this arrived for you. Take it into account and carry on with what you were doing; answer with send_message only if it asks for an answer.\n\n{}",
                             said.join("\n\n")
                         );
+                        // Said after the message: before it, a real lead's first words about it
+                        // went unmarked and were read by the person as said to them.
+                        if !named.is_empty() {
+                            text.push_str(&format!(
+                                "\n\n(From Orochi: your next words, if they take this up in any way, are a paragraph beginning {}, which is shown in their thread. Progress and results for the person go in other paragraphs, without it.)",
+                                named.join(" or ")
+                            ));
+                        }
                         (None, Some(from.join(", ")), text, Some(last), false)
                     }
                     else => return std::future::pending().await,
@@ -2997,6 +3044,52 @@ impl Client {
             self.capabilities.session_id.clone(),
         ));
     }
+    /// Leaves the agent waiting for the conversation's next turn. `false` where it cannot be
+    /// left: it is gone, nothing supervises it, it holds a page or a device others may want,
+    /// or a process one of its tools started is still running.
+    pub(crate) async fn rest(&mut self) -> bool {
+        #[cfg(unix)]
+        {
+            if self.config.sandboxed
+                || !self.capabilities.load_session
+                || self.lease.is_none()
+                || self.disconnected()
+            {
+                return false;
+            }
+            // A command that has just ended may still be on its way out.
+            for wait in [0, 100, 300] {
+                tokio::time::sleep(Duration::from_millis(wait)).await;
+                let state = self.observations.lock().expect("observation mutex");
+                if state.calls.busy() || state.calls.holds() {
+                    return false;
+                }
+                let quiet = match (&state.own, &self.lease) {
+                    (Some(own), Some(lease)) => crate::process::under(lease).is_subset(own),
+                    _ => true,
+                };
+                drop(state);
+                if quiet {
+                    self.events.set(None);
+                    self.steering = None;
+                    if let Some(peer) = &mut self.peer {
+                        peer.leave();
+                    }
+                    return true;
+                }
+            }
+            false
+        }
+        #[cfg(not(unix))]
+        false
+    }
+
+    /// Takes the waiting agent up again: the session goes on as a loaded one does.
+    pub(crate) fn wake(&mut self, events: Option<EventSink>) {
+        self.events.set(events);
+        self.loaded = true;
+    }
+
     pub async fn stop(&mut self) {
         if self.config.acp_version == AcpVersion::V2 && !self.capabilities.session_id.is_empty() {
             let request = protocol2::CloseSessionRequest::new(self.capabilities.session_id.clone());

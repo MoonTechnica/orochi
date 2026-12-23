@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { Member, Said, Thread } from '@orochi/protocol';
-import { packConversation, unpackConversation } from '@orochi/core';
+import { RemoteError, type Api, type Member, type Said, type Thread } from '@orochi/protocol';
+import {
+  applyUpdate,
+  packConversation,
+  unpackConversation,
+  type HeldConversation,
+} from '@orochi/core';
 import { readConversation, writeConversation } from '../lib/cache';
 import { useData } from './data';
 import { useSession } from './session';
@@ -17,6 +22,45 @@ export interface ThreadData {
    */
   cachedAt: number | null;
   reload(): Promise<void>;
+}
+
+// What each desktop last gave, for every screen of a conversation and for coming back to it: the
+// next read is then only what changed.
+const HELD = 4;
+const held = new Map<string, HeldConversation>();
+// A desktop from before `conversation` is read the old way, and asked again in a while.
+const older = new Map<string, number>();
+const OLDER_FOR = 5 * 60 * 1000;
+
+async function readConversationOf(api: Api, machine: string, id: string) {
+  const slot = `${machine} ${id}`;
+  if ((older.get(machine) ?? 0) < Date.now()) {
+    try {
+      const last = held.get(slot) ?? null;
+      let update = await api.conversation(id, last?.version);
+      let next = update && applyUpdate(last, update);
+      if (update && !next) {
+        update = await api.conversation(id);
+        next = update && applyUpdate(null, update);
+      }
+      held.delete(slot);
+      if (next) held.set(slot, next);
+      for (const old of held.keys()) {
+        if (held.size <= HELD) break;
+        held.delete(old);
+      }
+      return { thread: next?.thread ?? null, said: next?.said ?? [], members: next?.members ?? [] };
+    } catch (e) {
+      if (!(e instanceof RemoteError) || e.status !== 404) throw e;
+      older.set(machine, Date.now() + OLDER_FOR);
+    }
+  }
+  const [thread, said, members] = await Promise.all([
+    api.thread(id),
+    api.room(id),
+    api.members(id),
+  ]);
+  return { thread, said, members };
 }
 
 /** One conversation, kept fresh by the change feed. */
@@ -43,7 +87,7 @@ export function useThreadData(id: string): ThreadData {
     }
     busy.current = true;
     try {
-      const [th, room, mem] = await Promise.all([api.thread(id), api.room(id), api.members(id)]);
+      const { thread: th, said: room, members: mem } = await readConversationOf(api, key ?? '', id);
       setThread(th);
       setSaid(room);
       setMembers(mem);

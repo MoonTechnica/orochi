@@ -883,7 +883,10 @@ pub fn check_agent(
 }
 
 /// Recheck an agent after Terminal sign-in and clear only the request that
-/// was pending when the check began. A newer authentication failure survives.
+/// was pending when the check began. A newer authentication failure survives, and so does one
+/// of an agent that opens a session on an expired login: its clean check took the button away
+/// from someone who had not signed in (2026-12-23). The finished sign-in command clears that
+/// one, and so does the agent's next answer.
 pub fn reconcile_login(
     binary: &Path,
     config: &Path,
@@ -893,7 +896,15 @@ pub fn reconcile_login(
     let store = orochi::storage::Store::open(data)?;
     let observed = store.login_requests()?.get(agent).copied();
     let report = check_agent(binary, config, data, agent)?;
+    orochi::harness::load(data);
+    let proves = !orochi::config::Config::load(config)?
+        .agents
+        .iter()
+        .find(|a| a.id == agent)
+        .and_then(orochi::harness::of)
+        .is_some_and(|h| h.signin.refused_at_prompt);
     if let Some(observed) = observed
+        && proves
         && report.failed.is_none()
         && !report.needs_login()
     {
@@ -2406,6 +2417,31 @@ impl Client {
 
     pub fn thread(&self, id: &str) -> Result<Option<Thread>> {
         self.activity.thread(id)
+    }
+
+    /// One item's words in full, for a phone that was given them cut (`conversation`).
+    pub fn item(&self, thread: &str, seq: i64) -> Result<Option<serde_json::Value>> {
+        use rusqlite::OptionalExtension;
+        Ok(self
+            .activity
+            .connection()
+            .query_row(
+                "SELECT text, data, truncated FROM v_timeline WHERE thread_id=?1 AND seq=?2",
+                rusqlite::params![thread, seq],
+                |r| {
+                    let data = r
+                        .get::<_, Option<String>>(1)?
+                        .and_then(|d| serde_json::from_str::<serde_json::Value>(&d).ok())
+                        .unwrap_or_default();
+                    Ok(serde_json::json!({
+                        "text": r.get::<_, String>(0)?,
+                        "title": data["title"].as_str(),
+                        "detail": data["detail"].as_str(),
+                        "truncated": r.get::<_, i64>(2)? != 0,
+                    }))
+                },
+            )
+            .optional()?)
     }
 
     /// The Work pane: the lead's plan, each helper's worktree with its seat and latest trial,

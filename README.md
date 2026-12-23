@@ -532,6 +532,10 @@ This is the console's doing — a terminal session, the window and the phone; a 
 
 A turn is stopped only for silence (`persist_idle_secs`, 15 minutes with no tool call open) or at `persist_total_secs` (8 hours).
 
+### Between two messages
+
+The agent that answered stays running for `scheduler.keep_warm_secs` (600; 0 ends it at once), so your next message does not wait for it and its MCP servers to start again. It is started afresh when anything it was started with has changed (the approval mode, the model you pinned, the MCP servers), and it is not kept when one of its tools left something running or it used a browser, a simulator or an emulator. How much each account has left is read behind your message rather than before it. Measured on Claude Code with three short questions, one run each: the second and third were being worked on after 1.2 and 0.9 seconds, against 15.5 and 24.6 before. The first message of a conversation still waits for the agent to start; other agents have not been measured.
+
 ### Permissions
 
 The default is `ask`. ACP `session/request_permission` is shown, and an approval selects `allow_once`. Without a TTY, requests are denied.

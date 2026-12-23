@@ -35,6 +35,8 @@ export interface ToolRow {
   output: string;
   /** The desktop kept only part of the output. */
   truncated: boolean;
+  /** Its words were given cut: the whole is asked for when it is opened. */
+  clipped: boolean;
   /** Calls an agent made inside this one (a Task). */
   inside: number;
   /** This call was made inside another. */
@@ -90,6 +92,7 @@ export function toolRows(
       line: null,
       output: item.text || '',
       truncated: !!item.truncated,
+      clipped: !!item.clipped,
       inside: 0,
       nested: false,
       steps: [],

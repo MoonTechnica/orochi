@@ -4149,6 +4149,37 @@ test("a thread fills in as it is said, without being asked", async () => {
   assert.match(el("member-body").render(), /one more thing/, "a reply that arrives is drawn in the open thread");
 });
 
+test("what the lead says to a member as it works is in that member's thread, and its last words stay in the channel", async () => {
+  const data = channel();
+  const base = data.thread.items.filter((i) => i.kind === "agent_message" && !i.member && !(i.lane > 0)).at(-1);
+  const seq = Math.max(...data.thread.items.map((i) => i.seq));
+  const said = (n, text) => ({ ...base, seq: seq + n, at: base.at + n * 1000, text });
+  data.thread.items.push(
+    said(1, "Counting next.\n\n@implementer Fair point, I will count them too.\n\nThen the README."),
+    said(2, "@nobody is not a member"),
+    said(3, "Plain progress for the person"),
+    said(4, "@reviewer last words of the turn"),
+  );
+  data.thread.running_turn = null;
+  const replies = (win) => Number(win("timeline").querySelectorAll(".thread-bar")
+    .find((b) => b.dataset.member === "implementer").render().match(/(\d+) repl/)[1]);
+  const before = replies((await open(channel())).el);
+  const { el } = await open(data);
+  const drawn = el("timeline").render();
+  assert.doesNotMatch(drawn, /Fair point/);
+  assert.match(drawn, /Counting next/, "the rest of the same message is still the person's");
+  assert.match(drawn, /Then the README/);
+  assert.match(drawn, /is not a member/);
+  assert.match(drawn, /Plain progress/);
+  assert.match(drawn, /last words of the turn/, "a finished turn never ends unseen");
+  assert.equal(replies(el), before + 1, "and it is counted on the bar");
+  el("timeline").querySelectorAll(".thread-bar").find((b) => b.dataset.member === "implementer").dispatch("click");
+  await wait();
+  assert.match(el("member-body").render(), /Fair point, I will count them too/);
+  assert.doesNotMatch(el("member-body").render(), /Then the README/);
+  assert.doesNotMatch(el("member-body").render(), /last words/, "only what was said to this member");
+});
+
 test("a reply in a thread is a note to that member, and also goes to the channel when asked", async () => {
   const { el, calls } = await open(channel());
   el("timeline").querySelectorAll(".thread-bar")[0].dispatch("click");

@@ -1,5 +1,6 @@
 pub mod quota;
 mod team;
+pub(crate) mod warm;
 
 use self::team::Replacement;
 use crate::{
@@ -511,6 +512,9 @@ pub(crate) struct Turn {
     /// A loaded session already has this history. Only its replacement needs a copy.
     pub history: Option<String>,
     pub step: bool,
+    /// Leave the agent running for the conversation's next turn (`warm`).
+    pub keep_warm: bool,
+    pub warm: Option<warm::Parked>,
 }
 
 pub(crate) async fn run_tracked(
@@ -635,9 +639,16 @@ async fn run_recorded(
             .agent
             .as_deref()
             .filter(|_| options.dry_run || options.overrides.model.is_some());
-        let results = tokio::select! {
-            result = crate::quota_sources::refresh_for_run(config, store, only) => result?,
-            _ = since.wait() => return Ok(130),
+        let behind = options.interactive
+            && !options.dry_run
+            && crate::quota_sources::refresh_behind(config, store, only)?;
+        let results = if behind {
+            vec![]
+        } else {
+            tokio::select! {
+                result = crate::quota_sources::refresh_for_run(config, store, only) => result?,
+                _ = since.wait() => return Ok(130),
+            }
         };
         for result in results.iter().filter(|r| loud && r.status == "unavailable") {
             eprintln!(
@@ -798,7 +809,21 @@ async fn run_recorded(
             meta: direct_meta.as_ref(),
         });
     let mut cached = Vec::new();
-    let (mut clients, mut failures) = if offline {
+    // The agent this conversation left waiting, where this turn would start the same one.
+    let waiting = turn.warm.take().and_then(|parked| {
+        let resume = direct_resume.as_ref()?;
+        let id = options.overrides.agent.as_deref()?;
+        let agent = config.agents.iter().find(|a| a.id == id && a.enabled)?;
+        let runtime = store.runtime().ok()?;
+        if !quota::available(&runtime, id, "*", now()) {
+            return None;
+        }
+        let terms = warm::terms(agent, root, &options, &mcp_limits, direct_meta.clone());
+        parked.adopt(resume.id, &terms, resume.servers, events.clone())
+    });
+    let (mut clients, mut failures) = if let Some(client) = waiting {
+        (vec![client], vec![])
+    } else if offline {
         let mut known = discovery::known(store.data_dir());
         let sandboxed = crate::sandbox::placement_for(store.data_dir(), root, &config.sandbox)?
             .is_some_and(|p| p.mode.agent_inside());
@@ -1527,7 +1552,7 @@ async fn run_recorded(
             options.read_only,
         )?
         .key(&clients[index].config, &plan)?;
-        let mcp = match direct_servers.take() {
+        let mcp: Vec<crate::config::McpServerConfig> = match direct_servers.take() {
             Some(servers) => servers,
             None => tokio::select! {
                 result = inventory.authorize(&plan, root, &vault, Some(clients[index].capabilities.mcp), notify) => result,
@@ -1537,6 +1562,7 @@ async fn run_recorded(
         // One attempt per pass of this loop, opened before the route is reported so that the
         // report is filed under the attempt it describes. A failover is the next attempt in
         // the same seat, not a second turn.
+        let started_with = turn.keep_warm.then(|| mcp.clone());
         let recorded_attempt = match (tee, &options.seat) {
             (Some(tee), Some(seat)) => {
                 let considered: Vec<_> = ranked
@@ -1771,8 +1797,27 @@ async fn run_recorded(
             }
             Err(error) => Err(error),
         };
-        // Freeze agent-side writes before running checks or starting a fallback.
-        clients[index].stop().await;
+        // Freeze agent-side writes before running checks or starting a fallback. One that may
+        // wait for the next turn is left only with nothing of this one running.
+        let mut parked = None;
+        if let Some(servers) = started_with
+            && matches!(result, Ok(true))
+            && !since.interrupted()
+            && crate::sandbox::placement_for(store.data_dir(), root, &config.sandbox)
+                .is_ok_and(|place| place.is_none())
+            && let Some(agent) = config
+                .agents
+                .iter()
+                .find(|a| a.id == clients[index].config.id)
+        {
+            parked = clients[index].rest().await.then(|| {
+                let terms = warm::terms(agent, root, &options, &mcp_limits, plan.meta.clone());
+                (terms, servers)
+            });
+        }
+        if parked.is_none() {
+            clients[index].stop().await;
+        }
         if dispatched {
             invocation.after(&plan, &result, notify).await;
         }
@@ -2088,6 +2133,9 @@ async fn run_recorded(
                         attempt + 1,
                         if attempt == 0 { "" } else { "s" }
                     );
+                }
+                if let Some((terms, servers)) = parked {
+                    turn.warm = Some(warm::Parked::new(clients.remove(index), terms, servers));
                 }
                 return Ok(0);
             }

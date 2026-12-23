@@ -1,11 +1,13 @@
 import type {
   AgentRow,
   Browse,
+  ConversationUpdate,
   Folder,
   GitHubAccountTemplates,
   GitHubTemplate,
   Placement,
   ProjectAdded,
+  ItemFull,
   LiveSeat,
   LiveTask,
   Member,
@@ -36,6 +38,10 @@ import type { RemoteClient } from './client';
 export const api = (c: RemoteClient) => ({
   sidebar: (archived = false, limit = 200) => c.rpc<ProjectRow[]>('sidebar', { limit, archived }),
   thread: (id: string) => c.rpc<Thread | null>('thread', { id }),
+  /** The conversation as a phone draws it; with `have`, only what changed since that version. */
+  conversation: (id: string, have?: string) =>
+    c.rpc<ConversationUpdate | null>('conversation', have ? { id, have } : { id }),
+  item: (thread: string, seq: number) => c.rpc<ItemFull | null>('item', { thread, seq }),
   patch: (id: number) => c.rpc<string | null>('patch', { id }),
   room: (thread: string) => c.rpc<Said[]>('room', { thread }),
   chatter: (since: number) => c.rpc<Talk[]>('chatter', { since }),

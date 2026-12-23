@@ -163,6 +163,8 @@ fn a_direct_user_correction_to_the_active_lead_survives_a_persistent_wake_once()
 fn a_cli_stop_during_persistent_setup_fences_dispatch_even_before_host_polling() {
     for team in [false, true] {
         let mut w = Workspace::new();
+        // What is tested happens as an agent starts for the second message.
+        w.config.scheduler.keep_warm_secs = 0;
         let gate = w.dir.path().join("round");
         w.config.scheduler.discovery_timeout_secs = 12;
         w.config.agents[0]

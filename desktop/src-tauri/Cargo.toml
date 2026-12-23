@@ -42,6 +42,7 @@ tokio = { version = "1", features = ["full"] }
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 getrandom = "0.3"
 sha2 = "0.10"
+flate2 = "1"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

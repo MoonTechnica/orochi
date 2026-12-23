@@ -1769,6 +1769,41 @@ fn desktop_reads_the_cli_login_queue_without_exposing_account_paths_or_commands(
     assert!(window.pending_logins().unwrap().is_empty());
 }
 
+/// Claude Code opens a session on an expired login, so a clean check after coming back to the
+/// window took the sign-in button away from someone who had not signed in.
+#[cfg(unix)]
+#[test]
+fn a_clean_check_clears_a_pending_sign_in_only_where_opening_a_session_proves_one() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path();
+    let config = data.join("config.toml");
+    orochi::config::Config::default().save(&config).unwrap();
+    let store = orochi::storage::Store::open(data).unwrap();
+    let report = data.join("report.json");
+    let binary = data.join("orochi");
+    std::fs::write(&binary, format!("#!/bin/sh\ncat '{}'\n", report.display())).unwrap();
+    std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+    for (agent, stays) in [("claude", true), ("codex", false)] {
+        let clean = orochi::harness::check::Report {
+            agent: agent.into(),
+            ..Default::default()
+        };
+        std::fs::write(&report, serde_json::to_string(&[clean]).unwrap()).unwrap();
+        store.request_login(agent).unwrap();
+        orochi_desktop::view::reconcile_login(&binary, &config, data, agent).unwrap();
+        assert_eq!(
+            store.login_requests().unwrap().contains_key(agent),
+            stays,
+            "{agent}"
+        );
+    }
+    // Finishing the sign-in, or an answer from the agent, is what clears it.
+    let observed = store.login_requests().unwrap()["claude"];
+    store.signed_in("claude", observed).unwrap();
+    assert!(store.login_requests().unwrap().is_empty());
+}
+
 #[test]
 fn login_from_a_member_post_requires_the_original_seat_and_current_account_request() {
     let dir = tempfile::tempdir().unwrap();

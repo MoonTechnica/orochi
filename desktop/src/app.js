@@ -3501,6 +3501,7 @@ function drawTimeline(thread, said = []) {
   // What a member given a piece of the work said at its end is its report, and it is read here
   // in its own name; everything it said on the way is its thread's.
   const reports = reportsOf(thread);
+  const asides = asidesOf(thread);
   let doing = "";
   // A post of the person's that also became a turn (it named the lead too, or the host took
   // it as a note after it was queued) is drawn once, as the turn.
@@ -3591,6 +3592,9 @@ function drawTimeline(thread, said = []) {
     // as a post or stands in its thread.
     const directReply = item.kind === "agent_message" && item.member && repliesInChannel.has(item.seat_id);
     if (!directReply && !reports.has(item) && (item.member || (item.lane != null && item.lane > 0))) continue;
+    // What the lead said to a member is a reply in that member's thread.
+    const split = item.kind === "agent_message" ? asides.get(item.seq) : null;
+    if (split && !split.rest) continue;
     if (item.kind === "user_message") {
       flush();
       turn = text("div", "turn");
@@ -3694,7 +3698,7 @@ function drawTimeline(thread, said = []) {
       const work = who === "lead" ? duty(item.role) : "";
       const node = post(
         {
-          who, duty: work, model: item.model, at: item.at, text: report ? brief(withoutStatus(item.text)) : withoutStatus(item.text),
+          who, duty: work, model: item.model, at: item.at, text: report ? brief(withoutStatus(item.text)) : withoutStatus(split?.rest || item.text),
           agent: item.agent, provider: item.provider, openMember: report && item.member,
         },
         voice === who && doing === work && !report,
@@ -7321,8 +7325,9 @@ function threadBar(thread, name, said = state.said || []) {
   const key = lowered(name);
   const m = memberOf(name);
   const rows = said.filter((l) => l.kind === "message" && lowered(l.member) === key && l.via !== "handoff");
-  const replies = m ? m.replies : rows.length;
-  const last = m?.last_reply_at ? m.last_reply_at * 1000 : rows.at(-1)?.at ?? null;
+  const asides = asidesTo(thread, name);
+  const replies = (m ? m.replies : rows.length) + asides.length;
+  const last = Math.max(m?.last_reply_at ? m.last_reply_at * 1000 : rows.at(-1)?.at ?? 0, asides.at(-1)?.at ?? 0) || null;
   const node = text("button", "thread-bar");
   node.type = "button";
   node.dataset.member = name;
@@ -7347,6 +7352,51 @@ function threadBar(thread, name, said = state.said || []) {
   if (m?.needs) node.append(text("span", "needs", t(NEEDS[m.needs] || m.needs)));
   node.addEventListener("click", () => showMember(name));
   return node;
+}
+
+/// What the lead said to members as it worked, by `seq`: a paragraph beginning with `@name` is a
+/// reply in that member's thread (`to`), and what is left of the message is the channel's
+/// (`rest`). A turn that has ended on nothing but such a reply keeps it in the channel as well,
+/// so its last words are never out of sight.
+function asidesOf(thread) {
+  const names = new Map();
+  for (const s of thread.seats) if (s.member) names.set(lowered(s.member), lowered(s.member));
+  for (const m of state.members || []) {
+    for (const n of [m.name, m.display_name]) if (n) names.set(lowered(n), lowered(m.name));
+  }
+  const running = thread.running_turn === undefined
+    ? (thread.thread.status === "working" ? thread.items.at(-1)?.turn : null)
+    : thread.running_turn;
+  const asides = new Map();
+  const last = new Map();
+  for (const item of thread.items) {
+    if (item.kind !== "agent_message" || item.member || item.lane > 0 || item.failed || !item.text?.trim()) continue;
+    last.set(item.turn, item);
+    const to = [];
+    const rest = [];
+    let fenced = false;
+    for (const part of item.text.split(/\n[ \t]*\n/)) {
+      const opening = fenced ? "" : part.match(/^\s*(?:@[^\s@,:、：]+[\s,:、：]*)+/)?.[0] || "";
+      const whom = [...opening.matchAll(/@([^\s@,:、：]+)/g)].map((x) => names.get(lowered(x[1]))).filter(Boolean);
+      if ((part.match(/^\s*```/gm) || []).length % 2) fenced = !fenced;
+      if (whom.length) to.push({ whom, text: part.trim() });
+      else rest.push(part);
+    }
+    if (to.length) asides.set(item.seq, { to, rest: withoutStatus(rest.join("\n\n")).trim() });
+  }
+  for (const [turn, item] of last) {
+    const aside = asides.get(item.seq);
+    if (aside && !aside.rest && turn !== running) aside.rest = item.text;
+  }
+  return asides;
+}
+
+/// The same, as the replies `name`'s thread draws.
+function asidesTo(thread, name) {
+  const asides = asidesOf(thread);
+  return thread.items.flatMap((i) => (asides.get(i.seq)?.to || [])
+    .filter((a) => a.whom.includes(lowered(name)))
+    .map((a) => ({ ...i, kind: "message", who: "lead", role: null, via: "lead", mentions: a.whom, text: withoutStatus(a.text) })));
 }
 
 /// The last words of each finished helper: its report. One the person was speaking to directly
@@ -7477,6 +7527,7 @@ async function drawMember(thread, snapshot) {
   // The thread: replies and the member's seats' work in the order they happened.
   const lines = [
     ...said.filter((l) => mine(l) && l.via !== "handoff").map((l) => ({ ...l, k: "said" })),
+    ...asidesTo(thread, name).map((l) => ({ ...l, k: "said" })),
     ...handoffs.slice(1).map((l) => ({ ...l, k: "again" })),
     ...thread.items.filter((i) => mine(i)).map((i) => ({ ...i, k: "item" })),
   ].sort((a, b) => (a.at ?? 0) - (b.at ?? 0) || (a.seq ?? 0) - (b.seq ?? 0));

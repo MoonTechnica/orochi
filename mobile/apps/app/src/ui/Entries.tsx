@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { memo, useEffect, useMemo, useState } from 'react';
 import { haptic } from '../lib/haptics';
 import { ActivityIndicator, Pressable, View } from 'react-native';
 import { Text } from './Text';
@@ -22,7 +22,7 @@ import {
   AT,
   isAnonymous,
 } from '@orochi/core';
-import type { ItemRow, Member, Prompt } from '@orochi/protocol';
+import type { ItemFull, ItemRow, Member, Prompt } from '@orochi/protocol';
 import { usePrefs } from '../state/prefs';
 import { useSession } from '../state/session';
 import { BRAIN, brainSpeakerPortrait } from './BrainPortrait';
@@ -38,7 +38,7 @@ import { tapClosedKeyboard } from './keyboard';
 /** Text-safe colour for a tone (the plain tokens are for fills and marks). */
 export const toneColor = toneInk;
 
-export function PostView({
+export const PostView = memo(function PostView({
   voice,
   run,
   ctx,
@@ -193,7 +193,7 @@ export function PostView({
       </View>
     </Pressable>
   );
-}
+});
 
 function Fold({
   title,
@@ -305,10 +305,38 @@ const STEP_WORD = {
   pending: 'Not started',
 } as const;
 
-function ToolLine({ row, ctx }: { row: ToolRow; ctx?: WorkContext }) {
+function ToolLine({ row: given, ctx }: { row: ToolRow; ctx?: WorkContext }) {
   const { colors, t, lang } = usePrefs();
+  const { api } = useSession();
   const router = useRouter();
   const [open, setOpen] = useState(false);
+  // A long output comes cut; the rest is asked for when the row is opened. Until it is here, or
+  // when it cannot be had, the row says there is more.
+  const [full, setFull] = useState<ItemFull | null>(null);
+  const thread = ctx?.thread;
+  const { clipped, seq, output, status: ended } = given;
+  useEffect(() => {
+    if (!open || !clipped || !api || !thread) return;
+    let live = true;
+    api
+      .item(thread, seq)
+      .then((item) => live && setFull(item))
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [open, clipped, api, thread, seq, output, ended]);
+  const row: ToolRow = !clipped
+    ? given
+    : full
+      ? {
+          ...given,
+          output: full.text,
+          title: full.title ?? given.title,
+          detail: full.detail ?? given.detail,
+          truncated: full.truncated,
+        }
+      : { ...given, truncated: true };
   const title = row.kind === 'plan' || row.kind === 'think' ? t(row.title) : row.title;
   const done = row.steps.filter((step) => step.status === 'completed').length;
   const brief =
@@ -459,7 +487,7 @@ export interface WorkContext {
  * A run of an agent's work as one card: what it was in a line, folded, and inside it one row per
  * thought, call and plan with its kind, what it was about and how it ended.
  */
-export function WorkView({
+export const WorkView = memo(function WorkView({
   items,
   quiet,
   ctx,
@@ -542,7 +570,7 @@ export function WorkView({
       {open ? rows.map((row) => <ToolLine key={row.seq} row={row} ctx={ctx} />) : null}
     </View>
   );
-}
+});
 
 export function AsideView({ notes, label }: { notes: ItemRow[]; label: string | null }) {
   const { colors, t, lang } = usePrefs();

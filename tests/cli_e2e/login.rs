@@ -668,6 +668,8 @@ fn cursor_and_grok_reuse_cli_credentials_on_each_acp_connection_before_session_c
         ("grok-build", "fixture-xai-private", "xai.api_key"),
     ] {
         let mut w = Workspace::new();
+        // What is tested happens as an agent starts for the second message.
+        w.config.scheduler.keep_warm_secs = 0;
         let agent = &mut w.config.agents[0];
         agent.harness = Some(harness.into());
         agent.env.insert("XAI_API_KEY".into(), key.into());

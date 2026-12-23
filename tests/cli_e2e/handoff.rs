@@ -409,6 +409,8 @@ fn scheduler_leaves_edited_blocked_and_read_only_git_work_on_its_route() {
 #[test]
 fn a_broken_chat_transfers_the_actual_work_once_despite_unrelated_newer_telemetry() {
     let mut w = pair();
+    // What is tested happens as an agent starts for the second message.
+    w.config.scheduler.keep_warm_secs = 0;
     let root = w.dir.path().join("repo");
     success(
         &Command::new("git")
@@ -973,6 +975,8 @@ fn a_failed_session_load_hands_off_with_history_without_reopening_the_broken_age
         json!({"code":503,"message":"service unavailable"}),
     ] {
         let mut w = pair();
+        // What is tested happens as an agent starts for the second message.
+        w.config.scheduler.keep_warm_secs = 0;
         w.config.agents[0]
             .env
             .insert("MOCK_LOAD_ERROR".into(), error.to_string());
@@ -1160,6 +1164,8 @@ fn desktop_only_posts_a_sign_in_request_when_authentication_blocks_the_seat() {
 fn login_is_requested_in_place_without_another_agent_or_a_cooldown() {
     for stage in ["initialize", "session/load", "session/prompt"] {
         let mut w = pair();
+        // What is tested happens as an agent starts for the second message.
+        w.config.scheduler.keep_warm_secs = 0;
         let auth = json!({"code":401,"message":"expired access token"}).to_string();
         let input = match stage {
             "initialize" => {
@@ -1884,6 +1890,8 @@ fn quota_wake_keeps_a_correction_accepted_in_an_earlier_phase() {
 fn stopping_during_the_next_round_setup_sends_no_new_prompt() {
     use std::io::Write;
     let mut w = Workspace::new();
+    // What is tested happens as an agent starts for the second message.
+    w.config.scheduler.keep_warm_secs = 0;
     let gate = w.dir.path().join("round");
     w.config.scheduler.discovery_timeout_secs = 12;
     w.config.agents[0]

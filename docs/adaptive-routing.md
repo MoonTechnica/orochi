@@ -137,6 +137,7 @@ orochi quota-ingest --agent claude < claude-statusline.json
 ```toml
 [quota]
 refresh_before_run = true     # also applies to a live route preview
+                              # a conversation goes by the last reading and is read behind it
 max_age_secs = 300
 timeout_secs = 30
 ```

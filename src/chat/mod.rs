@@ -410,6 +410,8 @@ struct Session<'a> {
     workspace_id: String,
     options: Options,
     view: View,
+    /// The lead's agent, left running after its turn for the next one (`scheduler::warm`).
+    warm: Option<scheduler::warm::Parked>,
     /// Whether there is a terminal to ask a question at. Without one every stdin line is a
     /// message, so a prompt would eat the next one.
     tty: bool,
@@ -718,6 +720,7 @@ pub async fn run_with(
             ..Default::default()
         },
         options,
+        warm: None,
         view: {
             let mut view = View::new(tty);
             if !config.console.host_status {
@@ -1004,8 +1007,14 @@ impl<'a> Session<'a> {
                     }
                     _ = resized.recv() => { self.view.term.resized(); continue }
                     // The console and desktop can both cancel this wait.
-                    _ = hold_check.tick(), if self.waiting.is_some() => {
-                        self.check_held();
+                    _ = hold_check.tick(), if self.waiting.is_some() || self.warm.is_some() => {
+                        let keep = Duration::from_secs(self.config.scheduler.keep_warm_secs);
+                        if self.warm.as_ref().is_some_and(|parked| parked.expired(keep)) {
+                            self.warm = None;
+                        }
+                        if self.waiting.is_some() {
+                            self.check_held();
+                        }
                         continue
                     }
                     _ = tokio::task::yield_now(), if !self.background.finishes.is_empty() && !self.manager.is_busy() => {
@@ -1355,6 +1364,7 @@ impl<'a> Session<'a> {
                         .note(&format!("Stopped {}", background_agents(stopped)));
                 }
                 self.conversation = Conversation::default();
+                self.warm = None;
                 self.workspace_id = uuid::Uuid::new_v4().to_string();
                 if let Some(recorded) = &mut self.recorded {
                     recorded.reset();
@@ -6802,6 +6812,10 @@ impl Session<'_> {
             revised: false,
         };
         let foreground = crate::interrupt::Foreground::new();
+        turn.keep_warm = own_session && self.config.scheduler.keep_warm_secs > 0;
+        if own_session {
+            turn.warm = self.warm.take();
+        }
         let result = {
             let run = foreground.run(scheduler::run_tracked(
                 &execution_config,
@@ -7316,6 +7330,9 @@ impl Session<'_> {
         }
         if let Some(feed) = feed.as_mut() {
             screen.mail(feed);
+        }
+        if own_session {
+            self.warm = turn.warm.take();
         }
         screen.view.pane.report.interrupted =
             signalled || turn.interruption == Some(ErrorKind::Cancelled);

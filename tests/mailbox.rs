@@ -3111,6 +3111,65 @@ fn mail_for_an_agent_that_is_working_is_handed_to_its_turn() {
     assert_eq!(unread, 0);
 }
 
+/// A member's message handed to a turn says how the answer is to begin, which is what puts the
+/// answer in that member's thread rather than in front of the person.
+#[test]
+fn what_a_member_says_to_a_turn_names_how_to_answer_in_its_thread() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("repo")).unwrap();
+    let config = steering_config(dir.path(), true);
+    let data = dir.path().join("data");
+    let worker = Command::new(env!("CARGO_BIN_EXE_orochi"))
+        .arg("--config")
+        .arg(&config)
+        .arg("--data-dir")
+        .arg(&data)
+        .arg("-C")
+        .arg(dir.path().join("repo"))
+        .args(["--peer-name", "worker", "Implement the greeting"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let started = std::time::Instant::now();
+    let (channel, name) = loop {
+        let found = rusqlite::Connection::open(data.join("activity.sqlite3")).and_then(|c| {
+            c.query_row(
+                "SELECT project_id, name FROM peers WHERE name LIKE 'worker%' AND left_at IS NULL",
+                [],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+            )
+        });
+        if let Ok(found) = found {
+            break found;
+        }
+        assert!(started.elapsed().as_secs() < 15, "the worker never joined");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    let mailbox = Mailbox::open(&data, &MailboxConfig::default()).unwrap();
+    let member = mailbox
+        .register(&channel, "check-2", dir.path(), None, me())
+        .unwrap();
+    mailbox
+        .send(&member.id, &name, "an empty list fails")
+        .unwrap();
+    let output = worker.wait_with_output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    let steered = asked(dir.path(), "_session/steering");
+    assert_eq!(steered.len(), 1, "{stderr}");
+    let text = steered[0]["params"]["prompt"][0]["text"].as_str().unwrap();
+    let (message, rule) = text.split_once("(From Orochi:").expect(text);
+    assert!(
+        message.contains("From check-2:\nan empty list fails"),
+        "{text}"
+    );
+    assert!(
+        rule.contains("a paragraph beginning \"@check-2 \""),
+        "{text}"
+    );
+}
+
 /// A window or a phone sends a message by queueing a turn. Sent while a turn runs, it is said
 /// into that turn, and the row that queued it goes: the message is in the conversation once.
 #[test]

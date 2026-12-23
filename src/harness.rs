@@ -309,6 +309,10 @@ pub struct SignIn {
     /// The command that signs it in, which only a terminal can run.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub login: Option<String>,
+    /// A session opens without a working login and only the prompt is refused, so opening one
+    /// does not show that someone signed in.
+    #[serde(skip_serializing_if = "is_false")]
+    pub refused_at_prompt: bool,
     /// Noninteractive methods that select credentials already held by the CLI,
     /// in order of preference. Never guess a method from its display text.
     #[serde(skip_serializing_if = "Vec::is_empty")]

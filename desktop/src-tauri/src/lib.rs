@@ -3,6 +3,7 @@
 //! The app is a view over SQLite: the core writes rows, this reads them, and the few things
 //! the window changes are rows too. `view` is that whole contract; `main.rs` is a shell that
 //! hands it to a webview.
+pub mod conversation;
 pub mod demo;
 pub mod extensions;
 pub mod files;

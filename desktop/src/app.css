@@ -1103,8 +1103,13 @@ kbd { font: 11px/1 ui-sans-serif, -apple-system, system-ui, sans-serif; color: v
 .md .app-link:hover { text-decoration: underline; }
 .attachment { display: inline-flex; flex-direction: column; gap: 6px; max-width: 100%; vertical-align: top; margin: 6px 0; }
 .attachment-file { color: var(--brand); text-decoration: underline; text-align: left; overflow-wrap: anywhere; }
-.attachment-image { display: block; padding: 0; overflow: hidden; cursor: zoom-in; border-radius: 8px; }
-.attachment-media { display: block; max-width: 100%; width: auto; max-height: 420px; object-fit: contain; }
+.attachment-image { display: block; max-width: 100%; padding: 0; border: 0; background: none; cursor: zoom-in; }
+/* Every picture and recording in a conversation is one size, whatever its own shape: a picture
+   fills the tile and opens whole when clicked, a recording is never cropped. The phone's tile
+   (MediaThumb.tsx) is the same. */
+img.attachment-media, video.attachment-media, .media-card img, .media-card video { display: block; box-sizing: border-box; width: 280px; max-width: 100%; height: auto; aspect-ratio: 3 / 2; object-fit: cover; border: 1px solid var(--line); border-radius: var(--radius); background: var(--raised); }
+video.attachment-media, .media-card video { object-fit: contain; background: #000; }
+audio.attachment-media { display: block; width: min(420px, 100%); }
 .attachment-error { color: var(--muted); font-size: 12px; }
 .media-overlay { position: fixed; inset: 0; z-index: 1000; background: rgba(0, 0, 0, .88); display: flex; align-items: center; justify-content: center; padding: 48px 24px 24px; }
 .media-overlay img { max-width: 100%; max-height: 100%; object-fit: contain; }
@@ -1965,7 +1970,7 @@ button:disabled { opacity: .5; cursor: default; }
 
 /* Media: a figure under what produced it, and the tab that opens it. */
 .media-card { margin: 8px 0; max-width: 100%; }
-.media-card img, .media-card video { display: block; max-width: 100%; max-height: 360px; border-radius: var(--radius); border: 1px solid var(--line); cursor: zoom-in; background: var(--raised); }
+.media-card img, .media-card video { cursor: zoom-in; }
 .media-card audio { display: block; width: min(420px, 100%); }
 .media-card figcaption { margin-top: 4px; font-size: 11px; color: var(--muted); }
 .media-card figcaption.media-said { font-size: 13px; color: var(--text); }

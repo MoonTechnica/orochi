@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { SeatRow } from '@orochi/protocol';
+import type { ItemRow, SeatRow } from '@orochi/protocol';
 import {
   appLink,
   buildMemberThread,
@@ -410,5 +410,49 @@ describe('a link to a place in the app', () => {
       (e) => e.type === 'project',
     );
     expect(card).toMatchObject({ thread: 'th-1', project: 'pr-1' });
+  });
+});
+
+describe('what the lead says to a member as it works', () => {
+  const base = channel.thread.items
+    .filter((i: ItemRow) => i.kind === 'agent_message' && !i.member && !((i.lane ?? 0) > 0))
+    .at(-1)!;
+  const seq = Math.max(...channel.thread.items.map((i: ItemRow) => i.seq));
+  const said = (n: number, text: string) => ({
+    ...base,
+    seq: seq + n,
+    at: base.at + n * 1000,
+    text,
+  });
+  const thread = {
+    ...channel.thread,
+    running_turn: null,
+    items: [
+      ...channel.thread.items,
+      said(1, 'Counting next.\n\n@implementer Fair point.\n\nThen the README.'),
+      said(2, 'Plain progress'),
+      said(3, '@reviewer last words'),
+    ],
+  };
+  const data = { ...input(), thread };
+  const texts = (rows: { type: string }[]) =>
+    rows.map((r) => ('voice' in r ? (r as { voice: { text: string } }).voice.text : ''));
+
+  it("is a reply in that member's thread, counted on its bar", () => {
+    const entries = buildTimeline(data);
+    expect(texts(entries).join()).not.toContain('Fair point');
+    expect(texts(entries)).toContain('Counting next.\n\nThen the README.');
+    expect(texts(entries)).toContain('Plain progress');
+    const bar = entries.find((e) => e.type === 'bar' && e.bar.name === 'implementer');
+    expect(bar?.type === 'bar' && bar.bar.replies).toBe(4);
+    const own = buildMemberThread({ ...data, name: 'implementer' }).lines;
+    expect(texts(own)).toContain('@implementer Fair point.');
+    expect(new Set(own.map((l) => l.key)).size).toBe(own.length);
+  });
+
+  it('stays in the channel too when it is how a finished turn ends', () => {
+    expect(texts(buildTimeline(data))).toContain('@reviewer last words');
+    const running = { ...data, thread: { ...thread, running_turn: base.turn } };
+    expect(texts(buildTimeline(running))).not.toContain('@reviewer last words');
   });
 });

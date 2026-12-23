@@ -53,6 +53,26 @@ pub(super) struct Calls {
     calls: BTreeMap<String, Call>,
     open: usize,
     truncated: bool,
+    holds: bool,
+}
+
+/// Servers of Orochi's that keep something for the session that used them: a page, a device.
+const HOLDERS: [&str; 3] = [
+    crate::browser::SERVER_NAME,
+    crate::simulator::SERVER_NAME,
+    crate::emulator::SERVER_NAME,
+];
+
+fn holder(update: &Value) -> bool {
+    [
+        &update["title"],
+        &update["_meta"]["claudeCode"]["toolName"],
+        &update["rawInput"]["server"],
+        &update["rawInput"]["tool_name"],
+    ]
+    .into_iter()
+    .filter_map(Value::as_str)
+    .any(|name| HOLDERS.iter().any(|server| name.contains(server)))
 }
 
 impl Calls {
@@ -65,6 +85,7 @@ impl Calls {
             self.truncated = true;
             return;
         }
+        self.holds |= holder(update);
         let start = update["sessionUpdate"] == "tool_call";
         let new = !self.calls.contains_key(id);
         let call = self.calls.entry(id.to_owned()).or_default();
@@ -138,6 +159,11 @@ impl Calls {
 
     pub(super) fn busy(&self) -> bool {
         self.open > 0
+    }
+
+    /// Something this turn used is still held for the session.
+    pub(super) fn holds(&self) -> bool {
+        self.holds || self.truncated
     }
 
     pub(super) fn summary(&self) -> ToolActivity {

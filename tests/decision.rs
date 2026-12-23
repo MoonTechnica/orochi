@@ -244,17 +244,17 @@ fn a_pace_is_passed_on_only_where_the_decision_model_reads_no_work() {
         .unwrap()
         .pace
     };
-    assert_eq!(read("more_thought", 0.9), Some(Pace::Deeper));
-    assert_eq!(read("more_speed", 0.85), Some(Pace::Faster));
+    assert_eq!(read("more_thought", 0.98), Some(Pace::Deeper));
+    assert_eq!(read("more_speed", 0.96), Some(Pace::Faster));
     assert_eq!(
-        read("more_thought", 0.4),
+        read("more_thought", 0.9),
         None,
-        "more likely work: nothing is passed on"
+        "asking an agent holds the message, so a likely one is not enough"
     );
     assert_eq!(read("work", 0.99), None);
     let mut descriptor = heuristic.clone();
     let c = decision::interpret(
-        &json!({"task_type": {"choice": "implementation"}, "pace": {"choice": "more_thought", "probabilities": {"more_thought": 0.9}}}),
+        &json!({"task_type": {"choice": "implementation"}, "pace": {"choice": "more_thought", "probabilities": {"more_thought": 0.98}}}),
         &cuts,
         &heuristic,
     )

@@ -1310,6 +1310,17 @@ for line in sys.stdin:
         model = params["modelId"]
         result(request, {})
     elif method == "session/prompt":
+        if os.environ.get("MOCK_LEFT_RUNNING"):
+            # A server the agent started with a tool and left running when its turn ended.
+            send({"method": "session/update", "params": {"sessionId": session, "update": {
+                "sessionUpdate": "tool_call", "toolCallId": "left", "title": "npm run dev", "kind": "execute", "status": "in_progress"}}})
+            time.sleep(0.3)
+            left = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            with open(root / "left.pid", "a") as f:
+                f.write(f"{left.pid}\n")
+            send({"method": "session/update", "params": {"sessionId": session, "update": {
+                "sessionUpdate": "tool_call_update", "toolCallId": "left", "status": "completed"}}})
         if os.environ.get("MOCK_DISTILLED") and "You are reviewing a coding session" in request["params"]["prompt"][0]["text"]:
             send({"method": "session/update", "params": {"sessionId": session, "update": {
                 "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": os.environ["MOCK_DISTILLED"]}}}})

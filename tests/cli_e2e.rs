@@ -25,6 +25,8 @@ mod profiles;
 mod quota;
 #[path = "cli_e2e/staffing.rs"]
 mod staffing;
+#[path = "cli_e2e/warm.rs"]
+mod warm;
 
 fn fixture(agent: &str, behavior: &str, models: &str, log: &Path) -> AgentConfig {
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mock_acp.py");
@@ -711,7 +713,9 @@ fn bare_continuation_keeps_the_substantive_user_request() {
 
 #[test]
 fn chat_continues_the_routed_session_until_reroute_or_new() {
-    let w = Workspace::new();
+    let mut w = Workspace::new();
+    // What is tested happens as an agent starts for the second message.
+    w.config.scheduler.keep_warm_secs = 0;
     let output = chat_steps(
         &w,
         &[

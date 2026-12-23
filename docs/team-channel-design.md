@@ -180,6 +180,16 @@ mailbox note; the old ones remain as aliases so a running session is never broke
 title and the task. The member's final reply (its report) is a reply in that thread, also sent
 to the channel unless the lead's assignment asked it not to; it reaches the lead as today.
 
+**What the lead says to a member as it works is in that member's thread** (2026-12-23). A member's
+message is handed to the turn the lead is in, and the lead's answer to it is plain reply text,
+which stood in the channel as if said to the person. Handed over, the message now ends by asking
+for a paragraph beginning `@name`; the window and the phone put each such paragraph in that
+member's thread (`asidesOf`) and leave the rest of the message in the channel. A turn that ends on
+nothing but such a paragraph keeps it in the channel too. Taking the first words after a handover
+as the answer was tried on 165 recorded handovers and dropped: most were progress for the person.
+Asked directly, a real Claude Opus lead began its answer so in six of six turns; other agents are
+unmeasured, words left unmarked stay in the channel, and the terminal shows both in place.
+
 The mailbox prompt note (`mailbox::prompt_note_for`) gains the etiquette, in a few lines: talk
 about your work in your thread; post to the channel only what others need; mention who you
 mean; when you need the user, mention `@you` and say plainly what you need from them; read the
