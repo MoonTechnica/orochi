@@ -1,8 +1,8 @@
 /**
  * Who is speaking, as a face. The conversation and the Office draw the same person: the look is
  * `lookFor(seedOf({ role, agent }), kindOf(...))`, the one function the Office uses, so an agent is
- * one character wherever it appears. The human is not an agent: a calm character chosen by a
- * seed kept per install, never by role or agent. Pure; the drawing is the app's.
+ * one character wherever it appears. The human is not an agent and has no
+ * look: the app draws them as a solid figure. Pure; the drawing is the app's.
  */
 import type { AgentUse, Member, ThreadRow } from '@orochi/protocol';
 import { kindOf, lookFor, seedOf, type Look } from './avatar';
@@ -62,8 +62,7 @@ export const isAnonymous = (w: Who) => !w.you && !w.role && !w.agent;
 export const whoKey = (w: Who) =>
   w.you ? 'you' : isAnonymous(w) ? `?${w.name}` : `${seedOf(w)}${w.lead ? '|L' : ''}`;
 
-export function lookOfWho(w: Who, youSeed = ''): Look {
-  if (w.you) return { ...lookFor(`you|${youSeed}`, 'other'), accessory: 'none' };
+export function lookOfWho(w: Who): Look {
   return lookFor(seedOf(w), kindOf({ role: w.role, lead: w.lead }));
 }
 

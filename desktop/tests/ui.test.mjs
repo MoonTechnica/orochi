@@ -1009,7 +1009,7 @@ test("every voice is drawn the same way, and the lead is the lead whatever role 
   // Everyone is marked, including you; an agent as the agent it is, as the list draws it.
   const person = posts[0].querySelectorAll(".mark");
   assert.equal(person.length, 1, `you are marked: ${posts[0].render()}`);
-  assert.equal(person[0].dataset.icon, "user");
+  assert.equal(person[0].dataset.icon, "you");
   for (const post of posts.slice(1)) {
     const faces = post.querySelectorAll(".face");
     assert.equal(faces.length, 1, `an agent speaks as its own icon: ${post.render()}`);

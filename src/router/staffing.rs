@@ -37,6 +37,8 @@ pub struct Staffing {
     /// See [`Self::lead_first`].
     #[serde(skip)]
     lead_first: bool,
+    #[serde(skip)]
+    checking: &'static str,
     /// The person asked for the work to be done side by side.
     #[serde(skip)]
     divide: bool,
@@ -210,6 +212,20 @@ pub(crate) fn account_limit(config: &Config, store: &Store) -> Option<(usize, &'
 /// then went on comparing random inputs for as long again and more, whatever their model.
 pub(crate) const ENOUGH: &str = "Check in proportion: cover each stated requirement once with a test, compare against a reference where there is one in a single run of a minute at most, fix what the task calls for, run the checks again and stop. A clean run is the end; do not widen the search, try further versions or chase inputs the task does not mention, and say in a line what you left unchecked.";
 
+/// The same for work read as subtle, where stopping early is what loses results: on hard tasks
+/// most of what a team of agents gained over one was the checking the one had skipped, and one
+/// sentence telling it to probe first recovered most of that (arXiv 2611.33893, RQ2).
+pub(crate) const PROBE: &str = "Before you call it finished, look for where it is wrong rather than confirming that it runs: compare it with a reference where there is one, and try what its use implies (many callers at once for anything that serves several, bad input, a restart) at a realistic size, not two or three of each. Fix what you find, look once more at what you changed, and stop when a look finds nothing; say in a line what you left unchecked.";
+
+/// How to stop checking a piece of work.
+pub(crate) fn checking(task: &TaskDescriptor) -> &'static str {
+    if task.plain() || !task.is_coding() {
+        ENOUGH
+    } else {
+        PROBE
+    }
+}
+
 impl Staffing {
     pub fn assess(
         config: &Config,
@@ -257,6 +273,7 @@ impl Staffing {
             reason: why,
             base: None,
             lead_first: false,
+            checking: ENOUGH,
             divide: false,
         };
         if single
@@ -390,8 +407,9 @@ impl Staffing {
 
     /// One session has the whole request and divides it only on what it finds in the code; the
     /// counts read from the request's wording are not put to it.
-    pub(crate) fn lead_first(&mut self, divide: bool) {
+    pub(crate) fn lead_first(&mut self, divide: bool, task: &TaskDescriptor) {
         self.lead_first = true;
+        self.checking = checking(task);
         self.divide = divide;
         self.readers = 0;
         self.writers = 0;
@@ -406,15 +424,15 @@ impl Staffing {
     /// (`docs/adaptive-routing.md`).
     fn lead_first_brief(&self) -> String {
         let mut brief = "This whole request is yours: read what you need, decide, build it and check it in this one session. Make related reads and edits together in one step, and do not write plans, status or reports nobody asked for. ".to_owned();
-        brief.push_str(ENOUGH);
+        brief.push_str(self.checking);
         if self.limit > 1 && !matches!(self.reason, "worktrees_off" | "no_git_base") {
             brief.push_str(if self.divide {
                 " The user asked for it to be worked on side by side, so divide it into parts of about equal length that write different files."
             } else {
-                " Divide it only if, having seen the work, all of this holds: there are two or more parts writing different files; each can be finished without waiting for another, beyond an interface you can state in a few lines; and the whole is several thousand lines to write, or over half an hour (eight independent modules of real size: divide; a handful of small ones, or steps that follow from one another: do not, since briefing and integrating cost more than writing them). If it holds, divide into parts of about equal length."
+                " Settle first how it is to be done, before you write or probe anything beyond what sizing it takes: list its parts, each with the lines it will take, tests included. An engine, a parser or an interpreter that has to be exact is 500 to 2,000 lines, and is easily guessed too small. Divide it when two or more parts are about five hundred lines or more, they write different files, none waits for another beyond an interface you can state in a few lines, and the whole is some 2,500 lines or more; a piece that only joins the others stays with you and is no reason against it. Otherwise do it all yourself: for a handful of 250-line modules, or steps that follow from one another, briefing and integrating cost more than writing. Say which in one line, with the sizes, and act on it at once. When you divide, make parts of about equal length, small ones together."
             });
             brief.push_str(&format!(
-                " Settle any shared interface first, then make one start_team call before you write anything (up to {} more session(s)), and do one part of the same length yourself meanwhile. Where the user's message already says what each part must do, set attach_request rather than copying it out, and name each part in a line or two. While they work, do your own part and what is shared; do not poll them. As soon as your part is done wait for their reports in read_messages, take them all in with one finish_team call, then run the whole check once and correct what it shows. Read closely only where a report or a check gives you a reason.",
+                " Settle any shared interface first, then make one start_team call before you write anything (up to {} more session(s)), and do one part of the same length yourself meanwhile. Where the user's message already says what each part must do, set attach_request rather than copying it out, and name each part in a line or two. Every requirement has one owner, and so has the file that joins the parts, which is yours. While they work, do your own part and what is shared; do not poll them. As soon as your part is done wait for their reports in read_messages, take them all in with one finish_team call. A part that failed or came back unfinished you finish yourself from what it left; do not send the same brief again. Then run the whole check once and correct what it shows. Read closely only where a report or a check gives you a reason.",
                 self.limit - 1
             ));
         }

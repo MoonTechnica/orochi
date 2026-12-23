@@ -487,6 +487,8 @@ struct Session<'a> {
     level: Level,
     /// The request the persistent level is carrying through, while it is.
     persisting: Option<Persisting>,
+    /// The next wake opens a session of its own instead of resuming the long one.
+    fresh_start: bool,
     /// What the current request started from, until its change is measured for a review.
     baseline: Option<workflow::Baseline>,
     corrections: String,
@@ -757,6 +759,7 @@ pub async fn run_with(
         reporting_previous: false,
         level,
         persisting: None,
+        fresh_start: false,
         baseline: None,
         corrections: String::new(),
         interrupt: crate::interrupt::mark(),
@@ -4143,9 +4146,16 @@ impl Session<'_> {
             Round::Go(text) => text,
         };
         let round = persisting.rounds;
+        self.fresh_start = persisting.fresh;
         self.helper_descriptor = Some(persisting.descriptor.clone());
-        let line =
-            format!("persistent level · round {round}: work is still open, the lead carries on");
+        let line = format!(
+            "persistent level · round {round}: work is still open, the lead carries on{}",
+            if self.fresh_start {
+                " in a new session"
+            } else {
+                ""
+            }
+        );
         self.view.note(&line);
         Some(Message {
             checkpoint: None,
@@ -5506,13 +5516,18 @@ impl Session<'_> {
         };
         let request = with_corrections(&baseline.text, &self.corrections);
         let step = message(format!(
-            "{}\n\nThe change is everything since commit {} in this checkout: read `git diff {}` and the untracked files `git status --short` lists. Read other files only where the change depends on them. Look for what fails in the use the task describes: wrong results, races, a requirement not met. Prove a finding by running it where that is quick, give the three that matter most at most, and leave out style, hardening nobody asked for and unusual environments. Answer VERDICT: fix only when one of them would stop the person from relying on this; otherwise VERDICT: ok.\n\nTask:\n{request}",
+            "{}\n\nThe change is everything since commit {} in this checkout: read `git diff {}` and the untracked files `git status --short` lists. Read other files only where the change depends on them. Look for what fails in the use the task describes: wrong results, races, a requirement not met. Where several can use it at once, try it with many more than a handful. Prove a finding by running it where that is quick, give the three that matter most at most, and leave out style, hardening nobody asked for and unusual environments. Answer VERDICT: fix only when one of them would stop the person from relying on this; otherwise VERDICT: ok.\n\nTask:\n{request}",
             phase.instruction,
             baseline.tree.head(),
             baseline.tree.head(),
         ));
         let mut reading = scheduler::Turn {
             retired: turn.retired.clone(),
+            written_by: self
+                .conversation
+                .current
+                .as_ref()
+                .map(|c| c.session.model.clone()),
             ..Default::default()
         };
         // Finding what the writer missed is where the stronger model is worth its price.
@@ -6042,7 +6057,8 @@ impl Session<'_> {
         let divide = crate::router::staffing::parallel_writing(&profile, request);
         // One session first: a mate reading along was a second session's cost for work the lead
         // had not even begun. Asked for in words, or by the level, it is still seated.
-        if self.level == Level::Standard
+        // The persistent level is where the work is largest, and is staffed by the same rule.
+        if matches!(self.level, Level::Standard | Level::Persistent)
             && phase.is_none()
             && !routine
             && message.origin.is_none()
@@ -6053,7 +6069,7 @@ impl Session<'_> {
             && !(divide && profile.seats.is_some())
         {
             seats.truncate(1);
-            staffing.lead_first(divide);
+            staffing.lead_first(divide, &profile);
         }
         if let Some(phase) = phase {
             seats[0].name = phase.name;
@@ -6343,6 +6359,19 @@ impl Session<'_> {
             self.view
                 .note("rejoining the team with a fresh mailbox and the saved conversation");
         }
+        // A long session that has stopped getting anywhere is not resumed, and what was said in
+        // it is not replayed: the wake carries the request and the open steps, the checkout has
+        // the rest (arXiv 2611.33893, RQ3: fresh sessions progressed faster in every comparison).
+        let fresh = std::mem::take(&mut self.fresh_start)
+            && own_session
+            && message.origin == Some("persist");
+        if fresh {
+            resume = None;
+            refit = false;
+            if !kept {
+                overrides = self.options.overrides.clone();
+            }
+        }
         if resume.is_some() && !self.conversation.turns.is_empty() {
             turn.history = Some(self.conversation.transcript());
         }
@@ -6351,7 +6380,7 @@ impl Session<'_> {
             .as_ref()
             .filter(|_| message.from_helpers)
             .map_or_else(|| request.to_owned(), Persisting::request);
-        let mut task = if resume.is_some() || self.conversation.turns.is_empty() {
+        let mut task = if resume.is_some() || fresh || self.conversation.turns.is_empty() {
             message.text.clone()
         } else {
             format!(
@@ -8702,10 +8731,13 @@ fn grant<'a>(
             crate::router::roles::fit_helper(role, &request.task, &mut descriptor);
         }
         if batch.is_some() {
+            // Rated first: how far to check follows how subtle this part is.
+            let mut rated = descriptor.clone();
+            rate(&mut rated, request.payload["difficulty"].as_str());
             post.brief.push_str(&format!(
-                "\n\nOnly change the assigned paths {}. Other agents own the rest, each in a directory of its own, so there is nothing to claim or announce: start with the work, and use the coordination tools only when you cannot go on without an answer, or when an interface others rely on changes. Follow the lead's corrections within this assignment. {} Report briefly: what differs from the request, the checks you ran and what is open.",
+                "\n\nOnly change the assigned paths {}. Other agents own the rest, each in a directory of its own, so there is nothing to claim or announce, and temporary files go in a directory you create for yourself, never a fixed path under /tmp: start with the work, and use the coordination tools only when you cannot go on without an answer, or when an interface others rely on changes. Follow the lead's corrections within this assignment. {} Report briefly: what differs from the request, the checks you ran and what is open.",
                 serde_json::json!(paths),
-                crate::router::staffing::ENOUGH,
+                crate::router::staffing::checking(&rated),
             ));
             if let Some(constraints) = request.payload["constraints"]
                 .as_str()
@@ -8721,22 +8753,7 @@ fn grant<'a>(
                 assignment.push_str(constraints);
             }
             post.assignment = Some(assignment);
-            use crate::types::Complexity;
-            match request.payload["difficulty"].as_str() {
-                Some("routine") => {
-                    descriptor.complexity = descriptor.complexity.min(Complexity::Normal);
-                    descriptor.effort = Some(Complexity::Simple);
-                }
-                Some("ordinary") => {
-                    descriptor.complexity = Complexity::Complex;
-                    descriptor.effort = Some(Complexity::Normal);
-                }
-                Some("hard") => {
-                    descriptor.complexity = descriptor.complexity.max(Complexity::Complex);
-                    descriptor.effort = Some(Complexity::Complex);
-                }
-                _ => {}
-            }
+            descriptor = rated;
             // The requirements in the person's own words, only where the lead chose to share them
             // (a message can hold what a helper must not see). Copying them out took a lead a
             // minute before anybody began (measured 2026-12-23).
@@ -13208,4 +13225,24 @@ fn peer_summary(lead: &str, peer: &crate::mailbox::Peer) -> String {
         parts.push(branch.clone());
     }
     parts.join(" · ")
+}
+
+/// What the lead rated a part, as the router reads work.
+fn rate(task: &mut TaskDescriptor, difficulty: Option<&str>) {
+    use crate::types::Complexity;
+    match difficulty {
+        Some("routine") => {
+            task.complexity = task.complexity.min(Complexity::Normal);
+            task.effort = Some(Complexity::Simple);
+        }
+        Some("ordinary") => {
+            task.complexity = Complexity::Complex;
+            task.effort = Some(Complexity::Normal);
+        }
+        Some("hard") => {
+            task.complexity = task.complexity.max(Complexity::Complex);
+            task.effort = Some(Complexity::Complex);
+        }
+        _ => {}
+    }
 }

@@ -38,7 +38,8 @@ def command(argv, timeout, cwd=None, env=None):
         # Includes any surviving descendants after a timeout or a normal parent exit.
         try:
             os.killpg(p.pid, signal.SIGKILL)
-        except ProcessLookupError:
+        # macOS refuses, rather than misses, a group whose last members are already exiting.
+        except (ProcessLookupError, PermissionError):
             pass
         p.wait()
 

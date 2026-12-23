@@ -789,3 +789,80 @@ pub(crate) fn for_execution(
     });
     Ok(candidates)
 }
+
+/// What a second model may cost over the cheapest reader. Uncalibrated.
+const OTHER_EYES: f64 = 1.5;
+
+/// Leaves a reader's candidates of another model than the one that wrote the work, where one at
+/// least as strong costs about the same. Two models find partly different faults, and a weaker
+/// one finds no more than the writer's own does in a fresh session (arXiv 2610.01471).
+pub(crate) fn other_eyes(
+    candidates: &mut Vec<ExecutionCandidate>,
+    writer: &str,
+    policies: &Registry,
+) {
+    let strength = |c: &ExecutionCandidate| match policies
+        .get(c.provider)
+        .model_rule(&c.model)
+        .tier
+        .as_str()
+    {
+        "frontier" => 3,
+        "standard" => 2,
+        "small" => 1,
+        _ => 0,
+    };
+    let Some(least) = candidates
+        .iter()
+        .filter(|c| c.model == writer)
+        .map(strength)
+        .max()
+    else {
+        return;
+    };
+    let cheapest = candidates
+        .iter()
+        .map(|c| c.expected_cost)
+        .fold(f64::INFINITY, f64::min);
+    let other = |c: &ExecutionCandidate| {
+        c.model != writer && strength(c) >= least && c.expected_cost <= cheapest * OTHER_EYES
+    };
+    if candidates.iter().any(other) {
+        candidates.retain(|c| c.spoken_for || other(c));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn candidate(provider: &str, model: &str, cost: f64) -> ExecutionCandidate {
+        serde_json::from_value(serde_json::json!({
+            "id": model, "agent": provider, "provider": provider, "model": model,
+            "reasoning_level": null, "mode": null, "session_strategy": "fresh",
+            "context_strategy": "summary", "success_probability": 0.9,
+            "expected_tokens": 1.0, "expected_cost": cost, "confidence": 0.5, "reasons": [],
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_reader_is_another_model_only_where_it_is_as_strong_and_costs_about_the_same() {
+        let policies = Registry::bundled().unwrap();
+        let read = |list: &[(&str, &str, f64)], writer: &str| {
+            let mut found: Vec<_> = list.iter().map(|(p, m, c)| candidate(p, m, *c)).collect();
+            other_eyes(&mut found, writer, &policies);
+            found.into_iter().map(|c| c.model).collect::<Vec<_>>()
+        };
+        let opus = ("anthropic", "claude-opus-5-6", 1.0);
+        let astra = ("openai", "gpt-6.3-astra", 1.2);
+        assert_eq!(read(&[opus, astra], "claude-opus-5-6"), ["gpt-6.3-astra"]);
+        // Weaker, or dear, is no better a reader than the writer's own model afresh.
+        let sonnet = ("anthropic", "claude-sonnet-5-6", 0.6);
+        assert_eq!(read(&[sonnet, opus], "claude-opus-5-6").len(), 2);
+        let dear = ("openai", "gpt-6.3-astra", 3.0);
+        assert_eq!(read(&[opus, dear], "claude-opus-5-6").len(), 2);
+        // A writer that is no candidate for the reading was already passed over.
+        assert_eq!(read(&[opus, astra], "claude-haiku-5-5").len(), 2);
+    }
+}

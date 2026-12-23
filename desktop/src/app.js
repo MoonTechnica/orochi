@@ -3928,6 +3928,8 @@ const ICONS = {
   volumeUp: ["M11 5 6 9H2v6h4l5 4z", "M15.5 8.5a5 5 0 0 1 0 7", "M19 5a9 9 0 0 1 0 14"],
   volumeOff: ["M11 5 6 9H2v6h4l5 4z", "m22 9-6 6", "m16 9 6 6"],
   bell: ["M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9", "M10 21h4"],
+  // The person: solid, unlike any agent, and the same shape as the phone's (ui/people/WhoFace.tsx).
+  you: ["circle:12,9,4.4", "M3.5 24c0-5.2 3.6-8.4 8.5-8.4s8.5 3.2 8.5 8.4z"],
   user: ["M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2", "circle:12,7,4"],
   terminal: ["m4 17 6-6-6-6", "M12 19h8"],
   phone: ["M7 2h10a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2z", "M11 18h2"],
@@ -4028,7 +4030,7 @@ function drawn(which, klass = "icon") {
 /// Which drawing a name gets. A role says what a seat is for, so the role picks the icon.
 function icon(name) {
   const role = name.toLowerCase();
-  if (role === "you") return "user";
+  if (role === "you") return "you";
   if (role.includes("review")) return "eye";
   if (role.includes("architect") || role.includes("design")) return "compass";
   if (role.includes("research") || role.includes("investigat")) return "search";

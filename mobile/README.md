@@ -535,11 +535,8 @@ Where they appear:
 - Text only, on purpose: Activity's chatter and usage tabs, Home's approval cards (the prompt names no agent), Settings, the
   file, Git and diff screens.
 
-**You** are not an agent look. They are one calm character from the same set (`kind: other`, never a role mark or accessory),
-picked by a seed made once per install (`state/you.ts`, kept in the secure store under `orochi.you`, never sent anywhere), so it is
-stable on this phone and differs between phones. Two cues tell it from an agent at a glance without a colour: a thin ring in the
-text colour set off from the face by a gap in the background colour (agents have one solid rim, no gap), and no provider badge
-(agents carry theirs from 28 px up). A speaker with no role and no agent (a system line) is an initial on a plain circle.
+**You** are not an agent look: a solid figure on a solid disc in the text colour, with no face and no provider badge, the same drawing
+as the desktop's (`ICONS.you` in `desktop/src/app.js`; change both). A speaker with no role and no agent (a system line) is an initial on a plain circle.
 
 State: only where a live state exists. A member's state maps onto the Office's (`personStateOf`: working, asking, reported, idle) and
 `faceOf` gives the expression; messages always use the smile. **Motion:** none in the message list; faces there are

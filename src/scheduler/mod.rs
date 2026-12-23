@@ -492,6 +492,9 @@ pub(crate) const INCOMPLETE_EXIT: u8 = 3;
 #[derive(Default)]
 pub(crate) struct Turn {
     pub(crate) isolated_worktree: bool,
+    /// The model whose work this seat reads: another one as strong is taken where it costs
+    /// about the same (`scorer::other_eyes`).
+    pub(crate) written_by: Option<String>,
     pub(crate) inherited_mcp: crate::router::mcp_intent::Restrictions,
     pub continuation: Option<Continuation>,
     pub interrupt: Option<crate::interrupt::Since>,
@@ -1008,6 +1011,11 @@ async fn run_recorded(
             )
         };
         let mut ranked = score(&options.overrides)?;
+        if attempt == 0
+            && let Some(writer) = &turn.written_by
+        {
+            scorer::other_eyes(&mut ranked, writer, policies);
+        }
         // A session mode carried over from an earlier turn may not exist for this model.
         if replacement.is_none()
             && !((turn.isolated_worktree || filtering) && requested_overrides.mode.is_some())

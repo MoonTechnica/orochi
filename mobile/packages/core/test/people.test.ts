@@ -34,13 +34,10 @@ describe('people', () => {
     expect(w).toMatchObject({ role: 'lead', agent: 'claude', lead: true, you: false });
     expect(whoNamed('Implementer', [], thread).agent).toBe('opencode');
   });
-  it('you is a calm character, never an agent look, stable per seed', () => {
+  it('you is the person, never an agent', () => {
     const me = whoOf({ mine: true, name: 'you' }, 'lead');
     expect(me.you).toBe(true);
-    const a = lookOfWho(me, 'seed-1');
-    expect(a).toEqual(lookOfWho(me, 'seed-1'));
-    expect(a.accessory).toBe('none');
-    expect(a.kind).toBe('other');
+    expect(isAnonymous(me)).toBe(false);
     expect(whoKey(me)).toBe('you');
   });
   it('unplaceable speakers are anonymous', () => {

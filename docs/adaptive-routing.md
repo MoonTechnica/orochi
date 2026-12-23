@@ -344,7 +344,7 @@ Classification happens once per turn. That one result is used for the escalation
 
 ### One session first
 
-At the `standard` level a request is carried by one session. That session divides the work itself, with one `start_team` call, only where the parts touch different files, wait on nothing but a short interface, and the whole is several thousand lines or over half an hour of work. Phases (`/team`, the `thorough` level) are the exception.
+At the `standard` and `persistent` levels a request is carried by one session. Before it writes anything it lists the parts with the lines each will take, and divides the work itself, with one `start_team` call, only where two or more parts are about 500 lines or more, they touch different files and wait on nothing but a short interface, and the whole is some 2,500 lines or more. At the `persistent` level it sizes each next stage the same way. Phases (`/team`, the `thorough` level) are the exception.
 
 Measured 2026-12-23, Claude only, hidden checks run afterwards. **One trial per figure**; several figures are trials of successive builds, the last of them on a morning when Claude Code itself took 13 to 54 s to answer one word. Orochi chose Sonnet at `medium` for everything but the shop, which it read as subtle and gave Opus. Orochi's prices are estimates from its token counts.
 
@@ -353,13 +353,25 @@ Measured 2026-12-23, Claude only, hidden checks run afterwards. **One trial per 
 | Two modules (32 checks) | 120 s, $0.79, 32/32 | 206 s, $2.06, 32/32 | 223, 239 and 311 s, $0.36 to $0.43, 32/32, one session |
 | Six modules (87 checks) | 532 s, $1.95, 87/87 | 739 s, $5.40, 87/87 | 305, 360 and 549 s, $0.71 to $0.76, 87/87, one session |
 | Eight hard modules, about 9,000 lines | 4,326 s, $14.29, 99.9 of 100 | 1,528 s, $46.03, 87.5 (one module never written) | 849, 1,156 and 1,680 s, $5.13 to $5.65, 99.9 each time, divided between five by itself |
-| Server and client, about 300 lines | 153 and 237 s, $0.94 and $0.93 | 128 s, $1.49 | 333 s, $1.47, one review included |
+| Five modules, one built on the others, about 4,200 lines | 1,519 s, $7.25, 99.9 of 100 | not measured | 524 s, $3.04, 99.1, divided between three by itself; 698 s, $3.66, 99.7 at the `persistent` level, between four |
+| Server and client, about 300 lines | 153 and 237 s, $0.94 and $0.93 | 128 s, $1.49 | 333 s, $1.47, one review included; told to look for faults, 345 and 587 s, $2.19 and $2.54 |
 
-- **Dividing pays when the work is large.** The eight modules told to stay in one session took 2,897 s and $5.62 for the same score: divided, the same model was 1.7 to 3.4 times as fast at the same price. The six modules (about 250 lines each) divided took 540 and 581 s against 305 s in one session. The bar lies between the two and has not been measured more closely.
-- **Small, subtle work is where Orochi loses.** The review did not make the shop better: under fifty simultaneous orders every version kept the stock right and dropped some connections.
+- **Dividing pays when the work is large.** The eight modules told to stay in one session took 2,897 s and $5.62 for the same score: divided, the same model was 1.7 to 3.4 times as fast at the same price. The six modules (about 250 lines each) divided took 540 and 581 s against 305 s in one session. At about 4,200 lines, with one module built on the rest, one session took 673 to 1,092 s and $2.12 to $3.23 (four trials), and divided 448 s (told to) and 524 s (by itself), about $3.04 each, for the same 99.1. The bar of 2,500 lines lies between what lost and what won and is not itself measured. Told only when dividing pays, the lead twice began to write and never divided; it divides since it is told to settle that first.
+- **Small, subtle work is where Orochi loses.** The review did not make the shop better: under fifty simultaneous orders every version kept the stock right and dropped some connections, because Python's server queues five. Told to look for where it is wrong at a realistic size (`staffing::PROBE`), two builds of two raised the queue unasked and dropped none of 900 orders, at about 1.5 to 1.7 times the price.
 - **Checking has a limit.** Before the instructions said when to stop, agents of every model went on comparing random inputs for longer than they had spent writing, for no gain in the score. The rule is `staffing::ENOUGH`.
 - **The lead rates each part** (`difficulty`: `routine`, `ordinary`, `hard`), which chooses its model, and may attach the request word for word (`attach_request`) instead of copying it out.
 - **The dearest models are for the work they are named for.** What each model is good at is looked up; for large work the clear leader in the decision model's answer is taken (at least 0.25 and twice the next, since one probability is shared by the whole roster), and at the `persistent` level it is not set aside for plain work. Whether it then does better there is not measured.
+
+What published studies found, and what Orochi does with it (read 2026-12-23; most are preprints, and none tested Orochi):
+
+| Finding | Source | Here |
+| --- | --- | --- |
+| Letting an agent start sub-agents changed the share of tests passed by −8.3, 0.0, +1.2 and +4.3 points on benchmarks averaging about 2,500, 3,800, 8,400 and 26,800 lines (sizes read off a figure). It took 1.4 to 3.3 times the tokens, and longer in 14 of 15 combinations | [2610.10263](https://arxiv.org/abs/2610.10263) | One session by default; the lead divides large work only, from about 2,500 lines here, where dividing was faster at about 4,200 |
+| A third of the coordination failures were agents writing over each other; next came helpers ended early and too many started | the same | A worktree per writer, disjoint paths, one batch, temporary files apart, one owner for each requirement and for the file that joins the parts, and a failed part is finished from what it left |
+| On hard tasks most of what sub-agents gained was checking the single agent had skipped; one sentence telling it to probe recovered most of it, on one model | [2611.33893](https://arxiv.org/abs/2611.33893) | Plain work is told when to stop (`staffing::ENOUGH`), subtle work to look for where it is wrong (`staffing::PROBE`) |
+| Long sessions stop improving, and a session begun afresh on the same files progresses faster | the same | At the `persistent` level a round that got nowhere, and every fifth, starts a new session with the request and the open steps |
+| Another model's review finds partly different faults; a weaker model's finds no more | [2610.01471](https://arxiv.org/abs/2610.01471) | The reviewer is another model where one of the writer's tier or above costs at most 1.5 times the cheapest reader (`scorer::other_eyes`) |
+| The number of turns, not the size of what is read, explains the cost of a run | [2610.15093](https://arxiv.org/abs/2610.15093) | Related reads and edits in one step, one batch out and one back, no polling |
 
 Size and depth are read apart. The reasoning level follows how subtle the work is; size alone never asks for more than `high`, and the rung above it is used where the person asks for more thought or for subtle work at the `persistent` level.
 

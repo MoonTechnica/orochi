@@ -512,6 +512,9 @@ body.resizing { cursor: col-resize; user-select: none; -webkit-user-select: none
   color: var(--tone); flex: none;
 }
 .mark svg { width: 14px; height: 14px; }
+/* The person using Orochi: a solid figure on a solid disc, where an agent is a drawn face. */
+.mark[data-icon="you"] { width: 28px; height: 28px; border-radius: 50%; overflow: hidden; background: var(--brand); color: var(--on-brand); }
+.mark[data-icon="you"] svg { width: 100%; height: 100%; fill: currentColor; stroke: none; }
 [data-tone] { --tone: var(--muted); }
 
 .post { display: grid; grid-template-columns: 22px minmax(0, 1fr); gap: 2px 10px; margin-top: 14px; }

@@ -1144,6 +1144,11 @@ fn a_large_change_is_reviewed_once_and_corrected_in_the_session_that_made_it() {
     assert_eq!(small.len(), 1, "{small:?}");
     assert!(!small[0].2.contains("Plan the work first"));
     assert!(small[0].2.contains("in this one session"), "{}", small[0].2);
+    assert!(
+        small[0].2.contains("look for where it is wrong"),
+        "{}",
+        small[0].2
+    );
 
     let sound = run("500", "Nothing wrong.\nVERDICT: ok", &|_| {});
     assert_eq!(sound.len(), 2, "{sound:?}");
@@ -8232,15 +8237,43 @@ fn the_persistent_level_wakes_the_lead_until_its_plan_is_done() {
         success(&output);
         let log = std::fs::read_to_string(root.join(".orochi/persist-log.txt")).unwrap();
         let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-        (log, stderr)
+        let sessions: Vec<_> = session_requests(&w)
+            .into_iter()
+            .filter(|r| r.0 == "session/prompt")
+            .map(|r| (r.1, r.2))
+            .collect();
+        (log, stderr, sessions)
     };
-    let (log, stderr) = run(false);
+    let (log, stderr, sessions) = run(false);
     assert_eq!(log, "FIRST\nWAKE\nWAKE\nWAKE\n", "{stderr}");
+    assert!(
+        sessions.iter().all(|s| s.0 == sessions[0].0),
+        "one session while it moves"
+    );
+    // Staffed as any other request: one session that sizes the work and divides it if it is large.
+    let first = &sessions[0].1;
+    assert!(
+        first.contains("Settle first how it is to be done"),
+        "{first}"
+    );
+    assert!(first.contains("one start_team call"), "{first}");
     assert!(
         stderr.contains("every step of the plan is done or blocked"),
         "{stderr}"
     );
-    let (log, stderr) = run(true);
+    let (log, stderr, sessions) = run(true);
+    // The round after the one that got nowhere has a session of its own, without the old talk.
+    let last = sessions.last().unwrap();
+    assert_ne!(last.0, sessions[0].0, "{stderr}");
+    assert!(last.1.contains("empty conversation"), "{}", last.1);
+    assert!(
+        !last.1.contains("Previous conversation (context)"),
+        "{}",
+        last.1
+    );
+    assert!(last.1.contains("comparing our three competitors"));
+    let shown = stderr.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(shown.contains("in a new session"), "{stderr}");
     assert_eq!(log, "FIRST\nWAKE\nWAKE\n", "{stderr}");
     assert!(stderr.contains("changed neither"), "{stderr}");
 

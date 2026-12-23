@@ -1,9 +1,9 @@
 import React, { memo, useEffect } from 'react';
 import { Image, View, type ImageSourcePropType } from 'react-native';
+import Svg, { Circle, Path } from 'react-native-svg';
 import { Text } from '../Text';
 import { faceOf, isAnonymous, lookOfWho, whoKey, type PersonState, type Who } from '@orochi/core';
 import { usePrefs } from '../../state/prefs';
-import { useYouSeed } from '../../state/you';
 import { Character } from '../office/Character';
 import { ProviderBadge } from '../office/Avatar';
 
@@ -44,12 +44,11 @@ function useCounted() {
  * no moving mouth, no animation hooks, so a long conversation can hold hundreds. It is memoized on
  * what it shows (identity, size, state), never on the objects that carry it.
  *
- * The human is told from an agent at a glance twice: a ring set off from the face by a gap in the
- * background colour, and no provider badge.
+ * The human is no character: a solid figure on a solid disc, the same drawing as the desktop's
+ * (`ICONS.you` in desktop/src/app.js), with no provider badge.
  */
 function WhoFaceView({ who, size = FACE, portrait, state, badge, decorative = true }: Props) {
   const { colors } = usePrefs();
-  const seed = useYouSeed();
   useCounted();
   const hide = decorative
     ? ({
@@ -77,8 +76,6 @@ function WhoFaceView({ who, size = FACE, portrait, state, badge, decorative = tr
       </View>
     );
   }
-  const look = lookOfWho(who, seed);
-  const face = faceOf(state ?? 'reported', false);
   if (who.you) {
     return (
       <View
@@ -87,18 +84,19 @@ function WhoFaceView({ who, size = FACE, portrait, state, badge, decorative = tr
           width: size,
           height: size,
           borderRadius: size / 2,
-          borderWidth: 1.5,
-          borderColor: colors.text,
-          padding: Math.max(2, Math.round(size * 0.07)),
-          backgroundColor: colors.bg,
+          overflow: 'hidden',
+          backgroundColor: colors.text,
         }}
       >
-        <View style={{ flex: 1, borderRadius: size / 2, overflow: 'hidden' }}>
-          <Character look={look} face={face} still />
-        </View>
+        <Svg width={size} height={size} viewBox="0 0 24 24">
+          <Circle cx={12} cy={9} r={4.4} fill={colors.bg} />
+          <Path d="M3.5 24c0-5.2 3.6-8.4 8.5-8.4s8.5 3.2 8.5 8.4z" fill={colors.bg} />
+        </Svg>
       </View>
     );
   }
+  const look = lookOfWho(who);
+  const face = faceOf(state ?? 'reported', false);
   const marked = badge ?? size >= 28;
   return (
     <View {...hide} style={{ width: size, height: size }}>

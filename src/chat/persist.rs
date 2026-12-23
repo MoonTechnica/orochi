@@ -14,10 +14,12 @@ use std::time::{Duration, Instant};
 const STALLS: usize = 2;
 /// The most rounds one request is woken for, whatever else is said.
 const ROUNDS: usize = 200;
+/// How many rounds one session is resumed for before the work goes on in a new one.
+const FRESH_EVERY: usize = 5;
 type Mark = (Option<String>, Option<String>);
 
 /// What the persistent level says to the lead at the start of a request it carries through.
-pub const BRIEF: &str = "Work level: persistent. The person wants this carried through to the end without stopping to check in, whatever kind of work it is. Break it into steps and keep them with set_plan, marking each step's status (todo, doing, done, blocked) as it moves; start helpers with start_agent for parts that can go on alongside. The plan is the record of where the work stands, for the person and for whoever takes it over: bring it up to date the moment a step starts or ends, never only at the end. Another agent looks over the work from time to time and may send you a message while you work; weigh it and change course where it is right. Orochi wakes you again while any step is still open, so end a turn whenever it suits, but do not call the work finished until everything asked is done. Mark a step blocked, with the reason, when it needs the person's decision or something you cannot get. When everything is done or blocked, end your reply with a last line `STATUS: done` or `STATUS: blocked`.";
+pub const BRIEF: &str = "Work level: persistent. The person wants this carried through to the end without stopping to check in, whatever kind of work it is. Break it into steps and keep them with set_plan, marking each step's status (todo, doing, done, blocked) as it moves; large parts that can go on alongside go out together in one start_team call. When a stage is finished, size the next one again and divide it if it is large enough. The plan is the record of where the work stands, for the person and for whoever takes it over: bring it up to date the moment a step starts or ends, never only at the end. Another agent looks over the work from time to time and may send you a message while you work; weigh it and change course where it is right. Orochi wakes you again while any step is still open, so end a turn whenever it suits, but do not call the work finished until everything asked is done. Mark a step blocked, with the reason, when it needs the person's decision or something you cannot get. When everything is done or blocked, end your reply with a last line `STATUS: done` or `STATUS: blocked`.";
 
 pub struct Persisting {
     started: Instant,
@@ -25,6 +27,8 @@ pub struct Persisting {
     request: String,
     corrections: String,
     pub rounds: usize,
+    /// The round just decided starts in a new session.
+    pub fresh: bool,
     stalls: usize,
     /// The plan and the tree as they were when the lead was last woken (or the request began).
     mark: Mark,
@@ -49,6 +53,7 @@ impl Persisting {
             request: request.to_owned(),
             corrections: String::new(),
             rounds: 0,
+            fresh: false,
             stalls: 0,
             mark: (None, crate::context::progress_fingerprint(root)),
             prior: None,
@@ -108,7 +113,7 @@ impl Persisting {
         } else {
             self.stalls + 1
         };
-        self.failed = false;
+        let broke = std::mem::take(&mut self.failed);
         self.prior = Some(std::mem::replace(&mut self.mark, mark));
         if self.stalls >= STALLS {
             return Round::Stop(format!(
@@ -116,6 +121,9 @@ impl Persisting {
             ));
         }
         self.rounds += 1;
+        // A round that got nowhere is given one more in a session that has not talked itself
+        // into a corner; a round an agent broke off in has its own way back.
+        self.fresh = !broke && (self.stalls > 0 || self.rounds.is_multiple_of(FRESH_EVERY));
         Round::Go(self.wake(planned, &open))
     }
 
@@ -132,6 +140,9 @@ impl Persisting {
                 text.push_str("\nCarry on with the next of them: do it yourself or give it to a helper with start_agent. Update the plan with set_plan as steps move, marking each done, or blocked with the reason.");
             }
             None => text.push_str("\n\nYou have kept no plan. Write one with set_plan listing what is left of the request, each step with its status, and carry on with it. If everything asked is already done, say so."),
+        }
+        if self.fresh {
+            text.push_str(" You begin with an empty conversation on purpose. Read the checkout and judge what is there for yourself, do not take the plan's word for it: find where the result is wrong or missing first, then carry on.");
         }
         text.push_str(" When everything is done or blocked, end your reply with a last line `STATUS: done` or `STATUS: blocked`.");
         text.push_str(&format!("\n\nThe person's request:\n{}", self.request()));
@@ -212,6 +223,26 @@ mod tests {
             run.next(None, progress_fingerprint(root.path()), LIMIT),
             Round::Stop(reason) if reason.contains("changed neither")
         ));
+    }
+
+    #[test]
+    fn a_round_that_got_nowhere_is_followed_by_one_in_a_new_session() {
+        let root = tempfile::tempdir().unwrap();
+        let mut run = request("update app", root.path());
+        let mut step = |n: usize, failed: bool| {
+            run.failed = failed;
+            let text = match run.next(None, Some(n.to_string()), LIMIT) {
+                Round::Go(text) => text,
+                Round::Stop(reason) => panic!("{reason}"),
+            };
+            assert_eq!(run.fresh, text.contains("empty conversation"));
+            run.fresh
+        };
+        let moving: Vec<_> = (1..=6).map(|n| step(n, false)).collect();
+        assert_eq!(moving, [false, false, false, false, true, false]);
+        assert!(step(6, false), "nothing changed");
+        assert!(!step(7, false), "it moves again");
+        assert!(!step(8, true), "a broken round has its own way back");
     }
 
     #[test]
