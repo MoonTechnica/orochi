@@ -159,7 +159,7 @@ const LABELS = {
 /// has no words for gets English; nothing is half-translated.
 const WORDS = {
   ja: {
-    "Auto": "おまかせ",
+    "Auto": "Auto",
     "Sign in and select the agents you want to use. Refresh models reads the model list from each enabled agent.": "使用するエージェントにサインインしてチェックを入れます。「モデルを更新」で有効なエージェントからモデル一覧を取得できます。",
     "what you want it for…": "何に使いたいか…",
     "Orochi selects checked models by cost and past results. Notes beside a model guide which tasks it gets. Propose a roster uses a model to select and save a list you can edit.": "チェックを入れたモデルから、コストと過去の実績に応じて選びます。モデルの横に用途を書くと、その作業で優先されます。「AIで候補を提案」はモデルを使って選択内容を保存します。後から変更できます。",

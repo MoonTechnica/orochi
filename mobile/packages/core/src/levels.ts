@@ -12,7 +12,7 @@ export const LEVELS = [
   },
   {
     key: 'standard',
-    name: { en: 'Auto', ja: 'おまかせ' },
+    name: { en: 'Auto', ja: 'Auto' },
     describe: 'What the request calls for, to its end if large',
   },
   {
