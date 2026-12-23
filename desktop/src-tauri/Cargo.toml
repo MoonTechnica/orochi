@@ -3,7 +3,7 @@
 
 [package]
 name = "orochi-desktop"
-version = "0.1.55"
+version = "0.1.56"
 edition = "2024"
 rust-version = "1.96"
 description = "A window onto the conversations Orochi records"
