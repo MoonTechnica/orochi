@@ -57,9 +57,13 @@ pub(super) struct Calls {
 }
 
 /// Servers of Orochi's that keep something for the session that used them: a page, a device.
-const HOLDERS: [&str; 3] = [
+/// None of them runs on Windows.
+const HOLDERS: &[&str] = &[
+    #[cfg(unix)]
     crate::browser::SERVER_NAME,
+    #[cfg(unix)]
     crate::simulator::SERVER_NAME,
+    #[cfg(unix)]
     crate::emulator::SERVER_NAME,
 ];
 
