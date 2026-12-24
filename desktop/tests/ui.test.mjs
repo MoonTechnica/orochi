@@ -1786,7 +1786,7 @@ test("the sidebar is headed by the product's name and everything that is not a c
   const pages = el("settings-nav").querySelectorAll("button").map((b) => b.dataset.page);
   assert.deepEqual(
     pages,
-    ["general", "roster", "profiles", "roles", "preferences", "accounts", "insights", "decision", "mcp", "skills", "plugins", "sandboxes", "storage", "mobile", "computers", "phone", "conversations", "notifications", "routines", "setup"],
+    ["general", "roster", "profiles", "roles", "preferences", "accounts", "insights", "decision", "mcp", "skills", "plugins", "sandboxes", "storage", "mobile", "computers", "conversations", "notifications", "routines", "setup"],
     "every former panel is a page of it",
   );
   el("settings-nav").querySelectorAll("button").find((b) => b.dataset.page === "insights").dispatch("click");
@@ -6715,7 +6715,7 @@ test("the phone page switches the listener, pairs a phone with a code that count
       return {};
     },
   });
-  await openSettingsPage(el, "phone");
+  await openSettingsPage(el, "mobile");
   const drawn = el("settings-body").render();
   assert.match(drawn, /Show my browser tabs to a paired phone/);
   assert.match(drawn, /Listening on 127\.0\.0\.1:5001/);
@@ -8576,4 +8576,97 @@ test("a computer that went away keeps its rows, marked, in the list", async () =
   const card = el("projects").querySelectorAll(".place")[0];
   assert.equal(card.dataset.away, "true");
   assert.match(card.render(), /Boss fight/);
+});
+
+const near = (state, name = "Mac Studio", host = "100.64.0.7") => ({ name, host, state });
+
+test("a computer of the person's is asked with a press, and is opened once it is approved there", async () => {
+  let known = [];
+  let answer = () => null;
+  const { el, calls } = await open({
+    peers: () => known,
+    peers_nearby: () => (known.length ? [] : [near("ready"), near("closed", "Mini", "100.64.0.8")]),
+    peer_ask: "012345",
+    peer_answered: () => answer(),
+    remote_status: REMOTE_OFF,
+    remote_devices: [],
+  });
+  await openSettingsPage(el, "computers");
+  const body = () => el("settings-body");
+  const rows = body().querySelectorAll(".nearby")[0].querySelectorAll(".device");
+  assert.equal(rows.length, 2);
+  assert.equal(rows[1].querySelectorAll("button").length, 0, "nothing to press where it is not taken");
+  assert.match(rows[1].render(), /Turn on/);
+  rows[0].querySelectorAll("button")[0].dispatch("click");
+  await settle();
+  assert.deepEqual(calls.find(([name]) => name === "peer_ask")[1], { host: "100.64.0.7" });
+  assert.match(body().render(), /012 345/);
+  known = [STUDIO];
+  answer = () => STUDIO;
+  await new Promise((done) => setTimeout(done, 1200));
+  await settle();
+  assert.doesNotMatch(body().render(), /012 345/);
+  assert.match(body().render(), /Mac Studio[\s\S]*Open/);
+});
+
+test("a request declined there is said, and the computer can be asked again", async () => {
+  const { el } = await open({
+    peers: [], peers_nearby: [near("ready")], peer_ask: "012345",
+    peer_answered: () => Promise.reject("The request was declined there"),
+    remote_status: REMOTE_OFF, remote_devices: [],
+  }, { language: "ja-JP" });
+  await openSettingsPage(el, "computers");
+  el("settings-body").querySelectorAll(".nearby")[0].querySelectorAll("button")[0].dispatch("click");
+  await new Promise((done) => setTimeout(done, 1200));
+  await settle();
+  assert.match(el("settings-body").render(), /連携する[\s\S]*却下されました/);
+});
+
+test("a computer asking to connect is approved or declined by its number, and closing the question declines", async () => {
+  let ask = null;
+  const { el, calls, intervals } = await open({ remote_asking: () => ask, remote_decide: true });
+  const look = () => intervals.find(({ fn }) => fn.name === "watchAsking").fn();
+  const decided = () => calls.filter(([name]) => name === "remote_decide").map(([, args]) => args);
+  await look();
+  assert.ok(!el("joining").open);
+  ask = { id: "a1", name: "MacBook Air", number: "012345" };
+  await look();
+  assert.ok(el("joining").open);
+  assert.match(el("joining-title").textContent, /MacBook Air/);
+  assert.equal(el("joining-number").textContent, "012 345");
+  el("joining-yes").dispatch("click");
+  await settle();
+  await look();
+  assert.ok(!el("joining").open, "answered once, not asked again");
+  assert.deepEqual(decided(), [{ id: "a1", allow: true }]);
+  ask = { id: "a2", name: "MacBook Air", number: "999999" };
+  await look();
+  el("joining").dispatch("cancel");
+  await settle();
+  assert.deepEqual(decided()[1], { id: "a2", allow: false });
+  ask = { id: "a3", name: "MacBook Air", number: "111111" };
+  await look();
+  ask = null;
+  await look();
+  assert.ok(!el("joining").open, "taken back there");
+  assert.equal(decided().length, 2);
+});
+
+test("phones and computers let in here are each listed on their own page", async () => {
+  const { el, calls } = await open({
+    peers: [], peers_nearby: [], remote_status: { ...REMOTE_ON, findable: false }, remote_set_findable: REMOTE_ON,
+    remote_devices: [PHONE, { ...PHONE, id: "cd34", name: "MacBook Air", computer: true }],
+  });
+  await openSettingsPage(el, "mobile");
+  assert.match(el("settings-title").textContent, /Smartphone/, "the page that was joined with it");
+  assert.match(el("settings-body").render(), /Pixel/);
+  assert.doesNotMatch(el("settings-body").render(), /MacBook Air/);
+  await openSettingsPage(el, "computers");
+  assert.match(el("settings-body").render(), /MacBook Air/);
+  assert.doesNotMatch(el("settings-body").render(), /Pixel/);
+  const box = el("settings-body").querySelectorAll("input").find((i) => i.type === "checkbox");
+  box.checked = true;
+  box.dispatch("change");
+  await settle();
+  assert.deepEqual(calls.find(([name]) => name === "remote_set_findable")[1], { enabled: true });
 });

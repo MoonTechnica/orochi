@@ -2124,7 +2124,7 @@ fn live_tasks(open: State<'_, Open>) -> Result<Vec<orochi::activity::LiveTask>, 
     open.0.lock().unwrap().live_tasks().map_err(fail)
 }
 
-// Settings → Mobile (`docs/mobile-remote-design.md`). These are the window's own commands: the
+// Settings → Smartphone (`docs/mobile-remote-design.md`). These are the window's own commands: the
 // phone's `/rpc` whitelist does not include any of them.
 
 use orochi_desktop::remote_login::{self, Command as MobileCommand};
@@ -2189,6 +2189,39 @@ async fn remote_set_terminal(
     serde_json::to_value(status).map_err(|error| error.to_string())
 }
 
+/// The person's other computers may find this one and ask to be let in. Turning it on opens the
+/// door itself too, which a phone uses as well.
+#[tauri::command]
+async fn remote_set_findable(
+    mobile: State<'_, Mobile>,
+    enabled: bool,
+) -> Result<serde_json::Value, String> {
+    if enabled {
+        mobile.command(MobileCommand::Enable).await?;
+    }
+    mobile.remote.set_findable(enabled).map_err(fail)?;
+    mobile.command(MobileCommand::Status).await
+}
+
+/// Another computer waiting to be let in, or nothing. Polled, so it costs two file checks where
+/// nobody can be asking.
+#[tauri::command]
+async fn remote_asking(mobile: State<'_, Mobile>) -> Result<serde_json::Value, String> {
+    if !mobile.remote.may_be_asked() {
+        return Ok(serde_json::Value::Null);
+    }
+    mobile.command(MobileCommand::Asking).await
+}
+
+#[tauri::command]
+async fn remote_decide(
+    mobile: State<'_, Mobile>,
+    id: String,
+    allow: bool,
+) -> Result<serde_json::Value, String> {
+    mobile.command(MobileCommand::Decide(id, allow)).await
+}
+
 #[tauri::command]
 async fn remote_pair(mobile: State<'_, Mobile>) -> Result<serde_json::Value, String> {
     mobile.command(MobileCommand::Pair).await
@@ -2231,6 +2264,35 @@ const PEER_WINDOW: &str = "peer-";
 #[tauri::command]
 fn peers(computers: State<'_, Computers>) -> Result<Vec<orochi_desktop::peers::PeerView>, String> {
     computers.0.list().map_err(fail)
+}
+
+#[tauri::command]
+async fn peers_nearby(
+    computers: State<'_, Computers>,
+) -> Result<Vec<orochi_desktop::peers::Nearby>, String> {
+    computers.0.nearby().await.map_err(fail)
+}
+
+/// The number both screens show while the other one is asked.
+#[tauri::command]
+async fn peer_ask(
+    computers: State<'_, Computers>,
+    host: std::net::IpAddr,
+) -> Result<String, String> {
+    computers.0.ask(host).await.map_err(fail)
+}
+
+#[tauri::command]
+async fn peer_answered(
+    computers: State<'_, Computers>,
+) -> Result<Option<orochi_desktop::peers::PeerView>, String> {
+    computers.0.answered().await.map_err(fail)
+}
+
+#[tauri::command]
+async fn peer_give_up(computers: State<'_, Computers>) -> Result<(), String> {
+    computers.0.give_up().await;
+    Ok(())
 }
 
 #[tauri::command]
@@ -2850,6 +2912,9 @@ fn main() {
             remote_disable,
             remote_set_login,
             remote_set_terminal,
+            remote_set_findable,
+            remote_asking,
+            remote_decide,
             remote_pair,
             remote_set_name,
             remote_set_clone_dir,
@@ -2857,6 +2922,10 @@ fn main() {
             remote_revoke,
             peers,
             peer_add,
+            peers_nearby,
+            peer_ask,
+            peer_answered,
+            peer_give_up,
             peer_remove,
             peer_open,
             peer_call,

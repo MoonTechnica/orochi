@@ -1263,7 +1263,7 @@ background:transparent;color:inherit;width:100%;box-sizing:border-box;margin:.4r
 button{background:var(--acc);color:#fff;border-color:var(--acc)}#error{color:#d33}
 </style></head><body><main>
 <h1>Pair this phone</h1>
-<p id="about">Open the address Orochi showed you on your computer (Settings → Use from a phone), or paste the code here.</p>
+<p id="about">Open the address Orochi showed you on your computer (Settings → Smartphone), or paste the code here.</p>
 <input id="code" placeholder="Pairing code" autocomplete="off" autocapitalize="off" spellcheck="false">
 <button id="go" type="button">Pair</button>
 <p id="error" role="alert"></p>

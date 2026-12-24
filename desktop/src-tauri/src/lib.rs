@@ -13,5 +13,6 @@ pub mod remote;
 
 pub mod remote_login;
 pub mod scm;
+pub mod tailnet;
 pub mod term;
 pub mod view;

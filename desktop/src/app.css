@@ -188,6 +188,14 @@ body.resizing { cursor: col-resize; user-select: none; -webkit-user-select: none
 #computer .computer-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #computer svg { flex: none; width: 12px; height: 12px; }
 #app[data-peer="true"] #computer { border-color: var(--brand); color: var(--text); }
+#joining-number, .joining .code { margin: 12px 0; font: 600 28px/1.2 ui-monospace, monospace; letter-spacing: .12em; user-select: all; }
+#joining-number { text-align: center; }
+.joining { padding: 8px 0; }
+.nearby { margin-top: 16px; }
+.peer-link-card > summary, .phone-web > summary { cursor: pointer; }
+.phone-web { margin-top: 24px; }
+.peer-link-card .url { font-family: ui-monospace, monospace; overflow-wrap: anywhere; }
+.peer-add { margin-top: 10px; }
 .peer-add .peer-link { flex: 1; min-width: 0; }
 #settings-btn { display: flex; align-items: center; gap: 8px; width: 100%; border: 0; border-radius: 6px; padding: 6px 8px; text-align: left; color: var(--text); font-size: 13px; }
 #settings-btn:hover, #settings-btn[aria-current="page"] { background: var(--line); }
@@ -1068,7 +1076,7 @@ kbd { font: 11px/1 ui-sans-serif, -apple-system, system-ui, sans-serif; color: v
 .thread .pin svg, .project > summary .pin svg { width: 11px; height: 11px; }
 
 /* The one question asked before something is gone for good. */
-#confirm {
+#confirm, #joining {
   width: min(400px, calc(100vw - 32px));
   padding: var(--gutter);
   border: 1px solid var(--line);
@@ -1077,11 +1085,11 @@ kbd { font: 11px/1 ui-sans-serif, -apple-system, system-ui, sans-serif; color: v
   color: var(--text);
   box-shadow: 0 24px 64px rgb(0 0 0 / .5);
 }
-#confirm::backdrop { background: rgb(0 0 0 / .45); }
-#confirm-title { margin: 0 0 8px; font-size: 15px; }
-#confirm-body { margin: 0; color: var(--muted); }
-#confirm-foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
-#confirm-foot button { padding: 6px 12px; border-radius: 6px; }
+#confirm::backdrop, #joining::backdrop { background: rgb(0 0 0 / .45); }
+#confirm-title, #joining-title { margin: 0 0 8px; font-size: 15px; }
+#confirm-body, #joining-body { margin: 0; color: var(--muted); }
+#confirm-foot, #joining-foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+#confirm-foot button, #joining-foot button { padding: 6px 12px; border-radius: 6px; }
 #confirm-foot .danger { border-color: var(--danger); background: var(--danger-fill); color: #fff; }
 #confirm-foot .danger:hover { filter: brightness(1.1); }
 
@@ -2164,13 +2172,14 @@ table.data .n { color: var(--muted); text-align: right; cursor: default; }
 #settings-body .mobile-pair .url { font-family: ui-monospace, monospace; overflow-wrap: anywhere; }
 #settings-body .mobile-pair .manual-field { margin-right: 10px; white-space: nowrap; }
 #settings-body .mobile-pair .manual-field code { font: 600 13px/1.2 ui-monospace, monospace; user-select: all; }
-#settings-body .mobile-devices .device { display: flex; gap: 10px; align-items: center; padding: 6px 0; border-top: 1px solid var(--line); }
-#settings-body .mobile-devices .device .name { flex: 1; }
+#settings-body :is(.mobile-devices, .peers) .device { background: none; box-shadow: none; border-radius: 0; display: flex; gap: 10px; align-items: center; padding: 6px 0; border-top: 1px solid var(--line); }
+#settings-body :is(.mobile-devices, .peers) .device .name { flex: 1; }
 #settings-body .note.error { color: var(--danger); }
-/* Settings, Use from a phone */
+/* Settings, Smartphone, without the app */
 #settings-body .pair-url { display: block; margin: 8px 0 6px; padding: 6px 8px; border: 1px solid var(--line);
   border-radius: var(--radius); word-break: break-all; user-select: all; }
 #settings-body .device .note { margin-bottom: 4px; }
+#settings-body :is(.mobile-devices, .peers) .device .note { margin: 0; }
 
 h1, h2, h3 { font-weight: 800; letter-spacing: -.02em; }
 

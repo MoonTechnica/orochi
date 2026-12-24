@@ -265,3 +265,155 @@ fn only_a_web_address_reaches_the_browser() {
         assert!(web_address(refused).is_err(), "{refused}");
     }
 }
+
+/// A `tailscale` that says this computer and whoever connects are one person's.
+#[cfg(unix)]
+fn tailscale() {
+    use std::os::unix::fs::PermissionsExt;
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let dir = Box::leak(Box::new(tempfile::tempdir().unwrap())).path();
+        let program = dir.join("tailscale");
+        let me = r#""BackendState":"Running","Self":{"UserID":7}"#;
+        std::fs::write(
+            &program,
+            format!(
+                "#!/bin/sh\ncase \"$1\" in\nstatus) echo '{{{me},\"Peer\":{{\"a\":{{\"UserID\":7,\"Online\":true,\"OS\":\"macOS\",\"HostName\":\"studio\",\"TailscaleIPs\":[\"127.0.0.1\"]}}}}}}';;\nwhois) echo '{{\"Node\":{{\"User\":7}},\"UserProfile\":{{\"ID\":7}}}}';;\n*) exit 1;;\nesac\n"
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // SAFETY: set once; only the tests that call this read it.
+        unsafe { std::env::set_var("OROCHI_TAILSCALE", &program) };
+    });
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn the_same_persons_computer_asks_and_is_let_in_once_the_person_there_approves_the_number() {
+    tailscale();
+    let there = there().await;
+    let at = there.remote.address().unwrap();
+    let here = Peers::new(&there.dir.path().join("here")).on_port(at.port());
+    let state = |found: Vec<orochi_desktop::peers::Nearby>| {
+        found.into_iter().map(|n| n.state).collect::<Vec<_>>()
+    };
+    // Off until it is turned on there, whoever asks.
+    assert_eq!(state(here.nearby().await.unwrap()), ["closed"]);
+    assert!(here.ask(at.ip()).await.is_err());
+    assert!(there.remote.asking().is_none());
+
+    there.remote.set_findable(true).unwrap();
+    assert_eq!(state(here.nearby().await.unwrap()), ["ready"]);
+    // Refused by the person there: nothing is given out.
+    here.ask(at.ip()).await.unwrap();
+    assert!(
+        there
+            .remote
+            .decide(&there.remote.asking().unwrap().id, false)
+    );
+    assert!(
+        here.answered()
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("declined")
+    );
+    assert!(here.list().unwrap().is_empty() && there.remote.devices().is_empty());
+
+    // Taken back: the person there is no longer asked, and an answer to it does nothing.
+    here.ask(at.ip()).await.unwrap();
+    let stale = there.remote.asking().unwrap().id;
+    here.give_up().await;
+    assert!(there.remote.asking().is_none() && !there.remote.decide(&stale, true));
+
+    let number = here.ask(at.ip()).await.unwrap();
+    let asking = there.remote.asking().unwrap();
+    assert_eq!(asking.number, number);
+    assert!(number.len() == 6 && number.bytes().all(|b| b.is_ascii_digit()));
+    assert!(
+        !there.remote.decide(&stale, true),
+        "an earlier question's answer"
+    );
+    assert!(here.answered().await.unwrap().is_none(), "still waiting");
+    // One at a time, so the number on the screen is never swapped under the person.
+    let other = Peers::new(&there.dir.path().join("other")).on_port(at.port());
+    assert!(other.ask(at.ip()).await.is_err());
+    assert_eq!(there.remote.asking().unwrap().id, asking.id);
+    assert!(there.remote.decide(&asking.id, true));
+    let peer = here.answered().await.unwrap().unwrap();
+    assert!(here.nearby().await.unwrap().is_empty(), "listed already");
+    here.call(
+        &peer.key,
+        "sidebar",
+        &json!({ "limit": 30, "archived": false }),
+    )
+    .await
+    .unwrap();
+    assert!(there.remote.devices()[0].computer);
+
+    // A page in a browser over there is not that computer asking.
+    let http = reqwest::Client::new();
+    for (name, value) in [
+        ("origin", "https://example.com".to_owned()),
+        ("sec-fetch-site", "same-origin".to_owned()),
+        ("host", format!("rebound.example.com:{}", at.port())),
+    ] {
+        let answer = http
+            .post(format!("http://{at}/join"))
+            .header(name, value)
+            .body(r#"{"device":"page"}"#)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(answer.status(), 403, "{name}");
+    }
+    assert!(there.remote.asking().is_none());
+    assert!(here.ask("100.64.0.9".parse().unwrap()).await.is_err());
+
+    // Turned off: whoever is asking is dropped, and one already let in stays.
+    other.ask(at.ip()).await.unwrap();
+    let id = there.remote.asking().unwrap().id;
+    there.remote.set_findable(false).unwrap();
+    assert!(there.remote.asking().is_none() && !there.remote.decide(&id, true));
+    assert!(other.answered().await.is_err());
+    here.call(
+        &peer.key,
+        "sidebar",
+        &json!({ "limit": 30, "archived": false }),
+    )
+    .await
+    .unwrap();
+}
+
+#[test]
+fn only_a_computer_signed_in_as_the_same_person_is_theirs() {
+    use orochi_desktop::tailnet::{mates_in, same_person};
+    let me = json!({ "BackendState": "Running", "Self": { "UserID": 7 } });
+    let whois = |user: i64, more: serde_json::Value| {
+        let mut node = json!({ "User": user });
+        node.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        json!({ "Node": node, "UserProfile": { "ID": user } })
+    };
+    assert!(same_person(&me, &whois(7, json!({}))));
+    assert!(!same_person(&me, &whois(8, json!({}))), "somebody else");
+    assert!(!same_person(&me, &whois(7, json!({ "Tags": ["tag:ci"] }))));
+    assert!(!same_person(&me, &whois(7, json!({ "Sharer": 8 }))));
+    assert!(!same_person(&me, &json!({})) && !same_person(&json!({}), &json!({})));
+    let tagged = json!({ "BackendState": "Running", "Self": { "UserID": 7, "Tags": ["tag:x"] } });
+    assert!(!same_person(&tagged, &whois(7, json!({}))));
+
+    let peer = |user: i64, os: &str, online: bool, ip: &str| json!({ "UserID": user, "OS": os, "Online": online, "HostName": os, "TailscaleIPs": ["fd7a::1", ip] });
+    let mut status = me.clone();
+    status["Peer"] = json!({
+        "a": peer(7, "macOS", true, "100.64.0.2"),
+        "b": peer(7, "iOS", true, "100.64.0.3"),
+        "c": peer(7, "linux", false, "100.64.0.4"),
+        "d": peer(8, "macOS", true, "100.64.0.5"),
+        "e": peer(7, "windows", true, "192.168.1.2"),
+    });
+    let found: Vec<String> = mates_in(&status).iter().map(|m| m.ip.to_string()).collect();
+    assert_eq!(found, ["100.64.0.2"]);
+}

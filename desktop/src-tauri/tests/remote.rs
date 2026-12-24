@@ -1673,7 +1673,7 @@ async fn a_phone_opens_a_shell_in_the_conversations_folder_and_settings_can_turn
     assert!(!door.remote.status().terminal_enabled);
     assert!(
         terminal_socket(&door, &token).await.is_err(),
-        "turned off in Settings → Mobile"
+        "turned off in Settings → Smartphone"
     );
     door.remote.set_terminal(true).unwrap();
     let mut again = terminal_socket(&door, &token).await.unwrap();

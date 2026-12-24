@@ -15,6 +15,8 @@ pub enum Command {
     CloneDir(String),
     Devices,
     Revoke(String),
+    Asking,
+    Decide(String, bool),
 }
 
 impl Command {
@@ -32,6 +34,8 @@ impl Command {
             Self::Name(name) => to_value(remote.set_name(&name)?)?,
             Self::CloneDir(path) => to_value(remote.set_clone_dir(&path)?)?,
             Self::Devices => to_value(remote.devices())?,
+            Self::Asking => to_value(remote.asking())?,
+            Self::Decide(id, allow) => to_value(remote.decide(&id, allow))?,
             Self::Revoke(id) => to_value(remote.revoke(&id)?)?,
         })
     }

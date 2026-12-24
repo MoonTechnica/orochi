@@ -737,10 +737,41 @@ const WORDS = {
     Storage: "保存場所",
     "Orochi mobile app": "Orochi モバイルアプリ",
     "Other computers": "他のコンピューター",
-    "Open another computer's conversations in a window here, over Tailscale. On that computer, open Settings → Orochi mobile app, turn on access, show the QR code, copy the link and paste it here.": "Tailscale 経由で、別のコンピューターの会話をこのコンピューターのウィンドウで開きます。相手のコンピューターで「設定 → Orochi モバイルアプリ」を開き、接続を許可して QR コードを表示し、リンクをコピーしてここに貼り付けてください。",
     "Pairing link": "ペアリングリンク",
     "Add computer": "コンピューターを追加",
-    "Remove? It has to be paired again": "削除しますか？再度ペアリングが必要になります",
+    "Remove? It has to be connected again": "削除しますか？使うには連携し直す必要があります",
+    "Smartphone": "スマートフォン",
+    "Without the app: see browser tabs in the phone's browser": "アプリを使わず、スマホのブラウザでブラウザタブを見る",
+    "Computers you can open here": "ここから開けるコンピューター",
+    "Computers that can open this one": "このコンピューターを開けるコンピューター",
+    "Look again": "もう一度探す",
+    "Found on Tailscale": "見つかったコンピューター",
+    "Looking for your other computers…": "ほかのコンピューターを探しています…",
+    "No other computer of yours was found on Tailscale.": "Tailscale 上に、あなたの他のコンピューターは見つかりませんでした。",
+    "Let my other computers find this one and ask to connect": "自分の他のコンピューターから見つけて、連携を申請できるようにする",
+    "Only computers signed in to Tailscale with your account can ask, and each one waits until you approve it here. An approved computer can read this one's conversations and give its agents work.": "申請できるのは、あなたのアカウントで Tailscale にログインしているコンピューターだけです。ここで承認するまでつながりません。承認したコンピューターは、このコンピューターの会話を読み、エージェントに指示できます。",
+    "Turn on “Let my other computers find this one” there": "相手の「設定 → 他のコンピューター」で、連携の申請をオンにしてください",
+    "Update Orochi there first": "先に相手の Orochi を更新してください",
+    "Orochi is not open there, or takes no connections": "相手の Orochi が起動していないか、接続がオフです",
+    "Connect": "連携する",
+    "Approve this computer on {name}, if it shows the same number.": "{name} に同じ番号が表示されたら、そちらで承認してください。",
+    "{name} wants to connect": "「{name}」が連携を申請しています",
+    "Approve only if that computer shows this number. It will be able to read the conversations here and give the agents on this computer work.": "相手の画面に同じ番号が出ている場合だけ承認してください。承認すると、相手からここの会話を読み、このコンピューターのエージェントに指示できるようになります。",
+    "Approve": "承認",
+    "Decline the request": "却下",
+    "That request is no longer waiting.": "この申請は、もう取り下げられたか期限が切れています。",
+    "The request was declined there": "相手側で却下されました",
+    "Nobody answered there in time. Ask again.": "時間内に承認されませんでした。もう一度申請してください。",
+    "That computer is already being asked by another one. Try again shortly.": "相手は別のコンピューターからの申請に対応中です。少し待ってからやり直してください。",
+    "That computer does not take requests. Turn them on there in Settings → Other computers.": "相手が申請を受け付けていません。相手の「設定 → 他のコンピューター」でオンにしてください。",
+    "That computer is not on, or is not signed in to Tailscale as you": "相手の電源が入っていないか、あなたのアカウントで Tailscale にログインしていません",
+    "Tailscale did not answer. Check that it is installed and signed in on this computer.": "Tailscale が応答しません。このコンピューターに入っていて、ログインしているか確認してください。",
+    "Tailscale did not answer in time": "Tailscale から時間内に応答がありません",
+    "Tailscale on this computer is not signed in as a person": "このコンピューターの Tailscale が、個人のアカウントでログインしていません",
+    "Connect with a link instead": "リンクで連携する",
+    "For a computer signed in to Tailscale with another account. Make a link on the computer to open and paste it on the other one. It works once, for five minutes: whoever has it can connect.": "Tailscale のアカウントが違うコンピューター用です。見られる側でリンクを作り、見る側に貼り付けてください。5 分間、1 回だけ使えます。リンクを持つ人は誰でも接続できるので、他の人に渡さないでください。",
+    "Make a link to this computer": "このコンピューターへのリンクを作る",
+    "Revoke? This computer is signed out": "解除しますか？相手はここを開けなくなります",
     "Removed here. That computer could not be reached, so it still lists this one until it is revoked there.": "この画面からは削除しました。相手に接続できなかったため、相手側の一覧には残っています。相手側で取り消してください。",
     "Choose the computer to look at": "表示するコンピューターを選ぶ",
     "Open its window": "ウィンドウで開く",
@@ -1188,7 +1219,6 @@ const WORDS = {
     Browser: "ブラウザ",
     "Only this many browser tabs per conversation": "ブラウザタブは会話ごとにこの数までです",
     "The browser is off. Set `enabled = true` under [browser] in the configuration.": "ブラウザはオフです。設定の [browser] で `enabled = true` にしてください。",
-    "Use from a phone": "スマホから使う",
     "Show my browser tabs to a paired phone": "ペアリングしたスマホにブラウザのタブを表示する",
     "Off until you turn it on. A phone is paired with a code shown here, and only the browser tabs are shown, never the conversation. Orochi never changes your network: reach it through Tailscale or an SSH tunnel to this computer.": "オンにするまでは無効です。ここに表示するコードでスマホをペアリングします。表示されるのはブラウザのタブだけで、会話は見えません。Orochi はネットワーク設定を変更しません。Tailscale か SSH トンネルでこのコンピュータに接続してください。",
     "Listen on (loopback, or a Tailscale address)": "待ち受けアドレス（ループバック、または Tailscale のアドレス）",
@@ -9183,9 +9213,8 @@ const SETTINGS_PAGES = [
   ["plugins", "Plugins"],
   ["sandboxes", "Sandboxes"],
   ["storage", "Storage"],
-  ["mobile", "Orochi mobile app"],
+  ["mobile", "Smartphone"],
   ["computers", "Other computers"],
-  ["phone", "Use from a phone"],
   ["sep"],
   ["conversations", "Conversations"],
   ["notifications", "Notifications"],
@@ -9195,6 +9224,8 @@ const SETTINGS_PAGES = [
 ];
 
 async function openSettings(page) {
+  // The two phone pages are one; a window may remember the other.
+  if (page === "phone") page = "mobile";
   state.settings = page;
   closeActivity();
   closeAssistant();
@@ -10387,42 +10418,48 @@ async function drawMobile(host) {
   const list = text("div", "card mobile-devices");
   list.dataset.name = "mobile-devices";
   list.append(text("div", "where", t("Paired phones")));
-  if (!devices.length) list.append(text("div", "note", t("None yet.")));
-  for (const device of devices) {
-    const row = text("div", "row device");
-    row.dataset.device = device.id;
-    row.append(text("span", "name", device.name));
-    const seen = device.last_seen
-      ? `${t("last seen")} ${new Date(device.last_seen).toLocaleString()}`
-      : `${t("paired")} ${new Date(device.paired_at).toLocaleDateString()}`;
-    row.append(text("span", "note", seen));
-    const revoke = document.createElement("button");
-    revoke.type = "button";
-    revoke.textContent = t("Revoke");
-    revoke.addEventListener("click", async () => {
-      // Pressed twice, as a delete is: a stray click must not sign a phone out.
-      if (revoke.dataset.sure !== "yes") {
-        revoke.dataset.sure = "yes";
-        revoke.textContent = t("Revoke? This phone is signed out");
-        return;
-      }
-      await call("remote_revoke", { id: device.id });
-      await drawScreen();
-    });
-    row.append(revoke);
-    list.append(row);
+  const phones = devices.filter((device) => !device.computer);
+  if (!phones.length) list.append(text("div", "note", t("None yet.")));
+  for (const device of phones) {
+    list.append(deviceRow(device));
   }
   host.append(list);
 }
 
-/// Settings, Other computers: the ones this one opens (docs/desktop-remote-design.md). The link
-/// is made on the other computer, where a phone's is, and pasted here.
+function deviceRow(device) {
+  const row = text("div", "row device");
+  row.dataset.device = device.id;
+  row.append(text("span", "name", device.name));
+  const seen = device.last_seen
+    ? `${t("last seen")} ${new Date(device.last_seen).toLocaleString()}`
+    : `${t("paired")} ${new Date(device.paired_at).toLocaleDateString()}`;
+  row.append(text("span", "note", seen));
+  const revoke = document.createElement("button");
+  revoke.type = "button";
+  revoke.textContent = t("Revoke");
+  revoke.addEventListener("click", async () => {
+    // Pressed twice, as a delete is: a stray click must not sign a phone out.
+    if (revoke.dataset.sure !== "yes") {
+      revoke.dataset.sure = "yes";
+      revoke.textContent = t(device.computer ? "Revoke? This computer is signed out" : "Revoke? This phone is signed out");
+      return;
+    }
+    await call("remote_revoke", { id: device.id });
+    await drawScreen();
+  });
+  row.append(revoke);
+  return row;
+}
+
+/// Settings, Other computers (docs/desktop-remote-design.md): the ones this one opens, the
+/// person's others that Tailscale knows of, and who may open this one. A computer is asked with
+/// a press and let in by a press there, beside the number both screens show.
 async function drawPeers(host) {
   const known = (await call("peers", {})) || [];
   const card = text("div", "card peers");
   card.dataset.name = "peers";
-  card.append(text("div", "where", t("Other computers")));
-  card.append(text("p", "note", t("Open another computer's conversations in a window here, over Tailscale. On that computer, open Settings → Orochi mobile app, turn on access, show the QR code, copy the link and paste it here.")));
+  card.append(text("div", "where", t("Computers you can open here")));
+  if (!known.length) card.append(text("div", "note", t("None yet.")));
   for (const peer of known) {
     const row = text("div", "row device");
     row.dataset.peer = peer.key;
@@ -10435,7 +10472,7 @@ async function drawPeers(host) {
     remove.addEventListener("click", async () => {
       if (remove.dataset.sure !== "yes") {
         remove.dataset.sure = "yes";
-        remove.textContent = t("Remove? It has to be paired again");
+        remove.textContent = t("Remove? It has to be connected again");
         return;
       }
       const told = await call("peer_remove", { key: peer.key });
@@ -10446,6 +10483,169 @@ async function drawPeers(host) {
     row.append(open, remove);
     card.append(row);
   }
+  const nearby = text("div", "nearby");
+  nearby.setAttribute("aria-live", "polite");
+  card.append(nearby);
+  const again = text("button", null, t("Look again"));
+  again.type = "button";
+  again.addEventListener("click", () => lookNearby(nearby));
+  card.append(again);
+  host.append(card);
+
+  const status = await call("remote_status", {});
+  if (status) {
+    const here = text("div", "card mobile-status mobile-devices");
+    here.dataset.name = "this-computer";
+    here.append(text("div", "where", t("This computer")));
+    const on = document.createElement("input");
+    on.type = "checkbox";
+    on.checked = Boolean(status.enabled && status.findable);
+    on.addEventListener("change", async () => {
+      on.disabled = true;
+      await call("remote_set_findable", { enabled: on.checked });
+      await drawScreen();
+    });
+    const label = document.createElement("label");
+    label.className = "row";
+    label.append(on, text("span", null, t("Let my other computers find this one and ask to connect")));
+    here.append(label);
+    here.append(text("p", "note", t("Only computers signed in to Tailscale with your account can ask, and each one waits until you approve it here. An approved computer can read this one's conversations and give its agents work.")));
+    if (on.checked && !status.running) here.append(text("div", "note error", status.error || t("Not running.")));
+    const devices = ((await call("remote_devices", {})) || []).filter((device) => device.computer);
+    if (devices.length) here.append(text("div", "where", t("Computers that can open this one")));
+    for (const device of devices) here.append(deviceRow(device));
+    host.append(here);
+  }
+  host.append(linkCard());
+  await lookNearby(nearby);
+}
+
+/// The person's other computers that are on, each with what can be done about it.
+async function lookNearby(box) {
+  if (state.joining) return drawJoining(box);
+  box.replaceChildren(text("div", "note", t("Looking for your other computers…")));
+  let found;
+  try {
+    found = (await invoke("peers_nearby", {})) || [];
+  } catch (error) {
+    box.replaceChildren(text("div", "note error", peerSaid(error)));
+    return;
+  }
+  if (state.joining) return drawJoining(box);
+  box.replaceChildren(text("div", "where", t("Found on Tailscale")));
+  if (!found.length) box.append(text("div", "note", t("No other computer of yours was found on Tailscale.")));
+  const why = {
+    closed: "Turn on “Let my other computers find this one” there",
+    old: "Update Orochi there first",
+    silent: "Orochi is not open there, or takes no connections",
+  };
+  for (const near of found) {
+    const row = text("div", "row device");
+    row.dataset.near = near.host;
+    row.append(text("span", "name", near.name));
+    if (near.state === "ready") {
+      const ask = text("button", "primary", t("Connect"));
+      ask.type = "button";
+      ask.addEventListener("click", () => askToJoin(box, near, ask));
+      row.append(ask);
+    } else {
+      row.append(text("span", "note", t(why[near.state] || why.silent)));
+    }
+    box.append(row);
+  }
+}
+
+const spaced = (number) => `${number.slice(0, 3)} ${number.slice(3)}`;
+
+function drawJoining(box) {
+  const { near, number, giveUp } = state.joining;
+  const row = text("div", "joining");
+  row.append(text("div", null, t("Approve this computer on {name}, if it shows the same number.").replace("{name}", () => near.name)));
+  row.append(text("div", "code", spaced(number)));
+  const cancel = text("button", null, t("Cancel"));
+  cancel.type = "button";
+  cancel.addEventListener("click", giveUp);
+  row.append(cancel);
+  box.replaceChildren(row);
+}
+
+/// Asks, shows the number, and waits for the person there. It goes on while Settings is closed,
+/// since the person may be walking over to the other computer.
+async function askToJoin(box, near, button) {
+  button.disabled = true;
+  const again = async (said) => {
+    if (state.settings !== "computers") {
+      if (said) report(said);
+      return;
+    }
+    const shown = document.querySelector?.("#settings-body .nearby") || box;
+    await lookNearby(shown);
+    if (said) shown.append(text("div", "note error", said));
+  };
+  let number;
+  try {
+    number = await invoke("peer_ask", { host: near.host });
+  } catch (error) {
+    return again(peerSaid(error));
+  }
+  const joining = { near, number, giveUp: async () => {
+    state.joining = null;
+    await call("peer_give_up", {});
+    await again();
+  } };
+  state.joining = joining;
+  drawJoining(box);
+  let missed = 0;
+  while (state.joining === joining) {
+    await new Promise((done) => setTimeout(done, 1000));
+    if (state.joining !== joining) return;
+    try {
+      const peer = await invoke("peer_answered", {});
+      missed = 0;
+      if (!peer) continue;
+      if (state.joining === joining) state.joining = null;
+      await drawComputers();
+      if (state.settings === "computers") await drawScreen();
+      return;
+    } catch (error) {
+      // One look that did not get through is not an answer.
+      if (/cannot be reached|did not answer in time/.test(String(error)) && ++missed < 5) continue;
+      if (state.joining !== joining) return;
+      state.joining = null;
+      return again(peerSaid(error));
+    }
+  }
+}
+
+/// For a computer Tailscale does not say is the person's: a link made on one, pasted on the other.
+function linkCard() {
+  const card = text("details", "card peer-link-card");
+  card.append(text("summary", null, t("Connect with a link instead")));
+  card.append(text("p", "note", t("For a computer signed in to Tailscale with another account. Make a link on the computer to open and paste it on the other one. It works once, for five minutes: whoever has it can connect.")));
+  const said = text("div", "note error");
+  said.hidden = true;
+  const fail = (error) => {
+    said.textContent = peerSaid(error);
+    said.hidden = false;
+  };
+  const make = text("button", null, t("Make a link to this computer"));
+  make.type = "button";
+  const made = text("div", "note url");
+  make.addEventListener("click", async () => {
+    make.disabled = true;
+    said.hidden = true;
+    try {
+      const status = await invoke("remote_status", {});
+      if (!status?.running) await invoke("remote_enable", {});
+      const { url } = await invoke("remote_pair", {});
+      made.textContent = url;
+      await copyText(url);
+      make.textContent = t("Copied");
+    } catch (error) {
+      fail(error);
+    }
+    make.disabled = false;
+  });
   const form = text("form", "row peer-add");
   const link = document.createElement("input");
   link.type = "text";
@@ -10455,8 +10655,6 @@ async function drawPeers(host) {
   link.setAttribute("aria-label", t("Pairing link"));
   const add = text("button", null, t("Add computer"));
   add.type = "submit";
-  const said = text("div", "note error");
-  said.hidden = true;
   form.append(link, add);
   form.addEventListener("submit", async (event) => {
     event.preventDefault?.();
@@ -10467,18 +10665,61 @@ async function drawPeers(host) {
       await invoke("peer_add", { link: link.value });
     } catch (error) {
       add.disabled = false;
-      said.textContent = peerSaid(error);
-      said.hidden = false;
+      fail(error);
       return;
     }
     await drawComputers();
     await drawScreen();
   });
-  card.append(form, said);
-  host.append(card);
+  card.append(make, made, form, said);
+  return card;
 }
 
-/// Settings, Use from a phone: the person's browser tabs in a phone's own browser
+/// Another computer is asking to be let in: the person decides here, by the number it shows.
+/// Closing the question any other way refuses it.
+let askedBy = null;
+async function watchAsking() {
+  const dialog = el("joining");
+  let ask = null;
+  try {
+    ask = await invoke("remote_asking", {});
+  } catch {
+    return;
+  }
+  if ((ask?.id || null) === askedBy) return;
+  askedBy = ask?.id || null;
+  if (!ask) {
+    // It gave up, or nobody answered in time.
+    if (dialog.open) dialog.close();
+    return;
+  }
+  el("joining-title").textContent = t("{name} wants to connect").replace("{name}", () => ask.name);
+  el("joining-number").textContent = spaced(ask.number);
+  el("joining-body").textContent = t("Approve only if that computer shows this number. It will be able to read the conversations here and give the agents on this computer work.");
+  el("joining-no").textContent = t("Decline the request");
+  el("joining-yes").textContent = t("Approve");
+  if (!dialog.open) dialog.showModal();
+  el("joining-no").focus?.();
+  if (!(typeof document.hasFocus === "function" ? document.hasFocus() : true)) {
+    await call("notify", { title: el("joining-title").textContent, body: spaced(ask.number), sound: state.sound });
+  }
+}
+async function decideAsking(allow) {
+  const id = askedBy;
+  if (el("joining").open) el("joining").close();
+  if (!id) return;
+  const taken = await call("remote_decide", { id, allow });
+  if (allow && taken === false) report(t("That request is no longer waiting."));
+  if (state.settings === "computers") await drawScreen();
+}
+if (!PEER) {
+  el("joining-yes").addEventListener("click", () => decideAsking(true));
+  el("joining-no").addEventListener("click", () => decideAsking(false));
+  el("joining").addEventListener("cancel", () => decideAsking(false));
+  setInterval(watchAsking, 1500);
+}
+
+/// Settings, Smartphone, without the app: the person's browser tabs in a phone's own browser
 /// (docs/servo-browser-design.md §6). The listener lives in the broker; this page switches it,
 /// pairs a phone and revokes one, and holds nothing but the code it was just given.
 async function drawPhone(host) {
@@ -10589,7 +10830,7 @@ setInterval(() => {
   }
   if (left <= 0) {
     phone.pairing = null;
-    if (state.settings === "phone") drawScreen();
+    if (state.settings === "mobile") drawScreen();
   }
 }, 1000);
 
@@ -10879,13 +11120,16 @@ async function drawSettingsPage(page, host) {
     return;
   }
   if (page === "mobile") {
+    host.append(text("h3", null, t("Orochi mobile app")));
     await drawMobile(host);
+    // The other way in: no app, the phone's own browser, and only the browser tabs.
+    const web = text("details", "phone-web");
+    web.append(text("summary", null, t("Without the app: see browser tabs in the phone's browser")));
+    await drawPhone(web);
+    host.append(web);
+    return;
   } else if (page === "computers") {
     await drawPeers(host);
-    return;
-  }
-  if (page === "phone") {
-    await drawPhone(host);
     return;
   }
   if (page === "decision") {

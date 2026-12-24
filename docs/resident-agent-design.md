@@ -415,7 +415,7 @@ Authorization: Key <REST API key>
   `push_id` field; `/me` updates it). One id per phone, not per machine, because OneSignal
   binds a device to one external id and a phone may be paired with several Macs. It names
   nobody: never the user's email, name or Apple ID.
-- Unpairing a phone (Settings → Orochi mobile app → remove) deletes its push id here, so this
+- Unpairing a phone (Settings → Smartphone → remove) deletes its push id here, so this
   Mac pushes to it no more. The phone calls `OneSignal.logout()` when the last machine is
   removed.
 - `data` carries only ids, so tapping the push opens that machine's thread

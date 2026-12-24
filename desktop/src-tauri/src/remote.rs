@@ -3,14 +3,14 @@
 //! An HTTP + WebSocket server bound to the machine's Tailscale address and nothing else. It is
 //! a library module so it is tested without a webview: every route ends in a call the window
 //! already makes on `view::Client`, behind a whitelist, after a device token has been checked.
-//! Off until the user turns it on in Settings → Mobile.
+//! Off until the user turns it on in Settings → Smartphone.
 use crate::view::{Client, Folder, belongs};
 use anyhow::{Context, Result, anyhow, bail};
 use axum::{
     Router,
     body::Bytes,
     extract::{
-        Path as UrlPath, Query, State,
+        ConnectInfo, Path as UrlPath, Query, State,
         ws::{Message, WebSocket, WebSocketUpgrade},
     },
     http::{HeaderMap, StatusCode, header},
@@ -34,11 +34,13 @@ use tokio::sync::{broadcast, watch};
 
 pub const DEFAULT_PORT: u16 = 47821;
 const CODE_TTL_MS: i64 = 5 * 60 * 1000;
+/// How long a computer asking to be let in waits for the person here.
+const ASK_TTL_MS: i64 = 3 * 60 * 1000;
 const CODE_FAILURES: u32 = 5;
 const FILE_LIMIT: u64 = crate::files::MEDIA_LIMIT;
 
 /// Read commands, then write commands: the only names `/rpc/<command>` answers. A terminal is
-/// its own socket (`/term`), which Settings → Mobile can turn off. Never here: settings, sandboxes, setup, keys, the agents' browser tools, opening local programs, places,
+/// its own socket (`/term`), which Settings → Smartphone can turn off. Never here: settings, sandboxes, setup, keys, the agents' browser tools, opening local programs, places,
 /// the roster and memory writers, deleting a project, notifications and the dock badge.
 const READS: &[&str] = &[
     "sidebar",
@@ -173,27 +175,14 @@ pub(crate) fn in_tailnet(ip: Ipv4Addr) -> bool {
 }
 
 fn tailscale_cli() -> Option<Ipv4Addr> {
-    const BINARIES: &[&str] = &[
-        "tailscale",
-        "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
-        "/opt/homebrew/bin/tailscale",
-        "/usr/local/bin/tailscale",
-    ];
-    BINARIES.iter().find_map(|binary| {
-        let output = std::process::Command::new(binary)
-            .args(["ip", "-4"])
-            .stdin(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .output()
-            .ok()?;
-        let ip: Ipv4Addr = String::from_utf8_lossy(&output.stdout)
-            .lines()
-            .next()?
-            .trim()
-            .parse()
-            .ok()?;
-        (output.status.success() && in_tailnet(ip)).then_some(ip)
-    })
+    let said = crate::tailnet::cli(&["ip", "-4"])?;
+    let ip = String::from_utf8_lossy(&said)
+        .lines()
+        .next()?
+        .trim()
+        .parse()
+        .ok()?;
+    in_tailnet(ip).then_some(ip)
 }
 
 #[cfg(unix)]
@@ -320,6 +309,9 @@ struct Stored {
     push_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     push_subscription: Option<orochi::notify::work::Subscription>,
+    /// Another desktop, not a phone: Settings lists the two apart.
+    #[serde(default)]
+    computer: bool,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -334,6 +326,7 @@ pub struct DeviceView {
     pub name: String,
     pub paired_at: i64,
     pub last_seen: Option<i64>,
+    pub computer: bool,
 }
 
 pub(crate) fn folder(data: &Path) -> PathBuf {
@@ -461,6 +454,33 @@ struct Code {
     failures: u32,
 }
 
+/// Another computer waiting for the person here to let it in.
+struct Ask {
+    id: String,
+    /// Known to the asker alone: what it fetches the answer with.
+    secret: String,
+    number: String,
+    name: String,
+    body: PairBody,
+    expires_at: i64,
+    allowed: Option<bool>,
+}
+
+impl Ask {
+    fn over(&self, data: &Path) -> bool {
+        self.expires_at <= now_ms() || !findable(data)
+    }
+}
+
+/// What the window asks the person about.
+#[derive(Debug, Clone, Serialize)]
+pub struct Asking {
+    pub id: String,
+    pub name: String,
+    /// The same six digits the asking computer shows.
+    pub number: String,
+}
+
 /// What Settings shows to pair a phone.
 #[derive(Debug, Clone, Serialize)]
 pub struct Pairing {
@@ -475,7 +495,7 @@ pub struct Pairing {
     pub id: String,
 }
 
-/// What Settings → Mobile shows about the server.
+/// What Settings → Smartphone shows about the server.
 #[derive(Debug, Clone, Serialize)]
 pub struct Status {
     pub enabled: bool,
@@ -493,6 +513,8 @@ pub struct Status {
     pub login_enabled: bool,
     /// Whether a paired phone may open a shell in a conversation's folder.
     pub terminal_enabled: bool,
+    /// Whether the same person's other computers may find this one and ask to be let in.
+    pub findable: bool,
 }
 
 // ---- the server --------------------------------------------------------------------------
@@ -505,6 +527,7 @@ struct Shared {
     id: String,
     devices: Mutex<Devices>,
     pairing: Mutex<Option<Code>>,
+    asking: Mutex<Option<Ask>>,
     events: broadcast::Sender<String>,
     /// What each phone was last told of a conversation, so the next answer is what changed.
     told: Mutex<crate::conversation::Told>,
@@ -546,6 +569,15 @@ fn terminal_allowed(data: &Path) -> bool {
     !no_terminal_file(data).exists()
 }
 
+/// Present when the user's own other computers may ask to be let in; off otherwise.
+fn findable_file(data: &Path) -> PathBuf {
+    folder(data).join("findable")
+}
+
+fn findable(data: &Path) -> bool {
+    findable_file(data).is_file()
+}
+
 impl Remote {
     pub(crate) fn data(&self) -> &Path {
         &self.shared.data
@@ -568,6 +600,7 @@ impl Remote {
                 id: machine_id(data),
                 devices: Mutex::new(Devices::load(data)),
                 pairing: Mutex::new(None),
+                asking: Mutex::new(None),
                 events: broadcast::channel(256).0,
                 told: Default::default(),
                 terminals: crate::term::Terminals::default(),
@@ -582,7 +615,7 @@ impl Remote {
         locked(&self.shared.name).clone()
     }
 
-    /// Settings → Mobile's display name; an empty one goes back to the host name. It is read
+    /// Settings → Smartphone's display name; an empty one goes back to the host name. It is read
     /// by `/health`, `/me` and `/pair` and shown on the phone as the desktop's name.
     pub fn set_name(&self, name: &str) -> Result<Status> {
         let clean: String = name.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -615,7 +648,7 @@ impl Remote {
         enabled_file(&self.shared.data).is_file()
     }
 
-    /// Settings → Mobile's terminal switch. Turning it off also ends every shell a phone has open.
+    /// Settings → Smartphone's terminal switch. Turning it off also ends every shell a phone has open.
     pub fn set_terminal(&self, on: bool) -> Result<Status> {
         let path = no_terminal_file(&self.shared.data);
         if on {
@@ -628,6 +661,48 @@ impl Remote {
             self.shared.terminals.close_all();
         }
         Ok(self.status())
+    }
+
+    /// Settings → Other computers. Turning it off refuses whoever is asking now; a computer
+    /// already let in stays until it is revoked.
+    pub fn set_findable(&self, on: bool) -> Result<Status> {
+        let path = findable_file(&self.shared.data);
+        if on {
+            write_private(&path, b"1\n")?;
+        } else {
+            match std::fs::remove_file(&path) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+                _ => {}
+            }
+        }
+        Ok(self.status())
+    }
+
+    pub fn may_be_asked(&self) -> bool {
+        self.enabled() && findable(&self.shared.data)
+    }
+
+    /// The computer waiting to be let in, for the window to ask the person about.
+    pub fn asking(&self) -> Option<Asking> {
+        let asking = locked(&self.shared.asking);
+        let ask = asking.as_ref().filter(|a| !a.over(&self.shared.data))?;
+        ask.allowed.is_none().then(|| Asking {
+            id: ask.id.clone(),
+            name: ask.name.clone(),
+            number: ask.number.clone(),
+        })
+    }
+
+    /// The person's answer to the request `id`; false when it is no longer waiting.
+    pub fn decide(&self, id: &str, allow: bool) -> bool {
+        let mut asking = locked(&self.shared.asking);
+        match asking.as_mut() {
+            Some(ask) if ask.id == id && ask.allowed.is_none() && !ask.over(&self.shared.data) => {
+                ask.allowed = Some(allow);
+                true
+            }
+            _ => false,
+        }
     }
 
     pub(crate) fn set_enabled(&self, on: bool) -> Result<()> {
@@ -691,6 +766,7 @@ impl Remote {
         let router = Router::new()
             .route("/health", get(health))
             .route("/pair", post(pair).delete(unpair))
+            .route("/join", post(join).get(joined).delete(unjoin))
             .route("/me", get(me))
             .route("/push", post(register_push))
             .route("/push/subscription", post(update_subscription))
@@ -703,7 +779,8 @@ impl Remote {
             .route("/term", get(terminal))
             .route("/media/{thread}/{sha}", get(media))
             .route("/file", get(file))
-            .with_state(app);
+            .with_state(app)
+            .into_make_service_with_connect_info::<SocketAddr>();
         let mut wait = stopped;
         let task = tokio::spawn(async move {
             let _ = axum::serve(listener, router)
@@ -761,6 +838,7 @@ impl Remote {
             login_supported: cfg!(target_os = "macos"),
             login_enabled: crate::remote_login::installed(self.data()),
             terminal_enabled: terminal_allowed(&self.shared.data),
+            findable: findable(&self.shared.data),
         }
     }
 
@@ -853,6 +931,7 @@ impl Remote {
                 name: d.name.clone(),
                 paired_at: d.paired_at,
                 last_seen: devices.seen.get(&d.id).copied(),
+                computer: d.computer,
             })
             .collect()
     }
@@ -970,13 +1049,18 @@ async fn health(State(app): State<App>) -> Response {
         "name": locked(&app.shared.name).clone(),
         "id": app.shared.id,
         "version": env!("CARGO_PKG_VERSION"),
+        "join": findable(&app.shared.data),
     }))
     .into_response()
 }
 
 #[derive(Deserialize)]
 struct PairBody {
+    #[serde(default)]
     code: String,
+    /// "computer" from another desktop.
+    #[serde(default)]
+    kind: Option<String>,
     #[serde(default)]
     device: String,
     /// The phone's stable id for this install; see `Stored::device_id`.
@@ -1016,6 +1100,124 @@ async fn pair(State(app): State<App>, body: Bytes) -> Response {
         }
         *pairing = None;
     }
+    admit(&app, body, false)
+}
+
+/// Whether a request is a program's own. A page in a browser on that computer cannot ask: a
+/// browser names the page it is from, or, where a name was pointed at this address, that name.
+fn direct(headers: &HeaderMap) -> bool {
+    !headers.contains_key(header::ORIGIN)
+        && !headers.contains_key("sec-fetch-site")
+        && headers
+            .get(header::HOST)
+            .and_then(|host| host.to_str().ok())
+            .is_some_and(|host| host.parse::<SocketAddr>().is_ok())
+}
+
+fn refused() -> Response {
+    failure(StatusCode::FORBIDDEN, "not allowed")
+}
+
+/// Another of the person's computers asking to be let in with no link. Only where the person
+/// turned that on here, only from a computer Tailscale says is theirs (`tailnet.rs`), one at a
+/// time, and nothing is given out until they approve it here beside the number both show.
+async fn join(
+    State(app): State<App>,
+    ConnectInfo(from): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if !direct(&headers) || !findable(&app.shared.data) {
+        return refused();
+    }
+    let Ok(body) = serde_json::from_slice::<PairBody>(&body) else {
+        return failure(StatusCode::BAD_REQUEST, "expected {device, device_id}");
+    };
+    match crate::tailnet::is_mine(from.ip()).await {
+        Ok(true) => {}
+        Ok(false) => return refused(),
+        Err(error) => return failure(StatusCode::SERVICE_UNAVAILABLE, &error.to_string()),
+    }
+    let mut asking = locked(&app.shared.asking);
+    if asking.as_ref().is_some_and(|a| !a.over(&app.shared.data)) {
+        return failure(StatusCode::CONFLICT, "another computer is asking");
+    }
+    let (mut secret, mut id, mut number) = ([0u8; 32], [0u8; 8], [0u8; 8]);
+    random(&mut secret);
+    random(&mut id);
+    random(&mut number);
+    let name: String = body
+        .device
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(64)
+        .collect();
+    let ask = Ask {
+        id: hex(&id),
+        secret: hex(&secret),
+        number: format!("{:06}", u64::from_le_bytes(number) % 1_000_000),
+        name: if name.trim().is_empty() {
+            from.ip().to_string()
+        } else {
+            name
+        },
+        body,
+        expires_at: now_ms() + ASK_TTL_MS,
+        allowed: None,
+    };
+    let told = json!({ "secret": ask.secret, "number": ask.number });
+    *asking = Some(ask);
+    axum::Json(told).into_response()
+}
+
+/// What became of a request, to the one who made it: 202 while the person has not answered, the
+/// token once they approved it.
+async fn joined(State(app): State<App>, headers: HeaderMap) -> Response {
+    if !direct(&headers) {
+        return refused();
+    }
+    let Some(secret) = bearer(&headers) else {
+        return unauthorized();
+    };
+    let body = {
+        let mut asking = locked(&app.shared.asking);
+        let Some(ask) = asking
+            .as_ref()
+            .filter(|a| same(a.secret.as_bytes(), secret.as_bytes()))
+        else {
+            return failure(StatusCode::GONE, "no longer waiting");
+        };
+        if ask.over(&app.shared.data) {
+            *asking = None;
+            return failure(StatusCode::GONE, "no longer waiting");
+        }
+        match ask.allowed {
+            None => return StatusCode::ACCEPTED.into_response(),
+            Some(false) => {
+                *asking = None;
+                return refused();
+            }
+            Some(true) => asking.take().expect("checked above").body,
+        }
+    };
+    admit(&app, body, true)
+}
+
+/// The asker gave up.
+async fn unjoin(State(app): State<App>, headers: HeaderMap) -> Response {
+    let secret = bearer(&headers).unwrap_or_default();
+    let mut asking = locked(&app.shared.asking);
+    if direct(&headers)
+        && asking
+            .as_ref()
+            .is_some_and(|a| same(a.secret.as_bytes(), secret.as_bytes()))
+    {
+        *asking = None;
+    }
+    StatusCode::NO_CONTENT.into_response()
+}
+
+fn admit(app: &App, body: PairBody, computer: bool) -> Response {
     let mut secret = [0u8; 32];
     random(&mut secret);
     let token = hex(&secret);
@@ -1047,6 +1249,7 @@ async fn pair(State(app): State<App>, body: Bytes) -> Response {
             .filter(|p| orochi::notify::valid_push_id(p))
             .map(str::to_owned),
         push_subscription: None,
+        computer: computer || body.kind.as_deref() == Some("computer"),
     };
     let mut devices = locked(&app.shared.devices);
     devices.refresh();
@@ -2107,7 +2310,7 @@ async fn terminal(
     if !terminal_allowed(&app.shared.data) {
         return failure(
             StatusCode::FORBIDDEN,
-            "Terminals from a phone are turned off in Settings → Mobile on this Mac",
+            "Terminals from a phone are turned off in Settings → Smartphone on this Mac",
         );
     }
     let Some(thread) = query.get("thread").cloned() else {

@@ -45,12 +45,30 @@ window "Mac Studio — Orochi"  ──peer_call──▶  peers.rs (this compute
 
 ## Using it
 
-1. On the computer to open: Settings → Orochi mobile app, turn on access, *Show QR code*, *Copy link*.
-2. On this one: Settings → Other computers, paste the link (valid five minutes, once).
-3. The name beside *Orochi* at the top of the sidebar chooses the computer.
+Both computers are on and signed in to Tailscale as the same person.
+
+1. On the computer to open, once: Settings → Other computers, turn on *Let my other computers find
+   this one and ask to connect*.
+2. On this one: Settings → Other computers lists it. Press *Connect*; six digits appear.
+3. The other computer shows a question with the same digits. *Approve* lets this one in, *Decline*
+   (and Esc) does not. Nobody answering in three minutes ends the request.
+4. The name beside *Orochi* at the top of the sidebar chooses the computer.
+
+For a computer signed in to Tailscale with another account, *Connect with a link instead* on the
+same page makes a link on the one and takes it on the other (valid five minutes, once).
 
 ## Security
 
+- **Asking without a link** (`POST /join` in `remote.rs`) is off until it is turned on. Who is asking
+  is Tailscale's answer about the connection's address (`tailscale whois`, `tailnet.rs`), never what
+  the request says: another person's computer, one shared into the tailnet and a tagged one are
+  refused before anybody is asked. Tailscale only decides who may ask. The token is given out after
+  the person approves, and only to the asker, which fetches it with a secret of its own.
+- One computer asks at a time, so the digits on the screen are not replaced while they are read, and
+  an answer names the request it was for. Giving up, or turning the setting off, takes the question away.
+- A page in a browser cannot ask: a request with `Origin` or `Sec-Fetch-Site`, or whose `Host` is a
+  name rather than an address, is refused.
+- Any program on another computer of the same person can ask. That is what the approval is for.
 - The link is plain HTTP and relies on Tailscale for encryption, so an address outside
   100.64.0.0/10 is refused before anything is sent. No proxy is used and no redirect followed:
   either would hand the token to another party.
@@ -82,6 +100,9 @@ Not built yet:
 
 ## Known limits
 
+- The person has to be able to see the other computer's screen to approve (in front of it, or by
+  screen sharing), with its Orochi window open: a server started at login alone has nobody to ask.
+  A phone cannot approve.
 - A repository that is not on GitHub is not recognised as the same one, and two clones of one
   repository on this computer take the other computer's checkout under the first of them.
 - Activity and Search in the main window list this computer's conversations only.
@@ -95,7 +116,8 @@ Not built yet:
 
 - **Automated:** `desktop/src-tauri/tests/peers.rs` runs `peers.rs` against the real `remote.rs` on
   loopback (pairing, pairing again, revoking, sending with a file, the change feed, pictures with
-  `Range`, what is refused); `desktop/tests/ui.test.mjs` drives the page of a peer window
+  `Range`, what is refused, and asking, approving,
+  declining and giving up with a stand-in `tailscale`); `desktop/tests/ui.test.mjs` drives the page of a peer window
   and the Office with another computer in it.
 - **Run by hand on one Mac over loopback**, a debug window against `orochi-remote --demo-data`: the
   peer window opened, listed the demo conversations, drew pictures and a recording, and sent a message
@@ -103,5 +125,5 @@ Not built yet:
 - **Looked at in a browser** with made-up answers: the Office switched between computers, the
   project list with the same repository on two of them, one that
   cannot be reached, a narrow window, and a peer window opened at a conversation.
-- **Not verified:** the Office's switch in the real window, two real computers, a real tailnet, a computer that sleeps while its window is
+- **Not verified:** asking and approving between two real computers, the Office's switch in the real window, two real computers, a real tailnet, a computer that sleeps while its window is
   open, Windows and Linux.

@@ -9,7 +9,8 @@
 //! tailnet is refused here before a token could travel to it.
 use crate::media::{Reply, plain_reply};
 use crate::remote::{
-    folder, hex, in_tailnet, locked, machine_id, machine_name, random, whitelisted, write_private,
+    DEFAULT_PORT, folder, hex, in_tailnet, locked, machine_id, machine_name, random, whitelisted,
+    write_private,
 };
 use anyhow::{Context, Result, anyhow, bail};
 use futures_util::{SinkExt, StreamExt};
@@ -92,6 +93,19 @@ pub struct Peers {
     data: PathBuf,
     http: reqwest::Client,
     links: Mutex<Links>,
+    port: u16,
+    /// The computer being asked to let this one in, and what its answer is fetched with.
+    asking: Mutex<Option<(SocketAddr, String)>>,
+}
+
+/// One of the person's own computers, found through Tailscale and not in the list yet.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Nearby {
+    pub name: String,
+    pub host: IpAddr,
+    /// `ready` to be asked, `closed` until requests are turned on there, `old` when its Orochi has no
+    /// such setting, `silent` when no Orochi answers.
+    pub state: &'static str,
 }
 
 struct Invitation {
@@ -154,7 +168,7 @@ fn invitation(link: &str) -> Result<Invitation> {
 }
 
 /// A Tailscale address; loopback too where a test has put the server there.
-fn allowed(host: IpAddr) -> bool {
+pub(crate) fn allowed(host: IpAddr) -> bool {
     match host {
         IpAddr::V4(ip) if in_tailnet(ip) => true,
         ip => ip.is_loopback() && std::env::var_os("OROCHI_REMOTE_BIND").is_some(),
@@ -185,7 +199,152 @@ impl Peers {
                 .build()
                 .expect("an HTTP client can be made"),
             links: Mutex::default(),
+            port: DEFAULT_PORT,
+            asking: Mutex::default(),
         }
+    }
+
+    /// Where a test's server listens, in place of the port every Orochi has.
+    #[doc(hidden)]
+    pub fn on_port(mut self, port: u16) -> Self {
+        self.port = port;
+        self
+    }
+
+    async fn look(&self, mate: crate::tailnet::Mate) -> (Option<String>, Nearby) {
+        let host = IpAddr::V4(mate.ip);
+        let answer = async {
+            let answer = self
+                .http
+                .get(format!(
+                    "http://{}/health",
+                    SocketAddr::new(host, self.port)
+                ))
+                .timeout(Duration::from_secs(4))
+                .send()
+                .await
+                .ok()?;
+            serde_json::from_slice::<Value>(&body(answer).await.ok()?).ok()
+        }
+        .await
+        .filter(|health| health["id"].is_string());
+        let Some(health) = answer else {
+            let state = "silent";
+            return (
+                None,
+                Nearby {
+                    name: mate.name,
+                    host,
+                    state,
+                },
+            );
+        };
+        let name = health["name"].as_str().unwrap_or(&mate.name);
+        let nearby = Nearby {
+            name: name.chars().filter(|c| !c.is_control()).take(64).collect(),
+            host,
+            state: match health["join"].as_bool() {
+                Some(true) => "ready",
+                Some(false) => "closed",
+                None => "old",
+            },
+        };
+        (health["id"].as_str().map(str::to_owned), nearby)
+    }
+
+    /// The person's other computers that are on and not listed yet, as Tailscale knows them.
+    pub async fn nearby(&self) -> Result<Vec<Nearby>> {
+        let known = self.load()?;
+        let own = machine_id(&self.data);
+        let mates = crate::tailnet::mates().await?;
+        let found = futures_util::future::join_all(mates.into_iter().map(|m| self.look(m))).await;
+        Ok(found
+            .into_iter()
+            .filter(|(id, near)| match id {
+                Some(id) => *id != own && !known.iter().any(|p| p.machine_id == *id),
+                None => !known.iter().any(|p| p.host == near.host),
+            })
+            .map(|(_, near)| near)
+            .collect())
+    }
+
+    /// Asks one of the person's own computers to let this one in. Answers with the number both
+    /// screens show; `answered` is then asked until the person there has decided.
+    pub async fn ask(&self, host: IpAddr) -> Result<String> {
+        // Only one Tailscale says is theirs is told anything, or believed.
+        if !crate::tailnet::mates().await?.iter().any(|m| m.ip == host) {
+            bail!("That computer is not on, or is not signed in to Tailscale as you");
+        }
+        self.load()?;
+        self.give_up().await;
+        let at = SocketAddr::new(host, self.port);
+        let answer = self
+            .http
+            .post(format!("http://{at}/join"))
+            .json(&json!({
+                "device": machine_name(&self.data),
+                "device_id": machine_id(&self.data),
+            }))
+            .timeout(Duration::from_secs(20))
+            .send()
+            .await
+            .map_err(|e| unreachable("That computer", &e))?;
+        match answer.status() {
+            s if s.is_success() => {}
+            reqwest::StatusCode::CONFLICT => {
+                bail!("That computer is already being asked by another one. Try again shortly.")
+            }
+            _ => bail!(
+                "That computer does not take requests. Turn them on there in Settings → Other computers."
+            ),
+        }
+        #[derive(Deserialize)]
+        struct Told {
+            secret: String,
+            number: String,
+        }
+        let told: Told = serde_json::from_slice(&body(answer).await?)
+            .context("That address did not answer as Orochi does")?;
+        *locked(&self.asking) = Some((at, told.secret));
+        Ok(told.number)
+    }
+
+    /// The computer once it let this one in, or none while the person there has not answered.
+    pub async fn answered(&self) -> Result<Option<PeerView>> {
+        let (at, secret) = locked(&self.asking)
+            .clone()
+            .context("Nothing is being asked")?;
+        let answer = self
+            .http
+            .get(format!("http://{at}/join"))
+            .header(AUTHORIZATION, format!("Bearer {secret}"))
+            .timeout(Duration::from_secs(8))
+            .send()
+            .await
+            .map_err(|e| unreachable("That computer", &e))?;
+        if answer.status() == reqwest::StatusCode::ACCEPTED {
+            return Ok(None);
+        }
+        locked(&self.asking).take_if(|(_, s)| *s == secret);
+        match answer.status() {
+            s if s.is_success() => self.keep(at, answer).await.map(Some),
+            reqwest::StatusCode::FORBIDDEN => bail!("The request was declined there"),
+            _ => bail!("Nobody answered there in time. Ask again."),
+        }
+    }
+
+    /// Takes back what is being asked, so the other screen stops asking the person.
+    pub async fn give_up(&self) {
+        let Some((at, secret)) = locked(&self.asking).take() else {
+            return;
+        };
+        let _ = self
+            .http
+            .delete(format!("http://{at}/join"))
+            .header(AUTHORIZATION, format!("Bearer {secret}"))
+            .timeout(Duration::from_secs(4))
+            .send()
+            .await;
     }
 
     fn path(&self) -> PathBuf {
@@ -220,7 +379,7 @@ impl Peers {
         self.find(key).map(|p| view(&p))
     }
 
-    /// Pairs with the computer a link (Settings → Mobile there) names. Pairing again with one
+    /// Pairs with the computer a link (Settings → Smartphone there) names. Pairing again with one
     /// already listed replaces its address and token and keeps its key.
     pub async fn add(&self, link: &str) -> Result<PeerView> {
         let asked = invitation(link)?;
@@ -240,6 +399,7 @@ impl Peers {
                 "code": asked.code,
                 "device": machine_name(&self.data),
                 "device_id": own,
+                "kind": "computer",
             }))
             .send()
             .await
@@ -250,6 +410,12 @@ impl Peers {
         if !answer.status().is_success() {
             bail!("That computer refused to pair ({})", answer.status());
         }
+        self.keep(SocketAddr::new(asked.host, asked.port), answer)
+            .await
+    }
+
+    /// Lists the computer that has just let this one in.
+    async fn keep(&self, at: SocketAddr, answer: reqwest::Response) -> Result<PeerView> {
         #[derive(Deserialize)]
         struct Paired {
             token: String,
@@ -272,8 +438,8 @@ impl Peers {
             key,
             machine_id: paired.id,
             name: paired.name.chars().filter(|c| !c.is_control()).collect(),
-            host: asked.host,
-            port: asked.port,
+            host: at.ip(),
+            port: at.port(),
             token: paired.token,
             added_at: std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)

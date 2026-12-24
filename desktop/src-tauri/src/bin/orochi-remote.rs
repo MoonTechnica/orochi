@@ -1,5 +1,5 @@
 //! The phone's door with no window (`docs/mobile-remote-design.md`): the same server the
-//! desktop's Settings → Mobile turns on, started from a terminal. It links the library only, so
+//! desktop's Settings → Smartphone turns on, started from a terminal. It links the library only, so
 //! nothing here opens a webview.
 use anyhow::{Context, Result, bail};
 use orochi_desktop::{remote::Remote, view::Client};
