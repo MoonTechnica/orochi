@@ -744,6 +744,8 @@ const WORDS = {
     "Removed here. That computer could not be reached, so it still lists this one until it is revoked there.": "この画面からは削除しました。相手に接続できなかったため、相手側の一覧には残っています。相手側で取り消してください。",
     "Choose the computer to look at": "表示するコンピューターを選ぶ",
     "Open its window": "ウィンドウで開く",
+    "On {name}": "{name} にあります",
+    "New thread on {name}": "{name} で新しいスレッド",
     "That computer": "相手のコンピューター",
     "{name} cannot be reached. Check that it is awake, on Tailscale, and lets devices connect.": "{name} に接続できません。スリープしていないか、Tailscale につながっているか、機器の接続を許可しているかを確認してください。",
     "{name} did not answer in time. Check that it is awake, on Tailscale, and lets devices connect.": "{name} から時間内に応答がありません。スリープしていないか、Tailscale につながっているか、機器の接続を許可しているかを確認してください。",
@@ -1613,20 +1615,23 @@ function drawSidebar() {
   host.replaceChildren();
   // Two projects with one name are two folders; the one above each says which.
   const names = new Map();
-  for (const project of state.navigationProjects) names.set(project.name, (names.get(project.name) || 0) + 1);
-  for (const project of state.navigationProjects) {
+  const listed = listedProjects();
+  for (const { project } of listed) names.set(project.name, (names.get(project.name) || 0) + 1);
+  for (const { project, there, others } of listed) {
+    // Every conversation under this heading, whichever computer it is on.
+    const threads = [...(there ? [] : project.threads), ...others.flatMap((other) => other.project.threads)];
     const section = document.createElement("details");
     section.className = "project";
-    section.open = !state.open.has(`closed:${project.id}`);
+    const key = `closed:${there ? `${there.key}:` : ""}${project.id}`;
+    section.open = !state.open.has(key);
     section.addEventListener("toggle", () => {
-      const key = `closed:${project.id}`;
       section.open ? state.open.delete(key) : state.open.add(key);
       remember("open", [...state.open]);
     });
 
     const summary = document.createElement("summary");
     summary.append(drawn("folder", "icon"));
-    if (renaming("project", project.id)) {
+    if (!there && renaming("project", project.id)) {
       // Typed over in place. A click in the field must not fold the project it is naming.
       const field = renameField(project.name, (name) =>
         call("rename_project", { project: project.id, name }),
@@ -1644,9 +1649,16 @@ function drawSidebar() {
       const parent = (project.root || "").split("/").filter(Boolean).slice(-2, -1)[0];
       if (parent) summary.append(text("span", "hint", parent));
     }
-    menuOn(summary, () => projectMenu(project));
-    const waiting = project.threads.filter((t) => t.asking > 0).length;
-    const busy = project.threads.filter((t) => t.status === "working").length;
+    // Folded, a project that is only on another computer still says whose it is.
+    if (there) summary.append(machineBadge(there));
+    const menu = () => (there ? farMenu(project, there) : [
+      ...projectMenu(project),
+      ...(others.length ? ["sep"] : []),
+      ...others.map((other) => farNew(other.project, other.there)),
+    ]);
+    menuOn(summary, menu);
+    const waiting = threads.filter((t) => t.asking > 0).length;
+    const busy = threads.filter((t) => t.status === "working").length;
     if (waiting || busy) {
       summary.append(text("span", "count", waiting ? `!${waiting}` : `${busy}`));
     }
@@ -1661,9 +1673,10 @@ function drawSidebar() {
       // Inside a <summary>, a click would also fold the project it asked to add to.
       event.preventDefault();
       event.stopPropagation?.();
-      startIn(project.root, false, true);
+      if (there) void startThere(project, there);
+      else startIn(project.root, false, true);
     });
-    if (project.github && !project.missing) {
+    if (!there && project.github && !project.missing) {
       const issues = document.createElement("button");
       issues.type = "button";
       issues.className = "add issues";
@@ -1689,46 +1702,97 @@ function drawSidebar() {
       event.preventDefault();
       event.stopPropagation?.();
       const box = more.getBoundingClientRect?.() || {};
-      openMenu({ clientX: box.left ?? event.clientX, clientY: box.bottom ?? event.clientY }, projectMenu(project));
+      openMenu({ clientX: box.left ?? event.clientX, clientY: box.bottom ?? event.clientY }, menu());
     });
     summary.append(more);
     summary.append(add);
     section.append(summary);
 
-    // Where each conversation works: a card per checkout, as Orca draws a worktree, so work
-    // running side by side in one project reads as one place with several conversations.
-    const places = new Map();
-    for (const thread of project.threads) {
-      const key = thread.cwd || project.root;
-      if (!places.has(key)) places.set(key, []);
-      places.get(key).push(thread);
-    }
-    // The primary checkout is always there, with or without a conversation in it: it is where a
-    // thread starts from the project's own plus, and a project is not an empty heading.
-    const ordered = new Map();
-    if (![...places.values()].some((threads) => threads.some((th) => !th.worktree))) {
-      ordered.set(project.root, []);
-    }
-    for (const [cwd, threads] of places) ordered.set(cwd, threads);
-    const branchCounts = new Map();
-    const checkouts = Array.from(ordered, ([cwd, threads]) => {
-      // The primary checkout is named by the branch it is on now, which `git` reads each time;
-      // a conversation's branch is only what it was when that conversation began, and is all
-      // there is to say once the folder is gone.
-      const primary = cwd === project.root && !threads.some((th) => th.worktree);
-      const now = (primary && !project.missing) || !threads[0];
-      const branch = (now ? project.branch : threads[0].branch) || "";
-      branchCounts.set(branch, (branchCounts.get(branch) ?? 0) + 1);
-      return { cwd, threads, branch };
-    });
-    for (const checkout of checkouts) {
-      const showFolder = checkout.cwd !== project.root &&
-        (!checkout.branch || branchCounts.get(checkout.branch) > 1);
-      section.append(place(project, checkout, showFolder));
+    if (!there) for (const [checkout, showFolder] of checkoutsOf(project)) section.append(place(project, checkout, showFolder));
+    for (const other of others) {
+      for (const [checkout, showFolder] of checkoutsOf(other.project)) section.append(place(other.project, checkout, showFolder, other.there));
     }
     host.append(section);
   }
 }
+
+/// Where each conversation works: a card per checkout, as Orca draws a worktree, so work
+/// running side by side in one project reads as one place with several conversations.
+function checkoutsOf(project) {
+  const places = new Map();
+  for (const thread of project.threads) {
+    const key = thread.cwd || project.root;
+    if (!places.has(key)) places.set(key, []);
+    places.get(key).push(thread);
+  }
+  // The primary checkout is always there, with or without a conversation in it: it is where a
+  // thread starts from the project's own plus, and a project is not an empty heading.
+  const ordered = new Map();
+  if (![...places.values()].some((threads) => threads.some((th) => !th.worktree))) {
+    ordered.set(project.root, []);
+  }
+  for (const [cwd, threads] of places) ordered.set(cwd, threads);
+  const branchCounts = new Map();
+  const checkouts = Array.from(ordered, ([cwd, threads]) => {
+    // The primary checkout is named by the branch it is on now, which `git` reads each time;
+    // a conversation's branch is only what it was when that conversation began, and is all
+    // there is to say once the folder is gone.
+    const primary = cwd === project.root && !threads.some((th) => th.worktree);
+    const now = (primary && !project.missing) || !threads[0];
+    const branch = (now ? project.branch : threads[0].branch) || "";
+    branchCounts.set(branch, (branchCounts.get(branch) ?? 0) + 1);
+    return { cwd, threads, branch };
+  });
+  return checkouts.map((checkout) => [checkout, checkout.cwd !== project.root &&
+    (!checkout.branch || branchCounts.get(checkout.branch) > 1)]);
+}
+
+/// The projects as the list has them: this computer's, each with the same repository on another
+/// computer under it, then what only another computer has. The same repository is the same GitHub
+/// name, never the same folder name, which two unrelated projects can share.
+function listedProjects() {
+  const repository = (project) => (project.github || "").toLowerCase();
+  const listed = state.navigationProjects.map((project) => ({ project, there: null, others: [] }));
+  for (const peer of machines.known) {
+    const there = machines.at.get(peer.key);
+    if (!there?.read) continue;
+    const far = { key: peer.key, name: peer.name, live: there.live, tasks: there.tasks, error: there.error };
+    for (const project of there.navigation) {
+      const same = repository(project) && listed.find((row) => repository(row.project) === repository(project));
+      if (same) same.others.push({ project, there: far });
+      else listed.push({ project, there: far, others: [{ project, there: far }] });
+    }
+  }
+  return listed;
+}
+
+function machineBadge(there) {
+  const badge = text("span", "badge machine-badge", there.name);
+  badge.setAttribute("title", there.error ? peerSaid(there.error) : t("On {name}").replace("{name}", there.name));
+  return badge;
+}
+
+const openThere = (there, thread = null) => call("peer_open", { key: there.key, thread });
+
+/// A conversation made on the other computer, in the place that project uses there, and opened
+/// in that computer's window.
+async function startThere(project, there) {
+  try {
+    const id = await native("peer_call", { key: there.key, command: "new_thread", args: { root: project.root } });
+    if (id) await openThere(there, id);
+  } catch (error) {
+    report(peerSaid(error));
+  }
+}
+
+const farNew = (project, there) => ({
+  key: `new-${there.key}`, label: t("New thread on {name}").replace("{name}", there.name), icon: "plus",
+  disabled: Boolean(there.error) || project.missing, run: () => startThere(project, there),
+});
+const farMenu = (project, there, thread = null) => [
+  { key: "open", label: "Open", icon: "message", run: () => openThere(there, thread) },
+  farNew(project, there),
+];
 
 call("agent_icons", {}).then((icons) => {
   state.icons = icons || {};
@@ -1853,11 +1917,11 @@ function restingRow(thread, resting, open, toggle) {
 }
 
 /// The seat a sidebar row stands for, where it is working.
-const seatOf = (thread, used) => state.live.find((s) =>
+const seatOf = (thread, used, live = state.live) => live.find((s) =>
   s.thread_id === thread.id && (used.lead ? s.lead : !s.lead && s.role === used.role));
 
 /// One member: what it is doing if it is working, else when it last took a seat.
-function member(thread, used) {
+function member(thread, used, live) {
   const row = text("div", "member");
   row.dataset.live = String(used.live > 0);
   row.append(drawn(used.live > 0 ? "loader" : "dot", "state"));
@@ -1871,7 +1935,7 @@ function member(thread, used) {
   const work = used.lead ? duty(used.role) : "";
   if (work) row.append(text("span", "duty", work));
   row.append(text("span", "model", [used.agent, used.model].filter(Boolean).join(" · ")));
-  const seat = seatOf(thread, used);
+  const seat = seatOf(thread, used, live);
   const what = seat?.doing?.split("\n")[0] || seat?.title;
   if (used.live > 0 && what) row.append(text("span", "doing", what));
   if (used.seats > 1) row.append(text("span", "times", `×${used.seats}`));
@@ -1900,24 +1964,30 @@ function task(item) {
 
 /// One checkout's card: its branch, and the conversations working in it — or, folded, one
 /// mark each.
-function place(project, { cwd, threads, branch }, showFolder) {
-  const key = `fold:${project.id}:${cwd}`;
+/// `there` is the other computer the checkout is on, or null for this one.
+function place(project, { cwd, threads, branch }, showFolder, there = null) {
+  const key = `fold:${there ? `${there.key}:` : ""}${project.id}:${cwd}`;
   const folded = state.open.has(key);
   const card = text("div", "place");
   // The primary checkout is where the project's own folder is looked at, a conversation or not.
   const primary = !threads.some((th) => th.worktree) && cwd === project.root;
-  const here = primary && state.workspace?.project === project.id;
-  card.dataset.current = String(here || threads.some((t) => t.id === state.thread));
+  const here = !there && primary && state.workspace?.project === project.id;
+  if (there) {
+    card.dataset.machine = there.key;
+    card.dataset.away = String(Boolean(there.error));
+  }
+  card.dataset.current = String(here || !there && threads.some((t) => t.id === state.thread));
   const head = document.createElement("button");
   head.type = "button";
   head.className = "place-head";
   const live = threads.some((t) => ["working", "background", "needs_you"].includes(t.status));
   head.append(text("span", live ? "dot live" : "dot", ""));
   const folder = showFolder ? cwd.split(/[\\/]/).filter(Boolean).pop() || cwd : "";
-  head.setAttribute("title", `${branch || t("no branch")}\n${cwd}`);
-  head.append(drawn("git-branch", "icon"));
+  head.setAttribute("title", `${branch || t("no branch")}\n${there ? `${there.name}: ` : ""}${cwd}`);
+  // Another computer's name comes first and whole; it is the branch that gives way.
+  head.append(there ? machineBadge(there) : drawn("git-branch", "icon"));
   head.append(text("span", "name", branch || folder || t("no branch")));
-  if (!threads[0]?.worktree) head.append(text("span", "badge", t("primary")));
+  if (!there && !threads[0]?.worktree) head.append(text("span", "badge", t("primary")));
   if (branch && folder) head.append(text("span", "checkout-folder", folder));
   head.append(text("span", "tally", String(threads.length)));
   const fold = drawn(folded ? "chevron-right" : "chevron-down", "fold");
@@ -1927,7 +1997,7 @@ function place(project, { cwd, threads, branch }, showFolder) {
     remember("open", [...state.open]);
     drawSidebar();
   };
-  if (primary && !PEER) {
+  if (primary && !PEER && !there) {
     // The card opens the checkout; folding the conversations under it is the arrow's.
     head.addEventListener("click", () => openWorkspace(project));
     fold.addEventListener("click", (event) => {
@@ -1938,7 +2008,8 @@ function place(project, { cwd, threads, branch }, showFolder) {
     head.addEventListener("click", toggle);
   }
   const checkout = { cwd, threads, branch };
-  menuOn(head, () => placeMenu(project, checkout, { primary, folded, toggle }));
+  const menu = () => (there ? farMenu(project, there) : placeMenu(project, checkout, { primary, folded, toggle }));
+  menuOn(head, menu);
   card.append(head);
   if (folded) {
     // Folded, one line: who has worked here, and only what needs looking at.
@@ -1960,13 +2031,13 @@ function place(project, { cwd, threads, branch }, showFolder) {
         marks.append(flag);
       }
     }
-    marks.addEventListener("click", () => threads[0] && select(threads[0].id));
-    menuOn(marks, () => placeMenu(project, checkout, { primary, folded, toggle }));
+    marks.addEventListener("click", () => threads[0] && (there ? openThere(there, threads[0].id) : select(threads[0].id)));
+    menuOn(marks, menu);
     card.append(marks);
     return card;
   }
   for (const thread of threads) {
-    if (renaming("thread", thread.id)) {
+    if (!there && renaming("thread", thread.id)) {
       // A field cannot sit inside a button, so the row is the field while the name is typed.
       const row = text("div", "renaming");
       row.append(drawn(MARKS[thread.status] || "circle", "state"));
@@ -1980,7 +2051,7 @@ function place(project, { cwd, threads, branch }, showFolder) {
     row.className = "thread";
     row.dataset.status = thread.status;
     if (thread.archived) row.dataset.archived = "true";
-    row.setAttribute("aria-current", String(thread.id === state.thread));
+    row.setAttribute("aria-current", String(!there && thread.id === state.thread));
     const mark = drawn(MARKS[thread.status] || "circle", "state");
     mark.setAttribute("title", t(STATES[thread.status] || thread.status));
     row.append(mark);
@@ -2010,12 +2081,13 @@ function place(project, { cwd, threads, branch }, showFolder) {
       put.setAttribute("title", t("archived"));
       row.append(put);
     }
-    menuOn(row, () => threadMenu(project, thread));
+    menuOn(row, () => (there ? farMenu(project, there, thread.id) : threadMenu(project, thread)));
     if (thread.status === "working" && thread.seats > 1) {
       row.append(text("span", "seats", `${thread.seats}`));
     }
     if (thread.terminal) row.append(drawn("terminal", "term"));
-    const running = state.tasks.some((item) => item.thread_id === thread.id);
+    const { live: seats, tasks } = there || state;
+    const running = tasks.some((item) => item.thread_id === thread.id);
     const open = (team.length > 1 || running) && expanded(thread);
     if (team.length > 1 || running) {
       const working = team.filter((m) => m.live > 0).length;
@@ -2032,7 +2104,7 @@ function place(project, { cwd, threads, branch }, showFolder) {
       row.append(chip);
     }
     row.append(text("span", "since", since(thread.running_since || thread.updated_at)));
-    row.addEventListener("click", () => select(thread.id));
+    row.addEventListener("click", () => (there ? openThere(there, thread.id) : select(thread.id)));
     card.append(row);
     if (open) {
       const list = text("div", "team");
@@ -2042,9 +2114,9 @@ function place(project, { cwd, threads, branch }, showFolder) {
       const key = `resting:${thread.id}`;
       const all = !folds || state.expanded.get(key) === true;
       for (const used of all ? team : team.filter((m) => !resting.includes(m))) {
-        list.append(member(thread, used));
-        const live = seatOf(thread, used);
-        for (const item of tasksOf(live)) list.append(task(item));
+        list.append(member(thread, used, seats));
+        const live = seatOf(thread, used, seats);
+        for (const item of tasksOf(live, tasks)) list.append(task(item));
       }
       if (folds) list.append(restingRow(thread, resting, all, () => {
         state.expanded.set(key, !all);
@@ -14120,9 +14192,9 @@ const machines = { known: [], shown: null, at: new Map() };
 const floorOf = () => machines.at.get(machines.shown) || state;
 const shownMachine = () => machines.known.find((peer) => peer.key === machines.shown) || null;
 const freshMachine = () => ({
-  projects: [], live: [], tasks: [], talk: [], flown: new Map(), mailSeen: new Set(),
+  projects: [], navigation: [], live: [], tasks: [], talk: [], flown: new Map(), mailSeen: new Set(),
   officeLast: null, officeWrap: new Map(), officeLeaving: new Map(), officeHidden: new Set(), officeNew: new Map(), officeUntil: 0,
-  read: false, stale: false, busy: false, connected: false, error: "",
+  read: false, stale: false, busy: false, next: 0, connected: false, error: "", listed: "",
 });
 
 function knowMachines(known) {
@@ -14132,13 +14204,16 @@ function knowMachines(known) {
   if (machines.shown && !machines.at.has(machines.shown)) machines.shown = null;
   state.officeSig = "";
   if (state.office) drawOffice();
+  drawSidebar();
   void watchMachines();
 }
 
-/// Another computer is asked only while the office is on screen; its link closes by itself a
-/// minute after the last look (`peers.rs`).
+/// Another computer is asked while the window can be seen, since the list at the side has its
+/// conversations; its link closes by itself a minute after the last look (`peers.rs`). What moves
+/// there is read at most every two seconds.
 async function watchMachines() {
-  if (!state.office || state.settings || state.panel || document.hidden) return;
+  if (document.hidden) return;
+  const inOffice = state.office && !state.settings && !state.panel;
   await Promise.all(machines.known.map(async ({ key }) => {
     const there = machines.at.get(key);
     if (!there || there.busy) return;
@@ -14149,21 +14224,37 @@ async function watchMachines() {
       there.connected = moved.connected;
       there.error = moved.connected ? "" : moved.error || "";
       if (moved.all || moved.threads.length) there.stale = true;
-      if (there.connected && (there.stale || !there.read)) {
-        const [projects, live, tasks, talk] = await Promise.all([
-          ask("sidebar", { limit: 30, archived: false }), ask("live_seats"), ask("live_tasks"),
+      if (there.connected && (there.stale || !there.read) && Date.now() >= there.next) {
+        there.next = Date.now() + 2000;
+        // Before the read: what moves while it is under way is read next.
+        there.stale = false;
+        const [projects, residents, live, tasks, talk] = await Promise.all([
+          ask("sidebar", { limit: 30, archived: false }), ask("residents"), ask("live_seats"), ask("live_tasks"),
           ask("chatter", { since: Date.now() - CHATTER_MS }),
         ]);
-        Object.assign(there, { projects: projects || [], live: live || [], tasks: tasks || [], talk: talk || [], read: true, stale: false });
+        Object.assign(there, {
+          projects: projects || [], navigation: navigationOf(projects || [], residents || []),
+          live: live || [], tasks: tasks || [], talk: talk || [], read: true,
+        });
       }
     } catch (error) {
+      there.stale = true;
       there.connected = false;
       there.error = String(error);
     } finally {
       there.busy = false;
     }
   }));
-  if (state.office && machines.known.length) drawOffice();
+  let moved = false;
+  for (const there of machines.at.values()) {
+    const listed = JSON.stringify([there.navigation, there.live, there.tasks, there.error]);
+    if (listed === there.listed) continue;
+    there.listed = listed;
+    moved = true;
+  }
+  // A name being typed is not taken away.
+  if (moved && !state.renaming) drawSidebar();
+  if (inOffice && machines.known.length) drawOffice();
 }
 if (!PEER) setInterval(watchMachines, 1000);
 
@@ -15746,6 +15837,16 @@ function peerLink({ connected, error }) {
   peerRead.down = down;
 }
 
+function navigationOf(projects, residents) {
+  const theirs = new Set(residents.map((resident) => resident.thread_id));
+  const homes = new Set(residents.map((resident) => resident.home));
+  return projects.flatMap((project) => {
+    const threads = project.threads.filter((thread) => !theirs.has(thread.id));
+    if (!threads.length && homes.has(project.root)) return [];
+    return [threads.length !== project.threads.length ? { ...project, threads } : project];
+  });
+}
+
 async function refresh(full) {
   syncDraft();
   const [projects, prompts, folders, residents] = await Promise.all([
@@ -15761,16 +15862,9 @@ async function refresh(full) {
   state.residents = residents ?? state.residents;
   // Residents use ordinary thread records for their history and activity. Their conversations
   // open via Assistant, while any ordinary threads in the same folder retain project navigation.
-  const residentThreads = new Set(state.residents.map((resident) => resident.thread_id));
-  const residentHomes = new Set(state.residents.map((resident) => resident.home));
-  const privateRoots = new Set(residentHomes);
-  state.navigationProjects = state.projects.flatMap((project) => {
-    const threads = project.threads.filter((thread) => !residentThreads.has(thread.id));
-    const hasResident = threads.length !== project.threads.length;
-    if (!threads.length && residentHomes.has(project.root)) return [];
-    privateRoots.delete(project.root);
-    return [hasResident ? { ...project, threads } : project];
-  });
+  const privateRoots = new Set(state.residents.map((resident) => resident.home));
+  state.navigationProjects = navigationOf(state.projects, state.residents);
+  for (const project of state.navigationProjects) privateRoots.delete(project.root);
   state.folders = (folders || []).filter((folder) => !privateRoots.has(folder.root));
   // The list is what the person opened the window for: it is drawn as soon as it is read, and
   // again once the seats and tasks that mark it are known. Nothing slower stands before it.

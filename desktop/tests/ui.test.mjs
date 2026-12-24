@@ -8478,15 +8478,15 @@ test("what is said of another computer is in the window's language, with its nam
   assert.match(el("office-body").render(), /Mac Studio との接続が切れました/);
 });
 
-test("the office names no computers until another is added, and another computer is not asked behind a conversation", async () => {
+test("the office names no computers until another is added, and another computer is read again only when something moved there", async () => {
   const alone = await open({ sidebar: recorded.sidebar });
   assert.equal(alone.el("office-machines").hidden, true);
   const { el, calls, intervals } = await openBeside({ sidebar: [farProject()] }, { sidebar: recorded.sidebar, thread: recorded.thread });
   await select_(el);
-  const asked = () => calls.filter(([name]) => name.startsWith("peer_")).length;
+  const asked = () => calls.filter(([name]) => name === "peer_call").length;
   const before = asked();
   await intervals.find(({ fn }) => fn.name === "watchMachines").fn();
-  assert.equal(asked(), before);
+  assert.equal(asked(), before, "nothing moved there, so nothing is read again");
 });
 
 test("another computer's window opens at the conversation it was asked for", async () => {
@@ -8519,4 +8519,61 @@ test("a file of another computer is read without a way to save it, and a web lin
   await settle();
   assert.deepEqual(calls.filter(([name]) => name === "open_web").map(([, args]) => args.url), ["https://example.com/a"]);
   assert.match(el("notice").textContent, /on the other computer/);
+});
+
+const repository = (name, github, id, title, branch = "main") => ({
+  ...structuredClone(recorded.sidebar[0]), id: `${id}-project`, name, root: `/work/${id}`, github, branch,
+  threads: [{ ...structuredClone(recorded.sidebar[0].threads[0]), id, title, cwd: `/work/${id}`, branch, worktree: false }],
+});
+const headings = (el) => el("projects").querySelectorAll(".project");
+
+test("the same repository on two computers is one project, and the other one's checkout carries its name", async () => {
+  const { el, calls } = await openBeside(
+    { sidebar: [repository("orochi-studio", "Moon/Orochi", "far", "Login page", "feature/login"), repository("orochi", undefined, "namesake", "Not the same")] },
+    { sidebar: [repository("orochi", "moon/orochi", "near", "Home screen")] },
+  );
+  await settle();
+  assert.equal(headings(el).length, 2, "one repository, and a folder that only shares its name");
+  const [merged, alone] = headings(el);
+  const cards = merged.querySelectorAll(".place");
+  assert.equal(cards.length, 2);
+  assert.doesNotMatch(cards[0].render(), /Mac Studio/);
+  assert.match(cards[0].render(), /Home screen/);
+  assert.match(cards[1].querySelectorAll(".machine-badge")[0].textContent, /Mac Studio/);
+  assert.match(cards[1].render(), /feature\/login[\s\S]*Login page/);
+  assert.match(alone.render(), /Mac Studio[\s\S]*Not the same/);
+  cards[1].querySelectorAll(".thread")[0].dispatch("click");
+  await settle();
+  assert.deepEqual(calls.find(([name]) => name === "peer_open")[1], { key: STUDIO.key, thread: "far" });
+  cards[1].querySelectorAll(".thread")[0].dispatch("contextmenu", { clientX: 1, clientY: 1 });
+  assert.deepEqual(el("context-menu").querySelectorAll("button").map((b) => b.dataset.action), ["open", `new-${STUDIO.key}`],
+    "nothing this window would do to its own store");
+});
+
+test("a thread started on another computer is made there and opened in its window", async () => {
+  const { el, calls } = await openBeside(
+    { sidebar: [repository("game", "moon/game", "far", "Boss fight")], new_thread: () => "fresh" },
+    { sidebar: [] },
+  );
+  await settle();
+  headings(el)[0].querySelectorAll(".add")[0].dispatch("click", { preventDefault() {}, stopPropagation() {} });
+  await settle();
+  assert.ok(!calls.some(([name]) => name === "new_thread"), "never made here");
+  const made = calls.find(([name, args]) => name === "peer_call" && args.command === "new_thread");
+  assert.deepEqual(made[1].args, { root: "/work/far" });
+  assert.deepEqual(calls.find(([name]) => name === "peer_open")[1], { key: STUDIO.key, thread: "fresh" });
+});
+
+test("a computer that went away keeps its rows, marked, in the list", async () => {
+  let link = { all: false, threads: [], connected: true, error: null };
+  const { el, intervals } = await openBeside(
+    { sidebar: [repository("game", "moon/game", "far", "Boss fight")] },
+    { sidebar: [], peer_changed: () => link },
+  );
+  await settle();
+  link = { all: false, threads: [], connected: false, error: "The link to Mac Studio was lost. Trying again." };
+  await intervals.find(({ fn }) => fn.name === "watchMachines").fn();
+  const card = el("projects").querySelectorAll(".place")[0];
+  assert.equal(card.dataset.away, "true");
+  assert.match(card.render(), /Boss fight/);
 });

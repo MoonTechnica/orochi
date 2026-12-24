@@ -29,10 +29,17 @@ window "Mac Studio — Orochi"  ──peer_call──▶  peers.rs (this compute
   side does not offer, answered with nothing. A new command the page polls for belongs in one of
   the two or on the server's whitelist.
 
+- **The project list of the main window has every computer's checkouts.** A project here and one
+  there are the same where their GitHub repository is (`owner/name`, never the folder's name): they
+  are one heading, and the other computer's checkout is a card under it with that computer's name
+  as a badge. A project that is only there is listed after this computer's. Nothing is synchronized:
+  a card is that computer's folder, branch and conversations. Choosing a conversation opens it in
+  that computer's window; *New thread on …* makes one there, in the place that project uses. The
+  main window reads the others while it can be seen, at most every two seconds and only when
+  something moved; one that went away keeps its rows, dimmed.
 - **The Office of the main window shows one computer at a time.** Once another computer is added,
   its header names each of them, with how many conversations wait for the person there; a computer
-  that cannot be reached is marked and says why. The main window reads the other computers only
-  while the Office is on screen, and a room of another one opens in that computer's window, at that
+  that cannot be reached is marked and says why. A room of another one opens in that computer's window, at that
   conversation. Each window has a link of its own (`Peers::changed` takes the window), since what
   moved is told once.
 
@@ -75,6 +82,9 @@ Not built yet:
 
 ## Known limits
 
+- A repository that is not on GitHub is not recognised as the same one, and two clones of one
+  repository on this computer take the other computer's checkout under the first of them.
+- Activity and Search in the main window list this computer's conversations only.
 - A computer that came up on another port than 47821 (that port was taken), or whose Tailscale
   address changed, has to be paired again.
 - The window reads the whole conversation (gzipped) each time it moves, one read at a time and at
@@ -90,7 +100,8 @@ Not built yet:
 - **Run by hand on one Mac over loopback**, a debug window against `orochi-remote --demo-data`: the
   peer window opened, listed the demo conversations, drew pictures and a recording, and sent a message
   that the other side's host took up, while the main window stayed on its own data.
-- **Looked at in a browser** with made-up answers: the Office switched between computers, one that
+- **Looked at in a browser** with made-up answers: the Office switched between computers, the
+  project list with the same repository on two of them, one that
   cannot be reached, a narrow window, and a peer window opened at a conversation.
 - **Not verified:** the Office's switch in the real window, two real computers, a real tailnet, a computer that sleeps while its window is
   open, Windows and Linux.
