@@ -8,6 +8,7 @@ pub mod demo;
 pub mod extensions;
 pub mod files;
 pub mod media;
+pub mod peers;
 pub mod remote;
 
 pub mod remote_login;

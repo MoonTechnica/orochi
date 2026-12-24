@@ -204,6 +204,7 @@ started in one can be continued, answered or stopped in the other.
   ([what was built and what was verified](docs/desktop-ide-20261215.md): automated tests and a
   browser preview, not yet run in the installed window)
 - A built-in browser tab, and an optional phone view over loopback or Tailscale (off by default)
+- Another computer's conversations in a window of their own, over Tailscale ([what is built and what was verified](docs/desktop-remote-design.md): not yet run between two real computers)
 - First-launch **Setup**: what is missing, one-click installs, and a Sign in… button for each CLI
 
 More under [Desktop window](#desktop-window).

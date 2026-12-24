@@ -2958,6 +2958,7 @@ dependencies = [
  "orochi",
  "portable-pty",
  "qrcode",
+ "reqwest 0.12.28",
  "rusqlite",
  "serde",
  "serde_json",

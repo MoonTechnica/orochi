@@ -184,6 +184,11 @@ body.resizing { cursor: col-resize; user-select: none; -webkit-user-select: none
 /* The product's name heads the sidebar; settings sit at its foot, one button. */
 #brand { display: flex; align-items: center; gap: 8px; padding: 2px 8px 10px; font-weight: 600; font-size: 14px; color: var(--text); }
 #brand-mark { flex: none; border-radius: 5px; }
+#computer { display: flex; align-items: center; gap: 4px; margin-left: auto; min-width: 0; padding: 2px 6px; font-size: 12px; font-weight: 500; color: var(--muted); }
+#computer .computer-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#computer svg { flex: none; width: 12px; height: 12px; }
+#app[data-peer="true"] #computer { border-color: var(--brand); color: var(--text); }
+.peer-add .peer-link { flex: 1; min-width: 0; }
 #settings-btn { display: flex; align-items: center; gap: 8px; width: 100%; border: 0; border-radius: 6px; padding: 6px 8px; text-align: left; color: var(--text); font-size: 13px; }
 #settings-btn:hover, #settings-btn[aria-current="page"] { background: var(--line); }
 #projects { flex: 1; overflow: auto; padding-bottom: 8px; }

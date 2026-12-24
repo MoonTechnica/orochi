@@ -2,7 +2,35 @@
 // things it changes — a queued turn, an answer, a control, what has been seen — are rows the
 // core acts on. Polling is `changed()`, which names the threads something happened in, so a
 // quiet second costs one small query rather than a re-read of the conversation.
-const invoke = window.__TAURI__.core.invoke;
+const native = window.__TAURI__.core.invoke;
+
+// Another computer's window (docs/desktop-remote-design.md): the same page, told before it runs
+// whose it is. Everything it asks goes to that computer through `peer_call`; what is this
+// computer's own (a notification, the list of computers) stays here, and what the window asks by
+// itself and the other side does not offer is answered with nothing rather than an error.
+const PEER = window.OROCHI_PEER || null;
+const HERE = new Set(["notify", "peers", "peer_open", "peer_upload"]);
+const NOT_ASKED = {
+  badge: null, touch_active: null, update_check: null, setup_status: null, pending_logins: [],
+  reconcile_login: null, refresh_quota: null, tree_refresh: null, browser_status: null,
+  simulator_devices: [], scm_changes: null, desktop_work_notifications: null,
+};
+const NOT_REMOTE = "That can only be done on the computer itself.";
+async function peerInvoke(name, args) {
+  if (HERE.has(name)) return native(name, args);
+  if (name in NOT_ASKED) return NOT_ASKED[name];
+  if (name === "changed") {
+    const moved = await native("peer_changed", { key: PEER.key });
+    peerLink(moved);
+    return moved.all ? [state.thread, ...moved.threads] : moved.threads;
+  }
+  try {
+    return await native("peer_call", { key: PEER.key, command: name, args: args || {} });
+  } catch (error) {
+    throw t(String(error));
+  }
+}
+const invoke = PEER ? peerInvoke : native;
 
 const el = (id) => document.getElementById(id);
 const call = async (name, args) => {
@@ -693,11 +721,24 @@ const WORDS = {
     "Set up Orochi": "Orochi の初期設定",
     Storage: "保存場所",
     "Orochi mobile app": "Orochi モバイルアプリ",
+    "Other computers": "他のコンピューター",
+    "Open another computer's conversations in a window here, over Tailscale. On that computer, open Settings → Orochi mobile app, turn on access, show the QR code, copy the link and paste it here.": "Tailscale 経由で、別のコンピューターの会話をこのコンピューターのウィンドウで開きます。相手のコンピューターで「設定 → Orochi モバイルアプリ」を開き、接続を許可して QR コードを表示し、リンクをコピーしてここに貼り付けてください。",
+    "Pairing link": "ペアリングリンク",
+    "Add computer": "コンピューターを追加",
+    "Remove? It has to be paired again": "削除しますか？再度ペアリングが必要になります",
+    "Removed here. That computer could not be reached, so it still lists this one until it is revoked there.": "この画面からは削除しました。相手に接続できなかったため、相手側の一覧には残っています。相手側で取り消してください。",
+    "Choose the computer to look at": "表示するコンピューターを選ぶ",
+    "Sending {name}…": "{name} を送っています…",
+    "That can only be done on the computer itself.": "この操作は、そのコンピューター本体でのみ行えます。",
+    "That computer no longer accepts this one. Remove it in Settings and pair again.": "相手のコンピューターがこのコンピューターを受け付けなくなりました。設定から削除して、もう一度ペアリングしてください。",
+    "The code was wrong, already used, or older than five minutes. Make a new one.": "コードが違うか、使用済みか、5分を過ぎています。新しいコードを作ってください。",
+    "That link is this computer's own": "これはこのコンピューター自身のリンクです",
+    "That is not a pairing link. It starts with orochi://pair?": "ペアリングリンクではありません。orochi://pair? で始まるリンクを貼り付けてください",
     "Clone folder for the phone": "スマートフォンからのクローン先フォルダ",
     "Choose…": "選択…",
     "Clear": "解除",
     "Not chosen: a phone cannot clone a repository.": "未選択です。スマートフォンからはリポジトリをクローンできません。",
-    "Allow a phone to connect over Tailscale": "Tailscale 経由でスマートフォンからの接続を許可する",
+    "Allow a phone or another computer to connect over Tailscale": "Tailscale 経由でスマートフォンや他のコンピューターからの接続を許可する",
     "Start mobile server at login": "ログイン時にモバイルサーバーを起動",
     "Let a paired phone open a terminal": "ペアリングしたスマホからターミナルを開けるようにする",
     "A phone's terminal is a shell on this Mac in the conversation's folder, as the window's terminal tab is. Turning this off ends any a phone has open.": "スマホのターミナルは、ウィンドウのターミナルタブと同じく、この Mac の会話のフォルダで動くシェルです。オフにすると、スマホで開いているものも終わります。",
@@ -2083,6 +2124,13 @@ function closeMenu() {
 /// hint, on }` or `"sep"`; `on` is a tick, for a setting shown as a menu line.
 function openMenu(event, items) {
   closeMenu();
+  // Another computer's window leaves out what only that computer can do, and the line such an
+  // item would have left with nothing on one side of it.
+  if (PEER) {
+    items = items
+      .filter((item) => !item.local)
+      .filter((item, i, all) => item !== "sep" || (i > 0 && i < all.length - 1 && all[i - 1] !== "sep"));
+  }
   const menu = el("context-menu");
   for (const item of items) {
     if (item === "sep") {
@@ -2310,11 +2358,11 @@ function threadMenu(project, thread) {
       : []),
     "sep",
     {
-      key: "terminal", label: "Open in Terminal", icon: "terminal",
+      local: true, key: "terminal", label: "Open in Terminal", icon: "terminal",
       run: () => call("open_terminal", { thread: thread.id }),
     },
     {
-      key: "reveal", label: "Reveal in Finder", icon: "folder-open",
+      local: true, key: "reveal", label: "Reveal in Finder", icon: "folder-open",
       run: () => call("open_folder", { root: thread.cwd || project.root }),
     },
     { key: "copy", label: "Copy ID", icon: "copy", run: () => copyText(thread.id) },
@@ -2340,7 +2388,7 @@ function threadMenu(project, thread) {
       },
     },
     {
-      key: "delete", label: "Delete conversation", icon: "trash", danger: true,
+      local: true, key: "delete", label: "Delete conversation", icon: "trash", danger: true,
       disabled: held || thread.terminal,
       hint: held ? "stop it first" : thread.terminal ? "open in a terminal" : null,
       run: async () => {
@@ -2379,14 +2427,14 @@ function placeMenu(project, { cwd, threads, branch }, { primary, folded, toggle 
         }]
       : []),
     "sep",
-    { key: "reveal", label: "Reveal in Finder", icon: "folder-open", run: () => call("open_folder", { root: cwd }) },
+    { local: true, key: "reveal", label: "Reveal in Finder", icon: "folder-open", run: () => call("open_folder", { root: cwd }) },
     { key: "copy", label: "Copy path", icon: "copy", run: () => copyText(cwd) },
     ...(branch ? [{ key: "copy-branch", label: "Copy branch name", icon: "git-branch", run: () => copyText(branch) }] : []),
     ...(own
       ? [
           "sep",
           {
-            key: "delete", label: "Delete worktree", icon: "trash", danger: true,
+            local: true, key: "delete", label: "Delete worktree", icon: "trash", danger: true,
             disabled: held,
             hint: held ? "stop it first" : null,
             run: async () => {
@@ -2411,7 +2459,7 @@ function placeMenu(project, { cwd, threads, branch }, { primary, folded, toggle 
 /// The list itself, where no row is: what is added to it and what it shows.
 function sidebarMenu() {
   return [
-    { key: "add", label: "Add a project", icon: "plus", run: () => addProject() },
+    { local: true, key: "add", label: "Add a project", icon: "plus", run: () => addProject() },
     { key: "new", label: "New thread", icon: "pencil", run: () => el("new-thread").click?.() },
     "sep",
     {
@@ -2480,9 +2528,9 @@ function fileMenu(thread, path, { dir = false, missing = false, open = null, tre
   return [
     ...(tree && there
       ? [
-          { key: "new-file", label: "New file…", icon: "file", run: () => makeEntry(thread, parent, false) },
-          { key: "new-folder", label: "New folder…", icon: "folder-open", run: () => makeEntry(thread, parent, true) },
-          { key: "rename", label: "Rename…", icon: "pencil", run: () => renameEntry(thread, path) },
+          { local: true, key: "new-file", label: "New file…", icon: "file", run: () => makeEntry(thread, parent, false) },
+          { local: true, key: "new-folder", label: "New folder…", icon: "folder-open", run: () => makeEntry(thread, parent, true) },
+          { local: true, key: "rename", label: "Rename…", icon: "pencil", run: () => renameEntry(thread, path) },
           "sep",
         ]
       : []),
@@ -2491,10 +2539,10 @@ function fileMenu(thread, path, { dir = false, missing = false, open = null, tre
       ? [{ key: "tab", label: "Open in a tab", icon: "columns", run: () => openFileTab(path) }]
       : []),
     ...(!dir && there
-      ? [{ key: "editor", label: "Open in editor", icon: "pencil", run: () => call("open_path", { thread, path, reveal: false }) }]
+      ? [{ local: true, key: "editor", label: "Open in editor", icon: "pencil", run: () => call("open_path", { thread, path, reveal: false }) }]
       : []),
     ...(there
-      ? [{ key: "reveal", label: "Reveal in Finder", icon: "folder-open", run: () => call("open_path", { thread, path, reveal: true }) }]
+      ? [{ local: true, key: "reveal", label: "Reveal in Finder", icon: "folder-open", run: () => call("open_path", { thread, path, reveal: true }) }]
       : []),
     "sep",
     { key: "mention", label: "Mention in the message", icon: "message", run: () => mention(path) },
@@ -2536,8 +2584,8 @@ function tabMenu(id, g) {
     ...(tab?.kind === "file" && tab.path
       ? [
           "sep",
-          { key: "editor", label: "Open in editor", icon: "pencil", run: () => call("open_path", { thread: tabs.thread, path: tab.path, reveal: false }) },
-          { key: "reveal", label: "Reveal in Finder", icon: "folder-open", run: () => call("open_path", { thread: tabs.thread, path: tab.path, reveal: true }) },
+          { local: true, key: "editor", label: "Open in editor", icon: "pencil", run: () => call("open_path", { thread: tabs.thread, path: tab.path, reveal: false }) },
+          { local: true, key: "reveal", label: "Reveal in Finder", icon: "folder-open", run: () => call("open_path", { thread: tabs.thread, path: tab.path, reveal: true }) },
           { key: "copy", label: "Copy path", icon: "copy", run: () => copyText(tab.path) },
         ]
       : []),
@@ -2556,25 +2604,25 @@ function projectMenu(project) {
     { key: "new", label: "New thread", icon: "plus", run: () => startIn(project.root, false, true) },
     { key: "new-worktree", label: "New thread in a worktree", icon: "git-branch", run: () => startIn(project.root, true, true) },
     ...(project.github && !project.missing
-      ? [{ key: "issues", label: "Issues", icon: "circle-dot", run: () => openIssues(project) }]
+      ? [{ local: true, key: "issues", label: "Issues", icon: "circle-dot", run: () => openIssues(project) }]
       : []),
     {
-      key: "rename", label: "Rename", icon: "pencil",
+      local: true, key: "rename", label: "Rename", icon: "pencil",
       run: () => {
         state.renaming = { kind: "project", id: project.id };
         drawSidebar();
       },
     },
     {
-      key: "pin", label: project.pinned ? "Unpin" : "Pin", icon: project.pinned ? "pin-off" : "pin",
+      local: true, key: "pin", label: project.pinned ? "Unpin" : "Pin", icon: project.pinned ? "pin-off" : "pin",
       run: async () => {
         await call("pin_project", { project: project.id, pinned: !project.pinned });
         await refresh(false);
       },
     },
     "sep",
-    { key: "place", label: "Where it runs…", icon: "box", run: () => openPanel("sandboxes") },
-    { key: "reveal", label: "Reveal in Finder", icon: "folder-open", run: () => call("open_folder", { root: project.root }) },
+    { local: true, key: "place", label: "Where it runs…", icon: "box", run: () => openPanel("sandboxes") },
+    { local: true, key: "reveal", label: "Reveal in Finder", icon: "folder-open", run: () => call("open_folder", { root: project.root }) },
     { key: "copy", label: "Copy path", icon: "copy", run: () => copyText(project.root) },
     "sep",
     {
@@ -2586,14 +2634,14 @@ function projectMenu(project) {
       },
     },
     {
-      key: "hide", label: "Hide project", icon: "eye-off",
+      local: true, key: "hide", label: "Hide project", icon: "eye-off",
       run: async () => {
         await call("hide_project", { project: project.id, hidden: true });
         await moveOn(inside);
       },
     },
     {
-      key: "delete", label: "Delete project", icon: "trash", danger: true,
+      local: true, key: "delete", label: "Delete project", icon: "trash", danger: true,
       disabled: held,
       hint: held ? "stop it first" : null,
       run: async () => {
@@ -4238,8 +4286,13 @@ async function openFolders() {
   el("folder").setAttribute("aria-expanded", "true");
 }
 
-/// The system's own directory picker, so the window never asks anyone to type a path.
+/// The system's own directory picker, so the window never asks anyone to type a path. It shows
+/// this computer's folders, which are nowhere on another one.
 function pickFolder() {
+  if (PEER) {
+    report(t(NOT_REMOTE));
+    return Promise.resolve(null);
+  }
   return window.__TAURI__.dialog.open({ directory: true, multiple: false, title: t("Choose a folder") });
 }
 
@@ -4294,6 +4347,7 @@ async function addProjectAt(root) {
 /// The "+" by Projects can register a folder or start a conversation from a GitHub template.
 function addProject() {
   closeFolders();
+  if (PEER) return void report(t(NOT_REMOTE));
   const dialog = el("newproject");
   const field = el("newproject-root");
   const parentField = el("newproject-parent");
@@ -5760,7 +5814,8 @@ async function notify() {
   const away = typeof document.hasFocus === "function" ? !document.hasFocus() : false;
   const said = [];
   for (const prompt of state.prompts) {
-    if (!prompt.work_notification && !state.asked.has(prompt.id) && !first) {
+    // The other computer tells its own person; this window is somebody else's screen.
+    if ((PEER || !prompt.work_notification) && !state.asked.has(prompt.id) && !first) {
       said.push([t("Needs you"), `${prompt.thread_title || prompt.project}: ${prompt.title}`]);
     }
     state.asked.add(prompt.id);
@@ -5769,7 +5824,7 @@ async function notify() {
     for (const th of threads) {
       const was = before.get(th.id);
       if (was !== "working" && was !== "background") continue;
-      if (th.status === "unread" && !th.work_completion_notice) {
+      if (th.status === "unread" && (PEER || !th.work_completion_notice)) {
         said.push([t("Finished"), th.title || t("New conversation")]);
       }
       if (th.status === "failed") said.push([t("Failed"), th.title || t("New conversation")]);
@@ -5795,11 +5850,11 @@ async function notify() {
   }
   await call("badge", { count: state.prompts.length + state.mentions.length });
   for (const [title, body] of mentioned) {
-    await call("notify", { title, body, sound: state.sound });
+    await call("notify", { title: PEER ? `${PEER.name} · ${title}` : title, body, sound: state.sound });
   }
   if (!away) return;
   for (const [title, body] of said) {
-    await call("notify", { title, body, sound: state.sound });
+    await call("notify", { title: PEER ? `${PEER.name} · ${title}` : title, body, sound: state.sound });
   }
 }
 
@@ -5840,7 +5895,8 @@ async function goToWorkNotice(id) {
   await call("see_work_notice", { id });
 }
 
-if (window.__TAURI__?.event?.listen) {
+// This computer's own work, so its own window's to announce.
+if (!PEER && window.__TAURI__?.event?.listen) {
   window.__TAURI__.event.listen("orochi-work-notice", ({ payload }) => void goToWorkNotice(payload));
   window.addEventListener("focus", workNotificationTick);
   window.addEventListener("blur", workNotificationTick);
@@ -6478,17 +6534,17 @@ function paletteCommands() {
   const go = (pane) => () => { leavePages(); showPane(pane); };
   const list = [
     ["new-thread", "New thread", "square-pen", null, () => press(el("new-thread"))],
-    ["add-project", "Add a project", "plus", null, () => addProject()],
+    !PEER && ["add-project", "Add a project", "plus", null, () => addProject()],
     ["office", "Office", "building", null, () => press(el("office-btn"))],
     ["activity", "Activity", "activity", null, () => openActivity()],
     ["brain", "Orochi Brain", "sparkles", null, () => press(el("assistant-btn"))],
-    ["settings", "Settings", "settings", `${MOD},`, () => openPanel("settings")],
+    !PEER && ["settings", "Settings", "settings", `${MOD},`, () => openPanel("settings")],
     ["shortcuts", "Keyboard shortcuts", "square", `${MOD}/`, () => openShortcuts()],
     inThread && ["file", "Find a file…", "file", `${MOD}P`, () => openQuickOpen()],
-    inThread && ["terminal", "New terminal tab", "terminal", null, () => openTerminalTab()],
-    inThread && ["browser", "New browser tab", "globe", null, () => openBrowserTab()],
-    conversation && ["agents-browser", "Watch the agents' browser", "globe", null, () => openAgentBrowserTab()],
-    inThread && ["simulator", "Open the simulator", "phone", null, () => openSimulatorTab()],
+    !PEER && inThread && ["terminal", "New terminal tab", "terminal", null, () => openTerminalTab()],
+    !PEER && inThread && ["browser", "New browser tab", "globe", null, () => openBrowserTab()],
+    !PEER && conversation && ["agents-browser", "Watch the agents' browser", "globe", null, () => openAgentBrowserTab()],
+    !PEER && inThread && ["simulator", "Open the simulator", "phone", null, () => openSimulatorTab()],
     inThread && ["split", "Split or join the view", "columns", `${MOD}\\`, () => toggleSplit()],
     conversation && ["pane-team", "Show the team", "users", null, go("team")],
     conversation && ["pane-work", "Show the work", "git-branch", null, go("work")],
@@ -8832,6 +8888,9 @@ function gauge(fraction) {
 /// Opens one of the panels over the conversation. Esc and the backdrop close it, as a dialog
 /// does; the conversation underneath is never replaced.
 async function openPanel(panel) {
+  // Settings, setup and the sandboxes are the computer's own: here they could only be changed on
+  // the wrong one.
+  if (PEER && panel !== "activity" && panel !== "search") return report(t(NOT_REMOTE));
   // Setup is a dialog of its own: it is what the window asks first, not a screen over it.
   if (panel === "setup") return openSetup();
   // Activity is a page in the conversation's place, like Settings; Search is asked for and
@@ -9019,6 +9078,7 @@ const SETTINGS_PAGES = [
   ["sandboxes", "Sandboxes"],
   ["storage", "Storage"],
   ["mobile", "Orochi mobile app"],
+  ["computers", "Other computers"],
   ["phone", "Use from a phone"],
   ["sep"],
   ["conversations", "Conversations"],
@@ -10037,7 +10097,7 @@ async function drawMobile(host) {
   });
   const label = document.createElement("label");
   label.className = "row";
-  label.append(on, text("span", null, t("Allow a phone to connect over Tailscale")));
+  label.append(on, text("span", null, t("Allow a phone or another computer to connect over Tailscale")));
   card.append(label);
   if (status.login_supported) {
     const login = document.createElement("input");
@@ -10247,6 +10307,69 @@ async function drawMobile(host) {
     list.append(row);
   }
   host.append(list);
+}
+
+/// Settings, Other computers: the ones this one opens (docs/desktop-remote-design.md). The link
+/// is made on the other computer, where a phone's is, and pasted here.
+async function drawPeers(host) {
+  const known = (await call("peers", {})) || [];
+  const card = text("div", "card peers");
+  card.dataset.name = "peers";
+  card.append(text("div", "where", t("Other computers")));
+  card.append(text("p", "note", t("Open another computer's conversations in a window here, over Tailscale. On that computer, open Settings → Orochi mobile app, turn on access, show the QR code, copy the link and paste it here.")));
+  for (const peer of known) {
+    const row = text("div", "row device");
+    row.dataset.peer = peer.key;
+    row.append(text("span", "name", peer.name), text("span", "note", peer.address));
+    const open = text("button", null, t("Open"));
+    open.type = "button";
+    open.addEventListener("click", () => call("peer_open", { key: peer.key }));
+    const remove = text("button", null, t("Remove"));
+    remove.type = "button";
+    remove.addEventListener("click", async () => {
+      if (remove.dataset.sure !== "yes") {
+        remove.dataset.sure = "yes";
+        remove.textContent = t("Remove? It has to be paired again");
+        return;
+      }
+      const told = await call("peer_remove", { key: peer.key });
+      if (told === false) report(t("Removed here. That computer could not be reached, so it still lists this one until it is revoked there."));
+      await drawComputers();
+      await drawScreen();
+    });
+    row.append(open, remove);
+    card.append(row);
+  }
+  const form = text("form", "row peer-add");
+  const link = document.createElement("input");
+  link.type = "text";
+  link.className = "peer-link";
+  link.placeholder = "orochi://pair?…";
+  link.spellcheck = false;
+  link.setAttribute("aria-label", t("Pairing link"));
+  const add = text("button", null, t("Add computer"));
+  add.type = "submit";
+  const said = text("div", "note error");
+  said.hidden = true;
+  form.append(link, add);
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault?.();
+    if (!link.value.trim() || add.disabled) return;
+    add.disabled = true;
+    said.hidden = true;
+    try {
+      await invoke("peer_add", { link: link.value });
+    } catch (error) {
+      add.disabled = false;
+      said.textContent = t(String(error));
+      said.hidden = false;
+      return;
+    }
+    await drawComputers();
+    await drawScreen();
+  });
+  card.append(form, said);
+  host.append(card);
 }
 
 /// Settings, Use from a phone: the person's browser tabs in a phone's own browser
@@ -10651,6 +10774,8 @@ async function drawSettingsPage(page, host) {
   }
   if (page === "mobile") {
     await drawMobile(host);
+  } else if (page === "computers") {
+    await drawPeers(host);
     return;
   }
   if (page === "phone") {
@@ -11681,7 +11806,7 @@ const viewToggleLabel = (file, source) => {
 const MEDIA_BASE = (window.navigator?.userAgent || "").includes("Windows")
   ? "http://orochi-media.localhost"
   : "orochi-media://localhost";
-const mediaUrl = (thread, sha) => `${MEDIA_BASE}/${thread}/${sha}`;
+const mediaUrl = (thread, sha) => `${MEDIA_BASE}/${PEER ? `peer/${PEER.key}/` : ""}${thread}/${sha}`;
 
 /// The element that plays or shows one piece of media, or a note when its bytes are gone.
 function mediaElement(d, thread) {
@@ -13545,8 +13670,8 @@ async function drawFileTab(id, panel, source, mode = null) {
       { key: "mention", label: "Add to message", icon: "message", run: () => { showTab("chat"); mention(file.path); } },
       { key: "copy", label: "Copy path", icon: "copy", run: () => copyText(file.path) },
       "sep",
-      { key: "external", label: "Open in editor", icon: "external-link", run: () => call("open_path", { thread, path: file.path, reveal: false }) },
-      { key: "reveal", label: "Reveal", icon: "folder-open", run: () => call("open_path", { thread, path: file.path, reveal: true }) },
+      { local: true, key: "external", label: "Open in editor", icon: "external-link", run: () => call("open_path", { thread, path: file.path, reveal: false }) },
+      { local: true, key: "reveal", label: "Reveal", icon: "folder-open", run: () => call("open_path", { thread, path: file.path, reveal: true }) },
     ]);
   });
   tools.append(more);
@@ -13742,7 +13867,7 @@ function openNewMenu(anchor = null) {
     ["agents", t("Agents' browser"), () => { closeQuickOpen(); openAgentBrowserTab(); }],
     ["simulator", t("Simulator"), () => { closeQuickOpen(); openSimulatorTab(); }],
     ["file", t("File…"), () => openQuickOpen()],
-  ]) {
+  ].filter(([what]) => !PEER || what === "file")) {
     const row = text("div", "doc-item");
     row.dataset.item = what;
     row.append(drawn(what === "terminal" ? "terminal" : what === "browser" || what === "agents" ? "globe" : what === "simulator" ? "eye" : "file"), text("span", null, label));
@@ -15434,6 +15559,19 @@ async function startLogin(agent = null) {
   }
 }
 
+// One read of another computer at a time.
+const peerRead = { busy: false, next: 0, down: "" };
+
+/// The state of the link to another computer, said on the notice line while it is down and taken
+/// away, if it is still what stands there, once it is back.
+function peerLink({ connected, error }) {
+  const down = connected || !error ? "" : t(error);
+  if (down === peerRead.down) return;
+  if (down) report(down);
+  else if (el("notice").textContent === peerRead.down) report("");
+  peerRead.down = down;
+}
+
 async function refresh(full) {
   syncDraft();
   const [projects, prompts, folders, residents] = await Promise.all([
@@ -15442,6 +15580,8 @@ async function refresh(full) {
     call("folders", {}),
     call("residents", {}),
   ]);
+  // The other computer did not answer: what was drawn stays, and the link says so.
+  if (PEER && !projects) return;
   state.projects = projects || [];
   state.prompts = prompts || [];
   state.residents = residents ?? state.residents;
@@ -15632,13 +15772,28 @@ function drawOutgoing() {
   }
 }
 const IMAGE_NAME = /\.(png|jpe?g|gif|webp|bmp)$/i;
-function addOutgoing(path, preview) {
+/// A file of this computer, for the message. Another computer is sent the file itself first: a
+/// path here names nothing there.
+async function attachFile(path) {
+  if (!PEER) return addOutgoing(path);
+  const thread = state.thread;
+  const name = String(path).split(/[\\/]/).pop();
+  report(t("Sending {name}…").replace("{name}", name));
+  try {
+    const kept = await invoke("peer_upload", { key: PEER.key, thread, path });
+    report("");
+    if (kept && state.thread === thread) addOutgoing(kept, null, name);
+  } catch (error) {
+    report(t(String(error)));
+  }
+}
+function addOutgoing(path, preview, called) {
   if (!path || outgoing.files.some((f) => f.path === path)) return;
   if (outgoing.files.length >= 10) {
     report(t("A message carries up to 10 files."));
     return;
   }
-  const name = String(path).split(/[\\/]/).pop();
+  const name = called || String(path).split(/[\\/]/).pop();
   outgoing.files.push({ path, name, image: IMAGE_NAME.test(name), preview: preview || null });
   drawOutgoing();
 }
@@ -15647,7 +15802,7 @@ el("attach").append(drawn("paperclip"));
 el("attach").addEventListener("click", async () => {
   if (!state.thread) return;
   const picked = await window.__TAURI__?.dialog?.open({ multiple: true, directory: false, title: t("Attach files") });
-  for (const path of [].concat(picked || [])) addOutgoing(path);
+  for (const path of [].concat(picked || [])) await attachFile(path);
 });
 // A screenshot or a copied image has no file: its bytes are kept and the kept file is sent.
 el("message").addEventListener("paste", async (event) => {
@@ -15670,11 +15825,12 @@ el("message").addEventListener("paste", async (event) => {
   }
 });
 // Files dropped on the window go with the message being written, as they would onto a chat.
-window.__TAURI__?.event?.listen?.("tauri://drag-drop", (event) => {
+// Listened for on this window alone: a drop is told to every window that asks for any.
+window.__TAURI__?.event?.listen?.("tauri://drag-drop", async (event) => {
   if (!state.thread || el("composer").hidden) return;
-  for (const path of event.payload?.paths || []) addOutgoing(path);
   el("message").focus?.();
-});
+  for (const path of event.payload?.paths || []) await attachFile(path);
+}, { target: PEER ? `peer-${PEER.key}` : "main" });
 
 // What is being written belongs to the conversation it was written in: leaving one keeps its
 // words and files for the return, and they outlive the window (the words; a file is a path).
@@ -15730,7 +15886,7 @@ const SLASH = [
   ["search", "Search conversations, files and commands", () => openPanel("search")],
   ["settings", "Settings", () => openPanel("settings")],
   ["shortcuts", "Keyboard shortcuts", () => openShortcuts()],
-];
+].filter(([word]) => !PEER || !["login", "terminal", "browser", "simulator", "settings"].includes(word));
 function slashQuery(box) {
   const found = box.value.match(/^\/([a-z]*)$/);
   return found ? found[1] : null;
@@ -15963,10 +16119,19 @@ setInterval(async () => {
   }
   // A successful login changes telemetry without appending a conversation row.
   if (loginNames.length && !openingLogin && Date.now() - loginReadAt > (messageLogin ? 2500 : 15000)) void refreshLogins();
-  const changed = await call("changed", {});
-  if (!changed) return;
-  if (changed.length === 0) return;
-  await refresh(changed.includes(state.thread));
+  // Over a network a read can outlast many ticks, so one is finished, and a moment let go by,
+  // before the next is asked for. What moves meanwhile waits in the link.
+  if (PEER && (peerRead.busy || Date.now() < peerRead.next)) return;
+  peerRead.busy = true;
+  try {
+    const changed = await call("changed", {});
+    if (!changed) return;
+    if (changed.length === 0) return;
+    await refresh(changed.includes(state.thread));
+    peerRead.next = Date.now() + 700;
+  } finally {
+    peerRead.busy = false;
+  }
 }, 200);
 
 // Where the work already happens: the open thread's folder, else the one worked in last.
@@ -16042,7 +16207,42 @@ for (const [id, word] of [
   el(id).setAttribute("placeholder", t(word));
 }
 
+// Which computer this window shows, beside the name at the top of the sidebar: there once
+// another one has been added, and in every window of another one.
+async function drawComputers() {
+  const known = (await native("peers", {}).catch(() => null)) || [];
+  el("computer")?.remove?.();
+  if (!PEER && !known.length) return;
+  const pick = text("button", null);
+  pick.id = "computer";
+  pick.type = "button";
+  pick.setAttribute("aria-haspopup", "menu");
+  pick.title = t("Choose the computer to look at");
+  pick.append(text("span", "computer-name", PEER ? PEER.name : t("This computer")), drawn("chevron-down"));
+  pick.addEventListener("click", async (event) => {
+    event.stopPropagation?.();
+    if (!el("context-menu").hidden) return closeMenu();
+    const { left = 0, bottom = 0 } = pick.getBoundingClientRect?.() || {};
+    // Read again: a computer may have been added or removed in another window.
+    const now = (await native("peers", {}).catch(() => null)) || [];
+    const go = (key) => () => native("peer_open", { key }).catch((error) => report(t(String(error))));
+    openMenu({ clientX: left, clientY: bottom + 4 }, [
+      { key: "here", label: "This computer", icon: "square", on: !PEER, run: go(null) },
+      ...now.map((peer) => ({
+        key: `peer-${peer.key}`, label: peer.name, icon: "square", on: PEER?.key === peer.key, run: go(peer.key),
+      })),
+    ]);
+  });
+  el("brand").append(pick);
+}
+
+if (PEER) {
+  el("app").dataset.peer = "true";
+  for (const id of ["settings-btn", "add-project"]) el(id).hidden = true;
+}
+
 applyTheme();
 enterOffice();
 refresh(true);
+drawComputers();
 checkUpdate();

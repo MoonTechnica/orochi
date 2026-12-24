@@ -2220,6 +2220,112 @@ async fn remote_revoke(mobile: State<'_, Mobile>, id: String) -> Result<serde_js
     mobile.command(MobileCommand::Revoke(id)).await
 }
 
+// Other computers (`docs/desktop-remote-design.md`): each opens in a window of its own, whose
+// page asks everything through `peer_call`. This computer's window keeps its terminals, its
+// unsaved edits and its notifications while another one is being looked at.
+
+struct Computers(Arc<orochi_desktop::peers::Peers>);
+
+const PEER_WINDOW: &str = "peer-";
+
+#[tauri::command]
+fn peers(computers: State<'_, Computers>) -> Result<Vec<orochi_desktop::peers::PeerView>, String> {
+    computers.0.list().map_err(fail)
+}
+
+#[tauri::command]
+async fn peer_add(
+    computers: State<'_, Computers>,
+    link: String,
+) -> Result<orochi_desktop::peers::PeerView, String> {
+    computers.0.add(&link).await.map_err(fail)
+}
+
+#[tauri::command]
+async fn peer_remove(
+    app: tauri::AppHandle,
+    computers: State<'_, Computers>,
+    key: String,
+) -> Result<bool, String> {
+    let told = computers.0.remove(&key).await.map_err(fail)?;
+    if let Some(window) = app.get_webview_window(&format!("{PEER_WINDOW}{key}")) {
+        let _ = window.close();
+    }
+    Ok(told)
+}
+
+/// Brings a computer's window to the front, opening it if it is not there; no key is this one.
+/// Async, because building a window inside a synchronous command deadlocks on Windows.
+#[tauri::command]
+async fn peer_open(
+    app: tauri::AppHandle,
+    computers: State<'_, Computers>,
+    key: Option<String>,
+) -> Result<(), String> {
+    let label = key
+        .as_ref()
+        .map_or("main".to_owned(), |key| format!("{PEER_WINDOW}{key}"));
+    if let Some(window) = app.get_webview_window(&label) {
+        let _ = window.unminimize();
+        let _ = window.show();
+        return window.set_focus().map_err(|error| error.to_string());
+    }
+    let mut config = app
+        .config()
+        .app
+        .windows
+        .first()
+        .cloned()
+        .ok_or("the window has no configuration")?;
+    config.label = label;
+    let mut script = None;
+    if let Some(key) = key {
+        let peer = computers.0.get(&key).map_err(fail)?;
+        config.title = format!("{} — Orochi", peer.name);
+        config.maximized = false;
+        // Before the page's own script runs, so it never asks this computer by mistake.
+        let told = serde_json::json!({ "key": peer.key, "name": peer.name });
+        script = Some(format!("window.OROCHI_PEER = {told};"));
+    }
+    let mut window = tauri::WebviewWindowBuilder::from_config(&app, &config)
+        .map_err(|error| error.to_string())?;
+    if let Some(script) = script {
+        window = window.initialization_script(script);
+    }
+    window
+        .build()
+        .map(|_| ())
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+async fn peer_call(
+    computers: State<'_, Computers>,
+    key: String,
+    command: String,
+    args: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    computers.0.call(&key, &command, &args).await.map_err(fail)
+}
+
+#[tauri::command]
+async fn peer_changed(
+    computers: State<'_, Computers>,
+    key: String,
+) -> Result<orochi_desktop::peers::Changes, String> {
+    computers.0.changed(&key).map_err(fail)
+}
+
+#[tauri::command]
+async fn peer_upload(
+    computers: State<'_, Computers>,
+    key: String,
+    thread: String,
+    path: std::path::PathBuf,
+) -> Result<serde_json::Value, String> {
+    computers.0.upload(&key, &thread, &path).await.map_err(fail)
+}
+
 /// `scripts/dev-mobile.sh` pairs the simulator with this window without anyone at it:
 /// `OROCHI_DEV_PAIRING` names a file the first pairing link is written to (0600, as the
 /// data directory is), once the phone server is up. Unset, nothing happens.
@@ -2451,20 +2557,37 @@ fn term_close(shells: State<'_, Shells>, id: String) -> Result<(), String> {
 
 fn main() {
     tauri::Builder::default()
-        .register_uri_scheme_protocol("orochi-media", |_context, request| {
-            let data = data_dir().unwrap_or_default();
+        // Asynchronous: another computer's picture comes over the network, and the thread this is
+        // called on is the one that draws every window.
+        .register_asynchronous_uri_scheme_protocol("orochi-media", |context, request, responder| {
+            let path = request.uri().path().to_owned();
             let range = request
                 .headers()
                 .get("range")
-                .and_then(|value| value.to_str().ok());
-            let reply = orochi_desktop::media::serve(&data, request.uri().path(), range);
-            let mut response = tauri::http::Response::builder().status(reply.status);
-            for (name, value) in &reply.headers {
-                response = response.header(*name, value);
-            }
-            response
-                .body(std::borrow::Cow::Owned(reply.body))
-                .unwrap_or_default()
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_owned);
+            let computers = context
+                .app_handle()
+                .try_state::<Computers>()
+                .map(|computers| computers.0.clone());
+            tauri::async_runtime::spawn(async move {
+                let reply = match computers {
+                    Some(computers) if path.starts_with("/peer/") => {
+                        computers.media(&path, range.as_deref()).await
+                    }
+                    _ => tokio::task::spawn_blocking(move || {
+                        let data = data_dir().unwrap_or_default();
+                        orochi_desktop::media::serve(&data, &path, range.as_deref())
+                    })
+                    .await
+                    .unwrap_or_else(|_| orochi_desktop::media::plain_reply(500, "failed")),
+                };
+                let mut response = tauri::http::Response::builder().status(reply.status);
+                for (name, value) in &reply.headers {
+                    response = response.header(*name, value);
+                }
+                responder.respond(response.body(reply.body).unwrap_or_default());
+            });
         })
         .setup(|app| {
             use tauri_plugin_notification::NotificationExt;
@@ -2511,6 +2634,9 @@ fn main() {
                     .spawn();
             }
             app.manage(Open(client.clone()));
+            app.manage(Computers(Arc::new(orochi_desktop::peers::Peers::new(
+                &data,
+            ))));
             app.manage(Mobile {
                 remote: orochi_desktop::remote::Remote::new(&data, client, orochi()),
                 lifecycle: tokio::sync::Mutex::new(()),
@@ -2718,6 +2844,13 @@ fn main() {
             remote_set_clone_dir,
             remote_devices,
             remote_revoke,
+            peers,
+            peer_add,
+            peer_remove,
+            peer_open,
+            peer_call,
+            peer_changed,
+            peer_upload,
             browser_admin,
             update_check,
             update_install,

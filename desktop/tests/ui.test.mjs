@@ -1786,7 +1786,7 @@ test("the sidebar is headed by the product's name and everything that is not a c
   const pages = el("settings-nav").querySelectorAll("button").map((b) => b.dataset.page);
   assert.deepEqual(
     pages,
-    ["general", "roster", "profiles", "roles", "preferences", "accounts", "insights", "decision", "mcp", "skills", "plugins", "sandboxes", "storage", "mobile", "phone", "conversations", "notifications", "routines", "setup"],
+    ["general", "roster", "profiles", "roles", "preferences", "accounts", "insights", "decision", "mcp", "skills", "plugins", "sandboxes", "storage", "mobile", "computers", "phone", "conversations", "notifications", "routines", "setup"],
     "every former panel is a page of it",
   );
   el("settings-nav").querySelectorAll("button").find((b) => b.dataset.page === "insights").dispatch("click");
@@ -8316,4 +8316,104 @@ test("returning with a signed-in CLI but an ACP authentication error keeps the e
   assert.equal(after.some(([n]) => n === "refresh_models"), false);
   assert.equal(after.filter(([n]) => n === "pending_logins").length >= 2, true);
   assert.equal(el("settings-body").querySelectorAll("button").find((b) => b.dataset.login === "cursor").textContent, "Sign in again…");
+});
+
+// Another computer's window (docs/desktop-remote-design.md) ------------------------------------
+const STUDIO = { key: "0a1b", name: "Mac Studio", address: "100.64.0.7:47821" };
+/// The page as `peer_open` starts it: told whose it is before it runs.
+const openPeer = (remote = {}, answers = {}, options = {}) => {
+  const asked = [];
+  const there = { sidebar: recorded.sidebar, thread: recorded.thread, open_prompts: [], folders: [], residents: [], ...remote };
+  return open({
+    peers: [STUDIO],
+    peer_changed: { all: false, threads: [], connected: true, error: null },
+    peer_call: ({ key, command, args }) => {
+      asked.push([command, args, key]);
+      const answer = there[command];
+      if (answer instanceof Error) return Promise.reject(answer.message);
+      return typeof answer === "function" ? answer(args) : answer ?? null;
+    },
+    ...answers,
+  }, { ...options, setup: (window) => { window.OROCHI_PEER = { key: STUDIO.key, name: STUDIO.name }; options.setup?.(window); } })
+    .then((page) => ({ ...page, asked }));
+};
+
+test("another computer's window asks that computer everything, and this one nothing but its own", async () => {
+  const { el, calls, asked } = await openPeer();
+  assert.ok(asked.some(([command, , key]) => command === "sidebar" && key === STUDIO.key));
+  const here = new Set(calls.map(([name]) => name));
+  assert.deepEqual([...here].filter((name) => !["peer_call", "peer_changed", "peers", "notify"].includes(name)), [],
+    "nothing is read from this computer's store");
+  assert.ok(!asked.some(([command]) => ["badge", "update_check", "setup_status", "pending_logins", "touch_active"].includes(command)));
+  assert.match(el("brand").render(), /Mac Studio/);
+  assert.equal(el("settings-btn").hidden, true);
+  assert.equal(el("add-project").hidden, true);
+  assert.match(el("projects").render(), new RegExp(recorded.sidebar[0].name));
+});
+
+test("what moved on the other computer is read again, and a lost link is said and taken back", async () => {
+  let moved = { all: false, threads: [], connected: true, error: null };
+  const { el, tick, asked } = await openPeer({}, { peer_changed: () => moved });
+  const reads = () => asked.filter(([command]) => command === "sidebar").length;
+  const before = reads();
+  await tick();
+  assert.equal(reads(), before, "a quiet tick reads nothing");
+  moved = { all: false, threads: [], connected: false, error: "The link to Mac Studio was lost. Trying again." };
+  await tick();
+  assert.match(el("notice").textContent, /was lost/);
+  assert.match(el("projects").render(), new RegExp(recorded.sidebar[0].name), "what was drawn stays");
+  moved = { all: true, threads: [], connected: true, error: null };
+  await tick();
+  assert.equal(el("notice").textContent, "");
+  assert.equal(reads(), before + 1);
+});
+
+test("a file for another computer's conversation is sent there, and the message carries where it was kept", async () => {
+  const { el, calls, asked, tick } = await openPeer({ send: "turn" }, { peer_upload: "/far/uploads/shot.png" }, { pick: () => ["/here/shot.png"] });
+  await tick();
+  el("attach").dispatch("click");
+  await settle();
+  const upload = calls.find(([name]) => name === "peer_upload");
+  assert.deepEqual(upload[1].path, "/here/shot.png");
+  assert.match(el("composer-files").render(), /shot\.png/);
+  el("message").value = "look";
+  el("composer").dispatch("submit");
+  await settle();
+  const sent = asked.find(([command]) => command === "send");
+  assert.deepEqual(sent[1].files, ["/far/uploads/shot.png"]);
+});
+
+test("a menu in another computer's window leaves out what only that computer can do", async () => {
+  const { el } = await openPeer();
+  el("projects").querySelectorAll("summary")[0].dispatch("contextmenu", { clientX: 1, clientY: 1 });
+  const keys = el("context-menu").querySelectorAll("button").map((b) => b.dataset.action);
+  assert.ok(keys.includes("new"));
+  for (const key of ["reveal", "delete", "hide", "place", "issues"]) assert.ok(!keys.includes(key), key);
+});
+
+test("a computer is added by its pairing link, a refusal is said, and the sidebar then opens it", async () => {
+  let known = [];
+  const { el, calls } = await open({
+    peers: () => known,
+    peer_add: ({ link }) => {
+      if (!link.startsWith("orochi://pair?")) return Promise.reject("That is not a pairing link. It starts with orochi://pair?");
+      known = [STUDIO];
+      return STUDIO;
+    },
+  });
+  assert.equal(el("brand").querySelectorAll("button").length, 0, "nothing to choose between yet");
+  await openSettingsPage(el, "computers");
+  const add = async (link) => {
+    el("settings-body").querySelectorAll(".peer-link")[0].value = link;
+    el("settings-body").querySelectorAll(".peer-add")[0].dispatch("submit");
+    await settle();
+  };
+  await add("hello");
+  assert.match(el("settings-body").render(), /not a pairing link/);
+  await add("orochi://pair?host=100.64.0.7&port=47821&code=1");
+  assert.match(el("settings-body").render(), /Mac Studio/);
+  el("brand").querySelectorAll("button")[0].dispatch("click");
+  await settle();
+  el("context-menu").querySelectorAll("button").find((b) => b.dataset.action === "peer-0a1b").dispatch("click");
+  assert.deepEqual(calls.find(([name]) => name === "peer_open")[1], { key: "0a1b" });
 });

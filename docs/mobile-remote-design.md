@@ -1,6 +1,7 @@
 # Mobile remote (design, 2026-11-17)
 
 A phone app that reads and drives the conversations the desktop window shows, over Tailscale.
+Another desktop uses the same server since 2026-12-24: see [desktop-remote-design.md](desktop-remote-design.md).
 Activity is in. The Office was first left out and was then asked for ("Office, optimized for mobile"): see "Office on the phone" below.
 Screenshots cited in the status sections are local run evidence under `mobile/e2e/screenshots/` and are not committed.
 

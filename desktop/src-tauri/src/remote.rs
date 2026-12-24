@@ -140,15 +140,15 @@ fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
-fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn random(bytes: &mut [u8]) {
+pub(crate) fn random(bytes: &mut [u8]) {
     getrandom::fill(bytes).expect("the system has a source of randomness");
 }
 
@@ -167,7 +167,7 @@ fn token_hash(token: &str) -> String {
 
 // ---- where to listen ---------------------------------------------------------------------
 
-fn in_tailnet(ip: Ipv4Addr) -> bool {
+pub(crate) fn in_tailnet(ip: Ipv4Addr) -> bool {
     let [a, b, ..] = ip.octets();
     a == 100 && (64..=127).contains(&b)
 }
@@ -273,7 +273,7 @@ const NAME_LIMIT: usize = 40;
 
 /// What the phone is told this desktop is called: the name chosen in Settings, else the host
 /// name without its domain.
-fn machine_name(data: &Path) -> String {
+pub(crate) fn machine_name(data: &Path) -> String {
     read_machine(data)
         .get("name")
         .and_then(Value::as_str)
@@ -336,13 +336,13 @@ pub struct DeviceView {
     pub last_seen: Option<i64>,
 }
 
-fn folder(data: &Path) -> PathBuf {
+pub(crate) fn folder(data: &Path) -> PathBuf {
     data.join("remote")
 }
 
 /// The id this machine answers to, made once and kept: a phone paired with several desktops
 /// tells them apart by it, and a name is not unique.
-fn machine_id(data: &Path) -> String {
+pub(crate) fn machine_id(data: &Path) -> String {
     let path = folder(data).join("machine.json");
     let kept = std::fs::read(&path)
         .ok()
@@ -361,7 +361,7 @@ fn machine_id(data: &Path) -> String {
     id
 }
 
-fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
+pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
     let dir = path.parent().context("no folder")?;
     std::fs::create_dir_all(dir)?;
     #[cfg(unix)]
