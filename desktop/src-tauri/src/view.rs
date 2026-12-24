@@ -736,6 +736,22 @@ pub fn open_docs(config: &Path, url: &str) -> Result<()> {
     open_in_browser(url)
 }
 
+/// Opens a link the person clicked in another computer's conversation. An agent wrote it, so
+/// nothing but a web address is handed to the system.
+pub fn open_web(url: &str) -> Result<()> {
+    open_in_browser(&web_address(url)?)
+}
+
+/// The address as a parser reads it, never as it was written.
+pub fn web_address(url: &str) -> Result<String> {
+    let parsed = reqwest::Url::parse(url).context("not a web address")?;
+    ensure!(
+        matches!(parsed.scheme(), "http" | "https") && parsed.host_str().is_some(),
+        "not a web address"
+    );
+    Ok(parsed.into())
+}
+
 /// Stores a value agents in sandboxes read (an API key), in this machine's keychain.
 pub fn sandbox_secret(config: &Path, data: &Path, name: &str, value: &str) -> Result<()> {
     let config = orochi::config::Config::load(config).unwrap_or_default();

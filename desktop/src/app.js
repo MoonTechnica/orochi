@@ -9,12 +9,27 @@ const native = window.__TAURI__.core.invoke;
 // computer's own (a notification, the list of computers) stays here, and what the window asks by
 // itself and the other side does not offer is answered with nothing rather than an error.
 const PEER = window.OROCHI_PEER || null;
-const HERE = new Set(["notify", "peers", "peer_open", "peer_upload"]);
+const HERE = new Set(["notify", "peers", "peer_open", "peer_upload", "open_web"]);
 const NOT_ASKED = {
   badge: null, touch_active: null, update_check: null, setup_status: null, pending_logins: [],
   reconcile_login: null, refresh_quota: null, tree_refresh: null, browser_status: null,
   simulator_devices: [], scm_changes: null, desktop_work_notifications: null,
 };
+/// What `peers.rs` says of another computer carries its name, so it is matched, not looked up.
+const PEER_SAYS = [
+  [/^(.+) cannot be reached\. Check that .*$/, "{name} cannot be reached. Check that it is awake, on Tailscale, and lets devices connect."],
+  [/^(.+) did not answer in time\. Check that .*$/, "{name} did not answer in time. Check that it is awake, on Tailscale, and lets devices connect."],
+  [/^The link to (.+) was lost\. Trying again\.$/, "The link to {name} was lost. Trying again."],
+  [/^(.+) runs an older Orochi that cannot do this$/, "{name} runs an older Orochi that cannot do this"],
+];
+function peerSaid(error) {
+  const said = String(error).replace(/^Error: /, "");
+  for (const [pattern, words] of PEER_SAYS) {
+    const name = pattern.exec(said)?.[1];
+    if (name) return t(words).replace("{name}", () => t(name));
+  }
+  return t(said);
+}
 const NOT_REMOTE = "That can only be done on the computer itself.";
 async function peerInvoke(name, args) {
   if (HERE.has(name)) return native(name, args);
@@ -27,7 +42,7 @@ async function peerInvoke(name, args) {
   try {
     return await native("peer_call", { key: PEER.key, command: name, args: args || {} });
   } catch (error) {
-    throw t(String(error));
+    throw peerSaid(error);
   }
 }
 const invoke = PEER ? peerInvoke : native;
@@ -728,6 +743,18 @@ const WORDS = {
     "Remove? It has to be paired again": "削除しますか？再度ペアリングが必要になります",
     "Removed here. That computer could not be reached, so it still lists this one until it is revoked there.": "この画面からは削除しました。相手に接続できなかったため、相手側の一覧には残っています。相手側で取り消してください。",
     "Choose the computer to look at": "表示するコンピューターを選ぶ",
+    "Open its window": "ウィンドウで開く",
+    "That computer": "相手のコンピューター",
+    "{name} cannot be reached. Check that it is awake, on Tailscale, and lets devices connect.": "{name} に接続できません。スリープしていないか、Tailscale につながっているか、機器の接続を許可しているかを確認してください。",
+    "{name} did not answer in time. Check that it is awake, on Tailscale, and lets devices connect.": "{name} から時間内に応答がありません。スリープしていないか、Tailscale につながっているか、機器の接続を許可しているかを確認してください。",
+    "The link to {name} was lost. Trying again.": "{name} との接続が切れました。つなぎ直しています。",
+    "{name} runs an older Orochi that cannot do this": "{name} の Orochi が古いため、この操作はできません。",
+    "Nobody is at work on {name}.": "{name} では、いま誰も作業していません。",
+    "Connecting…": "接続しています…",
+    "not connected": "接続できていません",
+    "Open in the browser": "ブラウザーで開く",
+    "That address is on the other computer. It can only be opened there.": "相手のコンピューター上のアドレスのため、相手側でのみ開けます。",
+    "No conversations in this project yet": "このプロジェクトにはまだ会話がありません",
     "Sending {name}…": "{name} を送っています…",
     "That can only be done on the computer itself.": "この操作は、そのコンピューター本体でのみ行えます。",
     "That computer no longer accepts this one. Remove it in Settings and pair again.": "相手のコンピューターがこのコンピューターを受け付けなくなりました。設定から削除して、もう一度ペアリングしてください。",
@@ -1854,8 +1881,8 @@ function member(thread, used) {
 
 /// The agents a seat's own CLI is running inside its tool calls right now (Claude Code's
 /// `Task`): one row each, under the seat's, as the seat's rows sit under the conversation's.
-function tasksOf(live) {
-  return live ? state.tasks.filter((task) => task.seat_id === live.seat_id) : [];
+function tasksOf(live, tasks = state.tasks) {
+  return live ? tasks.filter((task) => task.seat_id === live.seat_id) : [];
 }
 
 /// One such agent: what it was asked to do, the call it is making, and for how long.
@@ -1900,7 +1927,7 @@ function place(project, { cwd, threads, branch }, showFolder) {
     remember("open", [...state.open]);
     drawSidebar();
   };
-  if (primary) {
+  if (primary && !PEER) {
     // The card opens the checkout; folding the conversations under it is the arrow's.
     head.addEventListener("click", () => openWorkspace(project));
     fold.addEventListener("click", (event) => {
@@ -2416,7 +2443,7 @@ function placeMenu(project, { cwd, threads, branch }, { primary, folded, toggle 
   return [
     ...(primary
       ? [
-          { key: "open", label: "Open", icon: "folder-open", run: () => openWorkspace(project) },
+          { local: true, key: "open", label: "Open", icon: "folder-open", run: () => openWorkspace(project) },
           { key: "new", label: "New thread", icon: "plus", run: () => startIn(project.root, false, true) },
         ]
       : []),
@@ -2499,7 +2526,7 @@ function linkMenu(target, file, thread) {
   }
   return [
     ...(/^https?:\/\//i.test(target) && tabs.thread
-      ? [{ key: "browse", label: "Open in a browser tab", icon: "globe", run: () => openWebLink(target) }]
+      ? [{ key: "browse", label: PEER ? "Open in the browser" : "Open in a browser tab", icon: "globe", run: () => openWebLink(target) }]
       : []),
     { key: "copy-link", label: "Copy link", icon: "link", run: () => copyText(target) },
   ];
@@ -2508,6 +2535,11 @@ function linkMenu(target, file, thread) {
 /// A web link clicked anywhere in a conversation: a browser tab of its own, on the side the
 /// person is not reading, so the message stays in view.
 function openWebLink(url) {
+  if (PEER) {
+    // A server the agents started answers on that computer, not on this one.
+    if (/^https?:\/\/(localhost|127\.|0\.0\.0\.0|\[::1?\])/i.test(url)) return report(t("That address is on the other computer. It can only be opened there."));
+    return void call("open_web", { url });
+  }
   if (!tabs.thread) {
     report(t("Open a conversation to browse"));
     return;
@@ -4696,8 +4728,9 @@ function lastPlaces() {
 function askSpawn(root, found, worktree, pinned = false) {
   const dialog = el("spawn");
   let where = found || { options: ALL_PLACES, ready: ["host"], mode: "host", docker: true };
-  const options = () => PLACES.filter(([key]) => (where.options || ALL_PLACES).includes(key));
   const ready = () => where.ready || where.options || ["host"];
+  // A sandbox is made on the computer it is for; from here only one that is there is offered.
+  const options = () => PLACES.filter(([key]) => (PEER ? ready() : where.options || ALL_PLACES).includes(key));
   const nameOf = () => state.projects.find((p) => p.root === root)?.name
     || (root ? root.split("/").filter(Boolean).pop() : "") || root;
   // A project whose folder is gone is passed over when the dialog picks one itself; one the
@@ -4721,7 +4754,7 @@ function askSpawn(root, found, worktree, pinned = false) {
     : "Made the first time (several minutes)");
   const initial = () => {
     const last = lastPlaces()[root];
-    const have = where.options || ALL_PLACES;
+    const have = options().map(([key]) => key);
     const natural = have.includes(where.mode) ? where.mode : options()[0][0];
     return have.includes(last) ? last : natural;
   };
@@ -5567,12 +5600,12 @@ async function drawPlace(root) {
     }
   }
   if (!where || where.mode === "host") return;
-  const pill = document.createElement("button");
-  pill.type = "button";
+  const pill = document.createElement(PEER ? "span" : "button");
+  if (!PEER) pill.type = "button";
   pill.className = "place-pill";
   const label = { vm: "Sandbox · VM", runner: "This computer · runs in sandbox" }[where.mode] || "Sandbox · container";
   pill.textContent = `${t(label)} · ${where.name}`;
-  pill.addEventListener("click", () => openPanel("sandboxes"));
+  if (!PEER) pill.addEventListener("click", () => openPanel("sandboxes"));
   head.append(" ", pill);
 }
 
@@ -6341,8 +6374,8 @@ function drawStatus() {
   }
   for (const known of byAgent.values()) {
     if (!known.cooling && !known.window && !known.tiers.length && !known.credits.size) continue;
-    const node = text("button", "account");
-    node.type = "button";
+    const node = text(PEER ? "span" : "button", "account");
+    if (!PEER) node.type = "button";
     node.append(face(known.agent, accountProvider(known.agent)));
     node.append(text("span", "name", known.agent));
     for (const balance of known.credits.values()) {
@@ -6381,7 +6414,7 @@ function drawStatus() {
       }
     }
     if (known.own.length) node.title = known.own.join(" · ");
-    node.addEventListener("click", () => openPanel("agents"));
+    if (!PEER) node.addEventListener("click", () => openPanel("agents"));
     host.append(node);
   }
   const counts = el("counts");
@@ -6556,8 +6589,8 @@ function paletteCommands() {
     ["theme-light", "Theme: light", "circle", null, () => setTheme("light")],
     ["theme-dark", "Theme: dark", "circle-dot", null, () => setTheme("dark")],
     ["usage", "Refresh account usage", "refresh", null, () => refreshAccountUsage()],
-    ["update", "Check for updates", "refresh", null, () => checkUpdate()],
-    ...SETTINGS_PAGES.filter(([page]) => page !== "sep").map(([page, label]) =>
+    !PEER && ["update", "Check for updates", "refresh", null, () => checkUpdate()],
+    ...SETTINGS_PAGES.filter(([page]) => !PEER && page !== "sep").map(([page, label]) =>
       [`settings-${page}`, label, "settings", null, () => (page === "setup" ? openSetup() : openSettings(page)), "Settings"]),
   ];
   return list.filter(Boolean).map(([id, label, icon, keys, run, group]) => ({ id, label, icon, keys, run, group }));
@@ -6778,6 +6811,7 @@ function drawShortcuts(host) {
     host.append(text("h3", "shortcut-group", t(group)));
     const table = text("div", "shortcut-list");
     for (const [key, what, bare] of keys) {
+      if (PEER && ["Settings", "Save", "Address bar, in a browser tab"].includes(what)) continue;
       const row = text("div", "shortcut");
       row.append(text("span", "what", t(what)), text("kbd", null, bare ? key : `${MOD}${key}`));
       table.append(row);
@@ -10361,7 +10395,7 @@ async function drawPeers(host) {
       await invoke("peer_add", { link: link.value });
     } catch (error) {
       add.disabled = false;
-      said.textContent = t(String(error));
+      said.textContent = peerSaid(error);
       said.hidden = false;
       return;
     }
@@ -10962,7 +10996,7 @@ async function drawFiles(reread) {
   if (reread || !tree.dirs.has("")) {
     const read = await call("tree_refresh", { thread: tree.thread });
     if (state.tree !== tree) return;
-    tree.repository = read?.repository ?? false;
+    tree.repository = read?.repository ?? Boolean(PEER);
     tree.partial = read?.partial ?? false;
     tree.dirs.clear();
     await loadDir("");
@@ -11162,10 +11196,12 @@ function drawViewer() {
 
   const thread = tree.thread;
   const actions = text("div", "viewer-actions");
-  actions.append(action(t("Open in editor"), () => call("open_path", { thread, path: file.path, reveal: false })));
-  actions.append(action(t("Reveal"), () => call("open_path", { thread, path: file.path, reveal: true })));
+  if (!PEER) {
+    actions.append(action(t("Open in editor"), () => call("open_path", { thread, path: file.path, reveal: false })));
+    actions.append(action(t("Reveal"), () => call("open_path", { thread, path: file.path, reveal: true })));
+  }
   actions.append(action(t("Open in tab"), () => openFileTab(file.path, { line: tree.line })));
-  if (/\.html?$/i.test(file.path)) actions.append(action(t("Preview"), () => openBrowserTab("", file.path)));
+  if (!PEER && /\.html?$/i.test(file.path)) actions.append(action(t("Preview"), () => openBrowserTab("", file.path)));
   actions.append(action(t("Add to message"), () => mention(file.path)));
   actions.append(action(t("Copy path"), () => window.navigator?.clipboard?.writeText?.(file.path)));
   if (viewKind(file)) {
@@ -11217,8 +11253,8 @@ function fileBody(host, file, o) {
   }
   if (file.binary) {
     const line = text("p", "empty");
-    line.append(document.createTextNode(`${t("binary or not UTF-8")} · ${size(file.bytes)} · `));
-    line.append(action(t("Open in editor"), () => call("open_path", { thread: o.thread, path: file.path, reveal: false })));
+    line.append(document.createTextNode(`${t("binary or not UTF-8")} · ${size(file.bytes)}`));
+    if (!PEER) line.append(" · ", action(t("Open in editor"), () => call("open_path", { thread: o.thread, path: file.path, reveal: false })));
     host.append(line);
     return;
   }
@@ -11256,8 +11292,8 @@ function fileBody(host, file, o) {
   }
   if (file.truncated) {
     const line = text("p", "empty");
-    line.append(document.createTextNode(`${size(file.bytes - 512 * 1024)} ${t("not shown")} · `));
-    line.append(action(t("Open in editor"), () => call("open_path", { thread: o.thread, path: file.path, reveal: false })));
+    line.append(document.createTextNode(`${size(file.bytes - 512 * 1024)} ${t("not shown")}`));
+    if (!PEER) line.append(" · ", action(t("Open in editor"), () => call("open_path", { thread: o.thread, path: file.path, reveal: false })));
     host.append(line);
   }
 }
@@ -11294,8 +11330,8 @@ function frameView(host, file, o, type) {
   host.append(holder);
   const fallback = (why) => {
     note.textContent = "";
-    note.append(document.createTextNode(`${why} · ${size(file.bytes)} · `));
-    note.append(action(t("Open in editor"), () => call("open_path", { thread: o.thread, path: file.path, reveal: false })));
+    note.append(document.createTextNode(`${why} · ${size(file.bytes)}`));
+    if (!PEER) note.append(" · ", action(t("Open in editor"), () => call("open_path", { thread: o.thread, path: file.path, reveal: false })));
     holder.querySelectorAll?.("iframe").forEach((frame) => frame.remove());
   };
   (async () => {
@@ -13627,7 +13663,8 @@ async function drawFileTab(id, panel, source, mode = null) {
     return;
   }
   const key = bufferKey(thread, file.path);
-  const editable = !file.binary && !file.image && !file.truncated;
+  // Another computer's files are read here and written there.
+  const editable = !PEER && !file.binary && !file.image && !file.truncated;
   const rendered = Boolean(viewKind(file)) && !source && !buffers.has(key);
   const diffing = mode === "diff" && editable && !rendered;
   const redraw = (next = source, nextMode = mode) => drawFileTab(id, panel, next, nextMode);
@@ -13654,7 +13691,7 @@ async function drawFileTab(id, panel, source, mode = null) {
     toggle.setAttribute("aria-pressed", String(diffing));
     tools.append(toggle);
   }
-  if (/\.html?$/i.test(file.path)) tools.append(action(t("Preview"), () => openBrowserTab("", file.path)));
+  if (!PEER && /\.html?$/i.test(file.path)) tools.append(action(t("Preview"), () => openBrowserTab("", file.path)));
   const more = action("", () => {}, "act more");
   more.append(drawn("ellipsis"));
   more.setAttribute("aria-label", t("More"));
@@ -14073,6 +14110,118 @@ function enterOffice() {
   state.officeSig = "";
   markPages();
   drawOffice();
+  void watchMachines();
+}
+
+// The office of each computer (docs/desktop-remote-design.md): this one's is drawn from what the
+// window already holds, another's from a reading of its own, kept apart so that a room there never
+// opens or closes because the person looked somewhere else.
+const machines = { known: [], shown: null, at: new Map() };
+const floorOf = () => machines.at.get(machines.shown) || state;
+const shownMachine = () => machines.known.find((peer) => peer.key === machines.shown) || null;
+const freshMachine = () => ({
+  projects: [], live: [], tasks: [], talk: [], flown: new Map(), mailSeen: new Set(),
+  officeLast: null, officeWrap: new Map(), officeLeaving: new Map(), officeHidden: new Set(), officeNew: new Map(), officeUntil: 0,
+  read: false, stale: false, busy: false, connected: false, error: "",
+});
+
+function knowMachines(known) {
+  machines.known = PEER ? [] : known;
+  for (const key of machines.at.keys()) if (!machines.known.some((peer) => peer.key === key)) machines.at.delete(key);
+  for (const peer of machines.known) if (!machines.at.has(peer.key)) machines.at.set(peer.key, freshMachine());
+  if (machines.shown && !machines.at.has(machines.shown)) machines.shown = null;
+  state.officeSig = "";
+  if (state.office) drawOffice();
+  void watchMachines();
+}
+
+/// Another computer is asked only while the office is on screen; its link closes by itself a
+/// minute after the last look (`peers.rs`).
+async function watchMachines() {
+  if (!state.office || state.settings || state.panel || document.hidden) return;
+  await Promise.all(machines.known.map(async ({ key }) => {
+    const there = machines.at.get(key);
+    if (!there || there.busy) return;
+    there.busy = true;
+    const ask = (command, args = {}) => native("peer_call", { key, command, args });
+    try {
+      const moved = await native("peer_changed", { key });
+      there.connected = moved.connected;
+      there.error = moved.connected ? "" : moved.error || "";
+      if (moved.all || moved.threads.length) there.stale = true;
+      if (there.connected && (there.stale || !there.read)) {
+        const [projects, live, tasks, talk] = await Promise.all([
+          ask("sidebar", { limit: 30, archived: false }), ask("live_seats"), ask("live_tasks"),
+          ask("chatter", { since: Date.now() - CHATTER_MS }),
+        ]);
+        Object.assign(there, { projects: projects || [], live: live || [], tasks: tasks || [], talk: talk || [], read: true, stale: false });
+      }
+    } catch (error) {
+      there.connected = false;
+      there.error = String(error);
+    } finally {
+      there.busy = false;
+    }
+  }));
+  if (state.office && machines.known.length) drawOffice();
+}
+if (!PEER) setInterval(watchMachines, 1000);
+
+/// A room of this computer opens here, one of another in that computer's window.
+function enterRoom(id, asking = false) {
+  if (!machines.shown) return asking ? answerAt(id) : select(id);
+  return call("peer_open", { key: machines.shown, thread: id });
+}
+const roomMenu = (id) => (machines.shown
+  ? [{ key: "open", label: "Open", icon: "message", run: () => enterRoom(id) }]
+  : threadMenuFor(id));
+
+const askingIn = (projects) => projects.reduce((n, p) => n + p.threads.filter((th) => th.asking > 0).length, 0);
+
+/// Whose office is shown: there once another computer has been added.
+function drawMachines() {
+  const host = el("office-machines");
+  host.hidden = !machines.known.length;
+  // Kept while nothing on it changed: a redraw would take the keyboard's place on it away.
+  const rows = machines.known.length
+    ? [{ key: null, name: t("This computer"), asking: askingIn(state.projects), off: false },
+      ...machines.known.map((peer) => {
+        const there = machines.at.get(peer.key);
+        return { key: peer.key, name: peer.name, asking: askingIn(there.projects), off: Boolean(there.error) };
+      })]
+    : [];
+  const sig = JSON.stringify([machines.shown, rows]);
+  if (host.dataset.sig === sig) return;
+  host.dataset.sig = sig;
+  host.replaceChildren();
+  host.setAttribute("role", "group");
+  host.setAttribute("aria-label", t("Choose the computer to look at"));
+  for (const { key, name, asking, off } of rows) {
+    const tab = text("button", "machine");
+    tab.type = "button";
+    tab.dataset.machine = key || "here";
+    tab.dataset.off = String(off);
+    tab.setAttribute("aria-pressed", String(key === machines.shown));
+    tab.append(text("span", "name", name));
+    tab.title = off ? `${name} — ${t("not connected")}` : name;
+    if (off) {
+      tab.prepend(drawn("ban"));
+      tab.setAttribute("aria-label", tab.title);
+    } else if (asking) {
+      const count = text("span", "asking", String(asking));
+      count.title = t("Needs you");
+      tab.append(count);
+    }
+    tab.addEventListener("click", () => {
+      machines.shown = key;
+      state.officeSig = "";
+      drawOffice();
+      el("office-machines").querySelectorAll?.(".machine")?.forEach?.((node) => {
+        if (node.dataset.machine === (key || "here")) node.focus?.();
+      });
+    });
+    host.append(tab);
+  }
 }
 
 const CHATTER_MS = 5 * 60 * 1000;
@@ -14095,7 +14244,7 @@ async function readChatter() {
 }
 
 /// The conversation's title, for a line that leaves its room.
-const titleOf = (id) => state.projects.flatMap((p) => p.threads).find((th) => th.id === id)?.title || "";
+const titleOf = (id) => floorOf().projects.flatMap((p) => p.threads).find((th) => th.id === id)?.title || "";
 
 /// Everyone a message is for: the seat it was sent to and whoever its text mentions, among the
 /// sender's own conversation (a mention names a member of the channel it was written in).
@@ -14218,29 +14367,29 @@ function person(m, portrait) {
 }
 
 function desk(thread, m) {
-  const seat = state.live.find((s) => s.thread_id === thread.id && (m.lead ? s.lead : !s.lead && s.role === m.role))
-    || state.live.find((s) => s.thread_id === thread.id && s.role === m.role);
+  const seat = floorOf().live.find((s) => s.thread_id === thread.id && (m.lead ? s.lead : !s.lead && s.role === m.role))
+    || floorOf().live.find((s) => s.thread_id === thread.id && s.role === m.role);
   const working = m.live > 0;
   const asking = thread.status === "needs_you" && m.lead;
   const key = `${thread.id}:${deskKey(m)}`;
-  const leaving = state.officeLeaving.has(key);
-  if (!working && !leaving && !m.lead && state.officeHidden.has(key)) return null;
+  const leaving = floorOf().officeLeaving.has(key);
+  if (!working && !leaving && !m.lead && floorOf().officeHidden.has(key)) return null;
   const node = text("div", "desk");
   node.style.setProperty("--hue", String(hueOf(m)));
   if (leaving) node.dataset.leaving = "true";
-  if (state.officeNew.has(key)) node.dataset.arriving = "true";
+  if (floorOf().officeNew.has(key)) node.dataset.arriving = "true";
   node.dataset.live = String(working);
   node.dataset.lead = String(Boolean(m.lead));
   node.dataset.asking = String(asking);
   node.dataset.background = String(Boolean(m.background));
   const what = (seat?.doing || seat?.title || "").split("\n")[0].replace(/^Task:\s*/, "");
-  const lines = state.talk || [];
+  const lines = floorOf().talk || [];
   const finished = thread.wrap === "done";
   const talk = finished ? null : lines.find((line) => line.from_thread === thread.id && speaks(m, line.from_role));
   const heard = finished ? null : lines.find((line) => addressees(line).some((o) => o.thread === thread.id && speaks(m, o.role)) && line !== talk);
   // The envelope stays only until what it carries has been looked at: the one it was sent to read
   // it, or the person opened it by pointing at or choosing that seat. It never blinks.
-  const unopened = heard && heard.read !== true && Date.now() - heard.at < UNREAD_MS && !state.mailSeen.has(heard.seq);
+  const unopened = heard && heard.read !== true && Date.now() - heard.at < UNREAD_MS && !floorOf().mailSeen.has(heard.seq);
   const said = asking ? t("Needs you") : talk ? talk.text : working ? what || t("working…") : "";
   const clip = (value, n) => (value.length > n ? `${value.slice(0, n - 1)}…` : value);
   const bubble = text("div", "bubble");
@@ -14260,8 +14409,8 @@ function desk(thread, m) {
   bubble.hidden = !said;
   node.append(bubble);
   // Any seat is a way into its conversation; the one asking is the way to the question itself.
-  node.addEventListener("click", () => (asking ? answerAt(thread.id) : select(thread.id)));
-  menuOn(node, () => threadMenuFor(thread.id));
+  node.addEventListener("click", () => enterRoom(thread.id, asking));
+  menuOn(node, () => roomMenu(thread.id));
   if (asking) {
     bubble.setAttribute("role", "button");
     bubble.setAttribute("tabindex", "0");
@@ -14269,7 +14418,7 @@ function desk(thread, m) {
     bubble.addEventListener("keydown", (event) => {
       if (event.key === "Enter" || event.key === " ") {
         event.preventDefault?.();
-        answerAt(thread.id);
+        enterRoom(thread.id, true);
       }
     });
   }
@@ -14280,7 +14429,7 @@ function desk(thread, m) {
     mail.setAttribute("title", `${heard.from}: ${heard.text}`);
     node.append(mail);
     const open = () => {
-      state.mailSeen.add(heard.seq);
+      floorOf().mailSeen.add(heard.seq);
       mail.remove?.();
     };
     node.addEventListener("mouseenter", open);
@@ -14309,7 +14458,7 @@ function desk(thread, m) {
   }
   if (m.model) meta.append(text("span", "model", m.model));
   node.append(meta);
-  const helpers = tasksOf(seat);
+  const helpers = tasksOf(seat, floorOf().tasks);
   if (helpers.length) {
     const row = text("div", "interns");
     for (const item of helpers) {
@@ -14390,7 +14539,7 @@ function room(thread, wrap = null) {
   const node = text("section", "room");
   node.dataset.status = wrap === "done" ? "done" : thread.status;
   if (wrap === "closing") node.dataset.closing = "true";
-  if (state.officeNew.has(thread.id)) node.dataset.arriving = "true";
+  if (floorOf().officeNew.has(thread.id)) node.dataset.arriving = "true";
   const head = document.createElement("button");
   head.type = "button";
   head.className = "room-head";
@@ -14398,8 +14547,8 @@ function room(thread, wrap = null) {
   head.append(text("span", "name", thread.title || t("New conversation")));
   if (wrap === "done") head.append(text("span", "finished", t("done")));
   head.append(text("span", "since", since(thread.running_since || thread.updated_at)));
-  head.addEventListener("click", () => select(thread.id));
-  menuOn(head, () => threadMenuFor(thread.id));
+  head.addEventListener("click", () => enterRoom(thread.id));
+  menuOn(head, () => roomMenu(thread.id));
   node.append(head);
   const floor = text("div", "floor");
   const tree = text("div", "tree");
@@ -14487,11 +14636,11 @@ function drawWires() {
   let drawn_ = 0;
   const now = Date.now();
   let pending = 0;
-  for (const line of (state.talk || []).slice(0, 8)) {
+  for (const line of (floorOf().talk || []).slice(0, 8)) {
     // A line is drawn once, when the message is first seen, and goes when its envelope has
     // arrived. A message already old on the first look is never sent again.
-    if (!state.flown.has(line.seq)) state.flown.set(line.seq, now - line.at > FRESH_MS ? 0 : now);
-    const since = now - state.flown.get(line.seq);
+    if (!floorOf().flown.has(line.seq)) floorOf().flown.set(line.seq, now - line.at > FRESH_MS ? 0 : now);
+    const since = now - floorOf().flown.get(line.seq);
     if (since > WIRE_MS) continue;
     pending = Math.max(pending, WIRE_MS - since);
     const from = find(line.from_thread, line.from_role);
@@ -14555,72 +14704,76 @@ const CLOSE_MS = 1300;
 function stepOffice(all, active) {
   const now = Date.now();
   // Nothing has been read yet: what arrives first is the office as it already is, at rest.
-  if (!state.officeLast && !all.length) return;
+  if (!floorOf().officeLast && !all.length) return;
   const cur = new Map(active.map((th) => [th.id, {
     thread: th,
     live: new Set(staff(th).filter((m) => m.live > 0).map(deskKey)),
     roles: new Set(staff(th).map(deskKey)),
     lead: new Set(staff(th).filter((m) => m.lead).map(deskKey)),
   }]));
-  const last = state.officeLast;
+  const last = floorOf().officeLast;
   if (last) {
     for (const [id, was] of last.rooms) {
       const is = cur.get(id);
       if (is) {
         for (const role of was.live) {
-          if (!is.live.has(role) && !was.lead.has(role)) state.officeLeaving.set(`${id}:${role}`, now + LEAVE_MS);
+          if (!is.live.has(role) && !was.lead.has(role)) floorOf().officeLeaving.set(`${id}:${role}`, now + LEAVE_MS);
         }
         for (const role of is.live) {
-          state.officeLeaving.delete(`${id}:${role}`);
-          state.officeHidden.delete(`${id}:${role}`);
+          floorOf().officeLeaving.delete(`${id}:${role}`);
+          floorOf().officeHidden.delete(`${id}:${role}`);
         }
-        for (const role of is.roles) if (!was.roles.has(role)) state.officeNew.set(`${id}:${role}`, now + ARRIVE_MS);
-      } else if (!state.officeWrap.has(id)) {
+        for (const role of is.roles) if (!was.roles.has(role)) floorOf().officeNew.set(`${id}:${role}`, now + ARRIVE_MS);
+      } else if (!floorOf().officeWrap.has(id)) {
         const still = all.find((th) => th.id === id);
-        state.officeWrap.set(id, still
+        floorOf().officeWrap.set(id, still
           ? { thread: was.thread, kind: "done", until: now + WRAP_UP_MS }
           : { thread: was.thread, kind: "closing", until: now + CLOSE_MS });
       }
     }
     for (const id of cur.keys()) {
-      if (!last.rooms.has(id)) state.officeNew.set(id, now + ARRIVE_MS);
-      state.officeWrap.delete(id);
+      if (!last.rooms.has(id)) floorOf().officeNew.set(id, now + ARRIVE_MS);
+      floorOf().officeWrap.delete(id);
     }
   }
-  state.officeLast = { rooms: cur };
-  for (const [id, wrap] of state.officeWrap) {
+  floorOf().officeLast = { rooms: cur };
+  for (const [id, wrap] of floorOf().officeWrap) {
     // A room wrapping up that is deleted meanwhile closes at once.
     if (wrap.kind === "done" && !all.some((th) => th.id === id)) {
-      state.officeWrap.set(id, { ...wrap, kind: "closing", until: Math.min(wrap.until, now + CLOSE_MS) });
-    } else if (wrap.until <= now) state.officeWrap.delete(id);
+      floorOf().officeWrap.set(id, { ...wrap, kind: "closing", until: Math.min(wrap.until, now + CLOSE_MS) });
+    } else if (wrap.until <= now) floorOf().officeWrap.delete(id);
   }
-  for (const [key, until] of state.officeLeaving) {
+  for (const [key, until] of floorOf().officeLeaving) {
     if (until <= now) {
-      state.officeLeaving.delete(key);
-      state.officeHidden.add(key);
+      floorOf().officeLeaving.delete(key);
+      floorOf().officeHidden.add(key);
     }
   }
-  for (const [key, until] of state.officeNew) if (until <= now) state.officeNew.delete(key);
-  const untils = [...state.officeWrap.values()].map((w) => w.until).concat([...state.officeLeaving.values(), ...state.officeNew.values()]);
-  state.officeUntil = untils.length ? Math.min(...untils) : 0;
+  for (const [key, until] of floorOf().officeNew) if (until <= now) floorOf().officeNew.delete(key);
+  const untils = [...floorOf().officeWrap.values()].map((w) => w.until).concat([...floorOf().officeLeaving.values(), ...floorOf().officeNew.values()]);
+  floorOf().officeUntil = untils.length ? Math.min(...untils) : 0;
 }
 
 function drawOffice() {
-  const all = state.projects.flatMap((p) => p.threads.map((th) => ({ ...th, where: p.name })));
+  drawMachines();
+  const machine = shownMachine();
+  const there = machine && floorOf();
+  const all = floorOf().projects.flatMap((p) => p.threads.map((th) => ({ ...th, where: p.name })));
   const busy = (th) => th.status in ROOM_ORDER || members(th).some((m) => m.live > 0);
   const active = all.filter(busy);
   stepOffice(all, active);
-  const wrapped = [...state.officeWrap].map(([id, w]) => ({ ...(all.find((th) => th.id === id) || w.thread), where: all.find((th) => th.id === id)?.where || w.thread.where, wrap: w.kind }));
-  const tasks = state.tasks || [];
+  const wrapped = [...floorOf().officeWrap].map(([id, w]) => ({ ...(all.find((th) => th.id === id) || w.thread), where: all.find((th) => th.id === id)?.where || w.thread.where, wrap: w.kind }));
+  const tasks = floorOf().tasks || [];
   const sig = JSON.stringify([
-    [...state.officeWrap].map(([id, w]) => [id, w.kind]),
-    [...state.officeLeaving.keys()],
-    [...state.officeHidden],
-    [...state.officeNew.keys()],
+    machines.shown, there && [there.read, there.connected, there.error],
+    [...floorOf().officeWrap].map(([id, w]) => [id, w.kind]),
+    [...floorOf().officeLeaving.keys()],
+    [...floorOf().officeHidden],
+    [...floorOf().officeNew.keys()],
     all.map((th) => [th.id, th.title, th.status, th.asking, th.where, th.names, members(th).map((m) => [m.role, m.agent, m.model, m.live, m.lead])]),
-    state.live.map((s) => [s.seat_id, s.doing, s.title]),
+    floorOf().live.map((s) => [s.seat_id, s.doing, s.title]),
     tasks.map((x) => [x.item_id, x.title, x.calls]),
-    (state.talk || []).map((l) => l.seq),
+    (floorOf().talk || []).map((l) => l.seq),
     state.icons ? Object.keys(state.icons) : null,
   ]);
   if (sig === state.officeSig) return;
@@ -14631,7 +14784,7 @@ function drawOffice() {
   for (const th of [...active, ...wrapped]) {
     for (const m of staff(th)) {
       const key = `${th.id}:${deskKey(m)}`;
-      if (m.live > 0 || m.lead || !state.officeHidden.has(key)) {
+      if (m.live > 0 || m.lead || !floorOf().officeHidden.has(key)) {
         seated.add(`${th.id}:${lowered(m.role)}`);
         if (m.lead) seated.add(`${th.id}:lead`);
       }
@@ -14639,12 +14792,15 @@ function drawOffice() {
   }
   const stats = el("office-stats");
   stats.replaceChildren();
+  // What was never read is not a count of nothing.
+  stats.hidden = Boolean(there && !there.read);
+  el("office-open").hidden = !machine || Boolean(there.error);
   const asking = all.reduce((n, th) => n + (th.asking > 0 ? 1 : 0), 0);
   for (const [n, label, key] of [
-    [state.live.length, "at work", "work"],
+    [floorOf().live.length, "at work", "work"],
     [tasks.length, "assistants", "tasks"],
     [asking, "need you", "ask"],
-    [(state.talk || []).filter((line) => seated.has(`${line.from_thread}:${lowered(line.from_role)}`)).length, "messages", "talk"],
+    [(floorOf().talk || []).filter((line) => seated.has(`${line.from_thread}:${lowered(line.from_role)}`)).length, "messages", "talk"],
     [active.length, "rooms open", "rooms"],
   ]) {
     const chip = text("span", "stat");
@@ -14655,6 +14811,15 @@ function drawOffice() {
 
   const host = el("office-body");
   host.replaceChildren();
+  host.dataset.away = String(Boolean(there?.error));
+  const words = !there ? "" : there.error ? peerSaid(there.error) : there.read ? "" : t("Connecting…");
+  if (words) {
+    const said = text("p", "note", words);
+    said.setAttribute("role", "status");
+    host.append(said);
+  }
+  // Nothing read yet is not a quiet office.
+  if (there && !there.read) return;
   if (!active.length && !wrapped.length) {
     const empty = text("div", "office-empty");
     const row = text("div", "floor");
@@ -14669,7 +14834,9 @@ function drawOffice() {
       idle.append(avatar);
       row.append(idle);
     }
-    empty.append(row, text("p", "empty", t("The office is quiet. Start a thread to put someone to work.")));
+    empty.append(row, text("p", "empty", machine
+      ? t("Nobody is at work on {name}.").replace("{name}", machine.name)
+      : t("The office is quiet. Start a thread to put someone to work.")));
     host.append(empty);
   }
   const floors = new Map();
@@ -14696,7 +14863,7 @@ setInterval(() => {
   for (const node of document.querySelectorAll?.("#timeline .live-turn .clock") || []) liveClock(node);
   if (!state.office) return;
   // A leaving agent or a room wrapping up has a time of its own; the office is drawn again then.
-  if (state.officeUntil && Date.now() >= state.officeUntil) {
+  if (floorOf().officeUntil && Date.now() >= floorOf().officeUntil) {
     state.officeSig = "";
     drawOffice();
   }
@@ -14706,6 +14873,8 @@ setInterval(() => {
 }, 1000);
 
 el("office-btn").addEventListener("click", enterOffice);
+el("office-open").textContent = t("Open its window");
+el("office-open").addEventListener("click", () => call("peer_open", { key: machines.shown }));
 
 /// Opens the conversation that is asking and brings its question into view.
 async function answerAt(id) {
@@ -14719,6 +14888,11 @@ async function answerAt(id) {
 const workspaceId = (ws) => `ws:${ws.project}`;
 
 async function openWorkspace(project) {
+  // A checkout with no conversation is a shell first of all, which another computer does not give.
+  if (PEER) {
+    const first = project.threads?.[0];
+    return first ? select(first.id) : report(t("No conversations in this project yet"));
+  }
   closeIssues();
   leaveOffice();
   closeSettings();
@@ -15565,7 +15739,7 @@ const peerRead = { busy: false, next: 0, down: "" };
 /// The state of the link to another computer, said on the notice line while it is down and taken
 /// away, if it is still what stands there, once it is back.
 function peerLink({ connected, error }) {
-  const down = connected || !error ? "" : t(error);
+  const down = connected || !error ? "" : peerSaid(error);
   if (down === peerRead.down) return;
   if (down) report(down);
   else if (el("notice").textContent === peerRead.down) report("");
@@ -16211,6 +16385,7 @@ for (const [id, word] of [
 // another one has been added, and in every window of another one.
 async function drawComputers() {
   const known = (await native("peers", {}).catch(() => null)) || [];
+  knowMachines(known);
   el("computer")?.remove?.();
   if (!PEER && !known.length) return;
   const pick = text("button", null);
@@ -16225,7 +16400,7 @@ async function drawComputers() {
     const { left = 0, bottom = 0 } = pick.getBoundingClientRect?.() || {};
     // Read again: a computer may have been added or removed in another window.
     const now = (await native("peers", {}).catch(() => null)) || [];
-    const go = (key) => () => native("peer_open", { key }).catch((error) => report(t(String(error))));
+    const go = (key) => () => native("peer_open", { key }).catch((error) => report(peerSaid(error)));
     openMenu({ clientX: left, clientY: bottom + 4 }, [
       { key: "here", label: "This computer", icon: "square", on: !PEER, run: go(null) },
       ...now.map((peer) => ({
@@ -16243,6 +16418,11 @@ if (PEER) {
 
 applyTheme();
 enterOffice();
-refresh(true);
+const firstRead = refresh(true);
+if (PEER) {
+  // A room chosen in the other window's office, before this one was open and after.
+  if (PEER.thread) firstRead.then(() => answerAt(PEER.thread));
+  window.__TAURI__?.event?.listen?.("orochi-open-thread", ({ payload }) => void answerAt(payload), { target: `peer-${PEER.key}` });
+}
 drawComputers();
 checkUpdate();

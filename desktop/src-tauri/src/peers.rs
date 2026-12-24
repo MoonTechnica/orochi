@@ -85,10 +85,13 @@ struct Link {
     task: Option<tokio::task::JoinHandle<()>>,
 }
 
+/// By window and computer: what moved is told once, so two windows cannot share a link.
+type Links = HashMap<(String, String), Arc<Mutex<Link>>>;
+
 pub struct Peers {
     data: PathBuf,
     http: reqwest::Client,
-    links: Mutex<HashMap<String, Arc<Mutex<Link>>>>,
+    links: Mutex<Links>,
 }
 
 struct Invitation {
@@ -308,11 +311,15 @@ impl Peers {
     }
 
     fn unlink(&self, key: &str) {
-        if let Some(link) = locked(&self.links).remove(key)
-            && let Some(task) = locked(&link).task.take()
-        {
-            task.abort();
-        }
+        locked(&self.links).retain(|(_, of), link| {
+            if of != key {
+                return true;
+            }
+            if let Some(task) = locked(link).task.take() {
+                task.abort();
+            }
+            false
+        });
     }
 
     pub async fn call(&self, key: &str, command: &str, args: &Value) -> Result<Value> {
@@ -431,11 +438,12 @@ impl Peers {
         }
     }
 
-    /// What changed over there since this was last asked. The first call opens the link, which
+    /// What changed over there since this window last asked. The first call opens the link, which
     /// lasts while somebody goes on asking. Called from inside the async runtime.
-    pub fn changed(&self, key: &str) -> Result<Changes> {
+    pub fn changed(&self, window: &str, key: &str) -> Result<Changes> {
         let mut links = locked(&self.links);
-        let link = match links.get(key) {
+        let place = (window.to_owned(), key.to_owned());
+        let link = match links.get(&place) {
             Some(link) => link.clone(),
             None => {
                 let peer = self.find(key)?;
@@ -447,7 +455,7 @@ impl Peers {
                     asked: Instant::now(),
                     task: None,
                 }));
-                links.insert(key.to_owned(), link.clone());
+                links.insert(place, link.clone());
                 locked(&link).task = Some(tokio::spawn(follow(peer, link.clone())));
                 link
             }

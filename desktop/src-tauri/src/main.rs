@@ -2261,6 +2261,7 @@ async fn peer_open(
     app: tauri::AppHandle,
     computers: State<'_, Computers>,
     key: Option<String>,
+    thread: Option<String>,
 ) -> Result<(), String> {
     let label = key
         .as_ref()
@@ -2268,6 +2269,9 @@ async fn peer_open(
     if let Some(window) = app.get_webview_window(&label) {
         let _ = window.unminimize();
         let _ = window.show();
+        if let Some(thread) = thread {
+            let _ = app.emit_to(window.label(), "orochi-open-thread", thread);
+        }
         return window.set_focus().map_err(|error| error.to_string());
     }
     let mut config = app
@@ -2284,7 +2288,7 @@ async fn peer_open(
         config.title = format!("{} — Orochi", peer.name);
         config.maximized = false;
         // Before the page's own script runs, so it never asks this computer by mistake.
-        let told = serde_json::json!({ "key": peer.key, "name": peer.name });
+        let told = serde_json::json!({ "key": peer.key, "name": peer.name, "thread": thread });
         script = Some(format!("window.OROCHI_PEER = {told};"));
     }
     let mut window = tauri::WebviewWindowBuilder::from_config(&app, &config)
@@ -2310,10 +2314,17 @@ async fn peer_call(
 
 #[tauri::command]
 async fn peer_changed(
+    window: tauri::WebviewWindow,
     computers: State<'_, Computers>,
     key: String,
 ) -> Result<orochi_desktop::peers::Changes, String> {
-    computers.0.changed(&key).map_err(fail)
+    computers.0.changed(window.label(), &key).map_err(fail)
+}
+
+/// Opens a web link of another computer's conversation in this one's browser.
+#[tauri::command]
+fn open_web(url: String) -> Result<(), String> {
+    orochi_desktop::view::open_web(&url).map_err(fail)
 }
 
 #[tauri::command]
@@ -2851,6 +2862,7 @@ fn main() {
             peer_call,
             peer_changed,
             peer_upload,
+            open_web,
             browser_admin,
             update_check,
             update_install,

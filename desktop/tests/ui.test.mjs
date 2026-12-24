@@ -40,7 +40,7 @@ async function openSettingsPage(el, page) {
 async function open(answers = {}, { prompt, pick, language, stored = {}, setup } = {}) {
   const calls = [];
   page([
-    "sidebar", "projects", "projects-head", "projects-label", "add-project", "sidebar-foot", "new-thread", "office-btn", "office", "office-head", "office-title", "office-stats", "office-body", "activity", "activity-count",
+    "sidebar", "projects", "projects-head", "projects-label", "add-project", "sidebar-foot", "new-thread", "office-btn", "office", "office-head", "office-title", "office-machines", "office-open", "office-stats", "office-body", "activity", "activity-count",
     "status-bar", "account-refresh", "accounts", "counts",
     "thread", "thread-head", "thread-where", "thread-title", "thread-status",
     "timeline", "composer", "login-requests", "message", "composer-row", "composer-hint", "interrupt", "send",
@@ -8416,4 +8416,107 @@ test("a computer is added by its pairing link, a refusal is said, and the sideba
   await settle();
   el("context-menu").querySelectorAll("button").find((b) => b.dataset.action === "peer-0a1b").dispatch("click");
   assert.deepEqual(calls.find(([name]) => name === "peer_open")[1], { key: "0a1b" });
+});
+
+/// The main window with one other computer known, whose answers are `there`.
+const openBeside = (there, answers = {}) => open({
+  peers: [STUDIO],
+  peer_changed: { all: false, threads: [], connected: true, error: null },
+  peer_call: ({ command }) => (typeof there[command] === "function" ? there[command]() : there[command] ?? []),
+  ...answers,
+});
+const farProject = () => {
+  const project = structuredClone(recorded.sidebar[0]);
+  project.name = "far-project";
+  project.threads = [{
+    ...project.threads[0], id: "far-1", title: "Far away work", status: "needs_you", asking: 1,
+    agents: [{ role: "lead", agent: "claude", provider: "anthropic", model: "opus", seats: 1, live: 1, lead: true, background: false, last_at: 1 }],
+  }];
+  return project;
+};
+const machine = (el, key) => el("office-machines").querySelectorAll(".machine").find((m) => m.dataset.machine === key);
+
+test("the office shows one computer at a time, and a room of another opens in that computer's window", async () => {
+  const { el, calls } = await openBeside({ sidebar: [farProject()] }, { sidebar: recorded.sidebar });
+  await settle();
+  assert.equal(el("office-machines").hidden, false);
+  assert.equal(machine(el, "here").getAttribute("aria-pressed"), "true", "this computer first");
+  assert.doesNotMatch(el("office-body").render(), /Far away work/, "another computer's rooms are not mixed in");
+  assert.match(machine(el, STUDIO.key).render(), /Mac Studio.*1/s, "what waits there is counted on its name");
+  machine(el, STUDIO.key).dispatch("click");
+  const drawn = el("office-body").render();
+  assert.match(drawn, /far-project/);
+  assert.match(drawn, /Far away work/);
+  assert.doesNotMatch(drawn, new RegExp(recorded.sidebar[0].threads[0].title));
+  el("office-body").querySelectorAll(".room-head")[0].dispatch("click");
+  await settle();
+  assert.deepEqual(calls.find(([name]) => name === "peer_open")[1], { key: STUDIO.key, thread: "far-1" });
+  assert.equal(el("office").hidden, false, "this window stays where it was");
+  machine(el, "here").dispatch("click");
+  assert.doesNotMatch(el("office-body").render(), /Far away work/);
+});
+
+test("a computer that cannot be reached says so in its office, never that it is quiet", async () => {
+  const { el } = await openBeside({}, { peer_changed: { all: false, threads: [], connected: false, error: "Mac Studio cannot be reached." } });
+  await settle();
+  assert.equal(machine(el, STUDIO.key).dataset.off, "true");
+  machine(el, STUDIO.key).dispatch("click");
+  const drawn = el("office-body").render();
+  assert.match(drawn, /cannot be reached/);
+  assert.doesNotMatch(drawn, /Nobody is at work|quiet/);
+  assert.equal(el("office-stats").hidden, true, "nothing read is not a count of nothing");
+  assert.equal(el("office-open").hidden, true);
+});
+
+test("what is said of another computer is in the window's language, with its name", async () => {
+  const { el } = await open({
+    peers: [STUDIO],
+    peer_changed: { all: false, threads: [], connected: false, error: "The link to Mac Studio was lost. Trying again." },
+  }, { language: "ja-JP" });
+  await settle();
+  machine(el, STUDIO.key).dispatch("click");
+  assert.match(el("office-body").render(), /Mac Studio との接続が切れました/);
+});
+
+test("the office names no computers until another is added, and another computer is not asked behind a conversation", async () => {
+  const alone = await open({ sidebar: recorded.sidebar });
+  assert.equal(alone.el("office-machines").hidden, true);
+  const { el, calls, intervals } = await openBeside({ sidebar: [farProject()] }, { sidebar: recorded.sidebar, thread: recorded.thread });
+  await select_(el);
+  const asked = () => calls.filter(([name]) => name.startsWith("peer_")).length;
+  const before = asked();
+  await intervals.find(({ fn }) => fn.name === "watchMachines").fn();
+  assert.equal(asked(), before);
+});
+
+test("another computer's window opens at the conversation it was asked for", async () => {
+  const id = recorded.sidebar[0].threads[0].id;
+  let hear;
+  const { el, asked } = await openPeer({}, {}, { setup: (window) => {
+    window.OROCHI_PEER.thread = id;
+    window.__TAURI__.event = { listen(name, fn) { if (name === "orochi-open-thread") hear = fn; return Promise.resolve(() => {}); } };
+  } });
+  await settle();
+  assert.equal(el("office").hidden, true);
+  assert.ok(asked.some(([command, args]) => command === "thread" && args.id === id));
+  hear({ payload: "another" });
+  await settle();
+  assert.ok(asked.some(([command, args]) => command === "thread" && args.id === "another"));
+});
+
+test("a file of another computer is read without a way to save it, and a web link opens in this one's browser", async () => {
+  const source = readFileSync(join(here, "../src/app.js"), "utf8");
+  assert.match(source, /const editable = !PEER &&/);
+  const thread = structuredClone(recorded.thread);
+  const said = thread.items.find((item) => item.kind === "agent_message") || thread.items[0];
+  said.text = "[the page](https://example.com/a) and [the server](http://localhost:3000/)";
+  const { el, calls } = await openPeer({ thread });
+  await select_(el);
+  const links = el("timeline").querySelectorAll(".link").flatMap((l) => l.querySelectorAll("a"));
+  const press = (words) => links.find((a) => a.textContent.includes(words)).dispatch("click", { preventDefault() {} });
+  press("the page");
+  press("the server");
+  await settle();
+  assert.deepEqual(calls.filter(([name]) => name === "open_web").map(([, args]) => args.url), ["https://example.com/a"]);
+  assert.match(el("notice").textContent, /on the other computer/);
 });

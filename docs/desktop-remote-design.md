@@ -29,6 +29,13 @@ window "Mac Studio — Orochi"  ──peer_call──▶  peers.rs (this compute
   side does not offer, answered with nothing. A new command the page polls for belongs in one of
   the two or on the server's whitelist.
 
+- **The Office of the main window shows one computer at a time.** Once another computer is added,
+  its header names each of them, with how many conversations wait for the person there; a computer
+  that cannot be reached is marked and says why. The main window reads the other computers only
+  while the Office is on screen, and a room of another one opens in that computer's window, at that
+  conversation. Each window has a link of its own (`Peers::changed` takes the window), since what
+  moved is told once.
+
 ## Using it
 
 1. On the computer to open: Settings → Orochi mobile app, turn on access, *Show QR code*, *Copy link*.
@@ -43,6 +50,8 @@ window "Mac Studio — Orochi"  ──peer_call──▶  peers.rs (this compute
 - A name instead of an address is refused, and so is this computer's own link.
 - Settings, sign-in, setup, deleting a conversation or a project, and opening local programs are
   not on the whitelist. The window leaves them out of its menus, and `peers.rs` refuses them.
+- A web link in a conversation over there opens in this computer's browser: `http` and `https` only,
+  and only on a click. An address on `localhost` is the other computer's and is not opened.
 - *Remove* also signs this computer out over there. Where the other one cannot be reached, it is
   removed here and the page says that it is still listed there.
 
@@ -60,8 +69,8 @@ Not built yet:
 - **A LAN without Tailscale.** It needs TLS with the other side's certificate pinned at pairing,
   and finding computers on the network.
 - Editing files, committing, the terminal, and the browser and simulator tabs of the other computer.
-  Some buttons in an open file (*Open in editor*, *Save*) are still drawn and answer that it can
-  only be done there.
+  Files open for reading there, and what cannot be done from here is not offered. A sandbox that
+  does not exist yet is made on that computer.
 - Adding a project over there from here.
 
 ## Known limits
@@ -76,9 +85,12 @@ Not built yet:
 
 - **Automated:** `desktop/src-tauri/tests/peers.rs` runs `peers.rs` against the real `remote.rs` on
   loopback (pairing, pairing again, revoking, sending with a file, the change feed, pictures with
-  `Range`, what is refused); `desktop/tests/ui.test.mjs` drives the page of a peer window.
+  `Range`, what is refused); `desktop/tests/ui.test.mjs` drives the page of a peer window
+  and the Office with another computer in it.
 - **Run by hand on one Mac over loopback**, a debug window against `orochi-remote --demo-data`: the
   peer window opened, listed the demo conversations, drew pictures and a recording, and sent a message
   that the other side's host took up, while the main window stayed on its own data.
-- **Not verified:** two real computers, a real tailnet, a computer that sleeps while its window is
+- **Looked at in a browser** with made-up answers: the Office switched between computers, one that
+  cannot be reached, a narrow window, and a peer window opened at a conversation.
+- **Not verified:** the Office's switch in the real window, two real computers, a real tailnet, a computer that sleeps while its window is
   open, Windows and Linux.

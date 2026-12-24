@@ -52,7 +52,7 @@ impl There {
 
 async fn until(peers: &Peers, key: &str, wanted: impl Fn(&Changes) -> bool) -> Changes {
     for _ in 0..200 {
-        let changes = peers.changed(key).unwrap();
+        let changes = peers.changed("main", key).unwrap();
         if wanted(&changes) {
             return changes;
         }
@@ -205,5 +205,63 @@ async fn a_picture_is_fetched_with_its_range_and_nothing_else_is() {
     assert_eq!((part.status, part.body.as_slice()), (206, &PNG[..4]));
     for bad in ["/peer/x/y/z", "/peer//", "/peer/a/../b", "/x/y"] {
         assert_eq!(here.media(bad, None).await.status, 404, "{bad}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_windows_are_each_told_what_moved() {
+    let there = there().await;
+    let (_, here) = there.here();
+    let peer = here.add(&there.remote.pair().unwrap().url).await.unwrap();
+    // The office of the main window and that computer's own window, looking at once.
+    let mut told = [false; 2];
+    let look = |told: &mut [bool; 2], wanted: &dyn Fn(&Changes) -> bool| {
+        for (window, told) in ["main", "peer-a"].into_iter().zip(told) {
+            *told |= wanted(&here.changed(window, &peer.key).unwrap());
+        }
+    };
+    for _ in 0..200 {
+        look(&mut told, &|c| c.connected && c.all);
+        if told == [true; 2] {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(told, [true; 2], "each opens a link of its own");
+    here.call(
+        &peer.key,
+        "send",
+        &json!({ "thread": there.thread, "text": "hello" }),
+    )
+    .await
+    .unwrap();
+    told = [false; 2];
+    for _ in 0..200 {
+        look(&mut told, &|c| c.threads.contains(&there.thread));
+        if told == [true; 2] {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(
+        told, [true; 2],
+        "what one window heard is not taken from the other"
+    );
+}
+
+#[test]
+fn only_a_web_address_reaches_the_browser() {
+    use orochi_desktop::view::web_address;
+    assert_eq!(
+        web_address("https://example.com/a b").unwrap(),
+        "https://example.com/a%20b"
+    );
+    for refused in [
+        "file:///etc/passwd",
+        "javascript:alert(1)",
+        "-a Calculator",
+        "vscode://x",
+    ] {
+        assert!(web_address(refused).is_err(), "{refused}");
     }
 }
