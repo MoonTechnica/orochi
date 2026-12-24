@@ -728,6 +728,23 @@ async fn the_window_sees_an_agents_page_and_drives_it_only_while_the_agent_has_h
     assert!(watched["frame"]["jpeg"].is_string(), "{watched}");
     logged(dir.path(), |c| c["cmd"] == "frames" && c["on"] == true).await;
 
+    // The page takes the pane's size once, and never for one who only says how large they are.
+    let sizes = || {
+        agent_asked(dir.path())
+            .into_iter()
+            .filter(|c| c["cmd"] == "resize")
+            .map(|c| (c["width"].clone(), c["height"].clone(), c["ratio"].clone()))
+            .collect::<Vec<_>>()
+    };
+    let phone = json!({"watch": AGENT, "width": 390, "height": 700});
+    answer(&window("view_frame", phone).await);
+    assert!(sizes().is_empty(), "{:?}", sizes());
+    let pane = json!({"watch": AGENT, "width": 1375, "height": 1215, "fit": true});
+    answer(&window("view_frame", pane.clone()).await);
+    answer(&window("view_frame", pane).await);
+    logged(dir.path(), |c| c["cmd"] == "resize").await;
+    assert_eq!(sizes(), [(json!(1375), json!(1215), json!(1.0))]);
+
     // Watching is not driving.
     let refused = error(
         &window(

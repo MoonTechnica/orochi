@@ -400,6 +400,8 @@ pub enum ItemKind {
     Media,
     /// An interface an agent composed from the catalog (`surface.rs`), as checked.
     Surface,
+    /// What a turn was waiting for before its agent began (`acp::Stage`), from when.
+    Stage,
 }
 impl ItemKind {
     pub fn key(self) -> &'static str {
@@ -425,6 +427,7 @@ impl ItemKind {
             Self::Acp => "acp",
             Self::Media => "media",
             Self::Surface => "surface",
+            Self::Stage => "stage",
         }
     }
     /// Kinds that exist once per attempt and are replaced rather than appended: a plan, the
@@ -733,6 +736,16 @@ pub struct SearchHit {
     pub title: String,
     pub project: String,
     pub snippet: Option<String>,
+}
+
+/// A seat that has a turn's main place though it is a member and not the lead: the decision
+/// model gave it the person's message (`decision::dispatch`). It answers in the channel in its
+/// own name, as a member spoken to does, but it is the turn's own seat and no background job.
+const IN_CHARGE: &str = "s.lead=0 AND s.background=0 AND s.origin='user-channel'";
+
+fn first_line(text: &str) -> Option<String> {
+    let line = text.lines().map(str::trim).find(|line| !line.is_empty())?;
+    Some(crate::context::bounded(line, 160))
 }
 
 /// One agent the lead works with in a conversation, as the channel draws its thread: a name,
@@ -2107,7 +2120,8 @@ impl Activity {
                AND ((t.brain_check=0 AND (i.kind='user_message'
                         OR (i.kind='agent_message' AND i.status='completed'
                          AND NOT EXISTS(SELECT 1 FROM attempts a JOIN seats s ON s.id=a.seat_id
-                          WHERE a.id=i.attempt_id AND s.lead=0))))
+                          WHERE a.id=i.attempt_id AND s.lead=0
+                            AND NOT (s.background=0 AND s.origin='user-channel')))))
                     OR i.kind='brain_check_report')
              ORDER BY t.ordinal, i.id",
         )?;
@@ -2334,11 +2348,30 @@ impl Activity {
         steps: &str,
         source: &str,
     ) -> Result<String> {
+        // Copied before the transaction: a large picture must not hold up every other writer.
+        let files: Vec<_> = attachments
+            .iter()
+            .map(|a| {
+                let mut file = serde_json::json!({
+                    "name": a.name, "path": a.path.display().to_string(),
+                    "bytes": a.bytes, "image": a.image,
+                });
+                // What a client draws it from; a file that cannot be kept is still sent.
+                if let Ok(Some(kept)) =
+                    crate::media::keep_sent(&self.data, thread, &a.path, &a.name)
+                {
+                    file["sha"] = kept.sha.into();
+                    file["mime"] = kept.mime.into();
+                    file["kind"] = serde_json::json!(kept.kind);
+                }
+                file
+            })
+            .collect();
         let tx = rusqlite::Transaction::new_unchecked(
             &self.connection,
             rusqlite::TransactionBehavior::Immediate,
         )?;
-        let id = self.queue_turn_in_transaction(thread, text, attachments, steps, source)?;
+        let id = self.queue_turn_in_transaction(thread, text, &files, steps, source)?;
         tx.commit()?;
         Ok(id)
     }
@@ -2348,7 +2381,7 @@ impl Activity {
         &self,
         thread: &str,
         text: &str,
-        attachments: &[crate::types::Attachment],
+        files: &[serde_json::Value],
         steps: &str,
         source: &str,
     ) -> Result<String> {
@@ -2364,15 +2397,6 @@ impl Activity {
              VALUES (?1,?2,?3,'queued',?4,?5,?6)",
             params![id, thread, ordinal, source, steps, at],
         )?;
-        let files: Vec<_> = attachments
-            .iter()
-            .map(|a| {
-                serde_json::json!({
-                    "name": a.name, "path": a.path.display().to_string(),
-                    "bytes": a.bytes, "image": a.image,
-                })
-            })
-            .collect();
         let (text, truncated) = bounded_tail(text, MAX_TEXT);
         self.connection.execute(
             "INSERT INTO items (thread_id, turn_id, kind, text, data, truncated, created_at, updated_at)
@@ -2994,6 +3018,24 @@ impl Activity {
         Ok(reports)
     }
 
+    /// The conversation an agent session belongs to, by the start of its mailbox peer's id.
+    pub fn peer_thread(&self, peer: &str) -> Result<Option<String>> {
+        ensure!(
+            !peer.is_empty() && peer.bytes().all(|b| b.is_ascii_hexdigit()),
+            "not the start of a peer's id"
+        );
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT t.thread_id FROM attempts a
+                 JOIN seats s ON s.id = a.seat_id JOIN turns t ON t.id = s.turn_id
+                 WHERE a.peer_id GLOB ?1 || '*' ORDER BY a.started_at DESC LIMIT 1",
+                [peer],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
     /// The turn a seat sits under, for a member continued between turns.
     pub fn seat_turn(&self, seat: &str) -> Result<String> {
         Ok(self
@@ -3001,6 +3043,69 @@ impl Activity {
             .query_row("SELECT turn_id FROM seats WHERE id=?1", [seat], |r| {
                 r.get(0)
             })?)
+    }
+
+    /// The member that has a turn's main seat, where the turn was given to one instead of the
+    /// lead, so that carrying the turn on goes back to it.
+    pub fn in_charge(&self, turn: &str) -> Result<Option<String>> {
+        Ok(self
+            .connection
+            .query_row(
+                &format!(
+                    "SELECT s.member FROM seats s WHERE s.turn_id=?1 AND {IN_CHARGE}
+                     ORDER BY s.started_at DESC LIMIT 1"
+                ),
+                [turn],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    /// What a member was asked for, newest first, and the start of what it last answered.
+    pub fn member_work(&self, thread: &str, member: &str, limit: usize) -> Result<Vec<String>> {
+        let mut statement = self.connection.prepare(
+            "SELECT s.title, s.result FROM seats s JOIN turns t ON t.id=s.turn_id
+             WHERE t.thread_id=?1 AND lower(s.member)=lower(?2)
+             ORDER BY s.started_at DESC, s.ordinal DESC LIMIT ?3",
+        )?;
+        let rows = statement.query_map(params![thread, member, limit as i64], |r| {
+            Ok((
+                r.get::<_, Option<String>>(0)?,
+                r.get::<_, Option<String>>(1)?,
+            ))
+        })?;
+        let mut work = vec![];
+        for (index, row) in rows.enumerate() {
+            let (title, result) = row?;
+            work.extend(title);
+            if index == 0 {
+                work.extend(result.as_deref().and_then(first_line));
+            }
+        }
+        Ok(work)
+    }
+
+    /// What the lead was asked for and worked on itself, newest first: the turns in which its
+    /// own seat used a tool. What was only talked over is nobody's work.
+    pub fn lead_work(&self, thread: &str, limit: usize) -> Result<Vec<String>> {
+        let mut statement = self.connection.prepare(
+            "SELECT (SELECT u.text FROM items u WHERE u.turn_id=t.id AND u.kind='user_message'
+                      ORDER BY u.id LIMIT 1)
+             FROM turns t
+             WHERE t.thread_id=?1 AND t.origin IS NULL AND EXISTS(
+                 SELECT 1 FROM items i JOIN attempts a ON a.id=i.attempt_id
+                   JOIN seats s ON s.id=a.seat_id
+                  WHERE i.turn_id=t.id AND i.kind='tool_call' AND s.lead=1)
+             ORDER BY t.ordinal DESC LIMIT ?2",
+        )?;
+        let rows = statement.query_map(params![thread, limit as i64], |r| {
+            r.get::<_, Option<String>>(0)
+        })?;
+        let mut work = vec![];
+        for row in rows {
+            work.extend(row?.as_deref().and_then(first_line));
+        }
+        Ok(work)
     }
 
     /// What a seat was for and whether it wrote, so a continuation asks for the same.
@@ -3735,13 +3840,30 @@ impl Activity {
         let (text, _) = bounded_tail(reason, 600);
         let text = format!("could not start this conversation's agent host: {text}");
         let at = millis();
+        let mut changed = false;
         for turn in turns {
-            let updated = self.connection.execute(
-                "UPDATE items SET text=?2, updated_at=?3 WHERE turn_id=?1 AND kind='note'
-                   AND json_extract(data,'$.host_failed') IS NOT NULL",
-                params![turn, text, at],
-            )?;
-            if updated == 0 {
+            let said: Option<String> = self
+                .connection
+                .query_row(
+                    "SELECT text FROM items WHERE turn_id=?1 AND kind='note'
+                       AND json_extract(data,'$.host_failed') IS NOT NULL",
+                    [&turn],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            // Said already: a write would wake every client, and a client that sees a waiting
+            // message starts a host again.
+            if said.as_deref() == Some(text.as_str()) {
+                continue;
+            }
+            changed = true;
+            if said.is_some() {
+                self.connection.execute(
+                    "UPDATE items SET text=?2, updated_at=?3 WHERE turn_id=?1 AND kind='note'
+                       AND json_extract(data,'$.host_failed') IS NOT NULL",
+                    params![turn, text, at],
+                )?;
+            } else {
                 self.connection.execute(
                     "INSERT INTO items (thread_id, turn_id, kind, status, text, data, created_at,
                         updated_at) VALUES (?1,?2,'note','failed',?3,?4,?5,?5)",
@@ -3749,7 +3871,47 @@ impl Activity {
                 )?;
             }
         }
-        self.touch(thread)
+        if changed {
+            self.touch(thread)?;
+        }
+        Ok(())
+    }
+
+    /// The main folder of the project a thread belongs to.
+    pub fn thread_project_root(&self, thread: &str) -> Result<String> {
+        Ok(self.connection.query_row(
+            "SELECT p.root FROM threads t JOIN projects p ON p.id=t.project_id WHERE t.id=?1",
+            [thread],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// Moves a conversation whose folder was removed to another folder of its project, and
+    /// says so under the messages waiting to run. The agent session it had is let go: it was
+    /// opened in the folder that is gone, and what was said is replayed to a new one.
+    pub fn move_thread(
+        &self,
+        thread: &str,
+        to: &Path,
+        branch: Option<&str>,
+        repository_id: &str,
+        said: &str,
+    ) -> Result<()> {
+        let at = millis();
+        let tx = self.connection.unchecked_transaction()?;
+        tx.execute(
+            "UPDATE threads SET cwd=?2, branch=?3, repository_id=?4, continuation=NULL,
+                updated_at=?5 WHERE id=?1",
+            params![thread, to.display().to_string(), branch, repository_id, at],
+        )?;
+        tx.execute(
+            "INSERT INTO items (thread_id, turn_id, kind, text, data, created_at, updated_at)
+             SELECT thread_id, id, 'note', ?2, '{\"moved\":true}', ?3, ?3 FROM turns
+             WHERE thread_id=?1 AND state='queued'",
+            params![thread, said, at],
+        )?;
+        tx.commit()?;
+        Ok(())
     }
 
     /// Lets a question stand for `secs` more and then be declined by itself.
@@ -4656,7 +4818,8 @@ SELECT t.id, t.project_id, p.name AS project, p.root AS project_root, lower(p.na
        (SELECT i.text FROM items i
           JOIN attempts a ON a.id=i.attempt_id JOIN seats s ON s.id=a.seat_id
           JOIN turns tn ON tn.id=s.turn_id
-         WHERE tn.thread_id=t.id AND tn.state='running' AND s.lead=1
+         WHERE tn.thread_id=t.id AND tn.state='running'
+           AND (s.lead=1 OR (s.background=0 AND s.origin='user-channel'))
            AND i.kind='tool_call' AND i.status='in_progress'
          ORDER BY i.id DESC LIMIT 1) AS doing,
        (SELECT count(*) FROM seats s JOIN turns tn ON tn.id=s.turn_id
@@ -4666,7 +4829,8 @@ SELECT t.id, t.project_id, p.name AS project, p.root AS project_root, lower(p.na
        t.overrides,
        (SELECT a.agent || char(31) || a.provider FROM attempts a
           JOIN seats s ON s.id=a.seat_id JOIN turns tn ON tn.id=s.turn_id
-         WHERE tn.thread_id=t.id AND s.lead=1
+         WHERE tn.thread_id=t.id
+           AND (s.lead=1 OR (s.background=0 AND s.origin='user-channel'))
          ORDER BY a.started_at DESC LIMIT 1) AS lead_route,
        (SELECT count(*) FROM v_mentions mn WHERE mn.thread_id=t.id) AS mentions
 FROM threads t JOIN projects p ON p.id=t.project_id

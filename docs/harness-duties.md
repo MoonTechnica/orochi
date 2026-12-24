@@ -112,6 +112,16 @@ servers' forms, and keeps tool approvals on `session/request_permission` (both r
   (`Activity::register_host`). It also returns `Ok` where another host took the thread in the
   meantime. Every caller goes through `spawn`: the window, the phone, the keeper's routines,
   `threads send`, the gateway.
+- A host that fails says so itself (`chat::host::run`), and `spawn` watches one that is still
+  starting for as long as its caller lives. It used to look once, after 400 ms: opening a
+  large store alone took longer, so four failed starts in a row were reported by nobody
+  (2026-12-24). A reason already said is not written again, since a write wakes the clients
+  and a client that sees a waiting message starts a host.
+- A conversation whose folder was removed (a worktree deleted after its merge) goes on in its
+  project's main folder: the thread is moved there (`Activity::move_thread`) with a note, a
+  new agent session is given what was said so far, and the agent is told once. A folder on a
+  disk that is not connected was not removed: the conversation stays and the note names the
+  disk. With the project's folder gone too, the note says that.
 - An agent that does not start says "its process ended before it answered" or "it did not
   answer within N s".
 

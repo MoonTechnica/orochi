@@ -548,6 +548,24 @@ pub enum ExecutionEvent {
     Progress(Progress),
 }
 
+/// The waits between a message and its agent, in the order they happen. Only one that is
+/// happening is reported: a project with no sandbox has no such wait.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stage {
+    Reading,
+    Sandbox,
+    Agents,
+}
+impl Stage {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Reading => "reading",
+            Self::Sandbox => "sandbox",
+            Self::Agents => "agents",
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum Progress {
     /// A message handed to the agent in the turn it is in (`_session/steering`): the
@@ -586,6 +604,9 @@ pub enum Progress {
     /// Something worth one muted line in the transcript, such as a model left alone because
     /// its account is nearly spent.
     Note(String),
+    /// What a turn is doing before its agent can say anything begins now, and what was being
+    /// done before it is over.
+    Stage(Stage),
     Checking,
     Attempt {
         outcome: crate::types::Outcome,
@@ -2144,6 +2165,7 @@ impl Client {
                 *read_only,
                 cwd,
                 self.peer.as_ref().map_or("agent", |peer| peer.name.as_str()),
+                self.peer.as_ref().map_or("", |peer| peer.id.as_str()),
             )
         {
             servers.push(McpServer::Stdio(

@@ -14,15 +14,17 @@ import {
   dayLabel,
   hhmm,
   plural,
+  sizeLabel,
   repliedToThread,
   span,
   type Entry,
+  type StartStep,
   type ThreadLine,
   type Voice,
   AT,
   isAnonymous,
 } from '@orochi/core';
-import type { ItemFull, ItemRow, Member, Prompt } from '@orochi/protocol';
+import type { ItemFull, ItemRow, Member, Prompt, SentFile } from '@orochi/protocol';
 import { usePrefs } from '../state/prefs';
 import { useSession } from '../state/session';
 import { BRAIN, brainSpeakerPortrait } from './BrainPortrait';
@@ -32,6 +34,7 @@ import { FACE, INDENT, WhoFace } from './people/WhoFace';
 import { Icon, type IconName } from './Icon';
 import { Markdown, type MdContext } from './Markdown';
 import { MediaCard } from './MediaThumb';
+import { NamedMedia } from './NamedMedia';
 import { mono, toneInk } from './theme';
 import { tapClosedKeyboard } from './keyboard';
 
@@ -46,6 +49,7 @@ export const PostView = memo(function PostView({
   inThread,
   onLongPress,
   onOpenThread,
+  onOpenMedia,
   brain = false,
 }: {
   voice: Voice;
@@ -58,6 +62,8 @@ export const PostView = memo(function PostView({
   onLongPress?: (voice: Voice) => void;
   /** In the channel: opens the thread a broadcast reply belongs to. */
   onOpenThread?: (member: string) => void;
+  /** Opens one of the files sent with it, by its place in the gallery. */
+  onOpenMedia?: (id: string) => void;
 }) {
   const { colors, t } = usePrefs();
   const people = usePeople();
@@ -168,6 +174,12 @@ export const PostView = memo(function PostView({
           }
         >
           <Markdown text={voice.text} ctx={ctx} />
+          {voice.mine ? null : (
+            <NamedMedia text={voice.text} thread={ctx.thread} shown={voice.shown} />
+          )}
+          {voice.files?.length ? (
+            <SentFiles files={voice.files} thread={ctx.thread} onOpen={onOpenMedia} />
+          ) : null}
         </View>
         {voice.queued ? (
           <View
@@ -194,6 +206,50 @@ export const PostView = memo(function PostView({
     </Pressable>
   );
 });
+
+/** What the person sent with a message: pictures and recordings drawn, anything else named. */
+function SentFiles({
+  files,
+  thread,
+  onOpen,
+}: {
+  files: SentFile[];
+  thread: string | null | undefined;
+  onOpen?: (id: string) => void;
+}) {
+  const { client } = useSession();
+  const { colors, t } = usePrefs();
+  return (
+    <View style={{ gap: 6, marginTop: 6 }}>
+      {files.map((f, i) => {
+        const name = f.name || t(f.image ? 'Image' : 'File');
+        const url = f.sha && thread ? client?.mediaUrl(thread, f.sha) : null;
+        return url && f.kind ? (
+          <MediaCard
+            key={i}
+            url={url}
+            kind={f.kind}
+            name={name}
+            kept
+            onOpen={() => onOpen?.(`m:${f.sha}`)}
+          />
+        ) : (
+          <View key={i} style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+            <Icon
+              name={f.image ? 'image-outline' : 'document-text-outline'}
+              size={16}
+              color={colors.sub}
+            />
+            <Text style={{ color: colors.text, flexShrink: 1 }} numberOfLines={1}>
+              {name}
+            </Text>
+            {f.bytes ? <Text style={{ color: colors.sub }}>{sizeLabel(f.bytes)}</Text> : null}
+          </View>
+        );
+      })}
+    </View>
+  );
+}
 
 function Fold({
   title,
@@ -814,9 +870,63 @@ export function FootView({
   );
 }
 
+/** A new conversation getting ready: what is done, what is under way and what is to come. */
+function StartSteps({ steps }: { steps: StartStep[] }) {
+  const { colors, t } = usePrefs();
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  return (
+    <View style={{ marginLeft: INDENT, marginRight: 12, marginVertical: 6, gap: 6 }}>
+      <View
+        style={{
+          borderWidth: 1,
+          borderColor: colors.line,
+          borderRadius: 10,
+          paddingHorizontal: 12,
+          paddingVertical: 8,
+          gap: 8,
+        }}
+      >
+        {steps.map((s) => {
+          const ms = s.from === undefined ? 0 : (s.to ?? now) - s.from;
+          return (
+            <View key={s.key} style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+              <View style={{ width: 18, alignItems: 'center' }}>
+                {s.state === 'running' ? (
+                  <ActivityIndicator size="small" color={colors.live} />
+                ) : (
+                  <Icon
+                    name={s.state === 'done' ? 'checkmark-circle-outline' : 'ellipse-outline'}
+                    size={16}
+                    color={colors.sub}
+                  />
+                )}
+              </View>
+              <Text
+                style={{ flex: 1, color: s.state === 'pending' ? colors.sub : colors.text }}
+                numberOfLines={1}
+              >
+                {t(s.label)}
+                {s.detail ? ` · ${s.detail}` : ''}
+              </Text>
+              {ms >= 1000 ? <Text style={{ color: colors.sub }}>{span(ms)}</Text> : null}
+            </View>
+          );
+        })}
+      </View>
+      <Text style={{ color: colors.sub }}>{t('You can send more messages while you wait.')}</Text>
+    </View>
+  );
+}
+
 export function LiveView({ entry }: { entry: Extract<Entry, { type: 'live' }> }) {
   const { colors, t } = usePrefs();
   const people = usePeople();
+  if (entry.first) return <StartSteps steps={entry.steps} />;
+  const step = entry.steps.find((s) => s.state === 'running');
   return (
     <View
       style={{
@@ -829,7 +939,9 @@ export function LiveView({ entry }: { entry: Extract<Entry, { type: 'live' }> })
     >
       <ActivityIndicator size="small" color={colors.live} />
       {entry.starting ? (
-        <Text style={{ color: colors.sub }}>{t('Starting the agent…')}</Text>
+        <Text style={{ color: colors.sub }}>
+          {step ? `${t(step.label)}…` : t('Starting the agent…')}
+        </Text>
       ) : (
         entry.seats.map((s, i) => (
           <View

@@ -10,10 +10,14 @@ use std::{
     time::Duration,
 };
 
+#[path = "cli_e2e/charge.rs"]
+mod charge;
 #[path = "cli_e2e/dispatch.rs"]
 mod dispatch;
 #[path = "cli_e2e/handoff.rs"]
 mod handoff;
+#[path = "cli_e2e/homeless.rs"]
+mod homeless;
 #[path = "cli_e2e/interruptions.rs"]
 mod interruptions;
 #[cfg(unix)]

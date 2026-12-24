@@ -131,7 +131,15 @@ async fn discover_agents(
     // In a sandboxed project the agents are the image's, so nothing about this machine's
     // installs decides whether one can run; routing advisers stay here, where they see nothing.
     let placement = crate::sandbox::placement_for(store.data_dir(), root, &config.sandbox)?;
+    let stage = |stage| {
+        if let Some(events) = &events {
+            let _ = events.send(crate::acp::ExecutionEvent::Progress(
+                crate::acp::Progress::Stage(stage),
+            ));
+        }
+    };
     if let Some(placement) = &placement {
+        stage(crate::acp::Stage::Sandbox);
         placement.ready_then(&config.sandbox, store.data_dir(), || {
             if let Some(events) = &events {
                 let _ = events.send(crate::acp::ExecutionEvent::Progress(
@@ -140,6 +148,7 @@ async fn discover_agents(
             }
         })?;
     }
+    stage(crate::acp::Stage::Agents);
     for agent in config.agents.iter().filter(|a| {
         a.enabled && (include_advisers || !a.routing_only) && only_agent.is_none_or(|id| id == a.id)
     }) {

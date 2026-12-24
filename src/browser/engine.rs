@@ -92,6 +92,8 @@ struct State {
     frames_on: bool,
     /// The last time the window asked for a frame of this agent's page.
     watched: Option<Instant>,
+    /// The size the window looking at this agent's page last gave it.
+    fitted: Option<(u32, u32)>,
     /// The agent asked for the window to show its page.
     shown: bool,
     /// The agent has handed the page to the person: why, and since when.
@@ -459,6 +461,24 @@ impl Engines {
         match tool {
             "view_frame" => {
                 tab.state.lock().unwrap().watched = Some(Instant::now());
+                // The window's pane, once it holds still; a phone looking on asks for no size.
+                // Pixels stay one to one, since an agent's screenshot is cut in them. The size
+                // is kept when nobody looks, so the page does not change shape under the agent.
+                if args["fit"] == true
+                    && let (Some(width), Some(height)) =
+                        (args["width"].as_f64(), args["height"].as_f64())
+                {
+                    let size = (
+                        width.clamp(1024.0, 4000.0).round() as u32,
+                        height.clamp(300.0, 4000.0).round() as u32,
+                    );
+                    let changed = tab.state.lock().unwrap().fitted.replace(size) != Some(size);
+                    if changed {
+                        tab.send(&json!({"cmd": "resize", "width": size.0,
+                                         "height": size.1, "ratio": 1.0}))
+                            .await?;
+                    }
+                }
                 tab.frames(true).await?;
                 let since = args["since"].as_u64().unwrap_or(0);
                 let state = tab.state.lock().unwrap();

@@ -1888,3 +1888,54 @@ async fn a_phone_reads_a_conversation_light_once_and_then_only_what_changed() {
     let none = ask(json!({"id": "no-such-thread"})).await;
     assert!(none.json().is_null());
 }
+
+/// What a reply names is found and shown on the phone: a tile is a small copy, the picture
+/// itself comes when it is opened, and a recording past the file limit still plays.
+#[tokio::test]
+async fn a_phone_finds_what_a_reply_names_and_gets_a_small_copy_for_its_tile() {
+    let door = door().await;
+    let token = paired(&door).await;
+    let film = std::fs::File::create(door.repo.join("film.mp4")).unwrap();
+    std::io::Write::write_all(&mut &film, b"\0\0\0\x20ftypisom\0\0\x02\0isomiso2avc1mp41").unwrap();
+    film.set_len(40 * 1024 * 1024).unwrap();
+    let asked =
+        json!({"thread": door.thread, "paths": [{"path": "film.mp4"}, {"path": "gone.png"}]});
+    let found = rpc(&door, &token, "locate_paths", asked).await;
+    assert_eq!(found.status, 200);
+    assert_eq!(found.json()[0]["path"], "film.mp4");
+    assert!(found.json()[1].is_null());
+    let of = |name: &str| format!("/file?thread={}&path={name}", door.thread);
+    let start = [("Range", "bytes=0-")];
+    let part = request(
+        door.addr,
+        "GET",
+        &of("film.mp4"),
+        Some(&token),
+        &start,
+        None,
+    )
+    .await;
+    assert_eq!((part.status, part.body.len()), (206, 8 * 1024 * 1024));
+    #[cfg(target_os = "macos")]
+    {
+        let (wide, high) = (2000u32, 1000u32);
+        let mut bmp = Vec::from(*b"BM");
+        for word in [54 + wide * high * 3, 0, 54, 40, wide, high] {
+            bmp.extend(word.to_le_bytes());
+        }
+        bmp.extend([1, 0, 24, 0]);
+        bmp.resize(54 + (wide * high * 3) as usize, 0);
+        std::fs::write(door.repo.join("a.bmp"), bmp).unwrap();
+        let made = std::process::Command::new("/usr/bin/sips")
+            .args(["-s", "format", "png", "a.bmp", "--out", "a.png"])
+            .current_dir(&door.repo)
+            .output()
+            .unwrap();
+        assert!(made.status.success());
+        let tile = get(&door, &format!("{}&side=900", of("a.png")), Some(&token)).await;
+        assert_eq!(tile.header("content-type"), Some("image/jpeg"));
+        let whole = get(&door, &of("a.png"), Some(&token)).await;
+        assert_eq!(whole.header("content-type"), Some("image/png"));
+        assert_eq!(whole.body, std::fs::read(door.repo.join("a.png")).unwrap());
+    }
+}

@@ -186,6 +186,12 @@ export class RemoteClient {
     );
   }
 
+  /** The same picture as a small copy, for a tile; one that is not the desktop's is left as it is. */
+  tileUrl(url: string) {
+    if (!url.startsWith(`${this.base}/media/`) && !url.startsWith(`${this.base}/file?`)) return url;
+    return `${url}${url.includes('?') ? '&' : '?'}side=900`;
+  }
+
   fileUrl(thread: string, path: string) {
     return this.withToken(
       `${this.base}/file?thread=${encodeURIComponent(thread)}&path=${encodeURIComponent(path)}`,

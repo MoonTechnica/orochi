@@ -18,6 +18,7 @@ import {
   draftKey,
   explainError,
   galleryOf,
+  inCharge,
   LEVELS,
   levelOf,
   mentionCandidates,
@@ -285,17 +286,13 @@ function ConversationBody({
     () => (thread ? summarizeThreads({ thread, said, members }, lang) : []),
     [thread, said, members, lang],
   );
-  const known = useMemo(
-    () =>
-      new Set([
-        'lead',
-        (thread?.thread.names?.lead ?? 'lead').toLowerCase(),
-        ...members.flatMap((m) =>
-          [m.name, m.display_name || m.name].map((name) => name.toLowerCase()),
-        ),
-      ]),
-    [members, thread?.thread.names?.lead],
-  );
+  // By the names themselves: the members are read anew at every change, their names seldom are.
+  const names = [
+    'lead',
+    (thread?.thread.names?.lead ?? 'lead').toLowerCase(),
+    ...members.flatMap((m) => [m.name, m.display_name || m.name].map((name) => name.toLowerCase())),
+  ].join('\n');
+  const known = useMemo(() => new Set(names.split('\n')), [names]);
   const ctx = useMemo(
     () => ({
       thread: id,
@@ -318,7 +315,13 @@ function ConversationBody({
     connection === 'open' &&
     thread?.thread.id === id &&
     !!requestTurn &&
-    seats.some((seat) => seat.thread_id === id && seat.turn === requestTurn && !seat.lead);
+    seats.some(
+      (seat) =>
+        seat.thread_id === id &&
+        seat.turn === requestTurn &&
+        !seat.lead &&
+        !thread.seats.some((s) => s.seat_id === seat.seat_id && inCharge(s)),
+    );
   const [stoppingRequest, setStoppingRequest] = useState(false);
   const stopRequest = async (turn: string) => {
     if (!api || stoppingRequest) return;
@@ -366,8 +369,11 @@ function ConversationBody({
     (name: string) => router.push({ pathname: '/thread/[id]/member/[name]', params: { id, name } }),
     [router, id],
   );
-  const openMedia = (mid: string) =>
-    router.push({ pathname: '/viewer/media', params: { thread: id, id: mid } });
+  // Kept between drawings, as everything a post is given is: a new one draws every post again.
+  const openMedia = useCallback(
+    (mid: string) => router.push({ pathname: '/viewer/media', params: { thread: id, id: mid } }),
+    [router, id],
+  );
   const answer = useCallback(
     async (prompt: string, option: string | null) => {
       await api?.answer(prompt, option, id);
@@ -389,6 +395,7 @@ function ConversationBody({
             brain={brain}
             onLongPress={setPressed}
             onOpenThread={member}
+            onOpenMedia={openMedia}
           />
         );
       case 'day':

@@ -294,7 +294,12 @@ pub fn file(data: &Path, thread: &str, sha: &str) -> Option<PathBuf> {
     if !valid_id(thread, false) || sha.len() != 64 || !valid_id(sha, true) {
         return None;
     }
-    std::fs::read_dir(thread_dir(data, thread))
+    let dir = thread_dir(data, thread);
+    in_dir(&dir, sha).or_else(|| in_dir(&dir.join("uploads"), sha))
+}
+
+fn in_dir(dir: &Path, sha: &str) -> Option<PathBuf> {
+    std::fs::read_dir(dir)
         .ok()?
         .flatten()
         .map(|entry| entry.path())
@@ -303,6 +308,108 @@ pub fn file(data: &Path, thread: &str, sha: &str) -> Option<PathBuf> {
                 .and_then(|s| s.to_str())
                 .is_some_and(|stem| stem == sha)
         })
+}
+
+/// The longest side of a picture sent in place of one too large to send. Models read no finer.
+pub const SENT_SIDE: u32 = 3000;
+/// What is taken in to be made smaller at all.
+const SHRINK_CAP: u64 = 100 * 1024 * 1024;
+
+/// A smaller copy of a picture, `side` pixels at its longest, as a JPEG kept in the
+/// conversation's `small` folder (so it goes with the conversation) and made once. None where
+/// the picture is no larger than that, moves (a GIF), is drawn (an SVG), or this machine has
+/// nothing to do it with: macOS brings `sips`, and nothing is added for the others.
+pub fn smaller(data: &Path, thread: &str, from: &Path, side: u32) -> Option<PathBuf> {
+    if !cfg!(target_os = "macos") || !valid_id(thread, false) {
+        return None;
+    }
+    let meta = std::fs::metadata(from).ok()?;
+    if !meta.is_file() || meta.len() > SHRINK_CAP {
+        return None;
+    }
+    let mut head = Vec::new();
+    use std::io::Read;
+    std::fs::File::open(from)
+        .ok()?
+        .take(4096)
+        .read_to_end(&mut head)
+        .ok()?;
+    let sniffed = sniff(&head)?;
+    if sniffed.kind != Kind::Image || ["gif", "svg"].contains(&sniffed.ext) {
+        return None;
+    }
+    let changed = meta
+        .modified()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?;
+    let key = format!("{}\n{}\n{}", from.display(), meta.len(), changed.as_nanos());
+    let dir = thread_dir(data, thread).join("small");
+    let name = format!("{:x}-{side}", Sha256::digest(key.as_bytes()));
+    let kept = dir.join(format!("{name}.jpg"));
+    if kept.is_file() {
+        return Some(kept);
+    }
+    let sips = |args: &[&std::ffi::OsStr]| {
+        std::process::Command::new("/usr/bin/sips")
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output()
+            .ok()
+            .filter(|out| out.status.success())
+    };
+    let size = sips(
+        &["-g", "pixelWidth", "-g", "pixelHeight"]
+            .map(AsRef::as_ref)
+            .into_iter()
+            .chain([from.as_os_str()])
+            .collect::<Vec<_>>(),
+    )?;
+    let longest = String::from_utf8_lossy(&size.stdout)
+        .lines()
+        .filter_map(|line| {
+            line.trim()
+                .strip_prefix("pixel")?
+                .split_once(": ")?
+                .1
+                .parse::<u32>()
+                .ok()
+        })
+        .max()?;
+    // It would only be made larger, or no smaller in bytes worth having.
+    if longest <= side && meta.len() <= FILE_CAP.min(8 * 1024 * 1024) {
+        return None;
+    }
+    std::fs::create_dir_all(&dir).ok()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        for directory in [&store_root(data), &thread_dir(data, thread), &dir] {
+            let _ = std::fs::set_permissions(directory, std::fs::Permissions::from_mode(0o700));
+        }
+    }
+    static MADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let made = MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let partial = dir.join(format!(".{name}.{}.{made}.jpg", std::process::id()));
+    let to = longest.min(side).to_string();
+    let done = sips(&[
+        "-s".as_ref(),
+        "format".as_ref(),
+        "jpeg".as_ref(),
+        "-s".as_ref(),
+        "formatOptions".as_ref(),
+        "82".as_ref(),
+        "-Z".as_ref(),
+        to.as_ref(),
+        from.as_os_str(),
+        "--out".as_ref(),
+        partial.as_os_str(),
+    ]);
+    let bytes = done.and_then(|_| std::fs::read(&partial).ok());
+    let _ = std::fs::remove_file(&partial);
+    write_private(&kept, &bytes.filter(|b| !b.is_empty())?).ok()?;
+    Some(kept)
 }
 
 /// Reads what a reference holds, bounded: a path larger than the cap is not read at all.
@@ -323,6 +430,25 @@ fn read(source: &Source) -> Result<(Vec<u8>, Option<String>)> {
 /// `None` means it is not media. A file over the cap comes back with `kept = false`, hashed
 /// when it is inline and described only by its name when it is a path too large to read.
 pub fn keep(data: &Path, thread: &str, reference: &MediaRef) -> Result<Option<Kept>> {
+    keep_in(data, thread, &thread_dir(data, thread), reference)
+}
+
+/// Keeps a picture or a recording the person sent, so the conversation can show it after their
+/// own file has moved. Beside what they pasted, apart from the agents' media and its cap.
+pub fn keep_sent(data: &Path, thread: &str, path: &Path, name: &str) -> Result<Option<Kept>> {
+    let reference = MediaRef {
+        name: name.to_owned(),
+        source: Source::Path(path.to_path_buf()),
+    };
+    keep_in(
+        data,
+        thread,
+        &thread_dir(data, thread).join("uploads"),
+        &reference,
+    )
+}
+
+fn keep_in(data: &Path, thread: &str, dir: &Path, reference: &MediaRef) -> Result<Option<Kept>> {
     if !valid_id(thread, false) {
         bail!("not a thread id");
     }
@@ -339,14 +465,13 @@ pub fn keep(data: &Path, thread: &str, reference: &MediaRef) -> Result<Option<Ke
         return Ok(None);
     };
     let sha = format!("{:x}", Sha256::digest(&bytes));
-    let dir = thread_dir(data, thread);
     let path = dir.join(format!("{sha}.{}", sniffed.ext));
     if !path.exists() {
-        std::fs::create_dir_all(&dir).context("media directory")?;
+        std::fs::create_dir_all(dir).context("media directory")?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            for directory in [&store_root(data), &dir] {
+            for directory in [&store_root(data), &thread_dir(data, thread), dir] {
                 let _ = std::fs::set_permissions(directory, std::fs::Permissions::from_mode(0o700));
             }
         }
@@ -387,7 +512,10 @@ fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
 }
 
 pub fn remove_file(data: &Path, thread: &str, sha: &str) {
-    if let Some(path) = file(data, thread, sha) {
+    // Only what an agent made: the cap that asks for this never counted what the person sent.
+    if valid_id(thread, false)
+        && let Some(path) = in_dir(&thread_dir(data, thread), sha)
+    {
         let _ = std::fs::remove_file(path);
     }
 }

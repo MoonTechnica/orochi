@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { memo, useState } from 'react';
 import { Pressable, View } from 'react-native';
 import { Text } from './Text';
 import { Image } from 'expo-image';
@@ -15,7 +15,14 @@ import { stage } from './theme';
  * Every picture and recording in a conversation is this one size, whatever its own shape; a tap
  * opens it whole. The window's tile (app.css) is the same.
  */
-function Tile({
+const sameTile = (
+  a: { url: string; video: boolean; name: string },
+  b: { url: string; video: boolean; name: string },
+) => a.url === b.url && a.video === b.video && a.name === b.name;
+
+// A conversation is drawn again at every change while an agent works; a picture that is the
+// same one is left alone. What it opens follows from its address, so an older handler does.
+const Tile = memo(function Tile({
   url,
   video,
   name,
@@ -29,6 +36,7 @@ function Tile({
   onError?: () => void;
 }) {
   const { colors } = usePrefs();
+  const { client } = useSession();
   return (
     <Pressable
       onPress={onOpen}
@@ -51,7 +59,7 @@ function Tile({
         <Icon name="play-circle" size={52} color={stage.ink} />
       ) : (
         <Image
-          source={{ uri: url }}
+          source={{ uri: client?.tileUrl(url) ?? url }}
           style={{ width: '100%', height: '100%' }}
           contentFit="cover"
           onError={onError}
@@ -59,7 +67,7 @@ function Tile({
       )}
     </Pressable>
   );
-}
+}, sameTile);
 
 /** One media link in a message: an inline image, a video tile or an audio row. */
 export function MediaThumb({ resolved, thread }: { resolved: Resolved; thread: string | null }) {

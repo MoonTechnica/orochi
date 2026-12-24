@@ -203,6 +203,19 @@ async fn a_picture_is_fetched_with_its_range_and_nothing_else_is() {
     assert_eq!((whole.status, whole.body.as_slice()), (200, PNG));
     let part = here.media(&path, Some("bytes=0-3")).await;
     assert_eq!((part.status, part.body.as_slice()), (206, &PNG[..4]));
+    // A picture a reply names by its path, from that conversation's folder and nowhere else.
+    let cwd = orochi_desktop::view::Client::open(&there.data)
+        .unwrap()
+        .cwd(&there.thread)
+        .unwrap();
+    std::fs::write(cwd.join("a shot.png"), PNG).unwrap();
+    let tree = |file: &str| format!("/peer/{}/tree/{}/{file}", peer.key, there.thread);
+    let named = here.media(&tree("a%20shot.png"), None).await;
+    assert_eq!((named.status, named.body.as_slice()), (200, PNG));
+    for out in ["..%2Fsecret.png", "%2Fetc%2Fhosts", "gone.png", "%zz"] {
+        let refused = here.media(&tree(out), None).await.status;
+        assert!((400..500).contains(&refused), "{out}: {refused}");
+    }
     for bad in ["/peer/x/y/z", "/peer//", "/peer/a/../b", "/x/y"] {
         assert_eq!(here.media(bad, None).await.status, 404, "{bad}");
     }

@@ -76,11 +76,13 @@ pub fn is_registered() -> bool {
 
 /// The MCP server to attach to one agent session: (name, command, args). The session's name
 /// starts with `label` (the peer's name), which is what the window lists when the person
-/// chooses an agent's page to watch.
+/// chooses an agent's page to watch, and ends in the start of `peer`'s id, which is how a
+/// client tells whose conversation it belongs to (`scope_peer`).
 pub fn server_for(
     read_only: bool,
     cwd: &Path,
     label: &str,
+    peer: &str,
 ) -> Option<(&'static str, PathBuf, Vec<String>)> {
     let active = ACTIVE.get()?;
     let slug: String = label
@@ -94,7 +96,7 @@ pub fn server_for(
     } else {
         slug
     };
-    let scope = format!("{slug}-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+    let scope = scope_for(&slug, peer);
     Some((
         SERVER_NAME,
         active.executable.clone(),
@@ -106,6 +108,28 @@ pub fn server_for(
             cwd.display().to_string(),
         ],
     ))
+}
+
+/// Two sessions of one peer (a restart, a retry) stay apart by the last four characters.
+pub fn scope_for(slug: &str, peer: &str) -> String {
+    let own = uuid::Uuid::new_v4().simple().to_string();
+    let peer: String = peer
+        .chars()
+        .filter(char::is_ascii_hexdigit)
+        .chain(own.chars())
+        .take(PEER_CHARS)
+        .collect();
+    format!("{slug}-{}{}", peer.to_ascii_lowercase(), &own[28..])
+}
+
+const PEER_CHARS: usize = 8;
+
+/// The start of the mailbox peer's id an agent's scope was made for; None for a session an
+/// older Orochi started, whose scope says nothing about it.
+pub fn scope_peer(scope: &str) -> Option<&str> {
+    let (_, tail) = scope.rsplit_once('-')?;
+    (tail.len() == PEER_CHARS + 4 && tail.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then(|| &tail[..PEER_CHARS])
 }
 
 pub(super) fn load(data: &Path) -> Result<BrowserConfig> {

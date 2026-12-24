@@ -24,6 +24,15 @@ pub fn start_host(
     ];
     orochi::chat::host::spawn(binary, &global, data, thread)
 }
+
+/// A worktree of Orochi's own, removed when the last thread in it is deleted.
+pub fn make_worktree(config: &Path, root: &Path) -> Result<std::path::PathBuf> {
+    let root = root.canonicalize()?;
+    let config = orochi::config::Config::load(config).unwrap_or_default();
+    let main = orochi::worktrees::main_checkout(&root)?;
+    let name = orochi::worktrees::fresh_name(&main);
+    orochi::worktrees::create(&root, &name, &config.workspaces.branch_prefix)
+}
 mod routines;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -716,6 +725,16 @@ pub fn terminal_words(command: &std::process::Command) -> Result<String> {
         .map(|args| args.join(" "))
 }
 
+/// Whether an address in a message is one the person's own browser or mail program may be handed.
+pub fn is_web(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    url.len() <= 4096
+        && !url.chars().any(|c| c.is_control() || c.is_whitespace())
+        && ["https://", "http://", "mailto:"]
+            .iter()
+            .any(|scheme| lower.starts_with(scheme) && lower.len() > scheme.len())
+}
+
 /// Allow only setup pages and compiled-in ACP references. A live registry
 /// entry cannot supply a new URL for the window to open.
 pub fn open_docs(config: &Path, url: &str) -> Result<()> {
@@ -739,6 +758,10 @@ pub fn open_docs(config: &Path, url: &str) -> Result<()> {
 /// Opens a link the person clicked in another computer's conversation. An agent wrote it, so
 /// nothing but a web address is handed to the system.
 pub fn open_web(url: &str) -> Result<()> {
+    ensure!(is_web(url), "not an address this window opens");
+    if url.to_ascii_lowercase().starts_with("mailto:") {
+        return open_in_browser(url);
+    }
     open_in_browser(&web_address(url)?)
 }
 
@@ -1806,12 +1829,8 @@ impl Client {
             root.display()
         );
         let mut root = root.canonicalize()?;
-        // A worktree of Orochi's own, removed when the last thread in it is deleted.
         if worktree {
-            let config = orochi::config::Config::load(&self.config).unwrap_or_default();
-            let main = orochi::worktrees::main_checkout(&root)?;
-            let name = orochi::worktrees::fresh_name(&main);
-            root = orochi::worktrees::create(&root, &name, &config.workspaces.branch_prefix)?;
+            root = make_worktree(&self.config, &root)?;
         }
         let project = self
             .activity
@@ -2004,6 +2023,29 @@ impl Client {
         }
         let mailbox = orochi::mailbox::Mailbox::open(self.store.data_dir(), &self.mailbox)?;
         mailbox.speak_in(&project, to, &text, Some(thread), member)?;
+        Ok(())
+    }
+
+    /// Marks which of the broker's agents (`view_agents`, every conversation's on this machine)
+    /// work in `thread`: `mine`, and the `thread` each belongs to where that is known. A session
+    /// an older Orochi started does not say, so its folder decides.
+    #[cfg(unix)]
+    pub fn own_agents(&self, thread: &str, agents: &mut [serde_json::Value]) -> Result<()> {
+        let cwd = self.cwd(thread)?;
+        let root = cwd.canonicalize().unwrap_or(cwd);
+        for agent in agents {
+            let scope = agent["scope"].as_str().unwrap_or_default();
+            let mine = match orochi::browser::scope_peer(scope) {
+                Some(peer) => {
+                    let of = self.activity.peer_thread(peer)?;
+                    let mine = of.as_deref() == Some(thread);
+                    agent["thread"] = serde_json::json!(of);
+                    mine
+                }
+                None => belongs(agent["cwd"].as_str().map(Path::new), &root),
+            };
+            agent["mine"] = mine.into();
+        }
         Ok(())
     }
 
@@ -2594,7 +2636,24 @@ impl Client {
     ) -> Result<String> {
         let attachments = files
             .iter()
-            .map(|path| orochi::chat::file_attachment(path))
+            .map(|path| {
+                let whole = orochi::chat::file_attachment(path);
+                if whole.is_ok() {
+                    return whole;
+                }
+                // A picture over the limit goes smaller, under its own name.
+                let Some(small) =
+                    orochi::media::smaller(&self.data, thread, path, orochi::media::SENT_SIDE)
+                else {
+                    return whole;
+                };
+                let mut sent = orochi::chat::file_attachment(&small)?;
+                sent.name = path
+                    .with_extension("jpg")
+                    .file_name()
+                    .map_or(sent.name, |n| n.to_string_lossy().into_owned());
+                Ok(sent)
+            })
             .collect::<Result<Vec<_>>>()?;
         self.activity
             .queue_turn(thread, text, &attachments, "auto", "desktop")
@@ -2620,8 +2679,11 @@ impl Client {
     ) -> Result<std::path::PathBuf> {
         use sha2::Digest;
         anyhow::ensure!(!bytes.is_empty(), "nothing was pasted");
+        let limit = 8 * 1024 * 1024;
+        let picture =
+            orochi::media::sniff(bytes).is_some_and(|s| s.kind == orochi::media::Kind::Image);
         anyhow::ensure!(
-            bytes.len() as u64 <= 8 * 1024 * 1024,
+            bytes.len() <= limit || (picture && cfg!(target_os = "macos")),
             "a pasted file is kept up to 8 MB"
         );
         let exists: bool = self.activity.connection().query_row(
@@ -2656,6 +2718,14 @@ impl Client {
                 options.open(&partial)?.write_all(bytes)?;
             }
             std::fs::rename(&partial, &path)?;
+        }
+        if bytes.len() > limit {
+            // A large screenshot is sent smaller; the whole one was only here to be read.
+            let small = orochi::media::smaller(&self.data, thread, &path, orochi::media::SENT_SIDE);
+            let _ = std::fs::remove_file(&path);
+            let small =
+                small.context("the pasted picture is over 8 MB and could not be made smaller")?;
+            return self.keep_upload(thread, "pasted.jpg", &std::fs::read(small)?);
         }
         Ok(path)
     }

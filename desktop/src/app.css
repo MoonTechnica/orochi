@@ -352,6 +352,9 @@ body.resizing { cursor: col-resize; user-select: none; -webkit-user-select: none
 .outgoing-file img { width: 36px; height: 36px; object-fit: cover; border-radius: 5px; flex: none; }
 .outgoing-file .icon { width: 16px; height: 16px; margin: 0 4px; flex: none; color: var(--muted); }
 .outgoing-file .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.outgoing-file .bytes { color: var(--muted); flex: none; }
+.sent-files { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px; margin-top: 6px; }
+.sent-files .media-card { margin: 0; }
 .outgoing-file .remove { border: 0; background: none; color: var(--muted); font-size: 14px; line-height: 1; padding: 0 2px; border-radius: 4px; cursor: pointer; flex: none; }
 .outgoing-file .remove:hover { color: var(--text); background: var(--line); }
 #composer-hint { color: var(--muted); font-size: 12px; }
@@ -1050,6 +1053,10 @@ kbd { font: 11px/1 ui-sans-serif, -apple-system, system-ui, sans-serif; color: v
 #context-menu button .icon { color: var(--muted); }
 #context-menu button.danger, #context-menu button.danger .icon { color: var(--danger); }
 #context-menu button.danger:hover:not(:disabled) { background: color-mix(in srgb, var(--danger) 14%, transparent); }
+#context-menu .head {
+  max-width: 420px; padding: 6px 8px; color: var(--muted); font-size: 11px;
+  overflow-wrap: anywhere; border-bottom: 1px solid var(--line); margin-bottom: 4px;
+}
 #context-menu .sep { border-top: 1px solid var(--line); margin: 4px 0; }
 #context-menu .hint { margin-left: auto; color: var(--muted); font-size: 11px; padding-left: 12px; }
 #context-menu .tick { margin-left: auto; color: var(--brand); }
@@ -1124,6 +1131,21 @@ kbd { font: 11px/1 ui-sans-serif, -apple-system, system-ui, sans-serif; color: v
 .md .app-link:hover { text-decoration: underline; }
 .attachment { display: inline-flex; flex-direction: column; gap: 6px; max-width: 100%; vertical-align: top; margin: 6px 0; }
 .attachment-file { color: var(--brand); text-decoration: underline; text-align: left; overflow-wrap: anywhere; }
+/* A path or an address that is there to be pressed says so before it is: underlined, the hand,
+   lit under the pointer, ringed under the keyboard. */
+.md .can-open {
+  color: var(--brand); cursor: pointer; border-radius: 4px;
+  text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px;
+  text-decoration-color: color-mix(in srgb, var(--brand) 45%, transparent);
+  transition: background .12s, text-decoration-color .12s;
+}
+.md button.can-open { display: inline; border: 0; padding: 0; background: none; font: inherit; }
+.md .can-open:hover, .md .can-open:focus-visible {
+  background: color-mix(in srgb, var(--brand) 18%, transparent);
+  text-decoration-color: currentColor;
+}
+.md code.can-open:hover, .md code.can-open:focus-visible { border-color: var(--brand); }
+.md .can-open:focus-visible { outline: 2px solid var(--brand); outline-offset: 1px; }
 .attachment-image { display: block; max-width: 100%; padding: 0; border: 0; background: none; cursor: zoom-in; }
 /* Every picture and recording in a conversation is one size, whatever its own shape: a picture
    fills the tile and opens whole when clicked, a recording is never cropped. The phone's tile
@@ -1484,6 +1506,12 @@ audio.attachment-media { display: block; width: min(420px, 100%); }
   animation: spin .8s linear infinite;
 }
 @keyframes spin { to { transform: rotate(360deg); } }
+.setup-step .clock { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+/* A new conversation getting ready: the steps its first message waits for. */
+.start-steps { max-width: min(56ch, 100%); padding: 6px; border: 1px solid var(--line); border-radius: var(--radius); }
+.start-hint { margin: 6px 0 0; font-size: 12px; color: var(--muted); }
+#spawn-steps { margin-top: 10px; }
+@media (prefers-reduced-motion: reduce) { .setup-step.running .mark::before { animation: none; } }
 .setup-step .took { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
 .setup-step .detail { grid-column: 2 / 4; color: var(--muted); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .setup-step.failed .detail { white-space: normal; overflow-wrap: anywhere; }
@@ -1643,7 +1671,7 @@ audio.attachment-media { display: block; width: min(420px, 100%); }
    Slack draws it: no arrows, one line kind. */
 .thread-bar {
   display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
-  margin: 4px 0 0 32px; padding: 4px 10px; max-width: 80ch;
+  margin: 4px 0 0 32px; padding: 4px 10px; box-sizing: border-box; max-width: min(80ch, 100% - 32px);
   border: 1px solid var(--line); border-radius: var(--radius); background: transparent;
   color: var(--muted); font-size: 12px; text-align: left; cursor: pointer;
 }
@@ -1732,7 +1760,8 @@ audio.attachment-media { display: block; width: min(420px, 100%); }
 .mention-row .route-name, .mention-row .state { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mention-row .state { margin-left: auto; }
 .face.channel { background: var(--muted); }
-.pill { white-space: nowrap; flex: none; }
+/* What a member is doing can be a whole sentence: it is cut at the edge of what holds it. */
+.pill { white-space: nowrap; flex: none; box-sizing: border-box; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 #member-title .pill { grid-row: 1; grid-column: 4; max-width: 108px; overflow: hidden; text-overflow: ellipsis; }
 
 /* The side pane keeps its width and its tabs stay on one line; too many scroll. */

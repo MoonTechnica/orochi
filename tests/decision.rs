@@ -846,99 +846,122 @@ async fn real_decision_model_reads_model_and_effort() {
     }
 }
 
-/// A message the person addressed to nobody is for whoever the conversation says it is for:
-/// the decision model reads the conversation and the members, and a member is taken only where
-/// it is sure; unsure, or a name it was not offered, is the lead's.
+fn candidate(name: &str, about: &str, works: bool) -> decision::Candidate {
+    decision::Candidate {
+        name: name.into(),
+        about: about.into(),
+        works,
+    }
+}
+
+/// Who takes a message that names nobody is the decision model's to say: one piece of work goes
+/// to the member whose work it goes on with, or to a new one; an answer to what a member said
+/// goes to that member; and everything else, unsure or misnamed, is the lead's.
 #[tokio::test]
-async fn an_unaddressed_message_goes_to_the_member_the_conversation_is_with_only_when_sure() {
+async fn a_message_goes_to_whoever_the_decision_model_is_sure_of_and_else_to_the_lead() {
+    use decision::Dispatch;
     let members = vec![
-        (
-            "reviewer".to_owned(),
-            "reviewer: Review the login fix; finished".to_owned(),
+        candidate(
+            "reviewer",
+            "reviewer: Review the login fix; finished",
+            false,
         ),
-        (
-            "implementer".to_owned(),
-            "implementer: Fix the login; working now".to_owned(),
-        ),
+        candidate("fixer", "fixer: Fix the login; working now", true),
     ];
     let conversation = vec![
         "user: ログインを直して".to_owned(),
         "reviewer: The redirect still loops on /ja".to_owned(),
     ];
     let data = tempfile::tempdir().unwrap();
-
-    let sure = Server::start(json!({"addressee": "reviewer"}), &[]);
-    let picked = decision::addressee(
-        &config(DecisionBackend::Local, &sure.url).decision,
-        data.path(),
-        "どのURLでループするの？",
-        &conversation,
-        &members,
-    )
-    .await
-    .unwrap();
-    assert_eq!(picked.as_deref(), Some("reviewer"));
-    let asked = &sure.requests()[0]["request"];
-    let criteria = asked["questions"]["addressee"]["criteria"]
-        .as_object()
+    let work = |name: Option<&str>| Dispatch::Work(name.map(str::to_owned));
+    let cases = [
+        (
+            json!({"kind": "one", "owner": "fixer"}),
+            work(Some("fixer")),
+        ),
+        (json!({"kind": "one", "owner": "nobody"}), work(None)),
+        (json!({"kind": "one", "owner": "lead"}), Dispatch::Lead),
+        (json!({"kind": "many", "owner": "fixer"}), Dispatch::Lead),
+        (json!({"kind": "talk", "owner": "fixer"}), Dispatch::Lead),
+        // Unsure whether it is one piece, or of whose it is.
+        (
+            json!({"kind": "one", "kind.p": 0.4, "owner": "fixer"}),
+            Dispatch::Lead,
+        ),
+        (
+            json!({"kind": "one", "owner": "fixer", "owner.p": 0.4}),
+            Dispatch::Lead,
+        ),
+        // A name it was not offered as somebody to give work to.
+        (json!({"kind": "one", "owner": "reviewer"}), Dispatch::Lead),
+        (json!({"kind": "one", "owner": "somebody"}), Dispatch::Lead),
+        (
+            json!({"kind": "one", "owner": "lead", "owner.p": 0.4, "addressee": "reviewer"}),
+            Dispatch::Lead,
+        ),
+        (
+            json!({"kind": "talk", "addressee": "reviewer"}),
+            Dispatch::Reply("reviewer".into()),
+        ),
+        (
+            json!({"kind": "talk", "addressee": "reviewer", "addressee.p": 0.5}),
+            Dispatch::Lead,
+        ),
+        (
+            json!({"kind": "talk", "addressee": "somebody"}),
+            Dispatch::Lead,
+        ),
+    ];
+    for (answers, wanted) in cases {
+        let mut answers = answers;
+        if answers.get("addressee").is_none() {
+            answers["addressee"] = json!("lead");
+        }
+        let server = Server::start(answers.clone(), &[]);
+        let taker = decision::dispatch(
+            &config(DecisionBackend::Local, &server.url).decision,
+            data.path(),
+            "どのURLでループするの？",
+            &conversation,
+            &members,
+            Some("Set up the project"),
+        )
+        .await
         .unwrap();
-    assert!(criteria.contains_key("lead") && criteria.contains_key("implementer"));
-    let state = asked["state"].to_string();
-    assert!(
-        state.contains("The redirect still loops") && state.contains("どのURLでループするの"),
-        "{state}"
-    );
-
-    let unsure = Server::start(json!({"addressee": "reviewer", "addressee.p": 0.5}), &[]);
-    let picked = decision::addressee(
-        &config(DecisionBackend::Local, &unsure.url).decision,
+        assert_eq!(taker, wanted, "{answers}");
+        let asked = &server.requests()[0]["request"];
+        let owners = asked["questions"]["owner"]["criteria"].as_object().unwrap();
+        assert!(
+            owners.contains_key("fixer") && !owners.contains_key("reviewer"),
+            "one that only read is given no work: {owners:?}"
+        );
+        assert!(
+            owners["lead"]
+                .as_str()
+                .unwrap()
+                .contains("Set up the project")
+        );
+        let state = asked["state"].to_string();
+        assert!(
+            state.contains("The redirect still loops") && state.contains("どのURLでループするの"),
+            "{state}"
+        );
+    }
+    // With nobody there yet, only what it asks for is a question.
+    let alone = Server::start(json!({"kind": "one"}), &[]);
+    let taker = decision::dispatch(
+        &config(DecisionBackend::Local, &alone.url).decision,
         data.path(),
-        "次は？",
-        &conversation,
-        &members,
-    )
-    .await
-    .unwrap();
-    assert_eq!(picked, None, "an unsure answer is the lead's");
-
-    let lead = Server::start(json!({"addressee": "lead"}), &[]);
-    let picked = decision::addressee(
-        &config(DecisionBackend::Local, &lead.url).decision,
-        data.path(),
-        "新しい機能を作って",
-        &conversation,
-        &members,
-    )
-    .await
-    .unwrap();
-    assert_eq!(picked, None);
-
-    let invented = Server::start(json!({"addressee": "nobody"}), &[]);
-    let picked = decision::addressee(
-        &config(DecisionBackend::Local, &invented.url).decision,
-        data.path(),
-        "どう？",
-        &conversation,
-        &members,
-    )
-    .await
-    .unwrap();
-    assert_eq!(picked, None, "a name it was not offered is nobody's");
-
-    let nobody_to_pick = decision::addressee(
-        &config(DecisionBackend::Local, &lead.url).decision,
-        data.path(),
-        "どう？",
-        &conversation,
+        "READMEの誤字を直して",
         &[],
+        &[],
+        None,
     )
     .await
     .unwrap();
-    assert_eq!(
-        nobody_to_pick, None,
-        "with no members the lead is not asked about"
-    );
-    assert_eq!(lead.requests().len(), 1);
+    assert_eq!(taker, work(None));
+    let asked = &alone.requests()[0]["request"]["questions"];
+    assert_eq!(asked.as_object().unwrap().len(), 1, "{asked}");
 }
 
 /// The whole reading on this machine, with its real decision model and its real agents: the
@@ -1315,4 +1338,347 @@ async fn real_decision_model_reads_scale() {
             task.chars().take(46).collect::<String>()
         );
     }
+}
+
+/// Who the real decision model gives 125 messages to, with the wrong ones printed: the numbers
+/// `decision::dispatch` is worded by. The messages were written for this, half of them after the
+/// questions were; the wording was then chosen on all of them. Run by hand:
+/// `cargo test --test decision real_decision_model_dispatches -- --ignored --nocapture`.
+#[tokio::test]
+#[ignore = "needs the decision model downloaded on this machine"]
+async fn real_decision_model_dispatches() {
+    decision::local::supervisor(PathBuf::from(env!("CARGO_BIN_EXE_orochi")));
+    let home = PathBuf::from(std::env::var("HOME").unwrap());
+    let data = home.join(".local/share/orochi");
+    let config = Config::load(&home.join(".config/orochi/config.toml")).unwrap();
+    type Group = (
+        &'static [(&'static str, &'static str)],
+        &'static [&'static str],
+        &'static str,
+        &'static [(&'static str, &'static str)],
+    );
+    let groups: &[Group] = &[
+        (
+            &[
+                (
+                    "camera",
+                    "Follow camera and shake; it did this: カメラの追従と揺れを実装した",
+                ),
+                (
+                    "server",
+                    "Round timer and scoring on the server; it did this: ラウンド時間と得点の同期を実装した",
+                ),
+                (
+                    "ui",
+                    "HUD and the result screen; it did this: 残り時間とリザルト画面を作った",
+                ),
+                (
+                    "partner",
+                    "Read along and looked for risks; it did this: 実装の抜けを指摘した",
+                ),
+            ],
+            &[
+                "user: 色を踏んで生き残るゲームを作りたい",
+                "camera: カメラの追従と揺れを入れました",
+                "server: 得点の同期を入れました",
+                "ui: リザルト画面を作りました",
+            ],
+            "全体の設計と進め方を決めた",
+            &[
+                ("camera", "カメラの動きがカクつくから直して"),
+                ("camera", "camera shake is too strong, tone it down"),
+                ("server", "ラウンド時間を90秒にして"),
+                ("server", "得点がたまに二重に入るバグを直して"),
+                ("ui", "リザルト画面に順位も出して"),
+                ("ui", "残り時間の文字をもっと大きくして"),
+                ("camera", "さっきの揺れ、やっぱり半分にして"),
+                ("new", "README の誤字を直して"),
+                ("new", "GitHub Actions のテストが落ちてるので直して"),
+                ("new", "設定画面にダークモードの切り替えを追加して"),
+                ("new", "Write unit tests for the date parser"),
+                ("new", "BGM を入れて、音量も変えられるようにして"),
+                ("lead", "次は何をやるのがいいと思う？"),
+                ("lead", "今どこまで進んでる？"),
+                ("lead", "この方針で進めていいか相談したい"),
+                ("lead", "What should we prioritise before the release?"),
+                (
+                    "lead",
+                    "全体を見直して、直すべきところを洗い出して順番に直して",
+                ),
+                ("lead", "カメラと得点とリザルト画面をまとめて作り直して"),
+                ("lead", "みんなの担当分をつなげて一通り遊べるようにして"),
+                (
+                    "lead",
+                    "ルールを変えて、チーム戦にしたい。サーバーも画面もカメラも変わると思う",
+                ),
+                ("lead", "ありがとう、いい感じ"),
+                ("lead", "もっと良くできない？"),
+            ],
+        ),
+        (
+            &[
+                (
+                    "fixer",
+                    "Login redirect loop; it did this: /ja のリダイレクトのループを直した",
+                ),
+                (
+                    "implementer",
+                    "CSV export of invoices; it did this: 請求書の CSV 出力を追加した",
+                ),
+                (
+                    "investigator",
+                    "Why the nightly job is slow; it did this: 遅い原因はインデックス不足だと突き止めた",
+                ),
+            ],
+            &[
+                "user: ログインがおかしい",
+                "fixer: /ja のループを直しました",
+                "implementer: CSV 出力を追加しました",
+                "investigator: 夜間ジョブが遅いのはインデックス不足です",
+            ],
+            "全体の設計と進め方を決めた",
+            &[
+                ("fixer", "/en でも同じループが起きるので直して"),
+                ("implementer", "CSV の列に消費税も足して"),
+                (
+                    "implementer",
+                    "請求書の書き出しを Excel でもできるようにして",
+                ),
+                (
+                    "investigator",
+                    "その夜間ジョブ、どのテーブルが一番遅いのか調べて",
+                ),
+                ("investigator", "インデックスを足して夜間ジョブを速くして"),
+                (
+                    "fixer",
+                    "The login redirect also drops the query string. Fix it.",
+                ),
+                (
+                    "implementer",
+                    "Add a date range filter to the invoice export",
+                ),
+                ("new", "README の誤字を直して"),
+                ("new", "GitHub Actions のテストが落ちてるので直して"),
+                ("new", "設定画面にダークモードの切り替えを追加して"),
+                ("new", "Write unit tests for the date parser"),
+                ("new", "メール通知の機能を追加して"),
+                ("lead", "次は何をやるのがいいと思う？"),
+                ("lead", "今どこまで進んでる？"),
+                ("lead", "この方針で進めていいか相談したい"),
+                ("lead", "What should we prioritise before the release?"),
+                (
+                    "lead",
+                    "全体を見直して、直すべきところを洗い出して順番に直して",
+                ),
+                ("lead", "ログインと請求書とジョブの残課題を全部片付けて"),
+                ("lead", "リリースして"),
+            ],
+        ),
+        (
+            &[
+                (
+                    "search",
+                    "Product search and filters; it did this: 商品検索と絞り込みを作った",
+                ),
+                (
+                    "payments",
+                    "Stripe checkout; it did this: 決済画面と Webhook を実装した",
+                ),
+                ("writer", "User guide; it did this: 使い方ガイドを書いた"),
+                (
+                    "tester",
+                    "E2E tests; it did this: 購入までの E2E テストを追加した",
+                ),
+            ],
+            &[
+                "user: 通販サイトを直していきたい",
+                "search: 絞り込みを追加しました",
+                "payments: 決済の Webhook を入れました",
+                "writer: ガイドを書きました",
+                "tester: 購入までの E2E が通りました",
+            ],
+            "全体の設計と進め方を決めた",
+            &[
+                ("search", "検索結果が 0 件のとき真っ白になるの直して"),
+                ("search", "価格帯でも絞り込めるようにして"),
+                ("payments", "Apple Pay も使えるようにして"),
+                (
+                    "payments",
+                    "Webhook が 2 回届いても注文が重複しないようにして",
+                ),
+                ("writer", "ガイドに返品の手順も書き足して"),
+                ("tester", "返品の流れの E2E も書いて"),
+                ("search", "Make the search ignore accents"),
+                ("payments", "Refunds fail with a 500, please fix"),
+                ("new", "アプリのアイコンを差し替えて"),
+                ("new", "依存ライブラリを最新にして"),
+                ("new", "Fix the typo in the footer"),
+                ("new", "ログのファイルが 1GB を超えないようにして"),
+                ("new", "お気に入り機能を追加して"),
+                ("lead", "残ってる作業ある？"),
+                ("lead", "どう進めるのがいいかな"),
+                ("lead", "公開までに必要なことを整理して"),
+                ("lead", "Can you explain how this works overall?"),
+                ("lead", "了解、助かった"),
+                ("lead", "一回止めて考え直したい"),
+                ("lead", "検索と決済とガイドを全部英語対応にして"),
+                ("lead", "会員登録、ポイント、クーポンを入れて"),
+            ],
+        ),
+        (
+            &[
+                (
+                    "implementer",
+                    "Offline sync; it did this: オフライン同期を実装した",
+                ),
+                (
+                    "implementer-2",
+                    "Push notifications; it did this: プッシュ通知を実装した",
+                ),
+                (
+                    "reviewer",
+                    "Reviewed the sync change; it did this: 競合時に上書きされる問題を指摘した",
+                ),
+            ],
+            &[
+                "user: アプリをオフラインでも使えるようにして",
+                "implementer: 同期を入れました",
+                "user: 通知も欲しい",
+                "implementer-2: プッシュ通知を入れました",
+                "reviewer: 競合時に上書きされます",
+            ],
+            "全体の設計と進め方を決めた",
+            &[
+                ("implementer", "同期の間隔を 5 分にして"),
+                ("implementer", "競合したら両方残すように直して"),
+                ("implementer-2", "通知を押したら該当の画面を開くようにして"),
+                ("implementer-2", "夜間は通知を鳴らさないで"),
+                (
+                    "implementer-2",
+                    "Notifications arrive twice on Android, fix that",
+                ),
+                ("new", "アプリのアイコンを差し替えて"),
+                ("new", "依存ライブラリを最新にして"),
+                ("new", "Fix the typo in the footer"),
+                ("new", "ログのファイルが 1GB を超えないようにして"),
+                ("new", "プロフィール画像を変えられるようにして"),
+                ("lead", "残ってる作業ある？"),
+                ("lead", "どう進めるのがいいかな"),
+                ("lead", "公開までに必要なことを整理して"),
+                ("lead", "Can you explain how this works overall?"),
+                ("lead", "了解、助かった"),
+                ("lead", "一回止めて考え直したい"),
+                ("lead", "同期と通知を両方作り直して、テストも一式そろえて"),
+            ],
+        ),
+        (
+            &[],
+            &[],
+            "",
+            &[
+                ("new", "README の誤字を直して"),
+                ("new", "GitHub Actions のテストが落ちてるので直して"),
+                ("new", "設定画面にダークモードの切り替えを追加して"),
+                ("new", "Write unit tests for the date parser"),
+                ("new", "起動が遅い原因を調べて直して"),
+                ("new", "Rename getUser to fetchUser everywhere"),
+                ("new", "検索が全角と半角を区別するバグを直して"),
+                ("new", "ユーザー一覧にページ送りを付けて"),
+                ("lead", "次は何をやるのがいいと思う？"),
+                ("lead", "今どこまで進んでる？"),
+                ("lead", "この方針で進めていいか相談したい"),
+                ("lead", "What should we prioritise before the release?"),
+                (
+                    "lead",
+                    "全体を見直して、直すべきところを洗い出して順番に直して",
+                ),
+                ("lead", "課金とメール通知と管理画面を作って"),
+                ("lead", "React と Vue どっちがいいかな"),
+                (
+                    "lead",
+                    "Redesign the whole app: onboarding, billing, settings and the mobile layout",
+                ),
+                ("new", "アプリのアイコンを差し替えて"),
+                ("new", "依存ライブラリを最新にして"),
+                ("new", "Fix the typo in the footer"),
+                ("new", "ログのファイルが 1GB を超えないようにして"),
+                ("new", "この関数を速くして"),
+                ("new", "Dockerfile を書いて"),
+                ("new", "メモリリークの原因を突き止めて"),
+                ("new", "Add a --json flag to the list command"),
+                ("lead", "残ってる作業ある？"),
+                ("lead", "どう進めるのがいいかな"),
+                ("lead", "公開までに必要なことを整理して"),
+                ("lead", "Can you explain how this works overall?"),
+                ("lead", "了解、助かった"),
+                ("lead", "一回止めて考え直したい"),
+                ("lead", "SQLite と Postgres どちらを使うべき？"),
+                ("lead", "Build login, a dashboard and an admin console"),
+                ("lead", "これって使われてるの？"),
+            ],
+        ),
+        (
+            &[],
+            &[
+                "user: 起動画面とタイトルのアニメーションを作って",
+                "lead: 起動画面とタイトルのアニメーションを作りました。1.2 秒で表示されます",
+            ],
+            "起動画面とタイトルのアニメーションを作った",
+            &[
+                ("lead", "もう少しゆっくりにして"),
+                ("lead", "文字の色を白にして"),
+                ("lead", "アニメーションがたまに途中で止まるので直して"),
+                ("lead", "音も付けて"),
+                ("lead", "タイトルのフォントを変えて"),
+                ("new", "設定のファイルが保存されないのを直して"),
+                ("new", "README を書いて"),
+                ("new", "サーバーの認証を JWT にして"),
+            ],
+        ),
+        (
+            &[],
+            &[
+                "user: add an export command",
+                "lead: Added `export` with CSV and JSON, 12 tests pass",
+            ],
+            "Added the export command with CSV and JSON",
+            &[
+                ("lead", "Make the CSV use semicolons"),
+                ("lead", "it crashes on empty input, fix it"),
+                ("lead", "also support YAML"),
+                ("new", "Upgrade the CI to macOS 15"),
+                ("new", "ログインが遅いので調べて直して"),
+            ],
+        ),
+    ];
+    let (mut right, mut kept, mut all) = (0, 0, 0);
+    for (members, said, did, messages) in groups {
+        let members: Vec<_> = members
+            .iter()
+            .map(|(name, about)| {
+                let works = !matches!(*name, "partner" | "reviewer");
+                candidate(name, &format!("{name}: {about}; finished"), works)
+            })
+            .collect();
+        let said: Vec<String> = said.iter().map(|line| line.to_string()).collect();
+        for (wanted, message) in *messages {
+            let did = Some(*did).filter(|did| !did.is_empty());
+            let taker = decision::dispatch(&config.decision, &data, message, &said, &members, did)
+                .await
+                .unwrap();
+            let got = match &taker {
+                decision::Dispatch::Lead => "lead",
+                decision::Dispatch::Reply(name) | decision::Dispatch::Work(Some(name)) => name,
+                decision::Dispatch::Work(None) => "new",
+            };
+            all += 1;
+            right += usize::from(got == *wanted);
+            kept += usize::from(got != *wanted && got == "lead");
+            if got != *wanted {
+                println!("wanted {wanted}, got {taker:?}: {message}");
+            }
+        }
+    }
+    println!("{right} of {all}; {kept} of the rest stayed with the lead");
+    assert!(right * 10 >= all * 9, "{right} of {all}");
 }

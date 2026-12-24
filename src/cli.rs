@@ -1354,6 +1354,7 @@ pub async fn execute(mut cli: Cli) -> Result<u8> {
                 &store,
                 &root,
                 crate::chat::Options {
+                    opening: None,
                     host: None,
                     overrides: Overrides {
                         agent: cli.agent,
@@ -2768,6 +2769,7 @@ pub async fn execute(mut cli: Cli) -> Result<u8> {
                     &store,
                     &root,
                     crate::chat::Options {
+                        opening: None,
                         host: None,
                         overrides: Overrides {
                             agent: cli.agent,

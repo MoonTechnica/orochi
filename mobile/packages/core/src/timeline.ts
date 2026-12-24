@@ -6,9 +6,11 @@ import type {
   Member,
   Prompt,
   Said,
+  SentFile,
   Thread,
 } from '@orochi/protocol';
 import { asidesOf, brief, dutyOf, reportsOf, withoutStatus } from './duties';
+import { sentFiles, sentInPost } from './media';
 import { memberState, type MemberState } from './status';
 import { A2UI, surfaceOf, type Surface } from './surface';
 import { toMs } from './time';
@@ -35,6 +37,10 @@ export interface Voice {
   thread?: string | null;
   /** Sent while a turn was running: the desktop holds it until that turn ends. */
   queued?: boolean;
+  /** What the person sent with it. */
+  files?: SentFile[];
+  /** Names of the pictures and recordings its turn has in the conversation already. */
+  shown?: string[];
 }
 
 export interface BarData {
@@ -110,10 +116,92 @@ export type Entry =
       key: string;
       seats: { role: string; duty?: string | null; member?: string | null; what: string }[];
       starting: boolean;
+      /** What the turn waits for before its agent says anything; empty once it has. */
+      steps: StartStep[];
+      /** The conversation's first message, whose wait is drawn step by step. */
+      first: boolean;
     }
   | { type: 'ask'; key: string; prompt: Prompt }
   | { type: 'day'; key: string; at: number }
   | { type: 'new'; key: string };
+
+/** One part of the wait before an agent begins; `to` is where the next one began. */
+export interface StartStep {
+  key: string;
+  label: string;
+  detail?: string;
+  state: 'done' | 'running' | 'pending';
+  from?: number;
+  to?: number;
+}
+
+const START_STEPS: [string, string][] = [
+  ['open', 'Preparing the conversation'],
+  ['reading', 'Reading the request'],
+  ['sandbox', 'Preparing the sandbox'],
+  ['agents', 'Choosing the agent'],
+  ['start', 'Starting the agent'],
+];
+const SAID = ['agent_message', 'thought', 'tool_call', 'plan', 'media', 'surface', 'checks'];
+
+/** A member a turn was given to in the lead's place: its seat is the turn's own. */
+export const inCharge = (seat: { lead: boolean; background: boolean; origin?: string | null }) =>
+  !seat.lead && !seat.background && seat.origin === 'user-channel';
+
+/** Which rows are a turn's own: its lead's, or the member's it was given to. The window's copy is
+ * `turnsOwn` in `desktop/src/app.js`; keep them alike. */
+export function turnsOwn(thread: Thread) {
+  const given = new Set(thread.seats.filter(inCharge).map((s) => `${s.turn}/${s.ordinal}`));
+  return (item: { member?: string | null; lane?: number | null; turn: string }) =>
+    (!item.member && !((item.lane ?? 0) > 0)) || given.has(`${item.turn}/${item.lane}`);
+}
+
+/** Where a turn is in that wait, or nothing once its lead has said or done anything. The
+ * window's copy is `startSteps` in `desktop/src/app.js`; keep them alike. */
+export function startSteps(thread: Thread, turn: string): StartStep[] {
+  if (
+    thread.seats.some(
+      (s) => s.turn === turn && (s.lead || inCharge(s)) && (s.doing || s.peer_status),
+    )
+  )
+    return [];
+  const own = turnsOwn(thread);
+  const items = thread.items.filter((i) => i.turn === turn && own(i));
+  const asked = items.find((i) => i.kind === 'user_message')?.at;
+  if (!asked) return [];
+  if (items.some((i) => SAID.includes(i.kind) || (i.kind === 'note' && i.status === 'failed'))) {
+    return [];
+  }
+  const begun = new Map<string, number>([['open', asked]]);
+  for (const i of items) {
+    if (i.kind === 'stage' && !begun.has(i.text)) begun.set(i.text, i.at);
+  }
+  // A stopped VM is most of that wait, and is said as what it is.
+  const vm = items.find((i) => i.kind === 'note' && i.text.startsWith('starting the sandbox VM'));
+  if (vm && !begun.has('sandbox')) begun.set('sandbox', vm.at);
+  const route = items.find((i) => i.kind === 'route');
+  if (route) begun.set('start', route.at);
+  const known = START_STEPS.map(([key]) => key).filter((key) => begun.has(key));
+  const last = START_STEPS.findIndex(([key]) => key === known.at(-1));
+  return START_STEPS.flatMap(([key, label], index): StartStep[] => {
+    const from = begun.get(key);
+    if (from !== undefined) {
+      const next = known[known.indexOf(key) + 1];
+      return [
+        {
+          key,
+          label: key === 'sandbox' && vm && !next ? 'Starting the sandbox VM' : label,
+          detail: key === 'start' ? route?.data?.agent : undefined,
+          from,
+          to: next ? begun.get(next) : undefined,
+          state: next ? 'done' : 'running',
+        },
+      ];
+    }
+    // Most conversations have no sandbox, so it is listed only once it has begun.
+    return index > last && key !== 'sandbox' ? [{ key, label, state: 'pending' }] : [];
+  });
+}
 
 export interface TimelineInput {
   thread: Thread;
@@ -264,6 +352,7 @@ export function buildTimeline(input: TimelineInput): Entry[] {
   );
   const reports = reportsOf(thread);
   const asides = asidesOf(thread, members);
+  const isOwn = turnsOwn(thread);
   let doing: string | null = null;
   let voice: string | null = null;
   const lastSaid = Math.max(
@@ -282,7 +371,7 @@ export function buildTimeline(input: TimelineInput): Entry[] {
   for (const item of stream) {
     if (item.k === 'item') {
       if (item.kind === 'user_message') tagNow = item.turn;
-      else if (!item.member && !(item.lane != null && item.lane > 0) && item.turn) {
+      else if (isOwn(item) && item.turn) {
         if (pending.length && pending[0]!.turn !== item.turn) flush();
         if (notes.length && notes[0]!.turn !== item.turn) flush();
         tagNow = item.turn;
@@ -316,7 +405,7 @@ export function buildTimeline(input: TimelineInput): Entry[] {
           provider: item.provider,
           model: item.model,
           at: item.at,
-          text: item.text,
+          ...(item.via === 'user' ? sentInPost(item.text) : { text: item.text }),
           mine: item.via === 'user',
           mentions: item.mentions,
           mentionsYou: item.mentions.includes('you'),
@@ -338,7 +427,7 @@ export function buildTimeline(input: TimelineInput): Entry[] {
       item.member &&
       repliesInChannel.has(`${item.turn}/${item.lane}`);
     const report = item.kind === 'agent_message' && reports.has(item.seq);
-    if (!directReply && !report && (item.member || (item.lane != null && item.lane > 0))) continue;
+    if (!directReply && !report && !isOwn(item)) continue;
     // What the lead said to a member is a reply in that member's thread.
     const aside = item.kind === 'agent_message' ? asides.get(item.seq) : undefined;
     if (aside && !aside.rest) continue;
@@ -380,6 +469,7 @@ export function buildTimeline(input: TimelineInput): Entry[] {
           mentions: [],
           mentionsYou: false,
           queued: queued.has(item.turn) || undefined,
+          files: sentFiles(item),
         },
         false,
         `u${item.seq}`,
@@ -387,6 +477,7 @@ export function buildTimeline(input: TimelineInput): Entry[] {
       voice = who;
       continue;
     }
+    if (item.kind === 'stage') continue;
     if (item.kind === 'thought' || item.kind === 'tool_call' || item.kind === 'plan') {
       pending.push(item);
       continue;
@@ -487,6 +578,11 @@ export function buildTimeline(input: TimelineInput): Entry[] {
           mentions: [],
           mentionsYou: false,
           thread: own ? item.member : null,
+          // Only what it names, so a picture arriving draws no other post again.
+          shown: thread.items
+            .filter((i) => i.kind === 'media' && i.turn === item.turn)
+            .map((i) => i.data?.name as string | undefined)
+            .filter((name): name is string => Boolean(name && item.text.includes(name))),
         },
         voice === who && doing === duty && !report,
         `m${item.seq}`,
@@ -530,7 +626,7 @@ export function buildTimeline(input: TimelineInput): Entry[] {
     });
     const first = id ? turnFirst.get(id) : null;
     if (!id || !first || id === running) continue;
-    const own = thread.items.filter((i) => i.turn === id);
+    const own = thread.items.filter((i) => i.turn === id && i.kind !== 'stage');
     if (own.length < 2) continue;
     grouped.push({
       type: 'foot',
@@ -550,7 +646,12 @@ export function buildTimeline(input: TimelineInput): Entry[] {
     out.length = 0;
     out.push(...rest);
   }
-  if (thread.thread.status === 'working') {
+  const status = thread.thread.status;
+  const starting = running || (status === 'queued' ? thread.items.at(-1)?.turn : null);
+  const steps =
+    starting && (status === 'working' || status === 'queued') ? startSteps(thread, starting) : [];
+  const first = steps.length > 0 && thread.items.every((i) => i.turn === starting);
+  if (status === 'working' || first) {
     const room = thread.seats.filter(
       (s) => s.turn === running && !['done', 'failed', 'cancelled'].includes(s.state),
     );
@@ -558,7 +659,9 @@ export function buildTimeline(input: TimelineInput): Entry[] {
     out.push({
       type: 'live',
       key: 'live',
-      starting: !seat,
+      starting: !seat || first,
+      steps,
+      first,
       seats: seat
         ? [
             {
@@ -629,7 +732,7 @@ export function buildMemberThread(input: TimelineInput & { name: string }): {
     provider: l.provider ?? lead?.provider ?? null,
     model: l.model,
     at: l.at,
-    text: l.text,
+    ...(l.via === 'user' ? sentInPost(l.text) : { text: l.text }),
     mine: l.via === 'user',
     mentions: l.mentions,
     mentionsYou: l.mentions.includes('you'),

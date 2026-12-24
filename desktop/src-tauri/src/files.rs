@@ -790,10 +790,142 @@ pub fn find(cwd: &Path, query: &str, by: By, limit: usize) -> Result<Option<Vec<
     }
 }
 
+/// What a path written in a message names on this disk.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Located {
+    /// Where it is in the thread's folder; none for one outside it, which the window only shows
+    /// in its folder and never reads or opens.
+    pub path: Option<String>,
+    pub full: String,
+    pub dir: bool,
+    /// Opening it would run it, so the window does not offer to.
+    pub runs: bool,
+    /// When it was last written, so a preview is not an older one's.
+    pub modified_at: i64,
+}
+
+/// A path as a message wrote it, and the folders it may be a bare name in.
+#[derive(Debug, serde::Deserialize)]
+pub struct Written {
+    pub path: String,
+    #[serde(default)]
+    pub near: Vec<String>,
+}
+
+/// What each of the paths written in a message names, in the order asked.
+pub fn locate_all(cwd: &Path, paths: &[Written]) -> Vec<Option<Located>> {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    paths
+        .iter()
+        .take(500)
+        .map(|w| {
+            locate(
+                cwd,
+                home.as_deref(),
+                &w.path,
+                &w.near[..w.near.len().min(8)],
+            )
+        })
+        .collect()
+}
+
+/// Finds what `path` names: from the thread's folder, the home folder or the root, and a bare
+/// name also in `near`, the folders the same message wrote out. None where nothing is there. It
+/// looks and reads nothing; a network share is not even looked for.
+pub fn locate(cwd: &Path, home: Option<&Path>, path: &str, near: &[String]) -> Option<Located> {
+    let expand = |path: &str| {
+        if path.is_empty() || path.starts_with("//") || path.contains(['\\', '\0']) {
+            return None;
+        }
+        match path.strip_prefix("~/") {
+            Some(rest) => Some(home?.join(rest)),
+            None => Some(cwd.join(path)),
+        }
+    };
+    let mut places = vec![expand(path)?];
+    if !path.contains('/') {
+        places.extend(near.iter().filter_map(|dir| Some(expand(dir)?.join(path))));
+    }
+    let full = places.iter().find_map(|place| place.canonicalize().ok())?;
+    let meta = std::fs::metadata(&full).ok()?;
+    let inside = cwd
+        .canonicalize()
+        .ok()
+        .and_then(|root| full.strip_prefix(root).map(Path::to_path_buf).ok())
+        .filter(|inside| !inside.components().any(|c| c.as_os_str() == ".git"));
+    let written = |path: &Path| path.to_string_lossy().replace('\\', "/");
+    Some(Located {
+        path: inside.as_deref().map(written),
+        dir: meta.is_dir(),
+        runs: meta.is_file() && runs(&full, &meta),
+        modified_at: modified_ms(&meta),
+        full: full.to_string_lossy().into_owned(),
+    })
+}
+
+fn runs(path: &Path, meta: &std::fs::Metadata) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if meta.permissions().mode() & 0o111 != 0 {
+            return true;
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = meta;
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    [
+        "app",
+        "command",
+        "terminal",
+        "tool",
+        "workflow",
+        "scpt",
+        "applescript",
+        "pkg",
+        "mpkg",
+        "dmg",
+        "jar",
+        "exe",
+        "msi",
+        "bat",
+        "cmd",
+        "com",
+        "ps1",
+        "vbs",
+        "lnk",
+        "desktop",
+        "fileloc",
+        "inetloc",
+        "webloc",
+        "url",
+    ]
+    .contains(&ext.as_str())
+}
+
+/// Shows a file or a folder anywhere on this machine in its folder: it is pointed at, never
+/// opened, so what an agent wrote as a path cannot start anything.
+pub fn reveal(full: &str) -> Result<()> {
+    let full = Path::new(full);
+    ensure!(full.is_absolute(), "not a whole path");
+    launch(
+        full.canonicalize()
+            .with_context(|| format!("{} is not there", full.display()))?,
+        true,
+    )
+}
+
 /// Opens a file in the program the system gives it, or shows it in its folder. A path only,
 /// never a URL, and only one `within` allowed.
 pub fn open(cwd: &Path, path: &str, reveal: bool) -> Result<()> {
-    let full = within(cwd, path)?;
+    launch(within(cwd, path)?, reveal)
+}
+
+fn launch(full: PathBuf, reveal: bool) -> Result<()> {
     let mut command = if cfg!(target_os = "macos") {
         let mut command = Command::new("/usr/bin/open");
         if reveal {

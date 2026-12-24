@@ -59,6 +59,48 @@ pub fn serve(data: &Path, request: &str, range: Option<&str>) -> Reply {
     ranged(file, length, headers, range)
 }
 
+/// The most one answer carries of a file in the tree, which may be a film of any length: a
+/// player asks for the rest as it plays.
+const CHUNK: u64 = 8 * 1024 * 1024;
+
+/// A picture or a recording in a conversation's own folder, by its path there: what a message
+/// that names one shows under itself, and what its tab plays. `files::within` holds it to the
+/// folder, and anything that is not media by its own bytes is refused.
+pub fn serve_tree(cwd: &Path, relative: &str, range: Option<&str>) -> Reply {
+    let Ok(path) = crate::files::within(cwd, relative) else {
+        return plain(404, "not found");
+    };
+    let Ok(mut file) = std::fs::File::open(&path) else {
+        return plain(404, "not found");
+    };
+    let length = match file.metadata() {
+        Ok(meta) if meta.is_file() => meta.len(),
+        _ => return plain(404, "not found"),
+    };
+    let mut head = [0u8; 2048];
+    let read = file.read(&mut head).unwrap_or(0);
+    let Some(kind) = orochi::media::sniff(&head[..read]) else {
+        return plain(404, "not found");
+    };
+    let headers = vec![
+        ("Content-Type", kind.mime.to_string()),
+        ("Accept-Ranges", "bytes".into()),
+        ("X-Content-Type-Options", "nosniff".into()),
+        (
+            "Content-Security-Policy",
+            "default-src 'none'; sandbox".into(),
+        ),
+        ("Cache-Control", "private, no-store".into()),
+    ];
+    let bounded = range
+        .and_then(|r| byte_range(r, length))
+        .map(|(start, end)| format!("bytes={start}-{}", end.min(start + CHUNK - 1)));
+    if range.is_none() && length > 4 * CHUNK {
+        return plain(413, "too large to send whole");
+    }
+    ranged(file, length, headers, bounded.as_deref().or(range))
+}
+
 /// Answers from an open file whole or by `Range`, adding `Content-Range`/`Content-Length` to
 /// the headers given. Shared by every route that serves a file's bytes.
 pub fn ranged(
@@ -123,4 +165,19 @@ fn byte_range(header: &str, length: u64) -> Option<(u64, u64)> {
         (from, to) => (from.parse().ok()?, to.parse::<u64>().ok()?.min(length - 1)),
     };
     (start <= end && start < length).then_some((start, end))
+}
+
+/// Percent-decodes one part of a URL's path.
+pub fn decode(part: &str) -> Option<String> {
+    let mut out = Vec::with_capacity(part.len());
+    let mut bytes = part.bytes();
+    while let Some(byte) = bytes.next() {
+        if byte != b'%' {
+            out.push(byte);
+            continue;
+        }
+        let digit = |b: Option<u8>| (b? as char).to_digit(16);
+        out.push((digit(bytes.next())? * 16 + digit(bytes.next())?) as u8);
+    }
+    String::from_utf8(out).ok()
 }

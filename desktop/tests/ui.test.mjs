@@ -58,7 +58,7 @@ async function open(answers = {}, { prompt, pick, language, stored = {}, setup }
     "pane-files", "files-head", "files-where", "files-refresh",
     "tree-search", "tree-by", "tree", "viewer",
     "newproject", "newproject-head", "newproject-title", "newproject-close", "newproject-body", "newproject-label", "newproject-root", "newproject-error", "newproject-foot", "newproject-cancel", "newproject-go",
-    "spawn", "spawn-head", "spawn-title", "spawn-close", "spawn-body", "spawn-project-label", "spawn-project", "spawn-project-picker", "spawn-project-menu", "spawn-place-label", "spawn-picker", "spawn-place", "spawn-menu", "spawn-about", "spawn-worktree", "spawn-docker", "spawn-error", "spawn-foot", "spawn-cancel", "spawn-go", "spawn-go-label", "spawn-kbd",
+    "spawn", "spawn-head", "spawn-title", "spawn-close", "spawn-body", "spawn-project-label", "spawn-project", "spawn-project-picker", "spawn-project-menu", "spawn-place-label", "spawn-picker", "spawn-place", "spawn-menu", "spawn-about", "spawn-worktree", "spawn-docker", "spawn-steps", "spawn-error", "spawn-foot", "spawn-cancel", "spawn-go", "spawn-go-label", "spawn-kbd",
     "context-menu", "confirm", "confirm-title", "confirm-body", "confirm-foot", "confirm-cancel", "confirm-go",
     "update", "update-head", "update-title", "update-close", "update-ready", "update-note", "update-notes", "update-go",
   ], markup);
@@ -911,7 +911,7 @@ test("a message that has been sent says so, from the moment it is sent", async (
   waiting.items.push({ seq: 2, turn: "t1", turn_ordinal: 1, lane: null, role: null, agent: null, model: null, kind: "note", status: null, text: "starting the sandbox VM (it stops itself when unused)…", data: null, truncated: false, patches: 0, at: 1001 });
   const vm = await open({ thread: waiting, room: [] }, { language: "ja-JP" });
   assert.match(vm.el("timeline").render(), /サンドボックスの VM を起動しています…/);
-  assert.ok(vm.el("timeline").querySelectorAll(".state").length, "with the spinner");
+  assert.ok(vm.el("timeline").querySelectorAll(".setup-step.running").length, "as the step under way");
 
   // Once a seat exists, it says what that seat is doing rather than that something is.
   thread.seats = [
@@ -952,6 +952,30 @@ test("a message that has been sent says so, from the moment it is sent", async (
   assert.equal(rows.length, 1, "one line, however many are at work");
   assert.match(rows[0].render(), /lead/);
   assert.doesNotMatch(team.el("timeline").render(), /api-engineer/, "the others are in the team pane");
+
+  // A new conversation shows what its first message waits for, part by part.
+  const fresh = structuredClone(thread);
+  const stage = (seq, kind, body, at, more = {}) => ({ ...recorded.thread.items[0], seq, turn: "t1", turn_ordinal: 1, lane: null, kind, text: body, data: null, at: ago(at), ...more });
+  fresh.thread.status = "working";
+  fresh.seats = [{ ...recorded.thread.seats[0], turn: "t1", ordinal: 0, state: "choosing", doing: null }];
+  fresh.items = [stage(1, "user_message", "hi", 30_000), stage(2, "stage", "reading", 29_000), stage(3, "stage", "sandbox", 26_000), stage(4, "stage", "agents", 6000)];
+  const card = async () => (await open({ thread: fresh, room: [] })).el("timeline");
+  let steps = (await card()).querySelectorAll(".setup-step");
+  assert.deepEqual(steps.map((s) => s.className.split(" ")[1]), ["done", "done", "done", "running", "pending"]);
+  assert.match(steps[2].render(), /Preparing the sandbox[^]*20s/);
+  assert.match(steps[3].render(), /Choosing the agent[^]*6s/);
+  fresh.items.push(stage(5, "route", "", 1000, { lane: 0, data: { agent: "claude", model: "opus" } }));
+  steps = (await card()).querySelectorAll(".setup-step");
+  assert.match(steps.at(-1).render(), /Starting the agent · claude/);
+  fresh.items.push(stage(6, "agent_message", "hello", 500, { lane: 0 }));
+  assert.equal((await card()).querySelectorAll(".setup-step").length, 0, "gone once the agent speaks");
+  // A later message has the one line, saying the same.
+  fresh.items = [stage(0, "user_message", "before", 90_000, { turn: "t0" }), ...fresh.items.slice(0, 4)];
+  fresh.running_turn = "t1";
+  fresh.seats = [];
+  const later = await card();
+  assert.equal(later.querySelectorAll(".setup-step").length, 0);
+  assert.match(later.render(), /Choosing the agent…/);
 
   // A thread that is not working says nothing of the sort.
   thread.thread.status = "idle";
@@ -1833,7 +1857,7 @@ test("the conversation fills in as the agents talk, without being asked", async 
   await tick();
 
   assert.match(
-    el("timeline").render(),
+    el("timeline").textContent,
     /taking tests\/mailbox\.rs/,
     "what the agents say appears as they say it, not when you next click",
   );
@@ -3088,19 +3112,119 @@ test("code examples do not load media", async () => {
 });
 
 
-test("file links open Files and preserve root-file line positions and encoded spaces", async () => {
-  const { el, calls } = await open(tree({ thread: mediaThread(
-    "[Source](README.md:7)\n[Report](<reports/my report.pdf>)\n[Encoded](reports/my%20report.pdf)"
-  ) }));
+// What `locate_paths` answers for the files `there` names: a folder where the value says so.
+const places = (there) => ({ paths }) => paths.map(({ path, near }) => {
+  const at = [path, ...near.map((dir) => `${dir}/${path}`)].find((p) => p in there);
+  return at === undefined ? null : { path: at, full: `/work/${at}`, dir: false, runs: false, ...there[at] };
+});
+
+/// The recorded conversation as the one the sidebar has open, which is what a live window holds.
+const openThreadSaying = (reply) => {
+  const thread = mediaThread(reply);
+  thread.thread.id = recorded.sidebar[0].threads[0].id;
+  return thread;
+};
+
+test("a file link asks how to open it, at its line and with its spaces", async () => {
+  const { el, calls } = await open(tree({
+    thread: openThreadSaying("[Source](README.md:7)\n[Encoded](reports/my%20report.pdf)\n[Gone](gone.pdf)"),
+    locate_paths: places({ "README.md": {}, "reports/my report.pdf": {} }),
+  }));
   const links = el("timeline").querySelectorAll(".attachment-file");
   assert.equal(links.length, 3);
   links[0].dispatch("click");
   await settle();
-  assert.equal(el("pane-files").hidden, false);
+  assert.ok(!calls.some(([name]) => name === "tree_read"), "the click opens nothing by itself");
+  assert.deepEqual(menuLabels(el), ["Open in a tab", "Open in its app", "Reveal in Finder", "Copy path"]);
+  assert.match(el("context-menu").textContent, /\/work\/README\.md/, "and says what it is about, whole");
+  menuItem(el, "tab").dispatch("click");
+  await settle();
   assert.ok(calls.some(([name, args]) => name === "tree_read" && args.path === "README.md"));
+  links[1].dispatch("click");
+  await settle();
+  menuItem(el, "app").dispatch("click");
+  assert.equal(calls.findLast(([name]) => name === "open_path")[1].path, "reports/my report.pdf");
   links[2].dispatch("click");
   await settle();
-  assert.ok(calls.some(([name, args]) => name === "tree_read" && args.path === "reports/my report.pdf"));
+  assert.deepEqual(menuLabels(el), ["Copy path"]);
+  assert.match(el("context-menu").textContent, /not there/);
+});
+
+test("a path written in a message can be pressed where it is there, and offers only what fits it", async () => {
+  const { el, calls, window } = await open(tree({
+    thread: openThreadSaying([
+      "The film is `teaser-v2.mp4`, at `/work/build/pv/teaser-v2.mp4:3`, see docs/guide.html and and/or `console.log`.",
+      "Run `./go.sh`, look in `build/`, or `~/Desktop/note.txt`. It is on `http://localhost:3000/`.",
+    ].join("\n\n")),
+    locate_paths: places({
+      "/work/build/pv/teaser-v2.mp4": { path: "build/pv/teaser-v2.mp4", full: "/work/build/pv/teaser-v2.mp4" },
+      "docs/guide.html": {}, "./go.sh": { path: "go.sh", runs: true }, "build/": { path: "build", dir: true },
+      "~/Desktop/note.txt": { path: null, full: "/home/me/Desktop/note.txt" },
+    }),
+  }));
+  const said = () => el("timeline").querySelectorAll(".can-open");
+  assert.deepEqual(said().map((n) => n.textContent), [
+    "teaser-v2.mp4", "/work/build/pv/teaser-v2.mp4:3", "docs/guide.html", "./go.sh", "build/", "~/Desktop/note.txt", "http://localhost:3000/",
+  ], "a bare name is found beside the path the message wrote out; what is not there stays words");
+  assert.equal(calls.filter(([name]) => name === "locate_paths").length, 1, "all asked at once");
+  for (const node of said()) {
+    assert.equal(node.getAttribute("tabindex"), "0", "the keyboard reaches it");
+    assert.equal(node.getAttribute("title"), "Click to choose how to open it");
+  }
+  const offered = (at) => { said()[at].dispatch("click"); return menuLabels(el); };
+  assert.deepEqual(offered(0), ["Open in a tab", "Open in its app", "Reveal in Finder", "Copy path"]);
+  assert.deepEqual(offered(2), ["Open in a tab", "Open in a browser tab", "Open in its app", "Reveal in Finder", "Copy path"]);
+  assert.deepEqual(offered(3), ["Open in a tab", "Reveal in Finder", "Copy path"], "one that would run is not offered to be");
+  assert.deepEqual(offered(4), ["Show in Files", "Reveal in Finder", "Copy path"]);
+  assert.deepEqual(offered(5), ["Reveal in Finder", "Copy path"], "one outside the folder is only shown");
+  menuItem(el, "reveal").dispatch("click");
+  assert.deepEqual(calls.findLast(([name]) => name === "reveal_path")[1], { path: "/home/me/Desktop/note.txt" });
+  assert.deepEqual(offered(6), ["Open in a browser tab", "Open in your browser", "Copy link"]);
+  menuItem(el, "external").dispatch("click");
+  assert.deepEqual(calls.findLast(([name]) => name === "open_web")[1], { url: "http://localhost:3000/" });
+  // From the keyboard too; and words being selected are not a click.
+  said()[0].dispatch("keydown", { key: "Enter" });
+  assert.equal(el("context-menu").hidden, false);
+  el("timeline").dispatch("click");
+  window.getSelection = () => "teaser";
+  said()[0].dispatch("click");
+  assert.equal(el("context-menu").hidden, true);
+  window.getSelection = () => "";
+  // The right-click is still the message's own.
+  rightClick(said()[0]);
+  assert.equal(el("context-menu").hidden, true, "it has no menu of its own for that");
+  rightClick(el("timeline").querySelectorAll(".post").find((post) => post.querySelectorAll(".can-open").length));
+  assert.equal(menuLabels(el)[0], "Copy message");
+});
+
+test("a picture or a recording a reply names is seen under it, once", async () => {
+  const there = { "build/film one.mp4": {}, "shot.png": {}, "linked.png": {}, "sent.png": {}, "notes.md": {}, "~/far.png": { path: null } };
+  const thread = openThreadSaying("`build/film one.mp4`, `shot.png`, again shot.png and `shot.png`; [here](linked.png) `linked.png`; `sent.png` `notes.md` `~/far.png` `gone.png`");
+  const said = thread.items.find((i) => i.kind === "agent_message");
+  thread.items.push({ ...said, seq: 9000, kind: "media", text: "sent.png", data: { sha: "a".repeat(64), mime: "image/png", kind: "image", bytes: 1, name: "sent.png", kept: true } });
+  const { el } = await open(tree({ thread, locate_paths: places(there) }));
+  const strip = el("timeline").querySelectorAll(".sent-files");
+  assert.equal(strip.length, 1);
+  assert.deepEqual(strip[0].querySelectorAll("figcaption").map((n) => n.textContent), ["film one.mp4", "shot.png"]);
+  const film = strip[0].querySelectorAll("video")[0];
+  assert.match(film.getAttribute("src"), /\/tree\/[^/]+\/build%2Ffilm%20one\.mp4\?at=/);
+  assert.equal(film.getAttribute("preload"), "metadata");
+  strip[0].querySelectorAll("img")[0].dispatch("click");
+  assert.equal(el("app").querySelectorAll(".media-overlay").length, 1, "a picture opens whole");
+});
+
+test("a recording opened in a tab plays there", async () => {
+  const { el } = await open(tree({
+    thread: openThreadSaying("`clip.mp4`"),
+    locate_paths: places({ "clip.mp4": {} }),
+    tree_read: { path: "clip.mp4", bytes: 9, modified_at: 1, text: "", lines: 0, truncated: false, binary: true, image: null, status: null },
+  }));
+  el("timeline").querySelectorAll(".can-open")[0].dispatch("click");
+  menuItem(el, "tab").dispatch("click");
+  await settle();
+  const film = shownPanels(el).flatMap((panel) => panel.querySelectorAll("video"))[0];
+  assert.match(film?.getAttribute("src") || "", /^orochi-media:\/\/localhost\/tree\/[^/]+\/clip\.mp4\?at=1$/, "streamed, whatever its length");
+  assert.equal(film.getAttribute("controls"), "");
 });
 
 test("the setup dialog lists the GitHub CLI as something to put in where the machine has none", async () => {
@@ -4026,6 +4150,42 @@ test("thread replies stay out of the body; assignments, posts to the channel and
   assert.doesNotMatch(drawn, /Background agent/, "not a large post");
   const bars = el("timeline").querySelectorAll(".thread-bar");
   assert.deepEqual(bars.map((b) => b.dataset.member), ["implementer", "reviewer"], "one bar per member, under its assignment");
+});
+
+// The decision model gives a piece of work to a member instead of the lead: the turn is the
+// member's, so what it does stands in the conversation as the lead's would, under its name.
+test("a turn given to a member is drawn as a turn, in the member's name", async () => {
+  const state = channel();
+  const { thread } = state;
+  const at = 1790000900000;
+  const old = thread.seats.find((s) => s.lead);
+  const seat = { ...old, seat_id: "given", turn: "t-given", ordinal: 0, role: "fixer", lead: false, read_only: false,
+    state: "working", agent: "codex", model: "gpt-6-luna", member: "fixer", origin: "user-channel", background: false, title: "Fix the loop", doing: "cargo test" };
+  const item = (seq, kind, text, data, mine = true) => ({ seq, turn: "t-given", turn_ordinal: 99, lane: mine ? 0 : null, role: mine ? "fixer" : null,
+    agent: mine ? "codex" : null, model: mine ? "gpt-6-luna" : null, kind, status: "completed", text, data, truncated: false, patches: 0, at: at + seq,
+    failed: false, turn_origin: null, provider: mine ? "openai" : null, member: mine ? "fixer" : null, seat_id: mine ? "given" : null, key: null });
+  thread.seats.push(seat);
+  thread.running_turn = "t-given";
+  thread.thread.status = "working";
+  thread.items.push(
+    item(9101, "user_message", "Fix the loop on /ja", null, false),
+    item(9102, "tool_call", "ok", { title: "Bash", detail: "cargo test" }),
+    item(9103, "agent_message", "The loop is gone", null),
+    item(9104, "checks", "", { outcome: "success", checks: [{ name: "cargo-test", passed: true }] }),
+  );
+  state.live = [{ ...seat, thread_id: thread.thread.id, project_id: "p", started_at: at }];
+  const { el } = await open(state);
+  const drawn = el("timeline").render();
+  const said = drawn.slice(drawn.indexOf("Fix the loop on /ja"));
+  assert.match(said, /1 tool call[\s\S]*span\.name fixer[\s\S]*The loop is gone[\s\S]*cargo-test/, "its work, its answer and its checks");
+  assert.equal(said.match(/at-work/g)?.length, 1, "one line says it is working");
+  assert.doesNotMatch(said, /is replying|Stop everyone on this request/, "it is the turn itself, not somebody beside it");
+  thread.running_turn = null;
+  thread.thread.status = "idle";
+  thread.seats.at(-1).state = "done";
+  state.live = [];
+  const done = await open(state);
+  assert.match(done.el("timeline").render().split("The loop is gone")[1], /Worked for/, "and the turn has its foot");
 });
 
 // Talking to a member is a chat (docs/team-channel-design.md §5): what the person writes in the
@@ -5412,6 +5572,193 @@ test("a picture, a recording and a sound an agent produced are shown where it pr
   assert.equal(el("timeline").querySelectorAll("script").length, 0);
 });
 
+test("pictures and recordings are carried over when the conversation is drawn again", async () => {
+  const thread = withMedia();
+  const base = { ...thread.items.at(-1), lane: 0, member: null };
+  thread.items.push(
+    { ...base, seq: 9001, kind: "agent_message", text: "![shot](shot.png) and ![gone](gone.png)", data: null },
+    { ...base, seq: 9002, kind: "user_message", lane: null, text: "look", data: { attachments: [
+      { name: "mine.png", path: "/x/mine.png", bytes: 1, image: true, sha: "e".repeat(64), kind: "image" }] } },
+  );
+  const bytes = "data:image/png;base64,QQ==";
+  const answers = {
+    thread: () => structuredClone(thread),
+    tree_media: ({ path }) => (path.endsWith("shot.png") ? { mime: "image/png", data: bytes } : null),
+    changed: [],
+  };
+  const { el, tick } = await open(answers);
+  await settle(40);
+  const media = () => ["img", "video", "audio"].flatMap((tag) => el("timeline").querySelectorAll(tag));
+  const before = media();
+  assert.ok(before.length >= 5, `${before.length}`);
+  // Something new is said, as while an agent works.
+  thread.items.push({ ...base, seq: 9003, kind: "agent_message", text: "more", data: null });
+  answers.changed = recorded.sidebar.flatMap((p) => p.threads.map((th) => th.id));
+  await tick();
+  await settle(40);
+  assert.match(el("timeline").render(), /more/);
+  const after = media();
+  assert.ok(before.every((node) => after.includes(node)), "the same nodes, so nothing is read again");
+  assert.equal(el("timeline").querySelectorAll(".attachment-error").length, 1, "one that failed is tried again, and said once");
+});
+
+/// Every state a conversation goes through as its rows arrive one at a time, then what can change
+/// in rows already drawn.
+function* conversationStates() {
+  const full = structuredClone(recorded.channel);
+  const base = full.thread.items.find((i) => i.kind === "agent_message");
+  const last = full.thread.items.at(-1);
+  const latest = Math.max(...full.thread.items.map((i) => i.at), ...full.room.map((l) => l.at));
+  const row = (n, more) => ({ ...base, member: null, lane: 0, turn: last.turn, seq: 7000 + n, at: latest + n * 1000, data: null, key: null, ...more });
+  const extra = [
+    row(1, { kind: "note", text: "claude is cooling down" }),
+    row(2, { kind: "tool_call", key: "c1", status: "in_progress", text: "", data: { title: "Bash", detail: "ls" } }),
+    row(3, { kind: "thought", text: "hm" }),
+    row(4, { kind: "tool_call", key: "c2", status: "completed", text: "x", data: { title: "Read", detail: "a", parent: "c1" } }),
+    row(5, { kind: "route", text: "", data: { agent: "claude", model: "opus", reasoning: "high" } }),
+    row(6, { kind: "agent_message", text: "One\n\n- two\n\n```sh\nls\n```" }),
+    row(7, { kind: "media", text: "a.png", data: { sha: "a".repeat(64), mime: "image/png", kind: "image", bytes: 1, name: "a.png", kept: true } }),
+    row(8, { kind: "surface", text: "", data: { surfaceId: "s", components: [{ id: "root", component: "Text", text: "Board" }], dataModel: {} } }),
+    row(9, { kind: "checks", text: "", data: { outcome: "failure", checks: [{ name: "test", passed: false, tail: "boom" }] } }),
+    row(10, { kind: "note", status: "failed", text: "stopped" }),
+  ];
+  const all = [...full.thread.items, ...extra];
+  const view = (n, change = () => {}) => {
+    const now = structuredClone(full);
+    now.thread.items = structuredClone(all.slice(0, n));
+    now.thread.thread.seen_at = null;
+    change(now);
+    return now;
+  };
+  const item = (now, seq) => now.thread.items.find((i) => i.seq === seq);
+  const changes = [
+    (now) => { item(now, 7002).status = "completed"; item(now, 7002).text = "done"; },
+    (now) => { item(now, 7006).text += "\n\nmore"; },
+    (now) => { item(now, 7008).data.components[0].text = "Board 2"; },
+    (now) => { now.members.forEach((m, index) => { m.display_name = `Rin ${index}`; }); },
+    (now) => { now.members[0].state = "failed"; now.members[0].live = false; now.members[0].doing = null; },
+    (now) => { now.thread.thread.names = { lead: "Aki" }; },
+    (now) => { now.thread.thread.status = "idle"; now.thread.running_turn = null; now.thread.seats.forEach((s) => { s.state = "done"; }); },
+    (now) => { now.room = now.room.slice(0, -2); },
+    (now) => { now.sidebar[0].threads[0].title = "Another name"; now.sidebar[0].name = "renamed"; },
+    (now) => { now.team.workspaces = []; now.team.merges = []; },
+  ];
+  for (let n = 1; n <= all.length; n += 1) yield [`${n} rows`, view(n)];
+  let so = [];
+  for (const [index, change] of changes.entries()) {
+    so = [...so, change];
+    yield [`change ${index}`, view(all.length, (now) => so.forEach((one) => one(now)))];
+  }
+  yield ["everything as it was", view(all.length)];
+}
+
+test("a conversation drawn change by change is the one drawn whole", async () => {
+  const states = [...conversationStates()];
+  const panes = ["timeline", "projects", "roster", "work", "room", "accounts", "threads-menu", "files", "member-body"];
+  // The clock on the live line runs between one drawing and the other.
+  const shown = (el, pane) => {
+    for (const clock of el(pane).querySelectorAll(".clock")) { clock.textContent = ""; clock.dataset.since = clock.dataset.last = ""; }
+    return el(pane);
+  };
+  // A member's thread is open beside it all along.
+  const member = async (el) => {
+    el("timeline").querySelectorAll(".thread-bar")[0]?.dispatch("click");
+    await settle(5);
+  };
+  const whole = [];
+  for (const [, state] of states) {
+    const { el } = await open(state);
+    await member(el);
+    whole.push(panes.map((pane) => shown(el, pane)));
+  }
+  const answers = {};
+  Object.assign(answers, states[0][1], { changed: [] });
+  const { el, tick } = await open(answers);
+  for (const [index, [name, state]] of states.entries()) {
+    Object.assign(answers, state, { changed: [state.sidebar[0].threads[0].id, state.thread.thread.id] });
+    await tick();
+    if (el("member-col").hidden) await member(el);
+    panes.forEach((pane, at) => {
+      const now = shown(el, pane);
+      if (now.isEqualNode(whole[index][at])) return;
+      assert.equal(now.render(), whole[index][at].render(), `${pane}, ${name}`);
+      assert.fail(`${pane}, ${name}: the same words with something else different`);
+    });
+  }
+});
+
+test("what did not change is left on the page, and what was opened stays open", async () => {
+  const states = [...conversationStates()].filter(([name]) => name.endsWith("rows")).slice(-6);
+  const answers = { ...states[0][1], changed: [] };
+  const { el, tick } = await open(answers);
+  const timeline = el("timeline");
+  const posts = timeline.querySelectorAll(".post");
+  const steps = timeline.querySelectorAll(".work").at(-1);
+  const rows = [...steps.children].slice(1);
+  steps.open = true;
+  for (const [, state] of states.slice(1)) {
+    Object.assign(answers, state, { changed: [state.sidebar[0].threads[0].id] });
+    await tick();
+  }
+  const now = timeline.querySelectorAll(".post");
+  assert.ok(now.length > posts.length, "more was said");
+  assert.ok(posts.every((node, index) => node === now[index]), "the posts already there are the same nodes");
+  assert.ok(timeline.contains(steps) && steps.open, "the opened section is there, and open");
+  assert.ok(rows.every((row) => steps.contains(row)), "with the rows it had");
+  // Nothing new at all: not one node is touched.
+  const before = [];
+  const walk = (node) => { before.push(node); node.children.forEach((child) => child.children && walk(child)); };
+  walk(timeline);
+  await tick();
+  assert.ok(before.every((node) => timeline.contains(node)));
+});
+
+test("a name being typed is not kept half-typed when another conversation moves", async () => {
+  const sidebar = structuredClone(recorded.sidebar);
+  const answers = { sidebar, changed: [], rename_thread: true };
+  const { el, tick, calls } = await open(answers);
+  el("projects").querySelectorAll(".thread")[0].dispatch("contextmenu", {});
+  el("context-menu").querySelectorAll("button").find((b) => /Rename/.test(b.render())).dispatch("click");
+  const field = el("projects").querySelectorAll(".rename")[0];
+  field.value = "Half a na";
+  answers.sidebar = structuredClone(sidebar);
+  answers.sidebar[0].threads.at(-1).title = "Moved on";
+  answers.changed = ["something-else"];
+  await tick();
+  assert.equal(el("projects").querySelectorAll(".rename")[0], field, "the field was not replaced");
+  field.dispatch("keydown", { key: "Escape" });
+  await settle(40);
+  assert.equal(calls.some(([name]) => name === "rename_thread"), false);
+  assert.match(el("projects").render(), /Moved on/, "and the list catches up after it");
+});
+
+test("what the person sent with a message is shown in it", async () => {
+  const thread = structuredClone(recorded.thread);
+  const sha = "e".repeat(64);
+  const old = "f".repeat(64);
+  const base = { ...recorded.thread.items[0], kind: "user_message", lane: null, turn: "t1" };
+  thread.items = [{ ...base, seq: 1, text: "look", data: { attachments: [
+    { name: "shot.png", path: "/x/shot.png", bytes: 2048, image: true, sha, mime: "image/png", kind: "image" },
+    { name: `${old}.png`, path: `/data/activity-media/t/uploads/${old}.png`, bytes: 10, image: true },
+    { name: "notes.txt", path: "/x/notes.txt", bytes: 2048, image: false },
+  ] } }];
+  const said = [{ ...(recorded.room?.[0] || {}), seq: 2, at: Date.now(), kind: "message", via: "user", who: "you", whom: "channel", member: null, mentions: [], text: `@you see\n[image: /data/activity-media/t/uploads/${sha}.png]\n[file: /x/plan.pdf]` }];
+  const { el } = await open({ thread, room: said });
+  const cards = el("timeline").querySelectorAll(".media-card");
+  assert.deepEqual(cards.map((c) => c.dataset.sha[0]), ["e", "f", "e"]);
+  assert.equal(cards[1].children[0].getAttribute("src"), `orochi-media://localhost/${thread.thread.id}/${old}`);
+  const drawn = el("timeline").render();
+  assert.match(drawn, /notes\.txt/);
+  assert.match(drawn, /plan\.pdf/);
+  assert.doesNotMatch(drawn, /\[image: |uploads/, "a post's files are drawn, not spelled out");
+  cards[0].children[0].dispatch("click");
+  await settle();
+  assert.match(el("doc-body").render(), /1\/2/, "among the conversation's media, each once");
+  // Bytes that are gone leave the name.
+  cards[0].children[0].dispatch("error");
+  assert.match(cards[0].render(), /shot\.png/);
+});
+
 test("a picture opens in a tab that steps through the conversation's media", async () => {
   const { el } = await open({ thread: withMedia() });
   const card = (n) => el("timeline").querySelectorAll(".media-card")[n];
@@ -6254,6 +6601,19 @@ test("the agents' browser lists the agents that have a page, shows the chosen on
   assert.equal(el("doc-body").querySelectorAll(".browser-address")[0].hidden, true, "one page: nothing to choose");
   const frames = viewTools(calls).filter((c) => c.tool === "view_frame");
   assert.ok(frames.length > 0 && frames.every((f) => f.args.watch === agent.scope), "frames of that agent's page");
+  // Once the pane holds still the page is given its shape, never narrower than a desktop's.
+  const pane = el("doc-body").querySelectorAll(".browser-view")[0];
+  const asked = async (wide, high) => {
+    Object.assign(pane, { clientWidth: wide, clientHeight: high });
+    const from = viewTools(calls).length;
+    await settle(450);
+    return viewTools(calls).slice(from).filter((c) => c.tool === "view_frame").map(({ args }) => [args.width, args.height, Boolean(args.fit)]);
+  };
+  const wide = await asked(1375, 1215);
+  assert.ok(wide.some((f) => String(f) === "1375,1215,true"), JSON.stringify(wide));
+  const narrow = await asked(512, 600);
+  assert.equal(narrow.find((f) => f[0] === 1024)?.[2], false, "not while it is being dragged");
+  assert.deepEqual(narrow.at(-1), [1024, 1200, true]);
   assert.ok(painted.length > 0);
 
   // Nothing the person does on it reaches the agent's page.
@@ -6547,6 +6907,48 @@ test("an agent that only holds a page opens the agents' tab once, and a closed o
   agents = [{ ...lead, shown: true }, other];
   await fire();
   assert.equal(watching(), 1, "an agent that shows its page is brought up even after a close");
+  await closeBrowsers(el, "w");
+});
+
+test("another conversation's browser is never shown in this one, and its handover is said by name", async () => {
+  const sidebar = structuredClone(recorded.sidebar);
+  for (const project of sidebar) for (const thread of project.threads) thread.status = "working";
+  const threads = sidebar.flatMap((p) => p.threads);
+  const here = threads[0].id;
+  const there = { ...structuredClone(threads[0]), id: "elsewhere", title: "The other work" };
+  sidebar[0].threads.push(there);
+  const other = { scope: "lead-1a2b3c4d5e6f", label: "lead", title: "Their page", url: "http://localhost:1/", tabs: 1, mine: false, thread: "elsewhere", shown: true };
+  const own = { scope: "lead-aaaabbbbcccc", label: "lead", title: "Our page", url: "http://localhost:2/", tabs: 1, mine: true, thread: here };
+  let agents = [other];
+  const { el, intervals, calls } = await open({
+    sidebar,
+    thread: { ...recorded.thread, thread: { ...recorded.thread.thread, id: here } },
+    browser_status: { enabled: true, servo: "orochi-servo" },
+    browser_call: ({ tool }) => {
+      if (tool === "view_agents") return { agents };
+      if (tool === "view_frame") return { url: "", frame: { seq: 1, jpeg: "QQ==", width: 200, height: 100 } };
+      return {};
+    },
+  }, { setup: () => { globalThis.Image = class { set src(value) { void value; } }; } });
+  const fire = async () => { for (const { fn } of intervals.filter((i) => i.ms === 2000)) await fn(); await settle(40); };
+  await fire();
+  assert.equal(tabIds(el).some((id) => id.startsWith("w")), false, "no tab for their page, shown or not");
+
+  // A tab opened by hand has nobody to watch, whatever the other one does.
+  await newIn(el, 0, "agents");
+  await settle(150);
+  assert.match(el("doc-body").render(), /No agent has a page open yet/);
+  assert.equal(viewTools(calls).some((c) => c.args?.watch === other.scope), false, "no frame of theirs is asked for");
+
+  agents = [{ ...other, handoff: "sign in" }, own];
+  await fire();
+  await fire();
+  await settle(1800);
+  assert.match(el("doc-tabs").render(), /Our page/);
+  assert.equal(viewTools(calls).some((c) => c.args?.watch === other.scope), false);
+  const told = calls.filter((c) => c[0] === "notify");
+  assert.equal(told.length, 1, "once");
+  assert.match(JSON.stringify(told[0]), /The other work: sign in/);
   await closeBrowsers(el, "w");
 });
 
@@ -7600,6 +8002,8 @@ test("a web link in a message opens in the conversation's own browser tab, besid
   const links = el("timeline").querySelectorAll(".web-link");
   assert.deepEqual(links.map((a) => a.textContent), ["the guide", "http://localhost:3000/"]);
   links[0].dispatch("click");
+  assert.deepEqual(tabIds(el), ["chat"], "asked first");
+  menuItem(el, "browse").dispatch("click");
   await settle(80);
   assert.deepEqual(tabIds(el), ["chat", "b1"], "a browser tab, not another app");
   assert.deepEqual(viewTools(calls).filter((c) => c.tool === "view_open").map((c) => c.args.url), ["https://example.com/guide"]);
@@ -8513,12 +8917,30 @@ test("a file of another computer is read without a way to save it, and a web lin
   const { el, calls } = await openPeer({ thread });
   await select_(el);
   const links = el("timeline").querySelectorAll(".link").flatMap((l) => l.querySelectorAll("a"));
-  const press = (words) => links.find((a) => a.textContent.includes(words)).dispatch("click", { preventDefault() {} });
+  const press = (words) => {
+    links.find((a) => a.textContent.includes(words)).dispatch("click", { preventDefault() {} });
+    const choices = el("context-menu").querySelectorAll("button");
+    assert.deepEqual(choices.map((b) => b.textContent), ["Open in your browser", "Copy link"], "no tab of its own here");
+    choices[0].dispatch("click");
+  };
   press("the page");
   press("the server");
   await settle();
   assert.deepEqual(calls.filter(([name]) => name === "open_web").map(([, args]) => args.url), ["https://example.com/a"]);
   assert.match(el("notice").textContent, /on the other computer/);
+});
+
+test("what a reply names on another computer is seen here, and opened there only by its own", async () => {
+  const thread = structuredClone(recorded.thread);
+  thread.items.find((item) => item.kind === "agent_message").text = "`build/shot.png`";
+  thread.thread.id = recorded.sidebar[0].threads[0].id;
+  const { el } = await openPeer({ thread, locate_paths: places({ "build/shot.png": {} }) });
+  await select_(el);
+  await settle();
+  const image = el("timeline").querySelectorAll(".sent-files").flatMap((strip) => strip.querySelectorAll("img"))[0];
+  assert.match(image?.getAttribute("src") || "", /\/peer\/[^/]+\/tree\/[^/]+\/build%2Fshot\.png\?at=/);
+  el("timeline").querySelectorAll(".can-open")[0].dispatch("click", { preventDefault() {} });
+  assert.deepEqual(el("context-menu").querySelectorAll("button").map((b) => b.textContent), ["Open in a tab", "Copy path"]);
 });
 
 const repository = (name, github, id, title, branch = "main") => ({

@@ -547,11 +547,18 @@ impl Peers {
         .await
     }
 
-    /// What `orochi-media` answers for `/peer/<key>/<thread>/<sha>`.
+    /// What `orochi-media` answers for `/peer/<key>/<thread>/<sha>` and
+    /// `/peer/<key>/tree/<thread>/<path>`.
     pub async fn media(&self, request: &str, range: Option<&str>) -> Reply {
         let parts: Vec<&str> = request.trim_start_matches('/').split('/').collect();
-        let ["peer", key, thread, sha] = parts[..] else {
-            return plain_reply(404, "not found");
+        let (key, thread, sha, file) = match parts[..] {
+            ["peer", key, thread, sha] => (key, thread, sha, None),
+            // A file of that conversation's folder, its path percent-encoded as one part.
+            ["peer", key, "tree", thread, file] => match crate::media::decode(file) {
+                Some(file) => (key, thread, "file", Some(file)),
+                None => return plain_reply(404, "not found"),
+            },
+            _ => return plain_reply(404, "not found"),
         };
         let plain = |s: &str| {
             !s.is_empty()
@@ -565,9 +572,22 @@ impl Peers {
         let Ok(peer) = self.find(key) else {
             return plain_reply(404, "not found");
         };
+        let mut address = match reqwest::Url::parse(&format!("http://{}/file", peer.address())) {
+            Ok(address) => address,
+            Err(_) => return plain_reply(404, "not found"),
+        };
+        match &file {
+            Some(file) => {
+                address
+                    .query_pairs_mut()
+                    .append_pair("thread", thread)
+                    .append_pair("path", file);
+            }
+            None => address.set_path(&format!("/media/{thread}/{sha}")),
+        }
         let mut asked = self
             .http
-            .get(format!("http://{}/media/{thread}/{sha}", peer.address()))
+            .get(address)
             .header(AUTHORIZATION, format!("Bearer {}", peer.token));
         if let Some(range) = range {
             asked = asked.header(RANGE, range);

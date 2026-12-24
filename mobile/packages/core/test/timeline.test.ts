@@ -9,6 +9,8 @@ import {
   bucketize,
   listSections,
   queuedTurns,
+  galleryOf,
+  sentInPost,
 } from '../src';
 import { fixture } from './fixtures';
 
@@ -186,6 +188,104 @@ describe('timeline from the channel fixture', () => {
       state: 'working',
     });
     expect(live()).toMatchObject({ starting: false, seats: [{ role: 'lead', duty: 'reviewing' }] });
+  });
+});
+
+describe('files the person sent', () => {
+  it('come with the message, one pasted before its hash was recorded by its path', () => {
+    const data = input();
+    const old = 'f'.repeat(64);
+    const item = {
+      seq: 1,
+      turn: 't1',
+      kind: 'user_message',
+      text: 'look',
+      at: 1,
+      lane: null,
+      member: null,
+      data: {
+        attachments: [
+          {
+            name: 'shot.png',
+            path: '/x/shot.png',
+            image: true,
+            sha: 'e'.repeat(64),
+            kind: 'image',
+          },
+          { name: `${old}.png`, path: `/d/uploads/${old}.png`, image: true },
+          { name: 'notes.txt', path: '/x/notes.txt', bytes: 9, image: false },
+        ],
+      },
+    } as any;
+    const post = buildTimeline({
+      ...data,
+      said: [],
+      thread: { ...data.thread, items: [item], seats: [] },
+    }).find((e) => e.type === 'post') as any;
+    expect(post.voice.files.map((f: any) => [f.name, f.kind, f.sha?.[0] ?? null])).toEqual([
+      ['shot.png', 'image', 'e'],
+      ['', 'image', 'f'],
+      ['notes.txt', null, null],
+    ]);
+    expect(galleryOf([item], { thread: 't', cwd: null }).map((g) => g.id[2])).toEqual(['e', 'f']);
+    expect(sentInPost('see\n[image: /a.png]\n[file: /b.pdf]')).toMatchObject({
+      text: 'see',
+      files: [{ name: 'a.png' }, { name: 'b.pdf' }],
+    });
+  });
+});
+
+describe('a new conversation getting ready', () => {
+  const row = (seq: number, kind: string, text: string, at: number, more = {}) =>
+    ({ seq, turn: 't1', kind, text, at, lane: null, member: null, data: null, ...more }) as any;
+  const read = (items: any[], status = 'working') => {
+    const data = input();
+    const thread = { ...data.thread, thread: { ...data.thread.thread, status }, items, seats: [] };
+    return buildTimeline({
+      ...data,
+      said: [],
+      thread: { ...thread, running_turn: status === 'working' ? 't1' : null } as any,
+    }).find((e) => e.type === 'live') as any;
+  };
+  const start = [
+    row(1, 'user_message', 'hi', 1000),
+    row(2, 'stage', 'reading', 2000),
+    row(3, 'stage', 'sandbox', 5000),
+    row(4, 'stage', 'agents', 20000),
+  ];
+  const states = (live: any) => live.steps.map((s: any) => `${s.key}:${s.state}`);
+
+  it('lists what is done, under way and to come, each ending where the next began', () => {
+    expect(states(read(start.slice(0, 1), 'queued'))).toEqual([
+      'open:running',
+      'reading:pending',
+      'agents:pending',
+      'start:pending',
+    ]);
+    const live = read(start);
+    expect(live.first).toBe(true);
+    expect(states(live)).toEqual([
+      'open:done',
+      'reading:done',
+      'sandbox:done',
+      'agents:running',
+      'start:pending',
+    ]);
+    expect(live.steps[2]).toMatchObject({ from: 5000, to: 20000 });
+    const routed = read([
+      ...start,
+      row(5, 'route', '', 30000, { lane: 0, data: { agent: 'claude' } }),
+    ]);
+    expect(routed.steps.at(-1)).toMatchObject({ key: 'start', state: 'running', detail: 'claude' });
+  });
+
+  it('is over once the lead has said anything or could not be started', () => {
+    expect(read([...start, row(5, 'agent_message', 'hello', 31000, { lane: 0 })]).first).toBe(
+      false,
+    );
+    expect(
+      read([start[0], row(2, 'note', 'no', 2000, { status: 'failed' })], 'queued'),
+    ).toBeUndefined();
   });
 });
 

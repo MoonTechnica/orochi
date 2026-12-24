@@ -218,6 +218,9 @@ impl Recorder {
                     None,
                 )?;
             }
+            Progress::Stage(stage) => {
+                self.item(db, ItemKind::Stage, None, None, stage.key(), None)?;
+            }
             Progress::Checking => self.seat_state(db, SeatState::Checking)?,
             Progress::Attempt {
                 outcome,

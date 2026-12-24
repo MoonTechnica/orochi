@@ -622,3 +622,64 @@ fn the_committed_version_of_a_file_is_the_other_side_of_its_diff() {
     );
     assert!(client.tree_original(&thread, ".git/config", false).is_err());
 }
+
+/// A path written in a message is found where a reader would look for it, and what may be done
+/// with it follows from where it is and whether opening it would run it.
+#[test]
+fn a_path_in_a_message_is_found_only_where_it_is() {
+    use std::os::unix::fs::PermissionsExt;
+    let tree = tree();
+    let repo = tree.repo.canonicalize().unwrap();
+    let find = |path: &str, near: &[&str]| {
+        let near: Vec<String> = near.iter().map(|n| n.to_string()).collect();
+        files::locate(&tree.repo, Some(tree.data.parent().unwrap()), path, &near)
+    };
+    write(&tree.repo.join("build/pv/teaser v2.mp4"), "x");
+    let whole = repo.join("build/pv/teaser v2.mp4");
+    let found = find(whole.to_str().unwrap(), &[]).unwrap();
+    assert_eq!(found.path.as_deref(), Some("build/pv/teaser v2.mp4"));
+    assert!(!found.dir && !found.runs);
+    assert_eq!(find("build/pv/teaser v2.mp4", &[]), Some(found.clone()));
+    // A bare name is looked for beside what the message wrote out, and nowhere else.
+    assert_eq!(find("teaser v2.mp4", &[]), None);
+    let beside = repo.join("build/pv");
+    assert_eq!(
+        find("teaser v2.mp4", &["docs", beside.to_str().unwrap()]),
+        Some(found)
+    );
+    assert!(find("build", &[]).unwrap().dir);
+    assert_eq!(find("and/or", &[]), None);
+    assert_eq!(find("//server/share", &[]), None);
+    // Outside the folder, through a link out of it, and git's own files: shown, never opened.
+    for path in ["~/secret.txt", "link-out", ".git/config"] {
+        assert_eq!(find(path, &[]).unwrap().path, None, "{path}");
+    }
+    write(&tree.repo.join("go"), "#!/bin/sh");
+    std::fs::set_permissions(tree.repo.join("go"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    write(&tree.repo.join("go.command"), "x");
+    assert!(find("./go", &[]).unwrap().runs && find("go.command", &[]).unwrap().runs);
+    assert!(files::reveal("README.md").is_err() && files::reveal("/not/there").is_err());
+}
+
+#[test]
+fn only_a_web_or_mail_address_leaves_the_window() {
+    use orochi_desktop::view::is_web;
+    for url in [
+        "https://example.com/a?b=c",
+        "http://localhost:3000/",
+        "mailto:a@example.com",
+    ] {
+        assert!(is_web(url), "{url}");
+    }
+    for url in [
+        "file:///etc/passwd",
+        "javascript:alert(1)",
+        "https://",
+        "-a",
+        "https://a b",
+        "ssh://x",
+        "",
+    ] {
+        assert!(!is_web(url), "{url}");
+    }
+}

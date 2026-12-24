@@ -3,7 +3,7 @@ import { Alert, FlatList, Platform, Pressable, View, useWindowDimensions } from 
 import { Text } from '../../src/ui/Text';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { galleryOf, mediaTab } from '@orochi/core';
+import { galleryOf, mediaTab, mimeOf, viewKindOf } from '@orochi/core';
 import { saveMedia, shareMedia, sourceUrl } from '../../src/lib/media';
 import { usePrefs } from '../../src/state/prefs';
 import { useSession } from '../../src/state/session';
@@ -23,10 +23,17 @@ export default function MediaViewer() {
   const insets = useSafeAreaInsets();
   const { width, height } = useWindowDimensions();
   const { thread } = useThreadData(id);
-  const items = useMemo(
-    () => (thread ? galleryOf(thread.items, { thread: id, cwd: thread.thread.cwd }) : []),
-    [thread, id],
-  );
+  const items = useMemo(() => {
+    const all = thread ? galleryOf(thread.items, { thread: id, cwd: thread.thread.cwd }) : [];
+    if (!start?.startsWith('file:') || all.some((g) => g.id === start)) return all;
+    // One a reply named as a path: shown under it, and in nothing the gallery reads.
+    const path = start.slice(5);
+    const kind = viewKindOf(path);
+    if (kind !== 'image' && kind !== 'video' && kind !== 'audio') return all;
+    const name = path.split('/').pop() ?? path;
+    const source = { type: 'file' as const, path, line: null };
+    return [...all, { id: start, kind, name, mime: mimeOf(path), bytes: null, source, at: 0 }];
+  }, [thread, id, start]);
   const initial = Math.max(
     0,
     items.findIndex((g) => g.id === start),

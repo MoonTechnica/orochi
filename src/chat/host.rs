@@ -27,7 +27,23 @@ use std::{
 /// within a blink; nothing else here is time-critical.
 const POLL: Duration = Duration::from_millis(100);
 
+/// Runs the thread, and says in the conversation why it could not. The process that started
+/// this one may have looked away or gone by the time it fails, so it is said from here.
 pub async fn run(
+    config: &Config,
+    config_path: &Path,
+    data: &Path,
+    thread: &str,
+    peer_name: Option<&str>,
+) -> Result<u8> {
+    let ended = serve(config, config_path, data, thread, peer_name).await;
+    if let Err(error) = &ended {
+        tell(data, thread, first_line(&format!("{error:#}")));
+    }
+    ended
+}
+
+async fn serve(
     config: &Config,
     config_path: &Path,
     data: &Path,
@@ -66,11 +82,17 @@ pub async fn run(
             permission,
         )
     };
-    anyhow::ensure!(
-        cwd.is_dir(),
-        "the thread's directory is gone: {}",
-        cwd.display()
-    );
+    let gone = (!cwd.is_dir()).then(|| cwd.clone());
+    let cwd = match &gone {
+        Some(gone) => {
+            let main = activity
+                .lock()
+                .expect("activity store")
+                .thread_project_root(thread)?;
+            instead_of(gone, Path::new(&main))?
+        }
+        None => cwd,
+    };
     let permission = match permission.as_str() {
         "deny" => PermissionMode::Deny,
         "allow" => PermissionMode::Allow,
@@ -89,6 +111,31 @@ pub async fn run(
     let guard = Release {
         activity: activity.clone(),
         host: host.clone(),
+    };
+    let opening = match &gone {
+        Some(gone) => {
+            let branch = crate::context::git(&cwd, &["rev-parse", "--abbrev-ref", "HEAD"])
+                .map(|b| b.trim().to_owned())
+                .filter(|b| !b.is_empty() && b != "HEAD");
+            activity.lock().expect("activity store").move_thread(
+                thread,
+                &cwd,
+                branch.as_deref(),
+                &store.repository_id(&cwd)?,
+                &format!(
+                    "{} was removed, so this conversation continues in {}",
+                    gone.display(),
+                    cwd.display()
+                ),
+            )?;
+            Some(format!(
+                "Note from Orochi: the folder this conversation worked in, {}, no longer exists. You are now in the project's main folder, {}{}. Changes that were only in the removed folder are not here: check what is before you rely on earlier work, and tell the user in one sentence that the conversation moved.",
+                gone.display(),
+                cwd.display(),
+                branch.map(|b| format!(" (branch {b})")).unwrap_or_default(),
+            ))
+        }
+        None => None,
     };
     // A desktop launches the host in its own directory. Use the conversation's room for
     // member notes and replies, even when the host starts outside that project.
@@ -154,6 +201,7 @@ pub async fn run(
             thread: Some(thread.to_owned()),
             level: level.as_deref().and_then(crate::types::Level::parse),
             request: None,
+            opening,
         },
         Some(keyboard),
     )
@@ -178,6 +226,30 @@ pub async fn run(
         }
     }
     code
+}
+
+/// Where a conversation goes on when its folder is gone: the project's main folder, since a
+/// worktree is removed once its work is merged and the conversation outlives it. A folder on
+/// a disk that is only disconnected was not removed, and its conversation stays with it.
+fn instead_of(gone: &Path, main: &Path) -> Result<PathBuf> {
+    let there = gone.ancestors().skip(1).find(|p| p.is_dir());
+    let mounts = ["/Volumes", "/mnt", "/media", "/run/media"].map(Path::new);
+    let disconnected = there.is_some_and(|p| {
+        mounts.contains(&p)
+            || p.parent()
+                .is_some_and(|up| mounts[2..].contains(&up) && gone.starts_with(up))
+    });
+    anyhow::ensure!(
+        !disconnected,
+        "the disk this conversation's folder is on is not connected: {}",
+        gone.display()
+    );
+    anyhow::ensure!(
+        main.is_dir(),
+        "this conversation's folder is gone, and so is its project's: {}",
+        gone.display()
+    );
+    Ok(main.to_path_buf())
 }
 
 /// How long a host with nothing to do stays: `idle`, or until its program is replaced.
@@ -424,12 +496,50 @@ pub fn log_path(data: &Path, thread: &str) -> PathBuf {
     data.join("hosts").join(format!("{thread}.log"))
 }
 
+fn first_line(text: &str) -> &str {
+    text.lines()
+        .find(|line| !line.trim().is_empty())
+        .unwrap_or("")
+        .trim()
+}
+
+/// Says in the conversation why nothing is running it, where whoever sent the message is
+/// looking: the caller's error reaches a toast at best and a log at worst. False where another
+/// host has the thread, which is the host the message wanted.
+fn tell(data: &Path, thread: &str, reason: &str) -> bool {
+    let Ok(activity) = Activity::attach(data, 0) else {
+        return true;
+    };
+    if running(&activity, thread).unwrap_or(false) {
+        return false;
+    }
+    let _ = activity.host_failed(thread, reason);
+    true
+}
+
+/// Why a host stopped, from its log. Its own last word is the reason as it is, so that what
+/// is told from here is what the host told from there; anything else names the program.
+fn reason(binary: &Path, log: &Path, status: std::process::ExitStatus) -> String {
+    let log = std::fs::read_to_string(log).unwrap_or_default();
+    if let Some(said) = log.lines().rev().find_map(|l| l.strip_prefix("orochi: ")) {
+        return said.trim().to_owned();
+    }
+    let said = first_line(&log);
+    format!(
+        "{} could not host this thread ({status}){}{said}",
+        binary.display(),
+        if said.is_empty() { "" } else { ": " }
+    )
+}
+
 /// Starts `orochi host` for a thread and makes sure it took. Spawning succeeds whatever the
 /// binary then does, and one too old to know the subcommand rejects it and exits at once, so
-/// the caller would report a host while the turn sat queued for ever with nothing said. A host
-/// still running after a moment is a host; one that has already stopped is reported with what
-/// it said on its way out. `global` are the arguments that name this Orochi's config and data
-/// (`--config`, `--data-dir`), which the host needs to find the same store its caller wrote.
+/// the caller would report a host while the turn sat queued for ever with nothing said. One
+/// that has stopped within a moment is an error here; one that stops later is still watched
+/// for as long as this process lives, since opening a large store alone outlasts the moment
+/// (measured 2026-12-24: four failed starts in a row, none reported). `global` are the
+/// arguments that name this Orochi's config and data (`--config`, `--data-dir`), which the
+/// host needs to find the same store its caller wrote.
 pub fn spawn(
     binary: &Path,
     global: &[std::ffi::OsString],
@@ -459,27 +569,19 @@ pub fn spawn(
         .with_context(|| format!("could not start {}", binary.display()))?;
     std::thread::sleep(Duration::from_millis(400));
     let Some(status) = child.try_wait()? else {
+        let (binary, data, thread) = (binary.to_owned(), data.to_owned(), thread.to_owned());
+        std::thread::spawn(move || {
+            if let Ok(status) = child.wait()
+                && !status.success()
+            {
+                tell(&data, &thread, &reason(&binary, &log, status));
+            }
+        });
         return Ok(());
     };
-    let said = std::fs::read_to_string(&log).unwrap_or_default();
-    let said = said
-        .lines()
-        .find(|line| !line.trim().is_empty())
-        .unwrap_or("")
-        .trim();
-    let reason = format!(
-        "{} could not host this thread ({status}){}{said}",
-        binary.display(),
-        if said.is_empty() { "" } else { ": " }
-    );
-    // Said in the conversation too, where whoever sent the message is looking: the caller's
-    // error reaches a toast at best and a log at worst.
-    if let Ok(activity) = Activity::attach(data, 0) {
-        // Someone else's host took the thread in the meantime: that is the host it wanted.
-        if running(&activity, thread).unwrap_or(false) {
-            return Ok(());
-        }
-        let _ = activity.host_failed(thread, &reason);
+    let reason = reason(binary, &log, status);
+    if !tell(data, thread, &reason) {
+        return Ok(());
     }
     anyhow::bail!(reason)
 }

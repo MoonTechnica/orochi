@@ -206,16 +206,34 @@ answers it themselves, there.**
   panel never repeats it. A reply written in a thread is that thread's. *Also send to the
   channel* is the one way a thread reply is shown in both.
 - **Who it is for.** A post mentioning the lead or `@channel` is a turn for the lead. A post
-  mentioning members is for each of them. A post that names nobody is for whoever the
-  conversation says it is for: when a decision model is chosen and the conversation has
-  members, `decision::addressee` is asked one typed choice — the lead or one member, each
-  described by what it was asked and whether it is working — with the newest things said
-  (`Activity::recent_said`, sixteen lines, the person's and the agents', not Orochi's own
-  hand-back text) as its state, and a member is taken only at the same 0.6 a name is taken
-  at elsewhere (Orochi's threshold, not measured). Unsure, `lead`, a name it was not offered,
-  no members, no decision model or any failure: the lead's turn, as before. Nothing is
-  cached. The console then writes the post in the channel for that member
-  (`Session::hand_to_member`) instead of running a turn.
+  mentioning members is for each of them. A post that names nobody is for whoever the decision
+  model says takes it (`decision::dispatch`, 2026-12-24, the user's word: the lead should not be
+  the one implementing, and the decision model should do the handing out). It is asked, with the
+  newest things said (`Activity::recent_said`, sixteen lines), what the message asks for (`talk`,
+  `one` piece of work, or `many`), whose earlier work it is about (each member that does work,
+  the lead's own work, or nobody's), and whether it answers what a member said:
+  - one piece of work, about what a member did → that member goes on with it, in its session;
+  - one piece of work that is nobody's → a new member, named for the work (`fixer`,
+    `implementer`…), told the conversation so far;
+  - a plain reply to a member (taken at 0.6) → that member answers;
+  - anything else, more of what the lead did itself, anything unsure, no decision model or a
+    failure → the lead, as before.
+
+  Measured on lev with 125 messages written for it in Japanese and English
+  (`real_decision_model_dispatches`): 118 went where they should. Most of the others went to a
+  new member where an earlier one had done that part. Asked as one question (who?), 48 of 57
+  were right; as two, 54. The messages were invented and the wording was chosen on them, so
+  expect less in use.
+- **A member given work has the turn.** The session of the turn is the member's instead of the
+  lead's (`Session::give_to`, `take_back`), so the project's checks, the review of a large
+  change, attachments, what is typed meanwhile, `/reroute` and the kept agent are what they are
+  for the lead, it costs one session as before, and nobody else writes beside it. Its seat is
+  `user-channel` with `background = 0` (`IN_CHARGE`): both clients draw it as the turn, in the
+  member's name (`turnsOwn`). The lead is not woken; its next turn is told what was asked and
+  answered. "Continue" goes back to whoever had the request. A member at work, or with a
+  worktree still open, is sent the message where it is instead. Never given past the lead:
+  discussion, planning, a team asked for in words, a whole product, the `thorough` and
+  `persistent` levels, an assistant's conversation and a request from an ACP client.
 - **Who answers.** The member, as itself, where the person wrote. A running member reads it
   on its next `read_messages`. An ended
   member is continued (D7) on the mail tick (`Session::continue_mentioned`, from

@@ -4,7 +4,7 @@
 //! a library module so it is tested without a webview: every route ends in a call the window
 //! already makes on `view::Client`, behind a whitelist, after a device token has been checked.
 //! Off until the user turns it on in Settings → Smartphone.
-use crate::view::{Client, Folder, belongs};
+use crate::view::{Client, Folder};
 use anyhow::{Context, Result, anyhow, bail};
 use axum::{
     Router,
@@ -69,6 +69,7 @@ const READS: &[&str] = &[
     "tree_list",
     "tree_read",
     "tree_media",
+    "locate_paths",
     "tree_find",
     "watch",
     "agent_icons",
@@ -1537,6 +1538,16 @@ fn call(
         "tree_list" => value(client.tree_list(&thread()?, &text(args, "dir")?)),
         "tree_read" => value(client.tree_read(&thread()?, &text(args, "path")?)),
         "tree_media" => value(client.tree_media(&thread()?, &text(args, "path")?)),
+        "locate_paths" => {
+            let paths: Vec<crate::files::Written> =
+                serde_json::from_value(args["paths"].clone())
+                    .map_err(|_| Failure::bad("`paths` is needed"))?;
+            value(
+                client
+                    .cwd(&thread()?)
+                    .map(|cwd| crate::files::locate_all(&cwd, &paths)),
+            )
+        }
         "tree_find" => value(client.tree_find(
             &thread()?,
             &text(args, "query")?,
@@ -1829,6 +1840,7 @@ fn watching(shared: &Shared, name: &str, args: &Value) -> Result<Value, Failure>
                 if !config.browser.enabled {
                     return Ok(json!({ "agents": [], "off": true }));
                 }
+                let thread = maybe(args, "thread");
                 let (tool, args) = match tool {
                     "agent_pages" => ("view_agents", json!({})),
                     "agent_frame" => (
@@ -1861,8 +1873,11 @@ fn watching(shared: &Shared, name: &str, args: &Value) -> Result<Value, Failure>
                 }
                 let mut answer: Value =
                     serde_json::from_str(said).map_err(|e| Failure::bad(e.to_string()))?;
-                if let (Some(root), Some(agents)) = (&root, answer["agents"].as_array_mut()) {
-                    agents.retain(|a| belongs(a["cwd"].as_str().map(Path::new), root));
+                if let (Some(thread), Some(agents)) = (&thread, answer["agents"].as_array_mut()) {
+                    locked(&shared.client)
+                        .own_agents(thread, agents)
+                        .map_err(|e| Failure::bad(format!("{e:#}")))?;
+                    agents.retain(|a| a["mine"] == true);
                 }
                 Ok(answer)
             }
@@ -2185,6 +2200,35 @@ fn range(headers: &HeaderMap) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// The size a picture is asked for in (`side`, its longest in pixels): a tile in a conversation
+/// is not worth the whole screenshot to a phone. Two sizes only, so no more are ever kept.
+fn side(query: &HashMap<String, String>) -> Option<u32> {
+    let asked: u32 = query.get("side")?.parse().ok()?;
+    Some(if asked <= 900 {
+        900
+    } else {
+        orochi::media::SENT_SIDE
+    })
+}
+
+/// A smaller copy of a picture, or none where the picture itself is the answer.
+fn small_reply(
+    data: &std::path::Path,
+    thread: &str,
+    whole: &std::path::Path,
+    side: u32,
+) -> Option<crate::media::Reply> {
+    let small = orochi::media::smaller(data, thread, whole, side)?;
+    let file = std::fs::File::open(small).ok()?;
+    let length = file.metadata().ok()?.len();
+    let headers = vec![
+        ("Content-Type", "image/jpeg".to_owned()),
+        ("X-Content-Type-Options", "nosniff".into()),
+        ("Cache-Control", "private, no-store".into()),
+    ];
+    Some(crate::media::ranged(file, length, headers, None))
+}
+
 async fn media(
     State(app): State<App>,
     UrlPath((thread, sha)): UrlPath<(String, String)>,
@@ -2196,8 +2240,15 @@ async fn media(
     }
     let data = app.shared.data.clone();
     let range = range(&headers);
+    let side = side(&query);
     match blocking(move || {
-        crate::media::serve(&data, &format!("/{thread}/{sha}"), range.as_deref())
+        side.and_then(|side| {
+            let whole = orochi::media::file(&data, &thread, &sha)?;
+            small_reply(&data, &thread, &whole, side)
+        })
+        .unwrap_or_else(|| {
+            crate::media::serve(&data, &format!("/{thread}/{sha}"), range.as_deref())
+        })
     })
     .await
     {
@@ -2211,6 +2262,7 @@ fn serve_file(
     thread: &str,
     relative: &str,
     range: Option<&str>,
+    side: Option<u32>,
 ) -> crate::media::Reply {
     use crate::media::plain_reply;
     let cwd = match locked(&shared.client).cwd(thread) {
@@ -2228,6 +2280,21 @@ fn serve_file(
     };
     if !meta.is_file() {
         return plain_reply(404, "not found");
+    }
+    // A recording is played as it arrives, however long it is.
+    let mut start = [0u8; 2048];
+    let read = std::io::Read::read(&mut file, &mut start).unwrap_or(0);
+    let _ = std::io::Seek::rewind(&mut file);
+    if range.is_some()
+        && orochi::media::sniff(&start[..read])
+            .is_some_and(|k| k.kind != orochi::media::Kind::Image)
+    {
+        return crate::media::serve_tree(&cwd, relative, range);
+    }
+    // A picture too large to send whole is still seen.
+    let side = side.or((meta.len() > FILE_LIMIT).then_some(orochi::media::SENT_SIDE));
+    if let Some(small) = side.and_then(|side| small_reply(&shared.data, thread, &full, side)) {
+        return small;
     }
     if meta.len() > FILE_LIMIT {
         return plain_reply(413, "too large");
@@ -2275,7 +2342,8 @@ async fn file(
     };
     let shared = app.shared.clone();
     let range = range(&headers);
-    match blocking(move || serve_file(&shared, &thread, &path, range.as_deref())).await {
+    let side = side(&query);
+    match blocking(move || serve_file(&shared, &thread, &path, range.as_deref(), side)).await {
         Ok(answer) => reply(answer),
         Err(_) => failure(StatusCode::INTERNAL_SERVER_ERROR, "no reply"),
     }

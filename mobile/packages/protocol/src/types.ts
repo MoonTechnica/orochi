@@ -585,6 +585,18 @@ export interface MediaData {
   caption?: string;
 }
 
+/** A file the person sent with a message (`data.attachments` of a `user_message`). */
+export interface SentFile {
+  name: string;
+  path?: string;
+  bytes?: number;
+  image?: boolean;
+  /** Its bytes in the store, where they are a picture or a recording. */
+  sha?: string | null;
+  mime?: string;
+  kind?: MediaData['kind'] | null;
+}
+
 export type ServerEvent =
   { type: 'hello' } | { type: 'changed'; threads: string[] } | { type: 'prompts' };
 

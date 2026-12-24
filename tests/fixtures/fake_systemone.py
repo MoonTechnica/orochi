@@ -103,8 +103,11 @@ class Handler(BaseHTTPRequestHandler):
         wanted = answers()
         # An answer that is a list is given one per request for that question, in order: the
         # last one again once they run out.
+        asked = request.get("questions") or {}
+        if isinstance(asked, list):
+            asked = {question.get("name") for question in asked}
         for name, value in list(wanted.items()):
-            if isinstance(value, list):
+            if isinstance(value, list) and name in asked:
                 queue = QUEUES.setdefault(name, list(value))
                 wanted[name] = queue.pop(0) if len(queue) > 1 else queue[0]
         if self.path == "/v1/decisions":

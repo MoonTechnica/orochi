@@ -49,6 +49,29 @@ class Node {
     this.append(...nodes);
     this.children.push(...kept);
   }
+  get childNodes() { return this.children; }
+  insertBefore(node, anchor) {
+    if (!anchor) return this.append(node);
+    if (anchor.parent !== this) throw new Error("the anchor is not a child of this node");
+    this.place(anchor, [node], 0);
+  }
+  replaceWith(...nodes) {
+    this.parent?.place(this, nodes, 0);
+    this.remove();
+  }
+  // What a browser compares: tag, attributes (which `dataset`, `title` and the like are) and
+  // children; never a listener, a typed value or a property of the page's own.
+  isEqualNode(other) {
+    const own = (node) => JSON.stringify([
+      node.tagName, [...node.attributes].sort(), Object.entries(node.dataset).sort(),
+      Object.entries(node.style).filter(([, value]) => typeof value !== "function"),
+      node.title ?? "", node.type ?? "", node.src ?? "", node.alt ?? "", node.placeholder ?? "",
+      Boolean(node.hidden), Boolean(node.open), Boolean(node.disabled), node.children.length ? "" : node._text,
+    ]);
+    return other instanceof Node && own(this) === own(other) && this.children.length === other.children.length &&
+      this.children.every((child, index) => child instanceof Node
+        ? child.isEqualNode(other.children[index]) : child._text === other.children[index]._text);
+  }
   before(...nodes) { this.parent?.place(this, nodes, 0); }
   after(...nodes) { this.parent?.place(this, nodes, 1); }
   place(anchor, nodes, offset) {
@@ -130,6 +153,10 @@ class Node {
 class TextNode {
   constructor(text) { this._text = text; }
   get textContent() { return this._text; }
+  remove() {
+    if (this.parent) this.parent.children = this.parent.children.filter((child) => child !== this);
+    this.parent = null;
+  }
   render(depth) { return this._text.trim() ? `${"  ".repeat(depth)}${this._text}` : ""; }
 }
 /// `tag`, `.class`, and the two together or stacked (`.said.system`), which is as much as the
@@ -196,6 +223,10 @@ export function page(ids, markup = "") {
   // A fresh page has no handlers: an earlier test's app would otherwise answer this one's
   // keys and clicks from a scope nobody is looking at.
   document.listeners.clear();
+  // Nor the earlier test's elements: every look through the page walked all of them.
+  document.byId.clear();
+  document.all.clear();
+  document.body = new Node("body");
   const startsHidden = new Set(
     [...markup.matchAll(/<[^>]*\bid="([^"]+)"[^>]*>/g)]
       .filter((m) => /\shidden(\s|>)/.test(m[0]))

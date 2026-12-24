@@ -23,6 +23,7 @@ use crate::{
     collaboration::{Part, Plan},
     config::{Config, PermissionMode},
     context::bounded,
+    decision::{Candidate, Dispatch},
     policy::Registry,
     router::roles::Role,
     scheduler::{self, Continuation, RunOptions},
@@ -253,6 +254,8 @@ pub struct Options {
     /// it and everything it set going are done. It is how `orochi --level persistent "…"` gets
     /// the wake loop, which is the console's.
     pub request: Option<String>,
+    /// What the agent is told with the first message, once: the conversation's folder changed.
+    pub opening: Option<String>,
 }
 
 /// One queued user message.
@@ -516,6 +519,10 @@ struct Session<'a> {
     manager: manager::Manager<'a>,
     /// The name the lead's session takes in the room, which its helpers write to.
     lead_name: Option<String>,
+    /// The member this turn was given to in the lead's place, while it runs.
+    charge: Option<Charge>,
+    /// The agent of the last member that had a turn, kept running as the lead's is (`warm`).
+    member_warm: Option<(String, scheduler::warm::Parked)>,
 }
 
 /// The conversation store for one console session. The thread is opened by the first message
@@ -717,6 +724,7 @@ pub async fn run_with(
             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
         conversation: Conversation {
             resume: options.resume.clone(),
+            pending: options.opening.clone(),
             ..Default::default()
         },
         options,
@@ -778,6 +786,8 @@ pub async fn run_with(
         managing: None,
         manager: manager::Manager::default(),
         lead_name: None,
+        charge: None,
+        member_warm: None,
         recorded: Recorded::open(config, store, root, options_thread.as_ref(), headless).map(
             |mut recorded| {
                 recorded.host = options_host;
@@ -1007,10 +1017,13 @@ impl<'a> Session<'a> {
                     }
                     _ = resized.recv() => { self.view.term.resized(); continue }
                     // The console and desktop can both cancel this wait.
-                    _ = hold_check.tick(), if self.waiting.is_some() || self.warm.is_some() => {
+                    _ = hold_check.tick(), if self.waiting.is_some() || self.warm.is_some() || self.member_warm.is_some() => {
                         let keep = Duration::from_secs(self.config.scheduler.keep_warm_secs);
                         if self.warm.as_ref().is_some_and(|parked| parked.expired(keep)) {
                             self.warm = None;
+                        }
+                        if self.member_warm.as_ref().is_some_and(|(_, parked)| parked.expired(keep)) {
+                            self.member_warm = None;
                         }
                         if self.waiting.is_some() {
                             self.check_held();
@@ -1365,6 +1378,7 @@ impl<'a> Session<'a> {
                 }
                 self.conversation = Conversation::default();
                 self.warm = None;
+                self.member_warm = None;
                 self.workspace_id = uuid::Uuid::new_v4().to_string();
                 if let Some(recorded) = &mut self.recorded {
                     recorded.reset();
@@ -2084,62 +2098,244 @@ impl<'a> Session<'a> {
         )
     }
 
-    /// Which member, if any, a message the person addressed to nobody is for: asked of the
-    /// decision model with the conversation so far, only where there are members to pick and
-    /// the message names neither one nor the lead. `Ok(None)` leaves the turn with the lead.
-    async fn addressee(&mut self, text: &str) -> Result<Option<String>, ()> {
+    /// Who takes a message the person addressed to nobody: asked of the decision model with the
+    /// conversation so far. Without one, or where it fails, the lead takes everything.
+    async fn taker(&mut self, text: &str) -> Result<Dispatch, ()> {
         if !crate::decision::chosen(&self.config.decision)
             || text.trim().is_empty()
             || command(text).is_some()
             || is_bare_continuation(text)
             || text.contains('@')
         {
-            return Ok(None);
+            return Ok(Dispatch::Lead);
         }
         let Some(recorded) = &self.recorded else {
-            return Ok(None);
+            return Ok(Dispatch::Lead);
         };
-        let Some(thread) = recorded.thread.as_deref() else {
-            return Ok(None);
-        };
-        let lead = self.lead_name.as_deref().unwrap_or_default();
-        let members: Vec<(String, String)> = recorded
-            .store()
-            .members(thread)
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|m| m.name != lead)
-            .map(|m| {
-                let about = [
-                    m.title.clone().or_else(|| Some(m.role.clone())),
+        let (mut members, mut said, mut led) = (vec![], vec![], None);
+        // A terminal's first message has no thread yet, and so nobody to be about.
+        if let Some(thread) = recorded.thread.as_deref() {
+            let lead = self.lead_name.as_deref().unwrap_or_default();
+            let store = recorded.store();
+            for m in store.members(thread).unwrap_or_default() {
+                // A look at the lead's work, or a session read along with, is nobody to talk to
+                // about work of its own; it can still be answered.
+                if m.name == lead {
+                    continue;
+                }
+                let called = crate::activity::names::label(m.display_name.as_deref(), &m.name);
+                let work = store.member_work(thread, &m.name, 3).unwrap_or_default();
+                let mut about = vec![if work.is_empty() {
+                    m.role.clone()
+                } else {
+                    work.join("; ")
+                }];
+                about.extend(
                     m.doing
                         .as_deref()
                         .and_then(|d| d.lines().next())
                         .map(str::to_owned),
-                    Some(if m.live { "working now" } else { "finished" }.to_owned()),
-                ]
-                .into_iter()
-                .flatten()
-                .collect::<Vec<_>>()
-                .join("; ");
-                let called = crate::activity::names::label(m.display_name.as_deref(), &m.name);
-                (m.name, format!("{called}: {about}"))
-            })
-            .collect();
-        if members.is_empty() {
-            return Ok(None);
-        }
-        let said = recorded.store().recent_said(thread, 16).unwrap_or_default();
-        let config = self.config.clone();
-        let decision = &config.decision;
-        let data = self.store.data_dir();
-        let work = crate::decision::addressee(decision, data, text, &said, &members);
-        match self.until_interrupted(work).await.ok_or(())? {
-            Ok(picked) => Ok(picked),
-            Err(error) => {
-                tracing::debug!(%error, "no addressee; the lead takes the message");
-                Ok(None)
+                );
+                about.push(if m.live { "working now" } else { "finished" }.to_owned());
+                members.push(Candidate {
+                    about: format!("{called}: {}", about.join("; ")),
+                    works: !m.read_only,
+                    name: m.name,
+                });
             }
+            said = store.recent_said(thread, 16).unwrap_or_default();
+            led = store
+                .lead_work(thread, 3)
+                .ok()
+                .filter(|work| !work.is_empty())
+                .map(|work| work.join("; "));
+        }
+        // With nobody to answer and no work to give out there is nothing to ask.
+        if members.is_empty() && !self.may_give() {
+            return Ok(Dispatch::Lead);
+        }
+        let config = self.config.clone();
+        let data = self.store.data_dir();
+        let work = crate::decision::dispatch(
+            &config.decision,
+            data,
+            text,
+            &said,
+            &members,
+            led.as_deref(),
+        );
+        match self.until_interrupted(work).await.ok_or(())? {
+            Ok(taker) => Ok(taker),
+            Err(error) => {
+                tracing::debug!(%error, "nobody was picked; the lead takes the message");
+                Ok(Dispatch::Lead)
+            }
+        }
+    }
+
+    /// Whether a turn may be given to a member in the lead's place: never at a level that
+    /// plans, reviews or carries work on, which is the lead's to do, nor in an assistant's
+    /// conversation or one whose session the person named.
+    fn may_give(&self) -> bool {
+        matches!(self.level, Level::Light | Level::Standard)
+            && self.recorded.is_some()
+            && self.conversation.resume.is_none()
+            && !self.is_resident()
+    }
+
+    /// Whether a member is at work, or has a worktree still open to go on in: what the person
+    /// says is then a message to it where it is, not a turn of its own in their tree.
+    fn elsewhere(&self, member: &str) -> bool {
+        self.background.occupies_name(member)
+            || crate::workspaces::Workspaces::open(self.root, &self.env().workspace)
+                .is_ok_and(|work| work.workspaces.iter().any(|w| w.name == member))
+    }
+
+    /// Gives the turn that is open to a member: its session takes the place of the lead's until
+    /// `take_back`, so all a turn has (its checks, its review, what is typed meanwhile, its
+    /// attachments) is the same whoever does the work, and nobody else writes beside it.
+    fn give_to(
+        &mut self,
+        member: Option<String>,
+        task: &TaskDescriptor,
+        text: &str,
+    ) -> Option<SetAside> {
+        let recorded = self.recorded.as_ref()?;
+        let thread = recorded.thread.clone()?;
+        recorded.turn.as_ref()?;
+        let store = recorded.store();
+        let members = store.members(&thread).ok()?;
+        let (name, previous) = match member {
+            Some(name) => {
+                let previous = store.member_seat(&thread, &name).ok().flatten()?;
+                (name, Some(previous))
+            }
+            None => {
+                let ours = crate::mailbox::our_names();
+                let name =
+                    self.background
+                        .free_name(crate::router::roles::seats(task)[0].name, &|name| {
+                            ours.contains(name)
+                                || self.lead_name.as_deref() == Some(name)
+                                || members.iter().any(|m| {
+                                    m.name.eq_ignore_ascii_case(name)
+                                        || m.display_name
+                                            .as_deref()
+                                            .is_some_and(|label| label.eq_ignore_ascii_case(name))
+                                })
+                        });
+                (name, None)
+            }
+        };
+        let current = previous
+            .as_ref()
+            .and_then(|(_, left)| continuation_of(left.as_ref()?, &recorded.repository_id));
+        // Its session knows its own work and not what was said to the others since; without
+        // the session, what it did is told from the record.
+        let pending = match (&previous, &current) {
+            (Some(_), Some(session)) if session.loadable => {
+                let said = store.recent_said(&thread, 12).unwrap_or_default();
+                (!said.is_empty()).then(|| {
+                    format!(
+                        "The latest in this conversation, some of it said to others:\n{}",
+                        said.join("\n")
+                    )
+                })
+            }
+            (Some(_), _) => store
+                .member_history(&thread, &name, 6_000)
+                .ok()
+                .filter(|history| !history.is_empty())
+                .map(|history| format!("Your earlier work here, from the record:\n{history}")),
+            _ => None,
+        };
+        drop(store);
+        let label = members
+            .iter()
+            .find(|m| m.name == name)
+            .map(|m| crate::activity::names::label(m.display_name.as_deref(), &name))
+            .unwrap_or_else(|| name.clone());
+        let line = if previous.is_some() {
+            format!("the decision model gives this to {label}, whose work it goes on with")
+        } else {
+            format!("the decision model gives this to a new member, {name}: one piece of work")
+        };
+        self.view.note(&line);
+        self.note_in_thread(&line);
+        let turns = self.conversation.turns.clone();
+        let aside = SetAside {
+            conversation: std::mem::replace(
+                &mut self.conversation,
+                Conversation {
+                    current,
+                    pending,
+                    turns,
+                    ..Default::default()
+                },
+            ),
+            lead_name: self.lead_name.clone(),
+            warm: self.warm.take(),
+        };
+        self.warm = self
+            .member_warm
+            .take()
+            .filter(|(of, _)| *of == name)
+            .map(|(_, parked)| parked);
+        self.charge = Some(Charge {
+            name,
+            title: bounded(
+                text.lines().find(|l| !l.trim().is_empty()).unwrap_or(text),
+                80,
+            ),
+            continues: previous.map(|(seat, _)| seat),
+            seat: None,
+            said: None,
+        });
+        Some(aside)
+    }
+
+    /// Ends a member's turn: its session and answer are kept with its seat, and the lead has its
+    /// own conversation back and is told, at its next turn, what was asked and answered.
+    fn take_back(&mut self, aside: SetAside, request: &str) {
+        let theirs = std::mem::replace(&mut self.conversation, aside.conversation);
+        self.lead_name = aside.lead_name;
+        let parked = std::mem::replace(&mut self.warm, aside.warm);
+        let Some(charge) = self.charge.take() else {
+            return;
+        };
+        self.member_warm = parked.map(|parked| (charge.name.clone(), parked));
+        if let (Some(recorded), Some(seat)) = (&self.recorded, &charge.seat) {
+            let store = recorded.store();
+            if let Some(current) = &theirs.current {
+                let _ = store.seat_continuation(seat, &continuation_json(current));
+            }
+            if let Some(said) = &charge.said {
+                let _ = store.seat_result(seat, &bounded(said, 4_000));
+            }
+        }
+        // A lead with a session hears of it as a note; one without is told the conversation,
+        // which this is then part of.
+        if self
+            .conversation
+            .current
+            .as_ref()
+            .is_some_and(|c| c.loadable)
+        {
+            self.manager.later_note(format!(
+                "The user's request went straight to the member `{}`, in the user's own checkout: {}\n{}",
+                charge.name,
+                bounded(request, 600),
+                charge.said.as_deref().map_or_else(
+                    || "It was stopped or failed before it answered.".to_owned(),
+                    |said| format!(
+                        "It answered the user (you did not need to relay it): {}",
+                        bounded(said, 1_500)
+                    ),
+                )
+            ));
+        }
+        if let Some(said) = &charge.said {
+            self.conversation.remember(request, said);
         }
     }
 
@@ -2373,36 +2569,16 @@ impl<'a> Session<'a> {
         if self.conversation.current.is_none()
             && self.conversation.resume.is_none()
             && let Ok(Some(value)) = store.continuation(thread)
-            && let (Some(agent), Some(model), Some(session_id)) = (
-                value["agent"].as_str(),
-                value["model"].as_str(),
-                value["session_id"].as_str(),
-            )
+            && let Some(current) = continuation_of(&value, &recorded.repository_id)
         {
-            self.conversation.current = Some(Continuation {
-                session: crate::types::SessionRecord {
-                    session_id: session_id.to_owned(),
-                    repository_id: recorded.repository_id.clone(),
-                    agent: agent.to_owned(),
-                    model: model.to_owned(),
-                    reasoning: value["reasoning"].as_str().map(str::to_owned),
-                    mode: value["mode"].as_str().map(str::to_owned),
-                    cache_key: String::new(),
-                    updated_at: crate::types::now(),
-                    outcome: crate::types::Outcome::PartialSuccess,
-                },
-                run_id: value["run_id"].as_str().unwrap_or("").to_owned(),
-                loadable: value["loadable"].as_bool().unwrap_or(false),
-                modes: strings(&value["modes"]),
-                efforts: strings(&value["efforts"]),
-                kept: value["kept"].as_bool().unwrap_or(false),
-            });
             if value["mode_chosen"] == true && !self.approval.chosen {
-                self.approval.mode = value["mode"].as_str().map(str::to_owned);
-                self.approval.modes = strings(&value["modes"]);
-                self.approval.route = Some(format!("{agent}/{model}"));
+                let session = &current.session;
+                self.approval.mode = session.mode.clone();
+                self.approval.modes = current.modes.clone();
+                self.approval.route = Some(format!("{}/{}", session.agent, session.model));
                 self.approval.chosen = true;
             }
+            self.conversation.current = Some(current);
         }
         if self.conversation.turns.is_empty()
             && let Ok(turns) = store.transcript(thread)
@@ -3367,6 +3543,58 @@ fn resume_development(task: &TaskDescriptor, request: &str) -> bool {
         || task.complexity >= crate::types::Complexity::Complex
 }
 
+/// A session as the store keeps it, for the conversation (`threads.continuation`) and for a
+/// member (`seats.continuation`) alike.
+fn continuation_json(c: &Continuation) -> Value {
+    json!({
+        "agent": c.session.agent, "model": c.session.model,
+        "reasoning": c.session.reasoning, "mode": c.session.mode,
+        "session_id": c.session.session_id, "run_id": c.run_id,
+        "loadable": c.loadable, "modes": c.modes, "efforts": c.efforts,
+        "kept": c.kept,
+    })
+}
+
+fn continuation_of(value: &Value, repository: &str) -> Option<Continuation> {
+    Some(Continuation {
+        session: crate::types::SessionRecord {
+            session_id: value["session_id"].as_str()?.to_owned(),
+            repository_id: repository.to_owned(),
+            agent: value["agent"].as_str()?.to_owned(),
+            model: value["model"].as_str()?.to_owned(),
+            reasoning: value["reasoning"].as_str().map(str::to_owned),
+            mode: value["mode"].as_str().map(str::to_owned),
+            cache_key: String::new(),
+            updated_at: crate::types::now(),
+            outcome: crate::types::Outcome::PartialSuccess,
+        },
+        run_id: value["run_id"].as_str().unwrap_or("").to_owned(),
+        loadable: value["loadable"].as_bool().unwrap_or(false),
+        modes: strings(&value["modes"]),
+        efforts: strings(&value["efforts"]),
+        kept: value["kept"].as_bool().unwrap_or(false),
+    })
+}
+
+/// The member a turn is given to in the lead's place (`decision::dispatch`).
+#[derive(Clone)]
+struct Charge {
+    name: String,
+    title: String,
+    /// Its last seat, where it has worked here before.
+    continues: Option<String>,
+    /// The seat it has in this turn, and what it answered.
+    seat: Option<String>,
+    said: Option<String>,
+}
+
+/// What the lead's conversation was while a member has the turn.
+struct SetAside {
+    conversation: Conversation,
+    lead_name: Option<String>,
+    warm: Option<scheduler::warm::Parked>,
+}
+
 fn is_bare_continuation(text: &str) -> bool {
     matches!(
         text.trim()
@@ -3548,16 +3776,28 @@ impl Session<'_> {
         // A server added to `.mcp.json` since the last turn is asked about before this one uses
         // it, so nothing reaches a console turn undecided.
         self.review_repository_servers().await;
-        // A message that names nobody is for whoever the conversation says it is for, as in a
-        // group chat; the decision model reads it, and anything it is unsure of is the lead's.
+        // A message that names nobody is for whoever the decision model says takes it: a member it
+        // answers, the one whose work it goes on with, a new one for a piece of work of its own,
+        // and the lead for the rest and for anything unsure. `Some(None)` is a new member.
+        let mut given: Option<Option<String>> = None;
         if !message.from_helpers && message.origin.is_none() {
-            match self.addressee(&message.text).await {
-                Ok(Some(member)) if self.hand_to_member(&member, &message) => return Ok(()),
+            match self.taker(&message.text).await {
+                Ok(Dispatch::Lead) => {}
+                Ok(Dispatch::Reply(member)) => {
+                    if self.hand_to_member(&member, &message) {
+                        return Ok(());
+                    }
+                }
+                Ok(Dispatch::Work(Some(member))) if !self.may_give() || self.elsewhere(&member) => {
+                    if self.hand_to_member(&member, &message) {
+                        return Ok(());
+                    }
+                }
+                Ok(Dispatch::Work(member)) => given = Some(member),
                 Err(()) => {
                     self.interrupt_startup(&message);
                     return Ok(());
                 }
-                _ => {}
             }
         }
         // A bare "continue" is not a new small task. Restore the most recent substantive user
@@ -3585,7 +3825,18 @@ impl Session<'_> {
             if let Ok(corrections) = recorded.store().user_corrections(&turn) {
                 message.text = with_corrections(&message.text, &corrections);
             }
+            // Whoever had it goes on with it.
+            given = recorded.store().in_charge(&turn).ok().flatten().map(Some);
             resumed_request = Some(turn);
+        }
+        if let Some(checkpoint) = &message.checkpoint
+            && let Some(turn) = checkpoint
+                .request_turn
+                .as_ref()
+                .or(checkpoint.turn.as_ref())
+            && let Some(recorded) = &self.recorded
+        {
+            given = recorded.store().in_charge(turn).ok().flatten().map(Some);
         }
         // `@lead` only says who the message is for; the lead is asked what follows it.
         let person = !message.from_helpers && message.origin.is_none();
@@ -3624,6 +3875,22 @@ impl Session<'_> {
                 .as_deref()
                 .or(routine_instruction.as_deref())
                 .unwrap_or(&message.text);
+            // The row is the client's own: a terminal's message has none yet, and shows this
+            // wait on its status line.
+            if let (Some(recorded), Some(turn)) = (&self.recorded, &message.queued)
+                && let Some(thread) = &recorded.thread
+            {
+                let _ = recorded.store().item(
+                    thread,
+                    turn,
+                    None,
+                    crate::activity::ItemKind::Stage,
+                    None,
+                    None,
+                    crate::acp::Stage::Reading.key(),
+                    None,
+                );
+            }
             let Some(task) = self.profile(asked).await else {
                 self.interrupt_startup(&message);
                 return Ok(());
@@ -3882,6 +4149,26 @@ impl Session<'_> {
                 .unwrap_or_default(),
             ..Default::default()
         };
+        // Talking something over, planning it and working on it together are the lead's, however
+        // it was read; so is what has since been raised to a level of its own.
+        let asked = message.text.clone();
+        let charge = given
+            .filter(|_| {
+                steps.is_empty()
+                    && self.may_give()
+                    && matches!(message.steps, Steps::Auto | Steps::Solo)
+                    && !message.from_helpers
+                    && !task.collaborative
+                    && !task.whole
+                    && !matches!(task.task_type.as_str(), "discussion" | "planning")
+                    && !message
+                        .queued
+                        .as_deref()
+                        .zip(self.recorded.as_ref())
+                        .is_some_and(|(id, r)| r.store().acp_turn(id).unwrap_or(true))
+            })
+            .filter(|who| who.as_ref().is_none_or(|name| !self.elsewhere(name)))
+            .and_then(|who| self.give_to(who, &task, &asked));
         let mut result = if steps.is_empty() {
             let result = self
                 .execute(message.clone(), None, Some(task.clone()), &mut turn)
@@ -3926,6 +4213,9 @@ impl Session<'_> {
             }
             let before = result.as_ref().copied().unwrap_or(0);
             result = self.review_change(before, &mut turn).await;
+        }
+        if let Some(aside) = charge {
+            self.take_back(aside, &asked);
         }
         if !turn.retired.is_empty() {
             self.retired_routes
@@ -4332,7 +4622,17 @@ impl Session<'_> {
                     store: recorded.activity.clone(),
                 })
         };
-        rows[0] = seat(0, lead, true, lead_read_only);
+        let charge = self.charge.as_mut().filter(|_| phase.is_none());
+        rows[0] = seat(0, lead, charge.is_none(), lead_read_only);
+        // A member with the turn is recorded as one the person is talking to: it answers in the
+        // channel in its own name. The seat is the turn's own and not a background one.
+        if let (Some(charge), Some(row)) = (charge, &rows[0]) {
+            let store = recorded.store();
+            let _ = store.seat_details(&row.seat, Some(&charge.title), false, "user-channel");
+            let _ = store.seat_member(&row.seat, &charge.name, charge.continues.as_deref());
+            charge.continues = Some(row.seat.clone());
+            charge.seat = Some(row.seat.clone());
+        }
         for (index, role) in beside.iter().enumerate() {
             rows[index + 1] = seat(index + 1, role.name, false, true);
             // A seat beside the lead is a member of the conversation, by its role.
@@ -4350,15 +4650,9 @@ impl Session<'_> {
         // What this conversation is routed to, so `--continue` and a client can pick it up
         // where a process that has since exited left it.
         let current = self.conversation.current.as_ref().map(|c| {
-            serde_json::json!({
-                "agent": c.session.agent, "model": c.session.model,
-                "reasoning": c.session.reasoning, "mode": c.session.mode,
-                "session_id": c.session.session_id, "run_id": c.run_id,
-                "loadable": c.loadable, "modes": c.modes, "efforts": c.efforts,
-                "kept": c.kept,
-                "mode_chosen": self.approval.chosen && self.approval.mode.is_some(),
-            })
-            .to_string()
+            let mut kept = continuation_json(c);
+            kept["mode_chosen"] = json!(self.approval.chosen && self.approval.mode.is_some());
+            kept.to_string()
         });
         let recorded = self.recorded.as_mut()?;
         let mut stop = None;
@@ -6153,7 +6447,11 @@ impl Session<'_> {
             }
         }
         // The seat that holds the whole request is the lead, whatever kind of work it is.
-        if self.config.manager.drive == "lead" && phase.is_none() && seats[0].writes {
+        if self.config.manager.drive == "lead"
+            && phase.is_none()
+            && self.charge.is_none()
+            && seats[0].writes
+        {
             seats[0].name = "lead";
         }
         if message.origin.is_none()
@@ -6206,6 +6504,9 @@ impl Session<'_> {
             vec![]
         };
         let own_session = phase.is_none() && !guest;
+        // The member this turn was given to, on its own session. What belongs to the lead — its
+        // name in the room, its plan and what waits to be told to it — is left for the lead.
+        let charge = self.charge.clone().filter(|_| own_session);
         // A solo chat has its own fallback contract, including one turn on
         // each available agent when same-route retries are disabled.
         let team_turn = !beside.is_empty()
@@ -6468,23 +6769,25 @@ impl Session<'_> {
         }
         self.descriptor = Some(profile.clone());
         // Inside a plan the seat keeps the step's name; on its own it takes the task's.
-        let lead = phase.map_or(seats[0].name, |p| p.name);
+        let lead = charge
+            .as_ref()
+            .map_or(phase.map_or(seats[0].name, |p| p.name), |c| c.name.as_str());
         // The name the lead's session takes in the room, which its helpers are told to write
         // to: the step's or the task's when it is one of several, else the process's own.
-        let named = !beside.is_empty() || phase.is_some();
+        let named = !beside.is_empty() || phase.is_some() || charge.is_some();
         let lead_name = if named {
             lead.to_owned()
         } else {
             crate::mailbox::name_prefix().unwrap_or_else(|| lead.to_owned())
         };
-        if own_session {
+        if own_session && charge.is_none() {
             self.lead_name = Some(lead_name.clone());
             // The lead's session takes its name back from the inbox that held it.
             self.manager.release_inbox();
         }
         // A session that cannot pick up where the last one left off is told where things
         // stand, from Orochi's rows: the plan, the team, the merges.
-        if resume.is_none() && own_session && !self.reporting_previous {
+        if resume.is_none() && own_session && charge.is_none() && !self.reporting_previous {
             let helpers: Vec<(String, String, String)> = self
                 .background
                 .helpers
@@ -6513,7 +6816,13 @@ impl Session<'_> {
             let used: Vec<String> = crate::activity::names::used(&message.text, &names)
                 .into_iter()
                 .map(|(key, name)| match key {
-                    "lead" => format!("{name} is you"),
+                    key if key.eq_ignore_ascii_case(
+                        charge.as_ref().map_or("lead", |c| c.name.as_str()),
+                    ) =>
+                    {
+                        format!("{name} is you")
+                    }
+                    "lead" => format!("{name} is the agent leading this conversation"),
                     _ => format!("{name} is the member `{key}`"),
                 })
                 .collect();
@@ -6521,7 +6830,7 @@ impl Session<'_> {
                 task = format!("Names the user uses here: {}.\n\n{task}", used.join("; "));
             }
         }
-        if own_session && !self.reporting_previous {
+        if own_session && charge.is_none() && !self.reporting_previous {
             // What other projects said before this console started is heard by the first turn.
             if let Some(feed) = self.feed.as_ref()
                 && let Ok(mail) = feed.mailbox.take_project_mail(&feed.channel)
@@ -6542,7 +6851,13 @@ impl Session<'_> {
             );
         }
         // Include the current roles even when resuming a session: settings can change between turns.
-        if own_session && (self.config.manager.drive == "lead" || !self.config.org.roles.is_empty())
+        if let Some(charge) = &charge {
+            task = format!(
+                "You are `{}`, a member of this conversation. The user's request below was given to you directly, not through the agent leading the conversation: do it yourself, in the user's own checkout, and answer the user, who reads your final reply in the conversation under your name. The lead is told what you did; do not report to it or wait for it.\n\n{task}",
+                charge.name
+            );
+        } else if own_session
+            && (self.config.manager.drive == "lead" || !self.config.org.roles.is_empty())
         {
             let record = crate::memory::Memory::open(self.data, &self.config.memory)
                 .filter(|_| self.config.memory.lead_record)
@@ -6684,6 +6999,7 @@ impl Session<'_> {
             && (routine_turn || resident)
             && !brain_check;
         let lead_reads_project_mail = own_session
+            && charge.is_none()
             && !routine_turn
             && !self.config.org.links.is_empty()
             && seats[0].writes
@@ -6838,7 +7154,7 @@ impl Session<'_> {
                     permission: approval.confirm,
                     interactive: true,
                     attachments: message.attachments,
-                    peer: (!beside.is_empty() || phase.is_some()).then(|| lead.to_owned()),
+                    peer: named.then(|| lead.to_owned()),
                     verify: seats[0].writes,
                     // A discussion changes nothing in the repository; only the talking matters.
                     read_only: !seats[0].writes,
@@ -7417,6 +7733,9 @@ impl Session<'_> {
         }
         let answered =
             matches!(result, Ok(0 | 1)) && turn.interruption.is_none() && !reply.is_empty();
+        if answered && let Some(charge) = self.charge.as_mut().filter(|_| phase.is_none()) {
+            charge.said = Some(reply.clone());
+        }
         if answered && phase.is_none() {
             self.conversation.remember(&message.text, &reply);
             if verified && !guest {
@@ -7436,7 +7755,7 @@ impl Session<'_> {
         }
         // Between turns the lead keeps its place in the room, so a helper's question reaches
         // the console and wakes it rather than waiting for the user's next message.
-        if own_session && self.config.manager.enabled && self.feed.is_some() {
+        if own_session && charge.is_none() && self.config.manager.enabled && self.feed.is_some() {
             self.manager.hold_inbox(&lead_name, self.root);
         }
         if phase.is_none() {
@@ -12020,6 +12339,7 @@ impl<'v> Screen<'v> {
                     self.result(MUTED, &text);
                 }
             }
+            Progress::Stage(_) => {}
             Progress::Checking => self.phase = "Running checks".into(),
             // The console shows the agent's own mode on its status row and has no room for a
             // context gauge, a command list or a title it did not ask for; they are recorded

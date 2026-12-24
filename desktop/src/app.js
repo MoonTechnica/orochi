@@ -686,6 +686,17 @@ const WORDS = {
     "Message the team…": "チームにメモ…",
     "Delivered when the agent next checks.": "エージェントが次に確認したときに届きます。",
     "Starting the agent…": "エージェントを起動しています…",
+    Image: "画像",
+    "Preparing the conversation": "会話を準備",
+    "Reading the request": "依頼を読み取り",
+    "Preparing the sandbox": "サンドボックスを準備",
+    "Choosing the agent": "エージェントを選択",
+    "Starting the agent": "エージェントを起動",
+    "Creating the sandbox": "サンドボックスを作成",
+    "Setting up the sandbox host and the sandbox": "サンドボックスの環境一式を用意",
+    "Creating the worktree": "ワークツリーを作成",
+    "Opening the conversation": "会話を作成",
+    "You can send more messages while you wait.": "待っている間もメッセージを送れます。",
     "Attach files": "ファイルを添付",
     "A message carries up to 10 files.": "1 つのメッセージに添付できるのは 10 個までです。",
     "Starting the sandbox VM…": "サンドボックスの VM を起動しています…",
@@ -1303,6 +1314,14 @@ const WORDS = {
     Unpin: "ピン留めを解除",
     "Open in Terminal": "ターミナルで開く",
     "Reveal in Finder": "Finder で表示",
+    "Open in your browser": "既定のブラウザで開く",
+    "Open in its app": "既定のアプリで開く",
+    "Show in Files": "ファイル一覧で表示",
+    "Write an email": "メールを書く",
+    "Copy address": "アドレスをコピー",
+    "Click to choose how to open it": "クリックして開き方を選ぶ",
+    "This cannot be shown here": "ここでは表示できません",
+    "not there": "見つかりません",
     "Copy ID": "ID をコピー",
     More: "その他",
     "Mark as read": "既読にする",
@@ -1640,9 +1659,14 @@ const MARKS = {
 // Sidebar -------------------------------------------------------------------
 // Sections are ordered by name and remember whether they were folded, so the tree the user
 // left behind is the tree they come back to.
+let renamed = null;
 function drawSidebar() {
   const host = el("projects");
-  host.replaceChildren();
+  // A name being typed is left alone: its field taken off the page would be left, which keeps
+  // the name as far as it had been typed.
+  if (state.renaming && renamed === state.renaming && host.querySelectorAll(".rename").length) return;
+  renamed = state.renaming;
+  const sections = [];
   // Two projects with one name are two folders; the one above each says which.
   const names = new Map();
   const listed = listedProjects();
@@ -1650,14 +1674,19 @@ function drawSidebar() {
   for (const { project, there, others } of listed) {
     // Every conversation under this heading, whichever computer it is on.
     const threads = [...(there ? [] : project.threads), ...others.flatMap((other) => other.project.threads)];
-    const section = document.createElement("details");
-    section.className = "project";
     const key = `closed:${there ? `${there.key}:` : ""}${project.id}`;
-    section.open = !state.open.has(key);
-    section.addEventListener("toggle", () => {
-      section.open ? state.open.delete(key) : state.open.add(key);
-      remember("open", [...state.open]);
-    });
+    let section = [...host.children].find((one) => one.dataset.project === key);
+    if (!section) {
+      section = document.createElement("details");
+      section.className = "project";
+      section.dataset.project = key;
+      section.addEventListener("toggle", () => {
+        section.open ? state.open.delete(key) : state.open.add(key);
+        remember("open", [...state.open]);
+      });
+    }
+    const shown = !state.open.has(key);
+    if (section.open !== shown) section.open = shown;
 
     const summary = document.createElement("summary");
     summary.append(drawn("folder", "icon"));
@@ -1736,14 +1765,24 @@ function drawSidebar() {
     });
     summary.append(more);
     summary.append(add);
-    section.append(summary);
+    const parts = [{ key: "", sign: JSON.stringify([project, there, others]), node: summary }];
 
-    if (!there) for (const [checkout, showFolder] of checkoutsOf(project)) section.append(place(project, checkout, showFolder));
-    for (const other of others) {
-      for (const [checkout, showFolder] of checkoutsOf(other.project)) section.append(place(other.project, checkout, showFolder, other.there));
-    }
-    host.append(section);
+    const cards = (of, at = null) => {
+      const { threads: _, ...itself } = of;
+      for (const [checkout, showFolder] of checkoutsOf(of)) {
+        parts.push({
+          key: `${at?.key || ""}\n${checkout.cwd}`,
+          sign: JSON.stringify([itself, checkout, at]),
+          node: place(of, checkout, showFolder, at),
+        });
+      }
+    };
+    if (!there) cards(project);
+    for (const other of others) cards(other.project, other.there);
+    settle(section, parts);
+    sections.push(section);
   }
+  arrange(host, sections);
 }
 
 /// Where each conversation works: a card per checkout, as Orca draws a worktree, so work
@@ -1868,9 +1907,12 @@ function face(agent, provider, model) {
   const icon = brand ? `vendor/brands/${brand}.svg` : state.icons?.[provider];
   if (brand) node.dataset.provider = brand;
   if (icon) {
-    const image = document.createElement("img");
-    image.setAttribute("src", icon);
-    image.setAttribute("alt", agent);
+    const image = carried(`face\n${icon}\n${agent}`, () => {
+      const made = document.createElement("img");
+      made.setAttribute("src", icon);
+      made.setAttribute("alt", agent);
+      return made;
+    });
     node.dataset.icon = "vendor";
     node.append(image);
   } else {
@@ -2250,7 +2292,7 @@ function closeMenu() {
 }
 
 /// Draws `items` where the pointer is. An item is `{ label, icon, run, danger, disabled,
-/// hint, on }` or `"sep"`; `on` is a tick, for a setting shown as a menu line.
+/// hint, on }`, `{ head }` (what the menu is about) or `"sep"`; `on` is a tick, for a setting shown as a menu line.
 function openMenu(event, items) {
   closeMenu();
   // Another computer's window leaves out what only that computer can do, and the line such an
@@ -2264,6 +2306,10 @@ function openMenu(event, items) {
   for (const item of items) {
     if (item === "sep") {
       menu.append(text("div", "sep"));
+      continue;
+    }
+    if (item.head) {
+      menu.append(text("div", "head", item.head));
       continue;
     }
     const row = document.createElement("button");
@@ -2634,7 +2680,217 @@ function linkMenu(target, file, thread) {
   ];
 }
 
-/// A web link clicked anywhere in a conversation: a browser tab of its own, on the side the
+// What a message names that can be opened — a file, a folder, an address — is clicked to choose
+// how: the click never opens anything by itself, and the right-click keeps its own menu.
+
+/// Makes `node` say it can be pressed (the pointer, the hover, the focus ring) and be pressed,
+/// by the mouse or the keyboard. Words being selected across it are not a click.
+function pressable(node, choose) {
+  node.classList.add("can-open");
+  node.setAttribute("title", t("Click to choose how to open it"));
+  node.setAttribute("aria-haspopup", "menu");
+  if (!["BUTTON", "A"].includes(node.tagName)) {
+    node.setAttribute("role", "button");
+    node.setAttribute("tabindex", "0");
+    node.addEventListener("keydown", (event) => {
+      if (event.key !== "Enter" && event.key !== " ") return;
+      event.preventDefault?.();
+      press(event);
+    });
+  }
+  const press = (event) => {
+    event.preventDefault?.();
+    event.stopPropagation?.();
+    if (selecting()) return;
+    // Under the words, which stay to be read; the keyboard has no pointer to open it at.
+    const box = node.getBoundingClientRect?.();
+    choose({ clientX: event.clientX || box?.left, clientY: box ? box.bottom + 4 : event.clientY });
+  };
+  node.addEventListener("click", press);
+  return node;
+}
+
+/// An address: in this window beside the conversation, or in the person's own browser.
+function chooseAddress(at, url) {
+  if (/^mailto:/i.test(url)) {
+    const address = url.slice(7).split("?")[0];
+    return openMenu(at, [
+      { head: address },
+      { key: "mail", label: "Write an email", icon: "message", run: () => call("open_web", { url }) },
+      { key: "copy", label: "Copy address", icon: "copy", run: () => copyText(address) },
+    ]);
+  }
+  openMenu(at, [
+    { head: url },
+    ...(tabs.thread && !PEER ? [{ key: "browse", label: "Open in a browser tab", icon: "globe", run: () => openWebLink(url) }] : []),
+    { key: "external", label: "Open in your browser", icon: "external-link", run: () => (PEER ? openWebLink(url) : call("open_web", { url })) },
+    "sep",
+    { key: "copy-link", label: "Copy link", icon: "link", run: () => copyText(url) },
+  ]);
+}
+
+/// A file or a folder. One outside the conversation's folder is only shown in its own, and one
+/// that would run is never offered to be opened.
+function choosePlace(at, thread, found, line = null) {
+  const { path } = found;
+  const here = path !== null && tabs.thread === thread;
+  openMenu(at, [
+    { head: found.full },
+    ...(here && !found.dir ? [{ key: "tab", label: "Open in a tab", icon: "columns", run: () => openFileTab(path, { line }) }] : []),
+    ...(here && !found.dir && /\.html?$/i.test(path)
+      ? [{ key: "preview", local: true, label: "Open in a browser tab", icon: "globe", run: () => openBrowserTab("", path) }]
+      : []),
+    ...(path !== null && !found.dir && !found.runs
+      ? [{ key: "app", local: true, label: "Open in its app", icon: "external-link", run: () => call("open_path", { thread, path, reveal: false }) }]
+      : []),
+    ...(here && found.dir ? [{ key: "files", label: "Show in Files", icon: "folder", run: () => showFolder(path) }] : []),
+    { key: "reveal", local: true, label: "Reveal in Finder", icon: "folder-open", run: () => call("reveal_path", { path: found.full }) },
+    "sep",
+    { key: "copy", label: "Copy path", icon: "copy", run: () => copyText(found.full) },
+  ]);
+}
+
+/// What the paths being drawn name, asked for all at once: `found` for one that is there, null
+/// for one that is not, which is looked for again a little later.
+const located = new Map();
+let locating = null;
+function locate(thread, path, near = []) {
+  const key = JSON.stringify([thread, path, near]);
+  const known = located.get(key);
+  if (known && Date.now() < known.until) return known.found;
+  if (located.size > 1000) located.clear();
+  if (!locating || locating.thread !== thread) {
+    const batch = { thread, paths: [] };
+    locating = batch;
+    batch.reply = Promise.resolve().then(() => {
+      if (locating === batch) locating = null;
+      return quietly("locate_paths", { thread, paths: batch.paths });
+    });
+  }
+  const { reply, paths } = locating;
+  const index = paths.push({ path, near }) - 1;
+  const entry = { until: Infinity };
+  entry.found = reply.then((all) => {
+    const found = all?.[index] ?? null;
+    entry.until = Date.now() + (found ? 60000 : 5000);
+    return found;
+  });
+  located.set(key, entry);
+  return entry.found;
+}
+
+const LINE = /:(\d+)(?::\d+)?$/;
+const EXTENSION = /\.[A-Za-z][A-Za-z0-9]{0,9}$/;
+
+/// The folders written out in the message being drawn: where a bare file name in it may be.
+let nearby = [];
+const WRITTEN = /(?<![\w/:.~@#%=-])(?:(?:~|\.\.?)?\/(?!\/)|[\w.@+-]+\/)[\w.@+/-]*\w(?::\d+)?/g;
+function foldersIn(source) {
+  const spans = [...source.matchAll(/`([^`\n]+)`/g)].map((m) => m[1].trim()).filter((s) => !/^[a-z]+:\/\//i.test(s));
+  const all = [...spans, ...[...source.matchAll(WRITTEN)].map((m) => m[0])];
+  return [...new Set(all.filter((p) => p.includes("/")).map((p) => p.slice(0, p.lastIndexOf("/")) || "/"))].slice(0, 8);
+}
+
+/// `node` holds what may be a path: once it is known to be there, it can be pressed.
+function offerPath(node, value) {
+  const thread = state.thread;
+  if (!thread || value.length > 400 || /[\n\0]/.test(value)) return;
+  const line = Number(value.match(LINE)?.[1]) || null;
+  const path = value.replace(LINE, "");
+  const rooted = /^(?:~|\.\.?)?\/(?!\/)./.test(path);
+  if (!rooted && ((/\s/.test(path) && !EXTENSION.test(path)) || !(EXTENSION.test(path) || path.includes("/")) || /^[a-z]+:/i.test(path))) return;
+  const strip = previews;
+  locate(thread, path, path.includes("/") ? [] : nearby).then((found) => {
+    if (found) strip?.show(thread, found);
+    if (found) pressable(node, (at) => choosePlace(at, thread, found, line));
+  });
+}
+
+/// Where the message being drawn shows what it names: a picture or a recording written as a path
+/// is seen under the words, without being pressed. Null outside a message.
+let previews = null;
+const PREVIEWS = 4;
+const previewTiles = new Map();
+
+/// `shown` is what the turn has in the conversation already (`share_file`, a screenshot).
+function previewsUnder(body, voice) {
+  const shown = new Set(voice.shown || []);
+  let row = null;
+  const strip = {
+    seen: new Set(),
+    show(thread, found) {
+      const { path } = found;
+      const kind = path && !found.dir ? mediaKind(path) : null;
+      if (!kind || strip.seen.has(path) || shown.has(path.split("/").pop()) || strip.seen.size >= PREVIEWS) return;
+      strip.seen.add(path);
+      // The same tile across redraws, so a picture does not blink while the reply is written.
+      const key = `${thread}\n${voice.at}\n${path}\n${found.modified_at}`;
+      let tile = previewTiles.get(key);
+      if (!tile) {
+        tile = text("figure", "media-card");
+        const media = treeMedia(thread, path, kind, found.modified_at);
+        if (kind === "image") media.addEventListener("click", () => enlargeImage(media.getAttribute("src"), path, media));
+        media.addEventListener("error", () => tile.remove());
+        tile.append(media, text("figcaption", null, path.split("/").pop()));
+        if (previewTiles.size > 60) previewTiles.delete(previewTiles.keys().next().value);
+        previewTiles.set(key, tile);
+      }
+      if (!row) body.append(row = text("div", "sent-files"));
+      row.append(tile);
+    },
+  };
+  return strip;
+}
+
+/// A picture or a recording of the conversation's folder, streamed from the disk as it is
+/// looked at. `stamp` is when it was written: one written over has another address.
+function treeMedia(thread, path, kind, stamp) {
+  const node = document.createElement(kind === "image" ? "img" : kind);
+  if (kind === "image") {
+    node.setAttribute("loading", "lazy");
+    node.setAttribute("alt", path);
+  } else {
+    node.setAttribute("controls", "");
+    node.setAttribute("preload", "metadata");
+  }
+  node.className = `media-${kind}`;
+  node.setAttribute("src", `${MEDIA_BASE}/${PEER ? `peer/${PEER.key}/` : ""}tree/${encodeURIComponent(thread)}/${encodeURIComponent(path)}?at=${stamp || 0}`);
+  return node;
+}
+
+/// Text as it is, with the paths written in it made to be pressed.
+function words(host, value) {
+  let at = 0;
+  for (const match of value.matchAll(WRITTEN)) {
+    const path = match[0].replace(LINE, "");
+    if (!EXTENSION.test(path) && !/^~?\/[^/]+\//.test(path)) continue;
+    if (match.index > at) host.append(document.createTextNode(value.slice(at, match.index)));
+    const node = text("span", null, match[0]);
+    offerPath(node, match[0]);
+    host.append(node);
+    at = match.index + match[0].length;
+  }
+  if (at < value.length) host.append(document.createTextNode(value.slice(at)));
+}
+
+/// The Files pane with a folder of the tree open in it.
+async function showFolder(path) {
+  showPane("files", { draw: false });
+  const { tree } = state;
+  await drawFiles(!tree.dirs.has(""));
+  const parts = path.split("/").filter(Boolean);
+  for (let i = 1; i <= parts.length && state.tree === tree; i += 1) {
+    const dir = parts.slice(0, i).join("/");
+    if (tree.dirs.has(dir) || (await loadDir(dir))) tree.open.add(dir);
+  }
+  if (state.tree !== tree) return;
+  if (tree.file) closeFile();
+  tree.cursor = path;
+  remember(`tree:${tree.thread}`, [...tree.open]);
+  drawTreeRows();
+}
+
+/// A web link opened from a conversation: a browser tab of its own, on the side the
 /// person is not reading, so the message stays in view.
 function openWebLink(url) {
   if (PEER) {
@@ -2874,39 +3130,38 @@ function checks(item) {
   return node;
 }
 
-function work(items) {
-  const node = document.createElement("details");
-  node.className = "work";
+function work(items, slot) {
   const tools = items.filter((i) => i.kind === "tool_call");
   const thoughts = items.filter((i) => i.kind === "thought");
   const summary = [];
   if (thoughts.length) summary.push("Thought");
   if (tools.length) summary.push(`${tools.length} tool call${tools.length > 1 ? "s" : ""}`);
-  const head = text("summary", null);
-  head.append(drawn("chevron-right"));
-  head.append(text("span", null, summary.join(", ")));
-  node.append(head);
+  const node = folded(slot, "work", summary.join(", "));
   // What an agent ran inside a Task is listed under the Task, as its own work is.
-  const inside = (parent) => items.filter((i) => (i.data || {}).parent === parent).length;
+  const inside = new Map();
+  for (const { data } of items) if (data?.parent) inside.set(data.parent, (inside.get(data.parent) || 0) + 1);
   for (const item of items) {
-    const d = item.data || {};
-    let label = (item.kind === "thought" ? "thinking" : `${d.title || "tool"} ${d.detail || ""}`).trim();
-    const children = item.kind === "tool_call" && item.key ? inside(item.key) : 0;
-    if (children) label += ` · ${children} ${t(children === 1 ? "call inside" : "calls inside")}`;
-    const row = text("div", d.parent ? "inside" : null, label);
-    // A file the call was about opens in Files, where it can be read as it is now.
-    const where = Array.isArray(d.locations) ? d.locations[0] : null;
-    const path = inTree(where?.path ?? d.raw_input?.file_path ?? d.raw_input?.path);
-    if (item.kind === "tool_call" && path) {
-      const open = action("", () => showFiles(path, where?.line ?? null), "open-file");
-      open.append(drawn("file"));
-      open.append(text("span", null, path));
-      row.append(open);
-    }
-    node.append(row);
-    if (item.text) node.append(output(item.text));
+    const children = item.kind === "tool_call" && item.key ? inside.get(item.key) || 0 : 0;
+    node.append(...drawnFrom(`step\n${item.seq}`, [item, children], () => step(item, children)));
   }
   return node;
+}
+
+function step(item, children) {
+  const d = item.data || {};
+  let label = (item.kind === "thought" ? "thinking" : `${d.title || "tool"} ${d.detail || ""}`).trim();
+  if (children) label += ` · ${children} ${t(children === 1 ? "call inside" : "calls inside")}`;
+  const row = text("div", d.parent ? "inside" : null, label);
+  // A file the call was about opens in Files, where it can be read as it is now.
+  const where = Array.isArray(d.locations) ? d.locations[0] : null;
+  const path = inTree(where?.path ?? d.raw_input?.file_path ?? d.raw_input?.path);
+  if (item.kind === "tool_call" && path) {
+    const open = action("", () => showFiles(path, where?.line ?? null), "open-file");
+    open.append(drawn("file"));
+    open.append(text("span", null, path));
+    row.append(open);
+  }
+  return item.text ? [row, output(item.text)] : [row];
 }
 
 // A tool's result is the tool's to size: Codex's Computer Use answers a failure with the error
@@ -2998,6 +3253,8 @@ function surface(item, live, localButton = null) {
     if (!pressed.event || !live || !state.thread || host.dataset.live !== "true") return;
     const words = A2UI.compose(pressed.words, A2UI.answers(tree, options), pressed.event, pressed.metadata);
     host.dataset.live = "false";
+    // Drawn again whatever comes of it: one that could not be sent can be answered again.
+    spent.add(host);
     for (const tag of ["button", "input", "textarea", "select"]) {
       host.querySelectorAll(tag).forEach((control) => { control.disabled = control.dataset.goes !== "true"; });
     }
@@ -3126,7 +3383,9 @@ function surface(item, live, localButton = null) {
           made.append(text("p", "empty", node.description || t("no longer kept")));
           return made;
         }
-        const body = mediaElement({ ...node.media, kept: true }, item.thread_id || state.thread);
+        const of = item.thread_id || state.thread;
+        const body = carried(`surface\n${of}\n${item.data?.surfaceId}\n${node.description || ""}\n${JSON.stringify(node.media)}`,
+          () => mediaElement({ ...node.media, kept: true }, of));
         if (node.description) body.setAttribute(body.tagName === "IMG" ? "alt" : "aria-label", node.description);
         made.append(body);
         return made;
@@ -3297,17 +3556,10 @@ function surface(item, live, localButton = null) {
 /// How a route was chosen — an agent that could not be reached, an account cooling down, the
 /// label the classifier settled on. Worth keeping and not worth reading: four of them beside
 /// one reply drowned it.
-function aside(notes, what) {
-  const node = document.createElement("details");
-  node.className = "aside";
+function aside(notes, slot, what) {
   const count = notes.length;
-  const head = text("summary", null);
-  head.append(drawn("chevron-right"));
-  head.append(
-    text("span", null, what || `${count} routing note${count > 1 ? "s" : ""}`),
-  );
-  node.append(head);
-  for (const item of notes) node.append(text("div", null, item.text));
+  const node = folded(slot, "aside", what || `${count} routing note${count > 1 ? "s" : ""}`);
+  for (const item of notes) node.append(drawnFrom(`note\n${item.seq}`, item.text, () => text("div", null, item.text)));
   return node;
 }
 
@@ -3439,9 +3691,19 @@ async function drawResident(thread) {
   const id = thread.thread.id;
   const [residents, routines] = await Promise.all([call("residents", {}), call("routines", {})]);
   if (state.timelineThread !== id) return;
-  for (const child of [...host.children]) if (/\bresident-(bar|proposals)\b/.test(child.className || "")) child.remove();
+  const had = (name) => [...host.children].find((child) => child.classList.contains(name));
+  const put = (name, node, first) => {
+    const old = had(name);
+    if (old && node && old.isEqualNode(node)) return;
+    old?.remove();
+    if (node) first ? host.prepend(node) : host.append(node);
+  };
   const me = (residents || []).find((r) => r.thread_id === id);
-  if (!me) return;
+  if (!me) {
+    put("resident-bar", null);
+    put("resident-proposals", null);
+    return;
+  }
   const api = assistantApi();
   const again = () => drawResident(state.view || thread);
   const bar = text("div", "resident-bar");
@@ -3472,21 +3734,148 @@ async function drawResident(thread) {
     pause.textContent = t(me.paused ? "Resume" : "Pause everything it has scheduled");
   }
   bar.append(pause);
-  if (host.prepend) host.prepend(bar);
-  else host.append(bar);
+  bar.dataset.resident = me.name;
+  put("resident-bar", bar, true);
   const asked = (routines || []).filter((r) => r.thread_id === id && r.proposed);
+  let box = null;
   if (api?.proposalCard && asked.length) {
-    const box = text("div", "resident-proposals");
+    box = text("div", "resident-proposals");
+    box.dataset.asked = JSON.stringify(asked);
     const ctx = { ...assistantContext(), refresh: again };
     for (const routine of asked) box.append(api.proposalCard(routine, ctx));
-    host.append(box);
   }
+  put("resident-proposals", box);
 }
 
 const isBrain = (name) => name === "assistant" || name === "orochi-brain";
 const residentLabel = (name) => isBrain(name) ? "Orochi Brain" : name;
 
+/// A conversation is read again whole at every change, several times a minute while an agent
+/// works, and only what changed in it may be drawn again: made anew, a picture is blank until it
+/// has been read (WKWebView, 2026-12-24: 30 of 30, against 0 of 30 kept), a section someone
+/// opened closes, and the words they had selected are let go. So each part of a drawing has a
+/// place (`slot`) and what it was made from (`sign`); where both are as they were, the node on
+/// the page stays, and `arrange` moves nothing that is already where it belongs. **Everything a
+/// part shows or closes over is in its sign, or in the `basis` its whole drawing shares.**
+const drawings = new WeakMap();
+let drawing = null;
+let basis = "";
+/// Parts that may not be kept although nothing they were made from changed.
+const spent = new WeakSet();
+function redraw(host, sharedBy, draw, anew = false) {
+  const outer = [drawing, basis];
+  drawing = { before: (!anew && drawings.get(host)) || new Map(), now: new Map() };
+  basis = sharedBy;
+  try {
+    return draw();
+  } finally {
+    drawings.set(host, drawing.now);
+    [drawing, basis] = outer;
+  }
+}
+/// The part at `slot`, made by `make` only where `sign` is not what it was. What is made inside
+/// another part is that part's: made anew, it still takes over the pictures of the one before.
+function part(slot, sign, make) {
+  if (!drawing) return make();
+  const scope = drawing;
+  // The same thing twice in one place is two nodes.
+  const had = scope.before.get(slot)?.shift();
+  let made = had;
+  if (had && had.sign === sign && !spent.has(had.node)) {
+    followFiles(had);
+  } else {
+    drawing = { before: had?.inside || new Map(), now: new Map() };
+    try {
+      made = { sign, node: make(), inside: drawing.now };
+    } finally {
+      drawing = scope;
+    }
+  }
+  if (!scope.now.has(slot)) scope.now.set(slot, []);
+  scope.now.get(slot).push(made);
+  return made.node;
+}
+function followFiles(made) {
+  made.node.refreshMedia?.();
+  for (const inside of made.inside.values()) inside.forEach(followFiles);
+}
+/// A part whose slot says all there is to it, whatever the drawing's basis: a picture, or a
+/// frame that is filled at every drawing.
+const carried = (slot, make) => part(slot, "", make);
+const drawnFrom = (slot, from, make) => part(slot, `${basis}\n${JSON.stringify(from)}`, make);
+
+/// `nodes` as the children of `host`, touching only what is not already so.
+function arrange(host, nodes) {
+  const wanted = new Set(nodes);
+  for (const child of [...host.childNodes]) if (!wanted.has(child)) child.remove();
+  nodes.forEach((node, index) => {
+    if (host.childNodes[index] !== node) host.insertBefore(node, host.childNodes[index] || null);
+  });
+}
+const setText = (node, words) => {
+  if (node.textContent !== words) node.textContent = words;
+};
+
+/// A node that stays while what is in it changes: it is filled as it is drawn, and `settle`
+/// puts that on the page.
+class Frame {
+  constructor(node, first = []) {
+    this.node = node;
+    this.kids = [...first];
+  }
+  get dataset() { return this.node.dataset; }
+  append(...kids) { this.kids.push(...kids); }
+  settle() {
+    if (this.words !== undefined) setText(this.node.words, this.words);
+    arrange(this.node, this.kids.map((kid) => (kid instanceof Frame ? kid.settle() : kid)));
+    return this.node;
+  }
+}
+const frame = (slot, className) => new Frame(carried(slot, () => text("div", className)));
+/// A section that opens on a click, and stays as the person left it.
+function folded(slot, className, words) {
+  const node = carried(slot, () => {
+    const made = document.createElement("details");
+    made.className = className;
+    made.head = text("summary", null);
+    made.words = text("span", null, "");
+    made.head.append(drawn("chevron-right"), made.words);
+    return made;
+  });
+  const made = new Frame(node, [node.head]);
+  made.words = words;
+  return made;
+}
+
+/// For what is quick to make and hard to name the makings of (the list, the side panes): made
+/// again, and put on the page only where it came out different. `sign` is what a part acts on
+/// without showing it. One that is replaced hands its pictures on.
+const signed = new WeakMap();
+function settle(host, parts) {
+  const had = new Map();
+  for (const child of host.children) if (signed.has(child)) had.set(signed.get(child).key, child);
+  arrange(host, parts.map(({ key, sign = "", node }) => {
+    const old = had.get(key);
+    if (old === node || (old && signed.get(old).sign === sign && old.isEqualNode(node))) return old;
+    if (old) {
+      const pictures = [...old.querySelectorAll("img")];
+      for (const image of node.querySelectorAll("img")) {
+        const at = pictures.findIndex((one) => one.isEqualNode(image));
+        if (at >= 0) image.replaceWith(pictures.splice(at, 1)[0]);
+      }
+    }
+    signed.set(node, { key, sign });
+    return node;
+  }));
+}
+/// The same for a pane that is a list of rows, by where each stands.
+const settleRows = (host, made, sign = "") =>
+  settle(host, [...made.children].map((node, index) => ({ key: index, sign, node })));
+
 function brainPortrait(className, source = "orochi-brain-team.png") {
+  return carried(`portrait\n${className}\n${source}`, () => makePortrait(className, source));
+}
+function makePortrait(className, source) {
   const portrait = text("img", className);
   portrait.src = source;
   portrait.alt = "";
@@ -3570,6 +3959,17 @@ function projectLaunchCard(item) {
 
 function drawTimeline(thread, said = []) {
   const host = el("timeline");
+  redraw(host, conversationBasis(thread), () => drawTimelineIn(host, thread, said), state.timelineThread !== thread.thread.id);
+}
+/// What any part of a conversation may show besides its own rows: who everyone is called, the
+/// folder paths are told from, and the icons.
+function conversationBasis(thread) {
+  return JSON.stringify([
+    thread.thread.id, state.thread, state.cwd, state.resident?.name, state.icons, thread.thread.names,
+    (state.members || []).map((m) => [m.name, m.display_name, m.org_role]),
+  ]);
+}
+function drawTimelineIn(host, thread, said) {
   const logins = collectLogins(thread.items);
   state.conversationLogins = logins;
   const lastTurn = thread.items.at(-1)?.turn;
@@ -3584,33 +3984,40 @@ function drawTimeline(thread, said = []) {
   // under a "New" line that stays while it is open; at the bottom when nothing came.
   if (opened) state.since = { thread: thread.thread.id, at: thread.thread.seen_at ?? null };
   const lastOpen = state.since?.thread === thread.thread.id ? state.since.at : null;
-  host.replaceChildren();
+  const page = new Frame(host);
   let turn = null;
   let pending = [];
   let notes = [];
   let newLine = null;
   const fresh = (item) => {
     if (newLine || lastOpen == null || !turn || !((item.at ?? 0) > lastOpen)) return;
-    newLine = text("div", "new-line");
-    newLine.append(text("span", null, t("New")));
+    newLine = carried("new-line", () => {
+      const line = text("div", "new-line");
+      line.append(text("span", null, t("New")));
+      return line;
+    });
     // The tools and thinking folded just above a reply came with it.
-    const last = turn.children[turn.children.length - 1];
-    if (trace && last === trace) trace.before(newLine);
-    else turn.append(newLine);
+    turn.kids.splice(trace && turn.kids.at(-1) === trace ? -1 : turn.kids.length, 0, newLine);
   };
   // How a reply came about — the route, how it was chosen, the tools and the thinking — is one
   // line above it, as a chat shows a message and not the machinery behind it; it opens on a click.
   let trace = null;
+  // By the turn and its place in it: which row comes first among them changes as they arrive.
+  const slot = (what) => {
+    turn.count = (turn.count || 0) + 1;
+    return `${what}\n${turn.slot}\n${turn.count}`;
+  };
+  const open = (id, className = "turn loose") => {
+    turn = frame(id, className);
+    turn.slot = id;
+    page.append(turn);
+    return turn;
+  };
   const traced = (node, counted) => {
     if (!turn) return;
-    if (!trace || trace.parentNode !== turn) {
-      trace = document.createElement("details");
-      trace.className = "trace";
-      const head = text("summary", null);
-      head.append(drawn("chevron-right"));
-      trace.label = text("span", null, "");
-      head.append(trace.label);
-      trace.append(head);
+    if (!trace || trace.turn !== turn) {
+      trace = folded(slot("trace"), "trace");
+      trace.turn = turn;
       trace.counts = { route: null, thought: false, tools: 0, notes: 0 };
       turn.append(trace);
     }
@@ -3618,7 +4025,7 @@ function drawTimeline(thread, said = []) {
     const c = Object.assign(trace.counts, { ...counted, route: counted.route ?? trace.counts.route,
       thought: trace.counts.thought || Boolean(counted.thought),
       tools: trace.counts.tools + (counted.tools || 0), notes: trace.counts.notes + (counted.notes || 0) });
-    trace.label.textContent = [
+    trace.words = [
       c.route,
       [c.thought ? t("Thought") : null, c.tools ? `${c.tools} tool call${c.tools > 1 ? "s" : ""}` : null].filter(Boolean).join(", "),
       c.notes ? `${c.notes} routing note${c.notes > 1 ? "s" : ""}` : null,
@@ -3626,13 +4033,13 @@ function drawTimeline(thread, said = []) {
   };
   const flush = () => {
     if (pending.length) {
-      traced(work(pending), {
+      traced(work(pending, slot("work")), {
         tools: pending.filter((i) => i.kind === "tool_call").length,
         thought: pending.some((i) => i.kind === "thought"),
       });
     }
     pending = [];
-    if (notes.length) traced(aside(notes), { notes: notes.length });
+    if (notes.length) traced(aside(notes, slot("notes")), { notes: notes.length });
     notes = [];
   };
   // What the reply is spoken by: the lead is the lead whatever phase or role it took this turn.
@@ -3666,6 +4073,7 @@ function drawTimeline(thread, said = []) {
     const role = roles.get(name);
     return role && leadRoles.has(role) ? "lead" : role || name;
   };
+  const assigned = [...new Set(said.filter((l) => l.via === "handoff" && l.member).map((l) => l.member))];
   const barred = new Set();
   const bar = (name) => {
     if (barred.has(lowered(name))) return;
@@ -3684,6 +4092,7 @@ function drawTimeline(thread, said = []) {
   // in its own name; everything it said on the way is its thread's.
   const reports = reportsOf(thread);
   const asides = asidesOf(thread);
+  const isOwn = turnsOwn(thread);
   let doing = "";
   // A post of the person's that also became a turn (it named the lead too, or the host took
   // it as a note after it was queued) is drawn once, as the turn.
@@ -3709,10 +4118,7 @@ function drawTimeline(thread, said = []) {
       if (key && item.via !== "handoff" && !item.broadcast) {
         if (!handedOff.has(key) && !barred.has(key)) {
           flush();
-          if (!turn) {
-            turn = text("div", "turn loose");
-            host.append(turn);
-          }
+          if (!turn) open(`loose\n${item.seq}`);
           bar(item.member);
           voice = null;
         }
@@ -3723,8 +4129,7 @@ function drawTimeline(thread, said = []) {
       // What the person writes starts a block of its own, as a message they typed starts a
       // turn: what answers it follows it, not the end of whatever came before.
       if (!turn || item.via === "user") {
-        turn = text("div", "turn loose");
-        host.append(turn);
+        open(`loose\n${item.seq}`);
         voice = null;
       }
       if (item.via !== "user") fresh(item);
@@ -3737,7 +4142,8 @@ function drawTimeline(thread, said = []) {
         : item.whom === "you" ? `to ${t("you")}`
         : item.whom === "channel" ? null : `to ${speaker(item.whom)}`;
       turn.append(
-        post(
+        keptPost(
+          `said\n${item.seq}`,
           {
             who, to, model: item.model, at: item.at, text: item.text, mine: item.via === "user",
             agent: item.agent, provider: item.provider, mentions: item.mentions,
@@ -3754,14 +4160,13 @@ function drawTimeline(thread, said = []) {
     }
     // A blocked member asks the person in the channel as well as its own
     // thread. Do this before filtering out the member's private work notes.
+    // How long each part of the wait took; the wait itself is drawn while it lasts.
+    if (item.kind === "stage") continue;
     if (loginNote(item)) {
       if (!logins.posts.has(item.seq)) continue;
       flush();
       end();
-      if (!turn) {
-        turn = text("div", "turn loose");
-        host.append(turn);
-      }
+      if (!turn) open(`loose\n${item.seq}`);
       fresh(item);
       turn.append(loginPost(thread, item));
       voice = null;
@@ -3773,13 +4178,13 @@ function drawTimeline(thread, said = []) {
     // A member's own working notes are its thread's; what it had to say reached the channel
     // as a post or stands in its thread.
     const directReply = item.kind === "agent_message" && item.member && repliesInChannel.has(item.seat_id);
-    if (!directReply && !reports.has(item) && (item.member || (item.lane != null && item.lane > 0))) continue;
+    if (!directReply && !reports.has(item) && !isOwn(item)) continue;
     // What the lead said to a member is a reply in that member's thread.
     const split = item.kind === "agent_message" ? asides.get(item.seq) : null;
     if (split && !split.rest) continue;
     if (item.kind === "user_message") {
       flush();
-      turn = text("div", "turn");
+      open(`turn\n${item.turn}\n${item.seq}`, "turn");
       turn.dataset.turn = item.turn;
       turns.set(item.turn, turn);
       // A turn Orochi wrote to hand the helpers' results back is not the person's: one line
@@ -3788,13 +4193,11 @@ function drawTimeline(thread, said = []) {
       // A routine's wake, or the greeting asked of an assistant just turned on, is Orochi's
       // text, not something anyone said: what it produced is the reply under it.
       if (origin === "routine" || origin === "greeting" || origin === "persist") {
-        host.append(turn);
         voice = null;
         continue;
       }
       if (origin === "background" || origin === "merge" || origin === "mail") {
-        turn.append(reportsLine(origin, item.text, thread, said));
-        host.append(turn);
+        turn.append(drawnFrom(`reports\n${item.seq}`, [origin, item.text, assigned], () => reportsLine(origin, item.text, thread, said)));
         voice = null;
         continue;
       }
@@ -3802,27 +4205,22 @@ function drawTimeline(thread, said = []) {
       const who = brainHandoff ? "Orochi Brain" : "you";
       turn.append(
         // A press of a surface's button is the person's message with the action under it.
-        post({ who, at: item.at, text: A2UI.spoken(item.text), mine: who === "you" }, false),
+        keptPost(`asked\n${item.seq}`, { who, at: item.at, text: A2UI.spoken(item.text), mine: who === "you", files: sentFiles(item) }, false),
       );
-      host.append(turn);
       voice = who;
       continue;
     }
     if (item.kind === "brain_check_report" && item.data?.updates?.length) {
       flush();
       end();
-      turn = text("div", "turn");
+      open(`turn\n${item.turn}\n${item.seq}`, "turn");
       turn.dataset.turn = item.turn;
-      turn.append(brainCheckReport(item));
-      host.append(turn);
+      turn.append(drawnFrom(`report\n${item.seq}`, item, () => brainCheckReport(item)));
       turn = null;
       voice = null;
       continue;
     }
-    if (!turn) {
-      turn = text("div", "turn loose");
-      host.append(turn);
-    }
+    if (!turn) open(`loose\n${item.seq}`);
     if (item.kind === "thought" || item.kind === "tool_call") {
       pending.push(item);
       continue;
@@ -3833,7 +4231,7 @@ function drawTimeline(thread, said = []) {
       flush();
       fresh(item);
       end();
-      turn.append(trouble(item));
+      turn.append(drawnFrom(`trouble\n${item.seq}`, item.text, () => trouble(item)));
       voice = null;
       continue;
     }
@@ -3848,9 +4246,9 @@ function drawTimeline(thread, said = []) {
       flush();
       fresh(item);
       end();
-      (turns.get(item.turn) || turn).append(
-        item.kind === "brain_action" ? brainActionCard(item) : projectLaunchCard(item),
-      );
+      const project = item.kind === "brain_action" && state.navigationProjects.find((row) => row.id === item.data.project);
+      (turns.get(item.turn) || turn).append(drawnFrom(`card\n${item.seq}`, [item, project], () =>
+        item.kind === "brain_action" ? brainActionCard(item) : projectLaunchCard(item)));
       voice = null;
       continue;
     }
@@ -3860,28 +4258,28 @@ function drawTimeline(thread, said = []) {
     if (item.failed && item.text) {
       flush();
       end();
-      if (!turn) {
-        turn = text("div", "turn loose");
-        host.append(turn);
-      }
-      turn.append(aside([item], t("an attempt that failed, and what it said")));
+      if (!turn) open(`loose\n${item.seq}`);
+      turn.append(aside([item], `attempt\n${item.seq}`, t("an attempt that failed, and what it said")));
       voice = null;
       continue;
     }
     flush();
     if (item.kind === "route") {
       const d = item.data || {};
-      traced(chip(item), { route: [d.agent, d.model, d.reasoning].filter(Boolean).join(" · ") });
+      traced(drawnFrom(`route\n${item.seq}`, d, () => chip(item)), { route: [d.agent, d.model, d.reasoning].filter(Boolean).join(" · ") });
     } else if (item.kind === "agent_message") {
       fresh(item);
       end();
       const report = reports.has(item);
       const who = directReply || report ? item.member : "lead";
       const work = who === "lead" ? duty(item.role) : "";
-      const node = post(
+      const node = keptPost(
+        `reply\n${item.seq}`,
         {
           who, duty: work, model: item.model, at: item.at, text: report ? brief(withoutStatus(item.text)) : withoutStatus(split?.rest || item.text),
           agent: item.agent, provider: item.provider, openMember: report && item.member,
+          // Only what it names: a picture arriving is no reason to draw the turn's other posts again.
+          shown: thread.items.filter((i) => i.kind === "media" && i.turn === item.turn && i.data?.name && item.text.includes(i.data.name)).map((i) => i.data.name),
         },
         voice === who && doing === work && !report,
       );
@@ -3893,7 +4291,7 @@ function drawTimeline(thread, said = []) {
     else if (item.kind === "checks") {
       fresh(item);
       end();
-      turn.append(checks(item));
+      turn.append(drawnFrom(`checks\n${item.seq}`, item.data, () => checks(item)));
     } else if (item.kind === "media") {
       fresh(item);
       end();
@@ -3901,7 +4299,7 @@ function drawTimeline(thread, said = []) {
     } else if (item.kind === "surface" && item.data?.components && surfaceAt.get(item.data.surfaceId) === item.seq) {
       fresh(item);
       end();
-      turn.append(surface(item, item.seq > lastSaid));
+      turn.append(keptSurface(item, item.seq > lastSaid));
     }
 
   }
@@ -3914,13 +4312,11 @@ function drawTimeline(thread, said = []) {
   for (const [id, node] of turns) {
     if (id === running) continue;
     // A member continued later sits under the turn it first ran in; its work is not that turn's.
-    const own = thread.items.filter((i) => i.turn === id && !i.member && !(i.lane > 0) &&
-      !(i.lane == null && (i.kind === "note" || i.kind === "unavailable")));
+    const own = thread.items.filter((i) => i.turn === id && isOwn(i) &&
+      i.kind !== "stage" && !(i.lane == null && (i.kind === "note" || i.kind === "unavailable")));
     if (own.length < 2) continue;
-    const foot = text("div", "turn-foot");
     const first = own[0].at;
     const last = own.at(-1).at;
-    foot.append(drawn("clock"));
     // A message that sat before anything took it up was waiting, not being worked on: one
     // that waited 36 minutes for a host read as 37 minutes of work. Choosing a route is work,
     // so only a gap of a minute or more before the first thing done is taken out and named.
@@ -3928,39 +4324,41 @@ function drawTimeline(thread, said = []) {
     const waited = begun - first >= 60000 ? begun - first : 0;
     const waitedFor = waited ? ` · ${t("waited")} ${span(waited)}` : "";
     const finish = logins.turns.has(id) ? hhmm(last) : `${t("done")} ${hhmm(last)}`;
-    foot.append(text("span", null, `${t("Worked for")} ${span(last - first - waited)}${waitedFor} · ${finish}`));
+    const worked = `${t("Worked for")} ${span(last - first - waited)}${waitedFor} · ${finish}`;
     const files = thread.files.filter((f) => f.turn === id).length;
-    if (files) {
-      const link = text("button", "files", `${files} ${t(files === 1 ? "file changed" : "files changed")}`);
-      link.type = "button";
-      link.addEventListener("click", () => {
-        state.scope = "turn";
-        showPane("changes");
-      });
-      foot.append(link);
-    }
     const context = own.filter((i) => i.kind === "context").at(-1)?.data;
-    if (context?.used && context?.size) {
-      const share = Math.round((context.used / context.size) * 100);
-      foot.append(text("span", "context", `${t("context")} ${Math.round(context.used / 1000)}k / ${Math.round(context.size / 1000)}k (${share}%)`));
-    }
-    node.append(foot);
+    node.append(drawnFrom(`foot\n${id}`, [worked, files, context], () => turnFoot(worked, files, context)));
   }
   // Sending starts a process, which has to find its agents and choose one before anything it
   // says can be written down. That is the longest a person waits with nothing to read, so the
   // window says what is happening rather than sitting still.
-  if (thread.thread.status === "working") {
+  const starting = running || (thread.thread.status === "queued" ? thread.items.at(-1)?.turn : null);
+  const steps = starting && ["working", "queued"].includes(thread.thread.status) ? startSteps(thread, starting) : null;
+  if (steps && thread.items.every((i) => i.turn === starting)) {
+    // A conversation's first message waits longest, on several things one after another.
+    const rows = [...(openedWith.get(thread.thread.id) || []), ...steps];
+    const live = frame("live", "live-turn");
+    live.append(...drawnFrom("steps", rows, () => {
+      const card = text("div", "setup-steps start-steps");
+      card.append(...stepRows(rows));
+      return [card, text("p", "start-hint", t("You can send more messages while you wait."))];
+    }));
+    if (!turn) open("loose\nlive");
+    turn.append(live);
+  } else if (thread.thread.status === "working") {
     // The one doing the work is the line that says the turn is under way; everyone else in the
     // room is in the team pane, and a team of a dozen is not a dozen lines above the composer.
     const room = thread.seats.filter((s) => s.turn === running && !["done", "failed", "cancelled"].includes(s.state));
     const seats = room.length ? [room.find((s) => !s.background) || room[0]] : [];
-    const live = text("div", "live-turn");
+    const live = frame("live", "live-turn");
     if (!seats.length) {
       // A stopped sandbox VM is most of the wait when there is one: the turn says so in a note
       // (`scheduler::SANDBOX_STARTING`), and the line says it in place of the generic one.
       const vm = thread.items.some((i) => i.turn === running && i.kind === "note" && i.text?.startsWith("starting the sandbox VM"));
-      live.append(drawn("loader", "state"));
-      live.append(text("span", null, t(vm ? "Starting the sandbox VM…" : "Starting the agent…")));
+      const now = steps?.find((s) => s.state === "running");
+      const words = carried("starting-words", () => text("span", null, ""));
+      setText(words, vm ? t("Starting the sandbox VM…") : now ? `${t(now.label)}…` : t("Starting the agent…"));
+      live.append(carried("starting-mark", () => drawn("loader", "state")), words);
     } else {
       // Whether anything is happening is the question this line answers, so it moves: a
       // spinner, how long the turn has run, the call being made now, and how long since the
@@ -3969,30 +4367,28 @@ function drawTimeline(thread, said = []) {
       const first = said[0]?.at;
       const last = said.at(-1)?.at;
       for (const seat of seats) {
-        const row = text("div", "at-work");
-        row.append(drawn("loader", "state"));
-        row.append(mark(seat.role));
-        row.append(text("span", "name", memberLabel(seat.member || (seat.lead ? "lead" : seat.role))));
+        const name = memberLabel(seat.member || (seat.lead ? "lead" : seat.role));
         const work = seat.lead && !seat.member ? duty(seat.role) : "";
-        if (work) row.append(text("span", "duty", work));
+        const row = drawnFrom("at-work", [seat.role, name, work], () => {
+          const made = text("div", "at-work");
+          made.append(drawn("loader", "state"), mark(seat.role), text("span", "name", name));
+          if (work) made.append(text("span", "duty", work));
+          made.what = text("span", "what", "");
+          made.clock = text("span", "clock");
+          made.append(made.what, made.clock);
+          return made;
+        });
         const doing = seat.doing?.split("\n")[0];
-        row.append(
-          text("span", "what", seat.peer_status || doing || t(AT[seat.state] || seat.state)),
-        );
-        const clock = text("span", "clock");
-        if (first) clock.dataset.since = String(first);
-        if (last) clock.dataset.last = String(last);
-        clock.dataset.busy = String(Boolean(doing));
-        liveClock(clock);
-        row.append(clock);
+        setText(row.what, seat.peer_status || doing || t(AT[seat.state] || seat.state));
+        if (first) row.clock.dataset.since = String(first);
+        if (last) row.clock.dataset.last = String(last);
+        row.clock.dataset.busy = String(Boolean(doing));
+        liveClock(row.clock);
         live.append(row);
-        if (doing && seat.peer_status) live.append(text("div", "now", `${t("now")}: ${doing}`));
+        if (doing && seat.peer_status) live.append(drawnFrom("now", doing, () => text("div", "now", `${t("now")}: ${doing}`)));
       }
     }
-    if (!turn) {
-      turn = text("div", "turn loose");
-      host.append(turn);
-    }
+    if (!turn) open("loose\nlive");
     turn.append(live);
   }
   // A member the person is talking to directly answers like anyone in a chat: a line saying it
@@ -4001,63 +4397,179 @@ function drawTimeline(thread, said = []) {
     thread.seats.filter((s) => s.origin === "user-channel" || s.origin === "user-thread").map((s) => [s.seat_id, s]),
   );
   const mine = state.live.filter((live) => live.thread_id === thread.thread.id);
-  for (const live of mine.filter((l) => direct.get(l.seat_id)?.origin === "user-channel")) {
-    host.append(replying(direct.get(live.seat_id), live, thread));
+  // One that has the turn itself is on the live line already.
+  for (const live of mine.filter((l) => l.background && direct.get(l.seat_id)?.origin === "user-channel")) {
+    page.append(keptReplying(direct.get(live.seat_id), live, thread));
   }
   // Capture the displayed turn, so an old button cannot stop a later request.
   const requestTurn = thread.running_turn;
   const requestThread = thread.thread.id;
-  if (requestTurn && mine.some((seat) => !seat.lead && seat.turn === requestTurn)) {
-    const stopRequest = text("button", null, t("Stop everyone on this request"));
-    stopRequest.type = "button";
-    stopRequest.addEventListener("click", async () => {
-      const stopped = await call("stop_request", { thread: requestThread, turn: requestTurn });
-      if (stopped === false) report(t("This request is no longer running or has already been stopped."));
-    });
-    host.append(stopRequest);
+  if (requestTurn && mine.some((seat) => !seat.lead && seat.turn === requestTurn && !(direct.has(seat.seat_id) && !seat.background))) {
+    page.append(drawnFrom("stop-request", [requestThread, requestTurn], () => {
+      const stopRequest = text("button", null, t("Stop everyone on this request"));
+      stopRequest.type = "button";
+      stopRequest.addEventListener("click", async () => {
+        const stopped = await call("stop_request", { thread: requestThread, turn: requestTurn });
+        if (stopped === false) report(t("This request is no longer running or has already been stopped."));
+      });
+      return stopRequest;
+    }));
   }
   // Helpers still working for this conversation, each with a way to stop it.
   const helpers = mine.filter((live) => live.background && !direct.has(live.seat_id));
   if (helpers.length) {
-    const block = text("div", "seats-block");
-    const head = text("div", "head");
-    head.append(text("span", null, `${helpers.length} ${t(helpers.length === 1 ? "background agent" : "background agents")}`));
-    const all = text("button", null, t("Stop all"));
-    all.type = "button";
-    all.addEventListener("click", () => call("stop_seat", { thread: thread.thread.id, seat: null }));
-    head.append(all);
-    block.append(head);
-    for (const helper of helpers) {
-      const row = text("div", "row");
-      row.append(drawn("loader", "state"));
-      row.append(text("span", "name", helper.role));
-      if (helper.title) row.append(text("span", "title", helper.title));
-      row.append(text("span", "since", since(helper.started_at)));
-      const stop = text("button", null, t("Stop"));
-      stop.type = "button";
-      stop.addEventListener("click", () => call("stop_seat", { thread: thread.thread.id, seat: helper.seat_id }));
-      row.append(stop);
-      block.append(row);
-      for (const item of tasksOf(helper)) {
-        const inner = text("div", "row task");
-        inner.append(drawn("loader", "state"));
-        inner.append(text("span", "name", t("sub-agent")));
-        if (item.title) inner.append(text("span", "title", item.title.replace(/^Task:\s*/, "")));
-        inner.append(text("span", "since", since(item.started_at)));
-        block.append(inner);
-      }
-    }
-    host.append(block);
+    const rows = helpers.map((helper) => ({
+      seat: helper.seat_id, role: helper.role, title: helper.title, since: since(helper.started_at),
+      tasks: tasksOf(helper).map((item) => ({ title: item.title, since: since(item.started_at) })),
+    }));
+    page.append(drawnFrom("helpers", rows, () => helpersBlock(thread.thread.id, rows)));
   }
   for (const prompt of state.prompts.filter((p) => p.thread_id === thread.thread.id)) {
-    host.append(askCard(prompt));
+    const from = prompt.role ? seatLabel(threadRow(prompt.thread_id), prompt.role, prompt.lead) : null;
+    page.append(drawnFrom(`ask\n${prompt.id}`, [prompt, from], () => askCard(prompt)));
   }
+  // The assistant's own bar and proposals are `drawResident`'s, which comes after.
+  const resident = (name) => (opened ? [] : [...host.children].filter((child) => child.classList.contains(name)));
+  page.kids = [...resident("resident-bar"), ...page.kids, ...resident("resident-proposals")];
+  page.settle();
   follow(host, stick, newLine, opened);
 }
+
+/// Helpers still working for this conversation, each with a way to stop it.
+function helpersBlock(thread, rows) {
+  const block = text("div", "seats-block");
+  const head = text("div", "head");
+  head.append(text("span", null, `${rows.length} ${t(rows.length === 1 ? "background agent" : "background agents")}`));
+  const all = text("button", null, t("Stop all"));
+  all.type = "button";
+  all.addEventListener("click", () => call("stop_seat", { thread, seat: null }));
+  head.append(all);
+  block.append(head);
+  for (const helper of rows) {
+    const row = text("div", "row");
+    row.append(drawn("loader", "state"));
+    row.append(text("span", "name", helper.role));
+    if (helper.title) row.append(text("span", "title", helper.title));
+    row.append(text("span", "since", helper.since));
+    const stop = text("button", null, t("Stop"));
+    stop.type = "button";
+    stop.addEventListener("click", () => call("stop_seat", { thread, seat: helper.seat }));
+    row.append(stop);
+    block.append(row);
+    for (const item of helper.tasks) {
+      const inner = text("div", "row task");
+      inner.append(drawn("loader", "state"));
+      inner.append(text("span", "name", t("sub-agent")));
+      if (item.title) inner.append(text("span", "title", item.title.replace(/^Task:\s*/, "")));
+      inner.append(text("span", "since", item.since));
+      block.append(inner);
+    }
+  }
+  return block;
+}
+
+/// How long a finished turn took and when it ended, what it changed, and how much of the
+/// agent's context it left in use.
+function turnFoot(worked, files, context) {
+  const foot = text("div", "turn-foot");
+  foot.append(drawn("clock"), text("span", null, worked));
+  if (files) {
+    const link = text("button", "files", `${files} ${t(files === 1 ? "file changed" : "files changed")}`);
+    link.type = "button";
+    link.addEventListener("click", () => {
+      state.scope = "turn";
+      showPane("changes");
+    });
+    foot.append(link);
+  }
+  if (context?.used && context?.size) {
+    const share = Math.round((context.used / context.size) * 100);
+    foot.append(text("span", "context", `${t("context")} ${Math.round(context.used / 1000)}k / ${Math.round(context.size / 1000)}k (${share}%)`));
+  }
+  return foot;
+}
+
+const keptPost = (slot, voice, run) => drawnFrom(slot, [voice, run], () => post(voice, run));
+const keptSurface = (item, live) =>
+  drawnFrom(`surface\n${item.data.surfaceId}\n${item.seq}`, [item.data, live], () => surface(item, live));
+const keptReplying = (seat, live, thread) =>
+  drawnFrom(`replying\n${live.seat_id}`, [seat.member || seat.role, live.agent, live.provider, live.model], () => replying(seat, live, thread));
 
 /// Past this long without a word or a call from the agent, and with no call under way, the
 /// live line says so: a turn that is stuck and one that is thinking look the same otherwise.
 const QUIET_MS = 2 * 60 * 1000;
+
+/// What a turn waits for before its agent says anything, in the order it happens. `sandbox` is
+/// listed only once it has begun: most conversations have none.
+const START_STEPS = [
+  ["open", "Preparing the conversation"],
+  ["reading", "Reading the request"],
+  ["sandbox", "Preparing the sandbox"],
+  ["agents", "Choosing the agent"],
+  ["start", "Starting the agent"],
+];
+
+/// Which rows are a turn's own: its lead's, and those of a member the turn was given to in the
+/// lead's place (`decision::dispatch`), whose seat is the turn's and no background job. A seat
+/// beside it, a helper and a member answering on the side are not. The phone's copy is `turnsOwn`
+/// in `mobile/packages/core/src/timeline.ts`; keep them alike.
+const inCharge = (s) => !s.lead && !s.background && s.origin === "user-channel";
+function turnsOwn(thread) {
+  const given = new Set(thread.seats.filter(inCharge).map((s) => `${s.turn}/${s.ordinal}`));
+  return (item) => (!item.member && !(item.lane > 0)) || given.has(`${item.turn}/${item.lane}`);
+}
+
+/// Where `turn` is in that wait, or null once its lead has said or done anything (or the wait
+/// ended in trouble). Each step ends where the next began. The phone's copy is `startSteps` in
+/// `mobile/packages/core/src/timeline.ts`; keep them alike.
+function startSteps(thread, turn) {
+  if (thread.seats.some((s) => s.turn === turn && (s.lead || inCharge(s)) && (s.doing || s.peer_status))) return null;
+  const own = turnsOwn(thread);
+  const items = thread.items.filter((i) => i.turn === turn && own(i));
+  const asked = items.find((i) => i.kind === "user_message")?.at;
+  if (!asked) return null;
+  if (items.some((i) => ["agent_message", "thought", "tool_call", "plan", "media", "surface", "checks"].includes(i.kind) ||
+    (i.kind === "note" && i.status === "failed"))) return null;
+  const begun = new Map([["open", asked]]);
+  for (const i of items) if (i.kind === "stage" && !begun.has(i.text)) begun.set(i.text, i.at);
+  // A stopped VM is most of that wait, and is said as what it is.
+  const vm = items.find((i) => i.kind === "note" && i.text?.startsWith("starting the sandbox VM"));
+  if (vm && !begun.has("sandbox")) begun.set("sandbox", vm.at);
+  const route = items.find((i) => i.kind === "route");
+  if (route) begun.set("start", route.at);
+  const known = START_STEPS.filter(([key]) => begun.has(key));
+  const last = START_STEPS.indexOf(known.at(-1));
+  return START_STEPS.flatMap(([key, label], index) => {
+    if (begun.has(key)) {
+      const next = known[known.findIndex(([k]) => k === key) + 1];
+      const detail = key === "start" ? route.data?.agent : "";
+      return [{ key, label: key === "sandbox" && vm && !next ? "Starting the sandbox VM…" : label, detail, from: begun.get(key), to: next ? begun.get(next[0]) : null, state: next ? "done" : "running" }];
+    }
+    return index > last && key !== "sandbox" ? [{ key, label, state: "pending" }] : [];
+  });
+}
+
+/// The rows of a wait: what is done and how long it took, what is running, what is to come.
+function stepRows(steps) {
+  return steps.map((step) => {
+    const row = text("div", `setup-step ${step.state}`);
+    const sign = text("span", "mark");
+    if (step.state === "done") sign.append(drawn("check"));
+    const clock = text("span", "clock");
+    if (step.state === "running") {
+      clock.dataset.since = String(step.from);
+      liveClock(clock);
+    } else if (step.state === "done" && step.to - step.from >= 1000) {
+      clock.textContent = span(step.to - step.from);
+    }
+    row.append(sign, text("span", "name", step.detail ? `${t(step.label)} · ${step.detail}` : t(step.label)), clock);
+    return row;
+  });
+}
+
+/// What the window did itself to open a conversation, by thread: its worktree and its sandbox
+/// are made before there is a conversation to record them in.
+const openedWith = new Map();
 
 /// The live line's clock, from the times it carries: how long the turn has run and how long
 /// since the agent last showed anything. Touched every second, without redrawing the turn.
@@ -4278,12 +4790,73 @@ function post(voice, run) {
   }
   const body = text("div", "body");
   chipped = new Set((voice.mentions || []).flatMap((name) => [name, memberOf(name)?.display_name, givenIn(state.view?.thread, name)].filter(Boolean).map(lowered)));
-  body.append(voice.content || markdown(voice.text));
+  const inPost = voice.mine && voice.text ? sentInPost(voice.text) : { text: voice.text, files: [] };
+  const files = [...(voice.files || []), ...inPost.files];
+  previews = voice.mine ? null : previewsUnder(body, voice);
+  body.append(voice.content || markdown(inPost.text));
+  previews = null;
   chipped = new Set();
+  if (files.length) body.append(sentRow(files));
   node.append(body);
   if ((voice.mentions || []).includes("you")) node.dataset.mentionsYou = "true";
   if (voice.text) menuOn(node, () => messageMenu(voice), { selectable: true });
   return node;
+}
+
+/// The files the person sent with a message, as media where the store keeps their bytes. A
+/// pasted file is stored under its hash, so one sent before the hash was written down is found
+/// by its path. The phone's copy is `sentFiles` in `mobile/packages/core/src/media.ts`.
+function sentFile(file) {
+  const name = file.name || String(file.path || "").split(/[\\/]/).pop();
+  const pasted = /[\\/]uploads[\\/]([0-9a-f]{64})\.\w+$/.exec(file.path || "")?.[1];
+  const kind = file.kind || (file.image ? "image" : mediaKind(name));
+  const sha = file.sha || (kind && pasted) || null;
+  // A pasted file has no name of its own, only its hash.
+  return { ...file, name: /^[0-9a-f]{64}\./.test(name) ? "" : name, kind, sha, kept: true };
+}
+const sentFiles = (item) => (item.data?.attachments || []).map(sentFile);
+
+/// A post to a member carries its files as lines of its text (`say_with`): those lines, and
+/// the words without them.
+function sentInPost(body) {
+  const files = [];
+  const words = body.replace(/\n\[(image|file): ([^\n]+)\](?=\n\[(?:image|file): |$)/g, (_, what, path) => {
+    files.push(sentFile({ path, image: what === "image" }));
+    return "";
+  });
+  return { text: words, files };
+}
+
+function sentRow(files) {
+  const row = text("div", "sent-files");
+  const thread = state.view?.thread?.id || state.thread;
+  for (const file of files) {
+    const label = file.name || t(file.kind === "image" ? "Image" : "File");
+    const chip = () => {
+      const node = text("span", "outgoing-file");
+      if (file.path) node.title = file.path;
+      node.append(drawn(file.image ? "image" : "file"), text("span", "name", label));
+      if (file.bytes) node.append(text("span", "bytes", size(file.bytes)));
+      return node;
+    };
+    if (!file.sha) {
+      row.append(chip());
+      continue;
+    }
+    row.append(carried(`sent\n${thread}\n${JSON.stringify(file)}`, () => sentFigure({ ...file, name: label }, thread, chip)));
+  }
+  return row;
+}
+
+function sentFigure(file, thread, chip) {
+  const figure = text("figure", "media-card");
+  figure.dataset.sha = file.sha;
+  const media = mediaElement(file, thread);
+  media.addEventListener("click", () => openMediaTab(file));
+  // The bytes may be gone: what was sent is still named.
+  media.addEventListener("error", () => figure.replaceChildren(chip()));
+  figure.append(media);
+  return figure;
 }
 
 /// What to call a seat. A mailbox peer is named after the directory it started in and four
@@ -5028,6 +5601,17 @@ function askSpawn(root, found, worktree, pinned = false) {
       busy = true;
       el("spawn-error").hidden = true;
       const making = !ready().includes(choice);
+      const steps = [
+        ...(making ? [{ label: firstSandbox() ? "Setting up the sandbox host and the sandbox" : "Creating the sandbox", state: "pending" }] : []),
+        { label: useWorktree ? "Creating the worktree" : "Opening the conversation", state: "pending" },
+      ];
+      const step = (index) => {
+        if (steps[index - 1]) Object.assign(steps[index - 1], { state: "done", to: Date.now() });
+        if (steps[index]) Object.assign(steps[index], { state: "running", from: Date.now() });
+        el("spawn-steps").replaceChildren(...stepRows(steps));
+      };
+      el("spawn-steps").hidden = !making && !useWorktree;
+      step(0);
       draw();
       if (making) {
         // The first sandbox also sets up the host: Lima, the VM and the image come down now.
@@ -5044,8 +5628,12 @@ function askSpawn(root, found, worktree, pinned = false) {
       try {
         if (making) {
           await invoke("place", { root, mode: choice, docker: docker && (choice === "container" || choice === "runner") });
+          step(1);
         }
         const id = await invoke("new_thread", args);
+        step(steps.length);
+        el("spawn-steps").hidden = true;
+        openedWith.set(id, steps.filter((s) => s.label !== "Opening the conversation"));
         await adoptIssue(id);
         const stored = lastPlaces();
         stored[root] = choice;
@@ -5057,6 +5645,7 @@ function askSpawn(root, found, worktree, pinned = false) {
           await refresh(true);
         }
       } catch (error) {
+        el("spawn-steps").hidden = true;
         el("spawn-error").textContent = String(error);
         el("spawn-error").hidden = false;
         busy = false;
@@ -6049,8 +6638,10 @@ function openThread() {
 // actually write: headings, paragraphs, lists, code, emphasis, links, media, quotes, tables, rules.
 function markdown(source) {
   const host = text("div", "md");
-  const lines = String(source ?? "").replace(/\r\n?/g, "\n").split("\n");
-  blocks(lines, host);
+  const written = String(source ?? "").replace(/\r\n?/g, "\n");
+  nearby = foldersIn(written);
+  blocks(written.split("\n"), host);
+  nearby = [];
   return host;
 }
 
@@ -6206,18 +6797,18 @@ let chipped = new Set();
 
 /// Text with the mentions of the post in hand drawn as chips.
 function plain(host, value) {
-  if (!chipped.size) return host.append(document.createTextNode(value));
+  if (!chipped.size) return words(host, value);
   let at = 0;
   for (const match of value.matchAll(/(?<![\p{L}\p{N}_.@-])@([\p{L}\p{N}_.-]+)/gu)) {
     const name = match[1].replace(/[_.-]+$/, "");
     if (!chipped.has(lowered(name))) continue;
-    if (match.index > at) host.append(document.createTextNode(value.slice(at, match.index)));
+    if (match.index > at) words(host, value.slice(at, match.index));
     const chip = text("span", "mention-chip", `@${name}`);
     if (lowered(name) === "you") chip.dataset.you = "true";
     host.append(chip);
     at = match.index + name.length + 1;
   }
-  if (at < value.length) host.append(document.createTextNode(value.slice(at)));
+  if (at < value.length) words(host, value.slice(at));
 }
 
 /// Code, links, images, bold, italic and strikethrough within one line, as DOM elements.
@@ -6229,7 +6820,11 @@ function inline(line, host) {
     if (match.index > at) plain(host, line.slice(at, match.index));
     at = match.index + match[0].length;
     if (match[1]) {
-      host.append(text("code", null, match[2].trim()));
+      const said = match[2].trim();
+      const code = text("code", null, said);
+      if (/^https?:\/\/[^\s<>]+$/i.test(said)) pressable(code, (at) => chooseAddress(at, said));
+      else offerPath(code, said);
+      host.append(code);
     } else if (match[3] !== undefined) {
       host.append(link(match[3], match[4].replace(/^<|>$/g, ""), match[0].startsWith("!")));
     } else if (match[5] || match[6]) {
@@ -6332,6 +6927,12 @@ function goTo(place) {
 }
 
 function link(label, target, imageSyntax = false) {
+  // One the message links to is drawn at the link.
+  if (previews && (imageSyntax || mediaKind(target))) previews.seen.add(fileTarget(target)?.path);
+  if (appLink(target) || !(imageSyntax || mediaKind(target))) return makeLink(label, target, imageSyntax);
+  return carried(`link\n${state.thread}\n${imageSyntax}\n${label}\n${target}`, () => makeLink(label, target, imageSyntax));
+}
+function makeLink(label, target, imageSyntax) {
   const place = appLink(target);
   if (place) {
     const open = text("button", "app-link", `${label || target} ›`);
@@ -6348,30 +6949,44 @@ function link(label, target, imageSyntax = false) {
   if (file && thread) {
     const button = text("button", "attachment-file", label || file.path);
     button.type = "button";
-    button.addEventListener("click", () => {
-      if (state.thread === thread) showFiles(file.path, file.line);
+    pressable(button, async (at) => {
+      const found = await locate(thread, file.path);
+      if (state.thread !== thread) return;
+      if (found) choosePlace(at, thread, found, file.line);
+      else openMenu(at, [{ head: `${file.path} — ${t("not there")}` }, { key: "copy", label: "Copy path", icon: "copy", run: () => copyText(file.path) }]);
     });
     host.append(button);
-  } else if (!kind && /^https?:\/\//i.test(target)) {
-    // A web address opens in the conversation's own browser, beside it, not in another app.
+  } else if (!imageSyntax && /^(?:https?:\/\/|mailto:)./i.test(target)) {
     const open = text("a", "web-link", label || target);
     open.setAttribute("href", target);
-    open.addEventListener("click", (event) => {
-      event.preventDefault?.();
-      openWebLink(target);
-    });
-    host.append(open);
+    host.append(pressable(open, (at) => chooseAddress(at, target)));
   } else {
-    host.append(text("span", null, label || target));
+    const said = text("span", null, label || target);
+    // A file of this machine outside the conversation's folder.
+    if (!imageSyntax && /^(?:file:\/\/)?~?\//i.test(target)) offerPath(said, target.replace(/^file:\/\//i, ""));
+    host.append(said);
   }
   if (!kind || (!file && !remoteMedia(target))) return host;
+  let missing = null;
+  const failed = () => {
+    if (missing) return;
+    missing = text("span", "attachment-error", t("Preview unavailable"));
+    host.append(missing);
+  };
+  let shown = null;
+  let node = null;
   const draw = (src) => {
+    missing?.remove();
+    missing = null;
+    shown = src;
     const media = document.createElement(kind === "image" ? "img" : kind);
+    node = media;
     media.className = "attachment-media";
     media.setAttribute("src", src);
     media.addEventListener("error", () => {
-      media.remove();
-      host.append(text("span", "attachment-error", t("Preview unavailable")));
+      (kind === "image" ? media.parentNode : media)?.remove();
+      node = null;
+      failed();
     });
     if (kind === "image") {
       media.setAttribute("alt", label || target);
@@ -6379,7 +6994,7 @@ function link(label, target, imageSyntax = false) {
       const button = text("button", "attachment-image");
       button.type = "button";
       button.setAttribute("aria-label", t("Image preview"));
-      button.addEventListener("click", () => enlargeImage(src, label || target, button));
+      button.addEventListener("click", () => enlargeImage(shown, label || target, button));
       button.append(media);
       host.append(button);
     } else {
@@ -6389,10 +7004,22 @@ function link(label, target, imageSyntax = false) {
     }
   };
   if (file && thread) {
-    localMedia(thread, file.path).then((result) => {
-      if (result?.data && result.mime.startsWith(`${kind}/`)) draw(result.data);
-      else host.append(text("span", "attachment-error", t("Preview unavailable")));
-    });
+    const usable = (result) => result?.data && result.mime.startsWith(`${kind}/`);
+    let readAt = Date.now();
+    localMedia(thread, file.path).then((result) => (usable(result) ? draw(result.data) : failed()));
+    // Kept, it still follows its file: a picture written over is swapped in place, the old one
+    // standing until the new one has been read, and one that was missing is looked for again. A
+    // recording being watched is left be.
+    host.refreshMedia = () => {
+      if ((kind !== "image" && node) || Date.now() - readAt < 5000) return;
+      readAt = Date.now();
+      localMedia(thread, file.path).then((result) => {
+        if (!usable(result) || result.data === shown) return;
+        if (!node) return draw(result.data);
+        shown = result.data;
+        node.setAttribute("src", shown);
+      });
+    };
   } else {
     draw(target);
   }
@@ -6449,8 +7076,7 @@ showAccountRefresh(false);
 accountRefresh.addEventListener("click", () => refreshAccountUsage());
 
 function drawStatus() {
-  const host = el("accounts");
-  host.replaceChildren();
+  const host = text("div");
   const byAgent = new Map();
   for (const row of state.agents) {
     const known = byAgent.get(row.agent) || { agent: row.agent, cooling: 0, window: null, own: [], tiers: [], credits: new Map() };
@@ -6519,8 +7145,8 @@ function drawStatus() {
     if (!PEER) node.addEventListener("click", () => openPanel("agents"));
     host.append(node);
   }
-  const counts = el("counts");
-  counts.replaceChildren();
+  settleRows(el("accounts"), host);
+  const counts = text("div");
   const threads = state.projects.flatMap((p) => p.threads);
   const count = (status) => threads.filter((th) => th.status === status).length;
   const needs = count("needs_you");
@@ -6536,6 +7162,7 @@ function drawStatus() {
     button.addEventListener("click", () => openPanel("activity"));
     counts.append(button);
   }
+  settleRows(el("counts"), counts);
   el("activity-count").textContent = needs ? String(needs) : "";
 }
 
@@ -7034,8 +7661,11 @@ function developmentRow(host, group, seatsById) {
 }
 
 function drawTeam(thread, development) {
-  const host = el("roster");
-  host.replaceChildren();
+  const host = text("div");
+  teamRows(host, thread, development);
+  settleRows(el("roster"), host);
+}
+function teamRows(host, thread, development) {
   if (!thread.seats.length && !development?.routes?.length) {
     host.append(text("p", "empty", t("No one is seated yet.")));
     return;
@@ -7187,6 +7817,15 @@ async function drawChanges(thread) {
     state.scope === "turn"
       ? thread.files
       : (await call("tree_files", { thread: id, scope: state.scope })) || [];
+  if (state.scope === "turn" && files.length) {
+    // What a turn said it changed does not change under it: a patch being read stays open.
+    redraw(host, id, () => arrange(host, files.flatMap((file) => drawnFrom(`file\n${file.turn}\n${file.path}`, file, () => {
+      const rows = [];
+      changeRow({ append: (...nodes) => rows.push(...nodes) }, thread, file, { scope: "turn" });
+      return rows;
+    }))));
+    return;
+  }
   host.replaceChildren();
   if (!files.length) {
     host.append(
@@ -7520,6 +8159,11 @@ function threadBar(thread, name, said = state.said || []) {
   const asides = asidesTo(thread, name);
   const replies = (m ? m.replies : rows.length) + asides.length;
   const last = Math.max(m?.last_reply_at ? m.last_reply_at * 1000 : rows.at(-1)?.at ?? 0, asides.at(-1)?.at ?? 0) || null;
+  const faces = rows.map((row) => [row.role || row.who, row.agent, row.provider, row.model]);
+  return drawnFrom(`bar\n${lowered(name)}`, [name, m, needsLogin(m), faces, replies, last && since(last)],
+    () => makeThreadBar(name, m, rows, replies, last));
+}
+function makeThreadBar(name, m, rows, replies, last) {
   const node = text("button", "thread-bar");
   node.type = "button";
   node.dataset.member = name;
@@ -7540,6 +8184,7 @@ function threadBar(thread, name, said = state.said || []) {
   const status = memberState(m);
   const pill = text("span", "pill", status.label);
   pill.dataset.tone = status.tone;
+  pill.title = status.label;
   node.append(pill);
   if (m?.needs) node.append(text("span", "needs", t(NEEDS[m.needs] || m.needs)));
   node.addEventListener("click", () => showMember(name));
@@ -7669,7 +8314,7 @@ async function drawMember(thread, snapshot) {
   const m = memberOf(name);
   const head = el("member-title");
   head.replaceChildren();
-  head.append(face(m?.agent, m?.provider, m?.model));
+  redraw(head, "", () => head.append(face(m?.agent, m?.provider, m?.model)));
   const label = text("span", "name", memberLabel(name));
   label.title = label.textContent;
   head.append(label);
@@ -7702,19 +8347,23 @@ async function drawMember(thread, snapshot) {
   const opened = state.memberThread !== `${thread.thread.id}:${name}`;
   state.memberThread = `${thread.thread.id}:${name}`;
   const stick = opened || host.scrollTop + host.clientHeight >= host.scrollHeight - 40;
-  host.replaceChildren();
+  redraw(host, conversationBasis(thread), () => drawMemberIn(host, thread, { name, key, mine, m, said, team, stick }), opened);
+}
+
+function drawMemberIn(host, thread, { name, key, mine, m, said, team, stick }) {
+  const page = new Frame(host);
 
   // The parent: what the lead asked of the member.
   const handoffs = said.filter((l) => l.via === "handoff" && mine(l));
   const parent = handoffs[0];
   const lead = leadOf(thread);
-  const top = text("div", "thread-parent");
+  const top = frame("parent", "thread-parent");
   if (parent) {
-    top.append(post({ who: named(parent), at: parent.at, text: parent.text, agent: parent.agent || lead.agent, provider: parent.provider || lead.provider, mentions: parent.mentions }, false));
+    top.append(keptPost("assignment", { who: named(parent), at: parent.at, text: parent.text, agent: parent.agent || lead.agent, provider: parent.provider || lead.provider, mentions: parent.mentions }, false));
   } else if (m?.title) {
-    top.append(post({ who: lead.name, text: `@${name} ${m.title}`, agent: lead.agent, provider: lead.provider }, false));
+    top.append(keptPost("assignment", { who: lead.name, text: `@${name} ${m.title}`, agent: lead.agent, provider: lead.provider }, false));
   }
-  host.append(top);
+  page.append(top);
 
   // The thread: replies and the member's seats' work in the order they happened.
   const lines = [
@@ -7732,20 +8381,22 @@ async function drawMember(thread, snapshot) {
     const after = items.slice(index + 1).find((x) => x.kind === "route" || x.kind === "agent_message");
     if (!after || after.kind === "route") lastMessage.add(item);
   });
-  const body = text("div", "thread-lines");
+  const body = frame("lines", "thread-lines");
+  let folds = 0;
+  const divider = (line, words) => drawnFrom(`divider\n${line.seq}`, words, () => text("div", "thread-divider", words));
   let pending = [];
   let routed = false;
   let voice = null;
   const flush = () => {
-    if (pending.length) body.append(work(pending));
+    if (pending.length) body.append(work(pending, `work\n${++folds}`));
     pending = [];
   };
   let againAt = -Infinity;
   for (const line of lines) {
     if (line.k === "again") {
       flush();
-      body.append(text("div", "thread-divider", `${t("continued at")} ${hhmm(line.at)}`));
-      body.append(post({ who: named(line), at: line.at, text: line.text, agent: line.agent || lead.agent, provider: line.provider || lead.provider, mentions: line.mentions }, false));
+      body.append(divider(line, `${t("continued at")} ${hhmm(line.at)}`));
+      body.append(keptPost(`again\n${line.seq}`, { who: named(line), at: line.at, text: line.text, agent: line.agent || lead.agent, provider: line.provider || lead.provider, mentions: line.mentions }, false));
       againAt = line.at;
       voice = null;
       continue;
@@ -7753,7 +8404,7 @@ async function drawMember(thread, snapshot) {
     if (line.k === "said") {
       flush();
       const who = named(line);
-      body.append(post({ who, at: line.at, text: line.text, mine: line.via === "user", agent: line.agent, provider: line.provider, model: line.model, mentions: line.mentions }, voice === who));
+      body.append(keptPost(`said\n${line.seq}`, { who, at: line.at, text: line.text, mine: line.via === "user", agent: line.agent, provider: line.provider, model: line.model, mentions: line.mentions }, voice === who));
       voice = who;
       continue;
     }
@@ -7772,36 +8423,40 @@ async function drawMember(thread, snapshot) {
       if (routed && line.at - againAt > 120000) {
         const d = line.data || {};
         const where = [d.agent, d.model, d.reasoning].filter(Boolean).join(" · ");
-        const divider = text("div", "thread-divider", `${t("continued at")} ${hhmm(line.at)}${where ? ` · ${where}` : ""}`);
-        body.append(divider);
+        body.append(divider(line, `${t("continued at")} ${hhmm(line.at)}${where ? ` · ${where}` : ""}`));
         voice = null;
       }
       routed = true;
     } else if (line.kind === "agent_message") {
       const who = line.role || name;
-      const node = post({ who, at: line.at, text: line.text, agent: line.agent, provider: line.provider, model: line.model }, voice === who);
-      if (lastMessage.has(line)) {
-        node.dataset.report = "true";
-        node.append(text("div", "report-tag", t("report")));
-      }
-      body.append(node);
+      const said = { who, at: line.at, text: line.text, agent: line.agent, provider: line.provider, model: line.model };
+      const run = voice === who;
+      const last = lastMessage.has(line);
+      body.append(drawnFrom(`reply\n${line.seq}`, [said, run, last], () => {
+        const node = post(said, run);
+        if (last) {
+          node.dataset.report = "true";
+          node.append(text("div", "report-tag", t("report")));
+        }
+        return node;
+      }));
       voice = who;
     } else if (line.kind === "checks") {
-      body.append(checks(line));
+      body.append(drawnFrom(`checks\n${line.seq}`, line.data, () => checks(line)));
     } else if (line.kind === "media") {
       body.append(mediaFigure(line, thread.thread.id));
     } else if (line.kind === "surface" && line.data?.components) {
-      body.append(surface(line, false));
+      body.append(keptSurface(line, false));
     }
   }
   flush();
-  if (!lines.length) body.append(text("p", "empty", t("Nothing said in this thread yet.")));
+  if (!lines.length) body.append(carried("empty", () => text("p", "empty", t("Nothing said in this thread yet."))));
   // Answering what the person wrote in this thread: said here, as in the channel.
   for (const live of (state.live || []).filter((l) => l.thread_id === thread.thread.id)) {
     const seat = thread.seats.find((s) => s.seat_id === live.seat_id);
-    if (seat?.origin === "user-thread" && lowered(seat.member) === key) body.append(replying(seat, live, thread));
+    if (seat?.origin === "user-thread" && lowered(seat.member) === key) body.append(keptReplying(seat, live, thread));
   }
-  host.append(body);
+  page.append(body);
 
   // Its worktree and trials, as the Work pane draws one lane.
   const worktrees = (team.workspaces || []).filter((w) => lowered(w.name) === key);
@@ -7809,10 +8464,14 @@ async function drawMember(thread, snapshot) {
     const trials = (team.merges || []).filter((x) => lowered(x.workspace) === key);
     const asking = (state.prompts || []).filter((p) => p.thread_id === thread.thread.id && p.kind === "apply" && lowered(p.workspace) === key);
     const { events } = workEvents(thread, worktrees, trials, asking);
-    const graph = text("div", "work-graph");
-    drawEvents(graph, thread, events.filter((e) => e.kind !== "turn"), null, worktrees);
-    host.append(graph);
+    const shown = events.filter((e) => e.kind !== "turn");
+    page.append(drawnFrom("graph", [shown, worktrees], () => {
+      const graph = text("div", "work-graph");
+      drawEvents(graph, thread, shown, null, worktrees);
+      return graph;
+    }));
   }
+  page.settle();
   follow(host, stick);
 }
 
@@ -7860,8 +8519,8 @@ function drawThreadsControl() {
   ctl.hidden = !(state.members || []).length;
   ctl.textContent = `${t("Threads")} (${list.length})`;
   ctl.dataset.needs = String(list.some((m) => m.needs || needsLogin(m)));
-  menu.replaceChildren();
-  if (!list.length) menu.append(text("p", "empty", t("No thread is running or waiting.")));
+  const rows = text("div");
+  if (!list.length) rows.append(text("p", "empty", t("No thread is running or waiting.")));
   for (const m of list) {
     const row = text("button", "threads-row");
     row.type = "button";
@@ -7872,8 +8531,9 @@ function drawThreadsControl() {
     row.append(text("span", "state", memberState(m).label));
     if (m.needs) row.append(text("span", "needs", t(NEEDS[m.needs] || m.needs)));
     row.addEventListener("click", () => showMember(m.name));
-    menu.append(row);
+    rows.append(row);
   }
+  settleRows(menu, rows);
 }
 el("threads-ctl").addEventListener("click", (event) => {
   event.stopPropagation?.();
@@ -8065,8 +8725,11 @@ const clock = (at) =>
 
 /// Who is in the room, and what each of them is doing. What they said is in the conversation.
 async function drawRoom(thread) {
-  const host = el("room");
-  host.replaceChildren();
+  const host = text("div");
+  roomRows(host, thread);
+  settleRows(el("room"), host);
+}
+function roomRows(host, thread) {
   const events = (state.said || []).filter((line) => line.kind !== "message");
   if (!events.length) {
     if (!thread.seats?.length && !state.said?.length) host.append(text("p", "empty", t("Nobody has come or gone yet.")));
@@ -8364,8 +9027,12 @@ function drawEvents(graph, thread, events, running, worktrees) {
 }
 
 function drawWork(thread, team) {
-  const host = el("work");
-  host.replaceChildren();
+  const host = text("div");
+  workRows(host, thread, team);
+  // A question's buttons act on its row, which the page does not show.
+  settleRows(el("work"), host, JSON.stringify([thread.thread.id, state.prompts]));
+}
+function workRows(host, thread, team) {
   const worktrees = team.workspaces || [];
   const trials = team.merges || [];
   // The conversation's own worktree is the root of the tree: its branch is the base the helpers'
@@ -8420,8 +9087,14 @@ function drawWork(thread, team) {
 
 // The work graph of a turn, when it has one.
 async function drawPlan(thread, team) {
-  const host = el("pane-plan");
-  host.replaceChildren();
+  // Read before anything is drawn: emptied first, the pane stood blank for as long as it took.
+  const parts = await call("board", { thread: thread.thread.id });
+  if (state.view !== thread) return;
+  const host = text("div");
+  planRows(host, team, parts);
+  settleRows(el("pane-plan"), host);
+}
+function planRows(host, team, parts) {
   // The lead's own plan, as it saved it: the steps it means to take and the one it is on. It is
   // here, with the parts the work was divided into, and not in the pane of worktrees and merges.
   const steps = team.plan?.plan || [];
@@ -8431,8 +9104,6 @@ async function drawPlan(thread, team) {
     if (team.plan.next_step) plan.append(text("span", "next", `${t("next")} · ${team.plan.next_step}`));
     host.append(plan);
   }
-  const parts = await call("board", { thread: thread.thread.id });
-  if (state.view !== thread) return;
   if (!parts || !parts.length) {
     if (!steps.length) host.append(text("p", "empty", t("This conversation was not divided into parts.")));
     return;
@@ -11567,6 +12238,20 @@ function fileBody(host, file, o) {
     frameView(host, file, o, file.path.split(".").pop().toLowerCase());
     return;
   }
+  const plays = file.binary ? mediaKind(file.path) : null;
+  if (plays) {
+    const stage = text("div", "media-stage");
+    stage.dataset.fit = "true";
+    const node = treeMedia(o.thread, file.path, plays, file.modified_at);
+    node.addEventListener("error", () => {
+      const line = text("p", "empty", `${t("This cannot be shown here")} · ${size(file.bytes)}`);
+      if (!PEER) line.append(" · ", action(t("Open in its app"), () => call("open_path", { thread: o.thread, path: file.path, reveal: false })));
+      stage.replaceChildren(line);
+    });
+    stage.append(node);
+    host.append(stage);
+    return;
+  }
   if (file.binary) {
     const line = text("p", "empty");
     line.append(document.createTextNode(`${t("binary or not UTF-8")} · ${size(file.bytes)}`));
@@ -12186,6 +12871,9 @@ function mediaElement(d, thread) {
 
 /// A piece of media in the conversation, under what produced it. Clicking opens it in a tab.
 function mediaFigure(item, thread) {
+  return carried(`media\n${thread}\n${item.seq}\n${JSON.stringify(item.data)}`, () => makeMediaFigure(item, thread));
+}
+function makeMediaFigure(item, thread) {
   const d = item.data || {};
   const figure = text("figure", "media-card");
   figure.dataset.sha = d.sha || "";
@@ -12204,10 +12892,12 @@ function threadMedia() {
   const seen = new Set();
   const out = [];
   for (const item of state.view?.items || []) {
-    const d = item.data;
-    if (item.kind !== "media" || !d?.sha || seen.has(d.sha)) continue;
-    seen.add(d.sha);
-    out.push(d);
+    const found = item.kind === "media" ? [item.data] : item.kind === "user_message" ? sentFiles(item) : [];
+    for (const d of found) {
+      if (!d?.sha || seen.has(d.sha)) continue;
+      seen.add(d.sha);
+      out.push(d);
+    }
   }
   return out;
 }
@@ -12869,29 +13559,51 @@ function openAgentBrowserTab(agent = null) {
 /// working, so a window with no agent at work never starts the browser. An agent merely
 /// holding a page opens the tab once: closing it sets aside every page listed then, as a
 /// closed Simulator tab is, and only another agent's page, a show or a handover opens it again.
+///
+/// The broker lists every conversation's agents on this machine; only this conversation's own
+/// (`mine`) are drawn in it. Another's handover is said as a notification, naming where it waits.
 const announced = new Set();
+const ownAgents = (listed) => (listed.ok?.agents || []).filter((agent) => agent.mine !== false);
+const elsewhere = new Set();
 const listedAgents = new Set();
 const dismissedAgents = new Set();
 let watchingAgents = false;
 setInterval(async () => {
   if (watchingAgents || !state.thread || tabs.thread !== state.thread) return;
-  const mine = state.projects.flatMap((p) => p.threads).find((th) => th.id === state.thread);
-  if (!mine || (mine.status !== "working" && mine.status !== "background")) return;
+  const threads = state.projects.flatMap((p) => p.threads);
+  const atWork = (th) => th?.status === "working" || th?.status === "background";
+  if (!threads.some(atWork)) return;
   watchingAgents = true;
+  const thread = state.thread;
   try {
     const status = await call("browser_status");
     if (!status?.enabled || (!status.chrome && !status.servo)) return;
-    const listed = await viewCall(state.thread, "agents", "view_agents");
-    const scopes = (listed.ok?.agents || []).map((agent) => agent.scope);
+    const listed = await viewCall(thread, "agents", "view_agents");
+    // The answer is about the conversation that was asked for.
+    if (state.thread !== thread || tabs.thread !== thread) return;
+    const everyone = listed.ok?.agents || [];
+    for (const agent of everyone) {
+      const key = `${agent.scope}:handoff:${agent.handoff}`;
+      const where = agent.mine === false && threads.find((th) => th.id === agent.thread);
+      if (!agent.handoff || !where || announced.has(key)) continue;
+      // Not `announced` for its own conversation: opened there, the page still comes up.
+      announced.add(key);
+      elsewhere.add(key);
+      await call("notify", { title: t("Needs you"), body: `${where.title}: ${agent.handoff}`, sound: state.sound });
+    }
+    if (!atWork(threads.find((th) => th.id === thread))) return;
+    const own = ownAgents(listed);
+    const scopes = own.map((agent) => agent.scope);
+    const known = new Set(everyone.map((agent) => agent.scope));
     listedAgents.clear();
     for (const scope of scopes) listedAgents.add(scope);
-    for (const scope of [...dismissedAgents]) if (!listedAgents.has(scope)) dismissedAgents.delete(scope);
+    for (const scope of [...dismissedAgents]) if (!known.has(scope)) dismissedAgents.delete(scope);
     if (scopes.some((scope) => !dismissedAgents.has(scope)) && !tabs.order.some((id) => tabs.tabs[id]?.watch)) {
       addTabQuietly("w", { kind: "browser", watch: true, title: t("Agents' browser"), url: "", agent: null });
     }
-    for (const agent of listed.ok?.agents || []) {
+    for (const agent of own) {
       const key = agent.handoff ? `${agent.scope}:handoff:${agent.handoff}` : agent.shown ? `${agent.scope}:shown` : null;
-      if (!key || announced.has(key)) continue;
+      if (!key || (announced.has(key) && !elsewhere.delete(key))) continue;
       announced.add(key);
       openAgentBrowserTab(agent.scope);
       if (agent.handoff && !(typeof document.hasFocus === "function" ? document.hasFocus() : true)) {
@@ -12923,6 +13635,13 @@ function readableUrl(url) {
 /// session is named after the thread (`t-42cad5-f040`), which names nobody.
 function agentName(label) {
   return label && !/^t-[0-9a-f]+(-[0-9a-f]+)?$/.test(label) ? label : null;
+}
+
+const WATCHED_WIDTH = 1024;
+function watchedSize(wide, high) {
+  if (!(wide >= 100 && high >= 100)) return null;
+  const scale = Math.max(1, WATCHED_WIDTH / wide);
+  return { width: Math.round(wide * scale), height: Math.min(4000, Math.round(high * scale)) };
 }
 
 async function startWatch(id, panel) {
@@ -13044,7 +13763,7 @@ async function startWatch(id, panel) {
     if (Date.now() - listedAt > 1500) {
       listedAt = Date.now();
       const listed = await send("view_agents");
-      agents = listed.ok?.agents || [];
+      agents = ownAgents(listed);
       choose.replaceChildren();
       for (const agent of agents) {
         const option = document.createElement("option");
@@ -13080,9 +13799,14 @@ async function startWatch(id, panel) {
     }
     if (entry.watching && entry.watching !== tab.agent) stopWatching();
     entry.watching = tab.agent;
+    // The page takes the pane's shape, so it is not stretched between empty bands. Never while
+    // the pane is still being dragged, and never narrower than a desktop page: an agent at work
+    // on one should not be handed its phone layout.
+    const size = watchedSize(view.clientWidth, view.clientHeight);
+    const settled = size && entry.size && size.width === entry.size.width && size.height === entry.size.height;
+    entry.size = size;
     const r = await send("view_frame", {
-      watch: tab.agent, since: entry.since,
-      width: Math.round(view.clientWidth || 0) || 1024, height: Math.round(view.clientHeight || 0) || 768,
+      watch: tab.agent, since: entry.since, ...(size || { width: 1024, height: 768 }), ...(settled ? { fit: true } : {}),
     });
     if (r.error) {
       // The agent's page went away between the list and the frame.
@@ -15195,7 +15919,7 @@ function drawOffice() {
 
 // Seconds pass without a change in the data, so only the clocks are touched.
 setInterval(() => {
-  for (const node of document.querySelectorAll?.("#timeline .live-turn .clock") || []) liveClock(node);
+  for (const node of document.querySelectorAll?.("#timeline .live-turn .clock, #spawn-steps .running .clock") || []) liveClock(node);
   if (!state.office) return;
   // A leaving agent or a room wrapping up has a time of its own; the office is drawn again then.
   if (floorOf().officeUntil && Date.now() >= floorOf().officeUntil) {
@@ -15905,6 +16629,12 @@ const LOGIN_LABELS = new Map([["claude", "Claude"], ["codex", "Codex"], ["grok-b
 // Compose the same A2UI primitives as a member reply. The native action
 // lives only in this closure, outside the serializable A2UI catalog.
 function loginPost(thread, item, inMember = false) {
+  const seat = thread.seats.find((s) => s.seat_id === item.seat_id);
+  const from = [item, inMember, pendingFor(item), messageLogin, openingLogin, state.agents.find((a) => a.id === item.data.agent)?.provider,
+    seat && [seat.member, seat.lead, seat.agent, seat.model], memberOf(item.member || seat?.member)?.provider];
+  return drawnFrom(`login\n${item.seq}`, from, () => makeLoginPost(thread, item, inMember));
+}
+function makeLoginPost(thread, item, inMember) {
   const id = thread.thread.id;
   const agent = item.data.agent;
   const seat = thread.seats.find((s) => s.seat_id === item.seat_id);

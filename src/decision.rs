@@ -1099,35 +1099,93 @@ pub async fn refine(
     }
 }
 
-/// The key the lead answers to among `addressee`'s choices.
+/// The key the lead answers to among `dispatch`'s choices, and the one for no one there.
 pub const LEAD: &str = "lead";
+const NOBODY: &str = "nobody";
 
-/// Who should answer a message the person wrote without naming anyone: the lead, or one of
-/// the conversation's members, read from the conversation so far as a person in a group chat
-/// would. `members` are (name, what it is doing). A member is taken only where the model is
-/// as sure of it as of any name it picks; anything else — unsure, `lead`, a name it was not
-/// offered — is the lead's, as an unaddressed message always was. Nothing is cached: the
-/// conversation it is read against is never the same twice.
-pub async fn addressee(
+/// Who takes a message the person wrote without naming anyone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Dispatch {
+    /// Something to talk over or decide, work somebody has to divide, more of what the lead did
+    /// itself, or anything the model is not sure of.
+    Lead,
+    /// It plainly answers what this member said: the member replies.
+    Reply(String),
+    /// One piece of work, for the member that did what it changes, or for a new one.
+    Work(Option<String>),
+}
+
+/// One member as the decision model is shown it.
+#[derive(Debug, Clone)]
+pub struct Candidate {
+    pub name: String,
+    /// What it was asked, what it did and whether it is working.
+    pub about: String,
+    /// It does work of its own, so work can be given to it. A reviewer or a partner only reads:
+    /// it can be spoken to, and what it remarked on is not its to change.
+    pub works: bool,
+}
+
+const KIND_QUESTION: &str = "What does the user's message ask for?";
+const OWNER_QUESTION: &str =
+    "Which of these agents already knows the part this message is about, from the work it did?";
+const REPLY_QUESTION: &str = "The user wrote the message below in a group chat with these agents without naming anyone. Who are they talking to? Pick a member only when the message plainly continues what that member said or is doing.";
+
+/// Decides who takes a message: the lead, a member, or a member not yet there. Asked before
+/// anything else about the message, of the decision model alone, against the conversation so
+/// far; nothing is cached, since that is never the same twice. `lead_did` is what the lead did
+/// itself: more of it is the lead's, which has it in its session.
+///
+/// Whether it is one piece of work and whose it is are two questions. Measured 2026-12-24 on
+/// lev (`real_decision_model_dispatches`): put as one choice of person, 48 of 57 messages went
+/// where they should; as two, 54, and with these words 118 of 125.
+pub async fn dispatch(
     config: &DecisionConfig,
     data: &Path,
     message: &str,
     conversation: &[String],
-    members: &[(String, String)],
-) -> Result<Option<String>> {
+    members: &[Candidate],
+    lead_did: Option<&str>,
+) -> Result<Dispatch> {
     ensure!(chosen(config), "no decision model is chosen");
-    if members.is_empty() {
-        return Ok(None);
+    let mut questions = json!({"kind": {"type": "choice", "instructions": KIND_QUESTION, "criteria": {
+        "talk": "no work: a question, an opinion, thanks, advice, a status, a decision or a plan to talk over",
+        "one": "one piece of work a single agent can carry out alone: a fix, a change, a feature, a test, a document or finding out one thing",
+        "many": "several separate pieces of work, or work across the whole product, that somebody has to divide and put together"}}});
+    let mut owners: serde_json::Map<String, Value> = members
+        .iter()
+        .filter(|m| m.works)
+        .map(|m| (m.name.clone(), json!(m.about)))
+        .collect();
+    if let Some(did) = lead_did {
+        owners.insert(
+            LEAD.into(),
+            json!(format!(
+                "the agent leading the conversation; it did this itself: {did}"
+            )),
+        );
     }
-    let mut criteria = serde_json::Map::new();
-    criteria.insert(
-        LEAD.into(),
-        json!("the agent leading the conversation: a new request, something for everyone, or anything not plainly a reply to one member"),
-    );
-    for (name, about) in members {
-        criteria.insert(name.clone(), json!(about));
+    let owned = !owners.is_empty();
+    if owned {
+        owners.insert(
+            NOBODY.into(),
+            json!("none of them: a part nobody has worked on yet"),
+        );
+        questions["owner"] =
+            json!({"type": "choice", "instructions": OWNER_QUESTION, "criteria": owners});
     }
-    let questions = json!({"addressee": {"type": "choice", "instructions": "The user wrote the message below in a group chat with these agents without naming anyone. Who are they talking to? Pick a member only when the message plainly continues what that member said or is doing.", "criteria": criteria}});
+    if !members.is_empty() {
+        let mut criteria = serde_json::Map::new();
+        criteria.insert(
+            LEAD.into(),
+            json!("the agent leading the conversation: a new request, something for everyone, or anything not plainly a reply to one member"),
+        );
+        for member in members {
+            criteria.insert(member.name.clone(), json!(member.about));
+        }
+        questions["addressee"] =
+            json!({"type": "choice", "instructions": REPLY_QUESTION, "criteria": criteria});
+    }
     let text: String = message.chars().take(MAX_TASK_CHARS).collect();
     let mut state = vec![];
     if !conversation.is_empty() {
@@ -1145,18 +1203,41 @@ pub async fn addressee(
         Duration::from_millis(config.timeout_ms),
     )
     .await?;
-    let answer = &answers["addressee"];
-    let Some(picked) = answer["choice"].as_str() else {
-        return Ok(None);
+    let work = picked(&answers["kind"]).is_some_and(|(kind, sure)| kind == "one" && sure >= SCREEN);
+    // Work is never for one that only reads, even where the message takes up what it said.
+    let member = |picked: &str| {
+        members
+            .iter()
+            .find(|m| m.name == picked && (m.works || !work))
+            .map(|m| m.name.clone())
     };
-    let sure = answer["probabilities"][picked]
+    if work {
+        if !owned {
+            return Ok(Dispatch::Work(None));
+        }
+        match picked(&answers["owner"]).filter(|(_, sure)| *sure >= SCREEN) {
+            Some((NOBODY, _)) => return Ok(Dispatch::Work(None)),
+            Some((LEAD, _)) => return Ok(Dispatch::Lead),
+            Some((name, _)) if member(name).is_some() => {
+                return Ok(Dispatch::Work(member(name)));
+            }
+            _ => {}
+        }
+    }
+    Ok(picked(&answers["addressee"])
+        .filter(|(_, sure)| *sure >= NAME)
+        .and_then(|(name, _)| member(name))
+        .map_or(Dispatch::Lead, Dispatch::Reply))
+}
+
+/// What a choice picked and how sure it is of it.
+fn picked(answer: &Value) -> Option<(&str, f64)> {
+    let choice = answer["choice"].as_str()?;
+    let sure = answer["probabilities"][choice]
         .as_f64()
         .or_else(|| answer["confidence"].as_f64())
         .unwrap_or(0.0);
-    Ok(members
-        .iter()
-        .find(|(name, _)| name == picked && sure >= NAME)
-        .map(|(name, _)| name.clone()))
+    Some((choice, sure))
 }
 
 fn note(descriptor: &TaskDescriptor, how: &str) -> Progress {

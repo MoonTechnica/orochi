@@ -578,14 +578,22 @@ fn apply(
             team,
             worktree,
         } => {
-            let tx = db.connection().unchecked_transaction()?;
-            let thread = if let Some(thread) = thread {
+            // Everything slow comes first: a transaction that had read before another process
+            // wrote cannot write any more, and the dispatch failed as "database is locked".
+            let write = || {
+                rusqlite::Transaction::new_unchecked(
+                    db.connection(),
+                    rusqlite::TransactionBehavior::Immediate,
+                )
+            };
+            let (tx, thread) = if let Some(thread) = thread {
+                let tx = write()?;
                 let row = conversation(db, thread, source)?;
                 ensure!(
                     !row.archived && Path::new(&row.cwd).is_dir(),
                     "Restore this conversation and make its folder available first"
                 );
-                thread.clone()
+                (tx, thread.clone())
             } else {
                 let project_id = target.as_deref().context("Choose a project")?;
                 let (_, root) = project(db, project_id)?;
@@ -602,15 +610,18 @@ fn apply(
                     .scheduler
                     .conversation_permission();
                 let branch = crate::context::git(&root, &["branch", "--show-current"]);
-                db.create_thread(
+                let repository = store.repository_id(&root)?;
+                let tx = write()?;
+                let thread = db.create_thread(
                     project_id,
                     &root,
                     branch.as_deref().map(str::trim),
-                    &store.repository_id(&root)?,
+                    &repository,
                     Origin::Desktop,
                     &Default::default(),
                     permission.key(),
-                )?
+                )?;
+                (tx, thread)
             };
             let turn = db.queue_turn_in_transaction(&thread, brief.trim(), &[], "auto", "acp")?;
             db.turn_origin(

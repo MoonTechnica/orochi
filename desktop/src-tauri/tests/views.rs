@@ -247,13 +247,89 @@ fn a_message_carries_the_files_sent_with_it_and_a_pasted_image_is_kept_beside_th
     assert_eq!(text, "look at these");
     assert_eq!(
         files,
-        vec![notes, kept],
+        vec![notes, kept.clone()],
         "the host is given the files to attach"
     );
 
     // A file that is not there is refused before anything is queued.
     let missing = dir.path().join("gone.png");
     assert!(client.send_with(&thread, "and this", &[missing]).is_err());
+
+    // A picture chosen from elsewhere is shown after the person's own file has gone.
+    let chosen = dir.path().join("shot.png");
+    let other = [png.as_slice(), b"another"].concat();
+    std::fs::write(&chosen, &other).unwrap();
+    client
+        .send_with(&thread, "", std::slice::from_ref(&chosen))
+        .unwrap();
+    std::fs::remove_file(&chosen).unwrap();
+    let sent = client.thread(&thread).unwrap().unwrap();
+    let data = sent.items.last().unwrap().data.clone().unwrap();
+    let file = &data["attachments"][0];
+    assert_eq!(
+        (&file["name"], &file["kind"]),
+        (&"shot.png".into(), &"image".into())
+    );
+    let served =
+        |sha: &str| orochi_desktop::media::serve(dir.path(), &format!("/{thread}/{sha}"), None);
+    assert_eq!(served(file["sha"].as_str().unwrap()).body, other);
+    // One pasted before the hash was recorded is served by the name it was kept under.
+    let pasted = kept.file_stem().unwrap().to_str().unwrap();
+    assert_eq!(served(pasted).body, png);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_agents_browser_belongs_to_the_conversation_its_session_works_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let (thread, _) = fixture(dir.path());
+    let client = Client::open(dir.path()).unwrap();
+    let db = Activity::attach(dir.path(), 30).unwrap();
+    // A second conversation in the same folder, with an agent of its own.
+    let other = db
+        .create_thread(
+            "proj",
+            std::path::Path::new("/tmp/orochi"),
+            Some("main"),
+            "repo-hash",
+            Origin::Console,
+            &Overrides::default(),
+            "ask",
+        )
+        .unwrap();
+    let mut scopes = vec![];
+    for (id, peer) in [
+        (&thread, "9e7cd029-4fbb-4bd0-a6c0-1ada036a57fb"),
+        (&other, "20b979a9-0336-49c8-a271-fc8d2c57227e"),
+    ] {
+        let turn = db.queue_turn(id, "look", &[], "auto", "desktop").unwrap();
+        let seat = db
+            .create_seat(&turn, 0, "lead", true, false, None, None)
+            .unwrap();
+        let attempt = db.create_attempt(&seat, &candidate(), false, None).unwrap();
+        db.connection()
+            .execute(
+                "UPDATE attempts SET peer_id=?2 WHERE id=?1",
+                [&attempt, &peer.to_owned()],
+            )
+            .unwrap();
+        scopes.push(orochi::browser::scope_for("lead", peer));
+    }
+    let agent = |scope: &str, cwd: &str| serde_json::json!({ "scope": scope, "cwd": cwd });
+    let mut agents = vec![
+        agent(&scopes[0], "/tmp/orochi"),
+        agent(&scopes[1], "/tmp/orochi"),
+        // Someone running outside any recorded conversation.
+        agent("lead-ffffffff0000", "/tmp/orochi"),
+        // From before the scope said whose it is: the folder decides.
+        agent("lead-1a2b3c4d", "/tmp/orochi"),
+        agent("lead-1a2b3c4e", "/tmp/elsewhere"),
+    ];
+    client.own_agents(&thread, &mut agents).unwrap();
+    let mine: Vec<_> = agents.iter().map(|a| a["mine"] == true).collect();
+    assert_eq!(mine, [true, false, false, true, false]);
+    assert_eq!(agents[1]["thread"], other);
+    assert!(client.own_agents("no-such-thread", &mut agents).is_err());
 }
 
 #[test]
@@ -2758,4 +2834,85 @@ fn org_limits_are_validated_and_leave_other_settings_and_roles_untouched() {
     assert_eq!(client.settings().unwrap(), saved);
     client.save_org_team(false, 1, None, None).unwrap();
     assert_eq!(client.settings().unwrap()["org"]["max_members"], 32);
+}
+
+/// A picture over the limit is sent smaller, pasted or chosen from the disk, and anything else
+/// over it is still refused.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_picture_too_large_to_send_goes_smaller() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    let client = Client::open(dir.path()).unwrap();
+    let thread = client.new_thread(&repo, false, None).unwrap();
+    // Noise, 4000 pixels wide: over 9 MB as a PNG too, made from a bitmap by the same tool.
+    let (wide, high) = (4000u32, 800u32);
+    let mut bmp = Vec::from(*b"BM");
+    let body = wide * high * 3;
+    for word in [54 + body, 0, 54, 40, wide, high] {
+        bmp.extend(word.to_le_bytes());
+    }
+    bmp.extend([1, 0, 24, 0]);
+    for word in [0, body, 2835, 2835, 0, 0] {
+        bmp.extend(word.to_le_bytes());
+    }
+    let mut seed = 1u32;
+    bmp.extend((0..body).map(|_| {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (seed >> 24) as u8
+    }));
+    std::fs::write(dir.path().join("noise.bmp"), &bmp).unwrap();
+    let file = repo.join("big picture.png");
+    let made = std::process::Command::new("/usr/bin/sips")
+        .args(["-s", "format", "png"])
+        .arg(dir.path().join("noise.bmp"))
+        .arg("--out")
+        .arg(&file)
+        .output()
+        .unwrap();
+    assert!(made.status.success());
+    let whole = std::fs::read(&file).unwrap();
+    assert!(whole.len() > 8 * 1024 * 1024, "{}", whole.len());
+    let kept = client.keep_upload(&thread, "shot.png", &whole).unwrap();
+    assert!(kept.extension().unwrap() == "jpg" && client.is_upload(&thread, &kept));
+    let small = std::fs::read(&kept).unwrap();
+    assert!(small.len() < 8 * 1024 * 1024 && small.starts_with(&[0xff, 0xd8]));
+    let uploads = std::fs::read_dir(kept.parent().unwrap()).unwrap().count();
+    assert_eq!(uploads, 1, "the whole one is not kept");
+    client
+        .send_with(&thread, "look", std::slice::from_ref(&file))
+        .unwrap();
+    let (_, _, files) = Activity::attach(dir.path(), 30)
+        .unwrap()
+        .next_queued(&thread)
+        .unwrap()
+        .unwrap();
+    let sent = std::fs::read(&files[0]).unwrap();
+    assert!(sent.starts_with(&[0xff, 0xd8]) && sent.len() < 8 * 1024 * 1024);
+    assert_eq!(
+        std::fs::read(&file).unwrap(),
+        whole,
+        "their own file is untouched"
+    );
+    let data = dir.path();
+    let tile = orochi::media::smaller(data, &thread, &file, 900).unwrap();
+    assert_eq!(
+        orochi::media::smaller(data, &thread, &file, 900),
+        Some(tile),
+        "made once"
+    );
+    assert_eq!(
+        orochi::media::smaller(data, &thread, &kept, 3000),
+        None,
+        "never made larger"
+    );
+    let film = repo.join("film.mp4");
+    std::fs::write(&film, vec![0; 9 * 1024 * 1024]).unwrap();
+    assert!(client.send_with(&thread, "look", &[film]).is_err());
+    assert!(
+        client
+            .keep_upload(&thread, "x.bin", &vec![1; 9 * 1024 * 1024])
+            .is_err()
+    );
 }

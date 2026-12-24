@@ -90,21 +90,29 @@ async fn clone_project_template(
     Ok(root.to_string_lossy().into_owned())
 }
 
+/// A worktree takes seconds to check out in a large repository, so it is made off the window's
+/// thread and without holding its connection: the window goes on drawing what is being done.
 #[tauri::command]
-fn new_thread(
+async fn new_thread(
     open: State<'_, Open>,
     root: String,
     worktree: Option<bool>,
     sandbox: Option<String>,
 ) -> Result<String, String> {
+    let mut root = std::path::PathBuf::from(root);
+    if worktree.unwrap_or(false) {
+        let (config, _) = open.0.lock().unwrap().paths();
+        root = tauri::async_runtime::spawn_blocking(move || {
+            orochi_desktop::view::make_worktree(&config, &root)
+        })
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(fail)?;
+    }
     open.0
         .lock()
         .unwrap()
-        .new_thread(
-            std::path::Path::new(&root),
-            worktree.unwrap_or(false),
-            sandbox.as_deref(),
-        )
+        .new_thread(&root, false, sandbox.as_deref())
         .map_err(fail)
 }
 
@@ -642,7 +650,7 @@ fn watch(open: State<'_, Open>, thread: String) -> Result<orochi_desktop::view::
 /// Starts the thread's host if it has none, so a message sent here actually runs. A thread a
 /// terminal is holding keeps its owner; this never takes one over.
 #[tauri::command]
-fn ensure_host(open: State<'_, Open>, thread: String) -> Result<bool, String> {
+async fn ensure_host(open: State<'_, Open>, thread: String) -> Result<bool, String> {
     let (needed, (config, data)) = {
         let client = open.0.lock().unwrap();
         (client.needs_host(&thread).map_err(fail)?, client.paths())
@@ -650,7 +658,12 @@ fn ensure_host(open: State<'_, Open>, thread: String) -> Result<bool, String> {
     if !needed {
         return Ok(false);
     }
-    orochi_desktop::view::start_host(&orochi(), &config, &data, &thread).map_err(fail)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        orochi_desktop::view::start_host(&orochi(), &config, &data, &thread)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(fail)?;
     Ok(true)
 }
 
@@ -1391,6 +1404,27 @@ fn open_path(
         .unwrap()
         .open_path(&thread, &path, reveal)
         .map_err(fail)
+}
+
+/// Which of the paths written in a message are there, in the order asked.
+#[tauri::command(async)]
+fn locate_paths(
+    open: State<'_, Open>,
+    thread: String,
+    paths: Vec<orochi_desktop::files::Written>,
+) -> Result<Vec<Option<orochi_desktop::files::Located>>, String> {
+    let cwd = open.0.lock().unwrap().cwd(&thread).map_err(fail)?;
+    Ok(orochi_desktop::files::locate_all(&cwd, &paths))
+}
+
+#[tauri::command]
+fn reveal_path(path: String) -> Result<(), String> {
+    orochi_desktop::files::reveal(&path).map_err(fail)
+}
+
+#[tauri::command]
+fn open_web(url: String) -> Result<(), String> {
+    orochi_desktop::view::open_web(&url).map_err(fail)
 }
 
 /// Comments left on a diff, sent as the next message.
@@ -2383,12 +2417,6 @@ async fn peer_changed(
     computers.0.changed(window.label(), &key).map_err(fail)
 }
 
-/// Opens a web link of another computer's conversation in this one's browser.
-#[tauri::command]
-fn open_web(url: String) -> Result<(), String> {
-    orochi_desktop::view::open_web(&url).map_err(fail)
-}
-
 #[tauri::command]
 async fn peer_upload(
     computers: State<'_, Computers>,
@@ -2569,6 +2597,7 @@ async fn browser_call(
             cwd: None,
         };
         let closing = request.tool == "view_close";
+        let listing = request.tool == "view_agents";
         let reply =
             tauri::async_runtime::spawn_blocking(move || client.lock().unwrap().call(&request))
                 .await
@@ -2581,7 +2610,12 @@ async fn browser_call(
             views.clients.lock().unwrap().remove(&thread);
             fail(error)
         })?;
-        broker_answer(reply)
+        let mut answer = broker_answer(reply)?;
+        if listing && let Some(agents) = answer["agents"].as_array_mut() {
+            let client = open.0.lock().unwrap();
+            client.own_agents(&thread, agents).map_err(fail)?;
+        }
+        Ok(answer)
     }
 }
 
@@ -2643,12 +2677,33 @@ fn main() {
                 .app_handle()
                 .try_state::<Computers>()
                 .map(|computers| computers.0.clone());
+            let app = context.app_handle().clone();
             tauri::async_runtime::spawn(async move {
                 let reply = match computers {
                     Some(computers) if path.starts_with("/peer/") => {
                         computers.media(&path, range.as_deref()).await
                     }
                     _ => tokio::task::spawn_blocking(move || {
+                        // `/tree/<thread>/<path, percent-encoded as one part>`: a file of the
+                        // thread's folder.
+                        let tree = path.strip_prefix("/tree/").and_then(|rest| {
+                            let (thread, file) = rest.split_once('/')?;
+                            let cwd = app
+                                .try_state::<Open>()?
+                                .0
+                                .lock()
+                                .unwrap()
+                                .cwd(&orochi_desktop::media::decode(thread)?)
+                                .ok()?;
+                            Some((cwd, orochi_desktop::media::decode(file)?))
+                        });
+                        if let Some((cwd, file)) = tree {
+                            return orochi_desktop::media::serve_tree(
+                                &cwd,
+                                &file,
+                                range.as_deref(),
+                            );
+                        }
                         let data = data_dir().unwrap_or_default();
                         orochi_desktop::media::serve(&data, &path, range.as_deref())
                     })
@@ -2835,6 +2890,9 @@ fn main() {
             tree_media,
             tree_find,
             open_path,
+            locate_paths,
+            reveal_path,
+            open_web,
             comment,
             settings,
             org_roles,
@@ -2931,7 +2989,6 @@ fn main() {
             peer_call,
             peer_changed,
             peer_upload,
-            open_web,
             browser_admin,
             update_check,
             update_install,

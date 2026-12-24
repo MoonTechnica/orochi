@@ -32,24 +32,28 @@ describe('RemoteClient', () => {
     { status: 200, body: false },
     { status: 404, body: { error: 'unknown command' } },
     { status: 500, body: { error: 'stop failed' } },
-  ])('targets only the displayed request when stop_request returns $status $body', async ({
-    status,
-    body,
-  }) => {
-    const fetchMock = vi.fn(async (_url: string, _init: RequestInit) => reply(body, status));
-    const client = new RemoteClient({ base: 'http://h:1', token: 'tok', fetch: fetchMock as any });
-    const stop = api(client).stopRequest('c1', 'displayed-turn');
-    if (status === 200) {
-      await expect(stop).resolves.toBe(body);
-    } else {
-      await expect(stop).rejects.toMatchObject({ status });
-    }
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    const [url, init] = fetchMock.mock.calls[0]!;
-    expect(url).toBe('http://h:1/rpc/stop_request');
-    expect(init.method).toBe('POST');
-    expect(init.body).toBe(JSON.stringify({ thread: 'c1', turn: 'displayed-turn' }));
-  });
+  ])(
+    'targets only the displayed request when stop_request returns $status $body',
+    async ({ status, body }) => {
+      const fetchMock = vi.fn(async (_url: string, _init: RequestInit) => reply(body, status));
+      const client = new RemoteClient({
+        base: 'http://h:1',
+        token: 'tok',
+        fetch: fetchMock as any,
+      });
+      const stop = api(client).stopRequest('c1', 'displayed-turn');
+      if (status === 200) {
+        await expect(stop).resolves.toBe(body);
+      } else {
+        await expect(stop).rejects.toMatchObject({ status });
+      }
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      const [url, init] = fetchMock.mock.calls[0]!;
+      expect(url).toBe('http://h:1/rpc/stop_request');
+      expect(init.method).toBe('POST');
+      expect(init.body).toBe(JSON.stringify({ thread: 'c1', turn: 'displayed-turn' }));
+    },
+  );
 
   it('sends the exact wait identifier once, even when that wait has already ended', async () => {
     const fetchMock = vi.fn(async () => reply(false));
@@ -112,6 +116,8 @@ describe('RemoteClient', () => {
   it('builds media and file urls with the token', () => {
     const c = new RemoteClient({ base: 'http://h:1', token: 'a b' });
     expect(c.mediaUrl('t1', 'abc')).toBe('http://h:1/media/t1/abc?token=a%20b');
+    expect(c.tileUrl(c.mediaUrl('t1', 'abc'))).toBe('http://h:1/media/t1/abc?token=a%20b&side=900');
+    expect(c.tileUrl('https://e.com/a.png')).toBe('https://e.com/a.png');
     expect(c.fileUrl('t1', 'a dir/x.png')).toBe(
       'http://h:1/file?thread=t1&path=a%20dir%2Fx.png&token=a%20b',
     );
