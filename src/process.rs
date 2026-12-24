@@ -30,6 +30,7 @@ struct Proc {
     id: Identity,
     ppid: i32,
     pgid: i32,
+    tty: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -38,6 +39,13 @@ pub struct Lease {
     pub supervisor: Identity,
     pub agent: Option<Identity>,
     pub descendants: Vec<Identity>,
+    /// Those of `descendants` whose parents no longer lead to the agent: a server started with
+    /// `nohup … &`. Known only while the agent lives, since its end orphans the rest too.
+    #[serde(default)]
+    pub detached: Vec<Identity>,
+    /// The conversation the agent works in.
+    #[serde(default)]
+    pub thread: Option<String>,
 }
 
 #[cfg(target_os = "macos")]
@@ -53,6 +61,7 @@ fn info(pid: i32) -> Option<Proc> {
         },
         ppid: info.pbi_ppid as i32,
         pgid: info.pbi_pgid as i32,
+        tty: info.e_tdev != 0 && info.e_tdev != u32::MAX,
     })
 }
 
@@ -81,6 +90,7 @@ fn info(pid: i32) -> Option<Proc> {
         },
         ppid: fields.get(1)?.parse().ok()?,
         pgid: fields.get(2)?.parse().ok()?,
+        tty: fields.get(4)?.parse::<i64>().ok()? != 0,
     })
 }
 
@@ -100,6 +110,120 @@ fn info(_: i32) -> Option<Proc> {
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
 fn pids() -> Vec<i32> {
     vec![]
+}
+
+/// The arguments and the environment a process was started with, where the system shows them:
+/// only this user's processes, and on macOS no environment of its own protected programs.
+#[cfg(target_os = "macos")]
+fn words(pid: i32) -> Option<(Vec<String>, Vec<String>)> {
+    let mut size: libc::size_t = 0;
+    let mut name = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
+    let read = |buffer: *mut libc::c_void, size: &mut libc::size_t, name: &mut [i32; 3]| unsafe {
+        libc::sysctl(name.as_mut_ptr(), 3, buffer, size, std::ptr::null_mut(), 0) == 0
+    };
+    if !read(std::ptr::null_mut(), &mut size, &mut name) || size < 4 {
+        return None;
+    }
+    let mut buffer = vec![0u8; size];
+    if !read(buffer.as_mut_ptr().cast(), &mut size, &mut name) || size < 4 {
+        return None;
+    }
+    buffer.truncate(size);
+    let count = i32::from_ne_bytes(buffer[..4].try_into().ok()?).max(0) as usize;
+    // The program's path, padding, then the arguments and the environment, each ended by a nul.
+    let rest = &buffer[4..];
+    let path = rest.iter().position(|b| *b == 0)?;
+    let first = path + rest[path..].iter().position(|b| *b != 0)?;
+    let mut strings = rest[first..]
+        .split(|b| *b == 0)
+        .map(|s| String::from_utf8_lossy(s).into_owned());
+    let args = strings.by_ref().take(count).collect();
+    Some((args, strings.take_while(|s| !s.is_empty()).collect()))
+}
+
+#[cfg(target_os = "linux")]
+fn words(pid: i32) -> Option<(Vec<String>, Vec<String>)> {
+    let read = |name: &str| -> Option<Vec<String>> {
+        Some(
+            std::fs::read(format!("/proc/{pid}/{name}"))
+                .ok()?
+                .split(|b| *b == 0)
+                .filter(|s| !s.is_empty())
+                .map(|s| String::from_utf8_lossy(s).into_owned())
+                .collect(),
+        )
+    };
+    Some((read("cmdline")?, read("environ").unwrap_or_default()))
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn words(_: i32) -> Option<(Vec<String>, Vec<String>)> {
+    None
+}
+
+/// The arguments a running process was started with.
+pub fn arguments(id: Identity) -> Vec<String> {
+    alive(id)
+        .then(|| words(id.pid))
+        .flatten()
+        .map(|(args, _)| args)
+        .unwrap_or_default()
+}
+
+/// What the process holds that nothing else could use, in bytes: the figure Activity Monitor
+/// shows on macOS, resident memory on Linux.
+#[cfg(target_os = "macos")]
+pub fn memory(pid: i32) -> u64 {
+    let mut usage: libc::rusage_info_v2 = unsafe { std::mem::zeroed() };
+    let read = unsafe { libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V2, (&raw mut usage).cast()) };
+    if read == 0 {
+        usage.ri_phys_footprint
+    } else {
+        0
+    }
+}
+#[cfg(target_os = "linux")]
+pub fn memory(pid: i32) -> u64 {
+    std::fs::read_to_string(format!("/proc/{pid}/statm"))
+        .ok()
+        .and_then(|s| s.split_whitespace().nth(1)?.parse::<u64>().ok())
+        .map_or(0, |pages| {
+            pages * unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as u64
+        })
+}
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+pub fn memory(_: i32) -> u64 {
+    0
+}
+
+/// The processor time a process has used, in microseconds.
+#[cfg(target_os = "macos")]
+#[allow(deprecated)]
+pub fn worked(pid: i32) -> u64 {
+    let mut usage: libc::rusage_info_v2 = unsafe { std::mem::zeroed() };
+    let read = unsafe { libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V2, (&raw mut usage).cast()) };
+    if read != 0 {
+        return 0;
+    }
+    // In ticks of the machine's clock, 24 MHz on Apple silicon.
+    let mut base = libc::mach_timebase_info { numer: 1, denom: 1 };
+    unsafe { libc::mach_timebase_info(&mut base) };
+    let ticks = u128::from(usage.ri_user_time + usage.ri_system_time);
+    (ticks * u128::from(base.numer) / u128::from(base.denom.max(1)) / 1000) as u64
+}
+#[cfg(target_os = "linux")]
+pub fn worked(pid: i32) -> u64 {
+    let ticks = || -> Option<u64> {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        let fields: Vec<&str> = stat[stat.rfind(')')? + 1..].split_whitespace().collect();
+        Some(fields.get(11)?.parse::<u64>().ok()? + fields.get(12)?.parse::<u64>().ok()?)
+    };
+    let second = unsafe { libc::sysconf(libc::_SC_CLK_TCK) }.max(1) as u64;
+    ticks().unwrap_or(0) * 1_000_000 / second
+}
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+pub fn worked(_: i32) -> u64 {
+    0
 }
 
 pub fn identity(pid: i32) -> Option<Identity> {
@@ -148,6 +272,50 @@ fn family(processes: &[Proc], roots: &[i32], group: Option<i32>) -> BTreeSet<Ide
         found.extend(processes.iter().filter(|p| p.pgid == group).map(|p| p.id));
     }
     found
+}
+
+/// `roots` that still run and everything below them.
+pub fn with_children(roots: &BTreeSet<Identity>) -> BTreeSet<Identity> {
+    let mut found: BTreeSet<Identity> = roots.iter().copied().filter(|id| alive(*id)).collect();
+    let pids: Vec<i32> = found.iter().map(|id| id.pid).collect();
+    if !pids.is_empty() {
+        found.extend(family(&snapshot(), &pids, None));
+    }
+    found
+}
+
+/// Whether any of them has a terminal, which is somebody's window.
+pub fn on_a_terminal(ids: &BTreeSet<Identity>) -> bool {
+    ids.iter().any(|id| info(id.pid).is_some_and(|p| p.tty))
+}
+
+/// This user's programs that no process of this user started, with their path and start: on
+/// macOS that is every app opened from Finder, the Dock or `open`.
+pub fn unparented() -> Vec<(Identity, String)> {
+    snapshot()
+        .into_iter()
+        .filter(|p| p.ppid == 1)
+        .filter_map(|p| Some((p.id, words(p.id.pid)?.0.into_iter().next()?)))
+        .collect()
+}
+
+/// Running programs whose arguments name both.
+pub fn named(program: &str, about: &str) -> BTreeSet<Identity> {
+    snapshot()
+        .into_iter()
+        .map(|p| p.id)
+        .filter(|id| {
+            words(id.pid).is_some_and(|(args, _)| {
+                let line = args.join(" ");
+                line.contains(program) && line.contains(about)
+            })
+        })
+        .collect()
+}
+
+/// Ends them as an agent's own are: asked first, then not asked.
+pub fn end(targets: &BTreeSet<Identity>) -> usize {
+    terminate(targets)
 }
 
 fn signal(targets: &BTreeSet<Identity>, signal: libc::c_int) {
@@ -208,17 +376,27 @@ pub fn supervise(args: &[OsString]) -> ExitCode {
         eprintln!("orochi: cannot identify supervised processes");
         return ExitCode::from(2);
     };
-    let group = unsafe { libc::getpgrp() };
+    // Only a group this process leads is the agent's. One it was merely started in holds whatever
+    // else its caller runs, and all of that would be ended with the agent.
+    let group = Some(unsafe { libc::getpgrp() }).filter(|group| *group == me);
     let mut lease = Lease {
         owner,
         supervisor,
         agent: None,
         descendants: vec![],
+        detached: vec![],
+        thread: std::env::var(THREAD).ok().filter(|t| !t.is_empty()),
     };
+    let mark = lease_path
+        .file_stem()
+        .map(|id| format!("{LEASE}={}", id.to_string_lossy()));
     // Record the lease before the agent exists, so no agent can outlive an unrecorded owner.
     write(&lease_path, &lease);
     let mut launch = std::process::Command::new(command);
     launch.args(rest).env_remove(LAUNCH_DIR);
+    if let Some(id) = lease_path.file_stem() {
+        launch.env(LEASE, id);
+    }
     // An agent asked a question of its own (an adviser, a check) is started in the empty
     // folder its session is in: some keep state wherever they are started, and that must
     // not be the folder Orochi happened to be run from.
@@ -240,6 +418,35 @@ pub fn supervise(args: &[OsString]) -> ExitCode {
     lease.agent = identity(agent_pid);
     write(&lease_path, &lease);
     let mut tracked: BTreeSet<Identity> = lease.agent.into_iter().collect();
+    // Nothing that ran before the agent can be its own. A process is looked at twice, since one
+    // caught between fork and exec still reads as its parent.
+    let mut known: BTreeSet<Identity> = snapshot().iter().map(|p| p.id).collect();
+    let mut fresh: BTreeSet<Identity> = BTreeSet::new();
+    let mut shared: BTreeSet<Identity> = BTreeSet::new();
+    let mut look = |processes: &[Proc]| -> (BTreeSet<Identity>, BTreeSet<Identity>) {
+        let now: BTreeSet<Identity> = processes.iter().map(|p| p.id).collect();
+        let new: BTreeSet<Identity> = now.difference(&known).copied().collect();
+        let mut found = BTreeSet::new();
+        for id in new.union(&fresh) {
+            let Some((args, env)) = words(id.pid) else {
+                continue;
+            };
+            if args
+                .get(1)
+                .is_some_and(|flag| SHARED.contains(&flag.as_str()))
+            {
+                shared.insert(*id);
+            } else if env.iter().any(|e| Some(e) == mark.as_ref()) {
+                found.insert(*id);
+            }
+        }
+        known = now;
+        fresh = new;
+        let roots: Vec<i32> = shared.iter().map(|id| id.pid).collect();
+        let mut theirs = family(processes, &roots, None);
+        theirs.extend(shared.iter().copied());
+        (found, theirs)
+    };
     let mut refreshed = Instant::now();
     let code = loop {
         if let Ok(Some(status)) = child.try_wait() {
@@ -252,8 +459,12 @@ pub fn supervise(args: &[OsString]) -> ExitCode {
             unsafe {
                 libc::signal(libc::SIGTERM, libc::SIG_IGN);
             }
-            tracked.extend(family(&snapshot(), &[agent_pid, me], Some(group)));
-            terminate(&tracked);
+            let processes = snapshot();
+            let (marked, shared) = look(&processes);
+            tracked.extend(marked);
+            tracked.extend(family(&processes, &[agent_pid, me], group));
+            tracked.retain(|id| !shared.contains(id));
+            terminate(&with_children(&tracked));
             let _ = child.try_wait();
             let _ = std::fs::remove_file(&lease_path);
             return ExitCode::from(1);
@@ -261,25 +472,40 @@ pub fn supervise(args: &[OsString]) -> ExitCode {
         if refreshed.elapsed() >= Duration::from_millis(500) {
             refreshed = Instant::now();
             tracked.retain(|id| alive(*id));
-            tracked.extend(family(&snapshot(), &[agent_pid, me], Some(group)));
+            let processes = snapshot();
+            let attached = family(&processes, &[agent_pid, me], group);
+            let (marked, shared) = look(&processes);
+            tracked.extend(marked);
+            tracked.extend(attached.iter().copied());
+            tracked.retain(|id| !shared.contains(id));
             tracked.remove(&supervisor);
+            let detached: Vec<_> = tracked
+                .iter()
+                .copied()
+                .filter(|id| Some(*id) != lease.agent && !attached.contains(id))
+                .collect();
             let descendants: Vec<_> = tracked
                 .iter()
                 .copied()
                 .filter(|id| Some(*id) != lease.agent)
                 .collect();
-            if descendants != lease.descendants {
+            if descendants != lease.descendants || detached != lease.detached {
                 lease.descendants = descendants;
+                lease.detached = detached;
                 write(&lease_path, &lease);
             }
         }
         std::thread::sleep(Duration::from_millis(100));
     };
-    // The agent exited on its own; do not leave its background descendants running.
-    tracked.extend(family(&snapshot(), &[me], Some(group)));
+    // The agent exited on its own; do not leave its background descendants running. What it had
+    // detached is for whoever holds the lease to decide (`release`).
+    tracked.extend(family(&snapshot(), &[me], group));
     tracked.remove(&supervisor);
+    tracked.retain(|id| !lease.detached.contains(id));
     terminate(&tracked);
-    let _ = std::fs::remove_file(&lease_path);
+    if !lease.detached.iter().any(|id| alive(*id)) {
+        let _ = std::fs::remove_file(&lease_path);
+    }
     ExitCode::from(code.clamp(0, 255) as u8)
 }
 
@@ -299,6 +525,20 @@ pub fn enable(executable: PathBuf, leases: PathBuf) -> std::io::Result<()> {
 /// Names the folder a supervised agent is started in, where it is not the caller's own.
 pub const LAUNCH_DIR: &str = "OROCHI_LAUNCH_DIR";
 
+/// Orochi's own processes that serve the whole machine. One may be started from below an agent
+/// (its browser tools start the browser), and it is not the agent's to take along.
+const SHARED: [&str; 4] = [
+    "--internal-browser",
+    "--internal-decision-server",
+    "--internal-keeper",
+    "--internal-leftovers",
+];
+
+/// Carried by everything started below a supervised agent: the lease it belongs to.
+pub const LEASE: &str = "OROCHI_LEASE";
+/// Tells the supervisor which conversation the agent works in.
+pub const THREAD: &str = "OROCHI_THREAD";
+
 /// Wrap an agent command when supervision is enabled. Returns the lease to release on stop.
 pub fn wrap(command: &mut String, args: &mut Vec<String>) -> Option<PathBuf> {
     let supervision = SUPERVISION.get()?;
@@ -316,33 +556,91 @@ pub fn wrap(command: &mut String, args: &mut Vec<String>) -> Option<PathBuf> {
     Some(lease)
 }
 
-/// What runs under a supervised agent now, the ones that left its tree included.
+/// What runs under a supervised agent now. What it detached is not under it any more.
 pub fn under(lease: &Path) -> BTreeSet<Identity> {
-    let Some(lease) = read(lease) else {
+    let Some(agent) = read(lease).and_then(|lease| lease.agent) else {
         return BTreeSet::new();
     };
-    let Some(agent) = lease.agent else {
+    family(&snapshot(), &[agent.pid], None)
+}
+
+/// The leases of agents that run now, with their names.
+pub fn leases(dir: &Path) -> Vec<(String, Lease)> {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            let id = path.file_stem()?.to_str()?.to_owned();
+            read(&path).map(|lease| (id, lease))
+        })
+        .filter(|(_, lease)| alive(lease.owner))
+        .collect()
+}
+
+/// What still runs with an agent's mark, but for the agent and Orochi's own shared servers.
+fn carrying(lease: &str, agent: Option<Identity>) -> BTreeSet<Identity> {
+    let Some(agent) = agent.filter(|_| !lease.is_empty()) else {
         return BTreeSet::new();
     };
-    let mut found = family(&snapshot(), &[agent.pid], None);
-    found.extend(lease.descendants.into_iter().filter(|id| alive(*id)));
-    found.remove(&agent);
+    let mark = format!("{LEASE}={lease}");
+    let processes = snapshot();
+    let mut found = BTreeSet::new();
+    let mut shared = Vec::new();
+    for id in processes.iter().map(|p| p.id) {
+        // Nothing older than the agent is its own, and most of a machine's processes are.
+        if id == agent || id.start < agent.start {
+            continue;
+        }
+        let Some((args, _)) = words(id.pid).filter(|(_, env)| env.contains(&mark)) else {
+            continue;
+        };
+        if args
+            .get(1)
+            .is_some_and(|flag| SHARED.contains(&flag.as_str()))
+        {
+            shared.push(id.pid);
+        } else {
+            found.insert(id);
+        }
+    }
+    let theirs = family(&processes, &shared, None);
+    found.retain(|id| !theirs.contains(id));
     found
 }
 
-/// Called after the ACP connection (and with it the agent's process group) was dropped.
-pub fn release(lease: &Path) {
-    if let Some(lease) = read(lease) {
+/// Called after the ACP connection (and with it the agent's process group) was dropped. With
+/// `keep`, what the agent had detached goes on and is returned.
+pub fn release(lease: &Path, keep: bool) -> BTreeSet<Identity> {
+    let mut left = BTreeSet::new();
+    let id = lease
+        .file_stem()
+        .map(|id| id.to_string_lossy().into_owned());
+    if let Some(mut lease) = read(lease) {
+        // The supervisor looks twice a second, so what was detached at the very end is found here.
+        let attached: BTreeSet<Identity> = lease.descendants.iter().copied().collect();
+        for late in carrying(id.as_deref().unwrap_or_default(), lease.agent) {
+            if !attached.contains(&late) && !lease.detached.contains(&late) {
+                lease.detached.push(late);
+            }
+        }
+        if keep {
+            left = with_children(&lease.detached.iter().copied().collect());
+        }
         let targets = lease
             .descendants
             .iter()
+            .chain(lease.detached.iter())
             .chain(lease.agent.iter())
             .chain(std::iter::once(&lease.supervisor))
             .copied()
+            .filter(|id| !left.contains(id))
             .collect();
         signal(&targets, libc::SIGKILL);
     }
     let _ = std::fs::remove_file(lease);
+    left
 }
 
 /// Terminate processes recorded by Orochi runs that no longer exist. Returns the number of

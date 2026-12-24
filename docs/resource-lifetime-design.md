@@ -1,0 +1,88 @@
+# What Orochi and its agents leave running, and when it ends
+
+The user's request (2026-12-24): what is no longer needed is given back, what the agents start
+included. Measured that day on a 64 GB Mac that had become unusable (24 of 25.6 GB of swap in use):
+
+| Held | Size | Why it was still there |
+|---|---|---|
+| `llama-server` for the decision model | 8.6 GB | started without `-c`, so it reserved a 262,144-token context; the model is 3 GB on disk |
+| A desktop editor, five windows | 17 GB | at least one opened by an agent with `open -a` and never closed |
+| `devenv` and `node` processes | 16 GB | among them dev servers agents started with `nohup … & disown`, which leaves the agent's process tree |
+| iOS Simulator | 5.4 GB | a simulator `simulator_attach` boots was never shut down |
+| the window's page | 1–3.5 GB | it read the whole conversation (22 MB) at every change |
+
+## Rules
+
+1. **Everything started has an owner and an end.** An agent's processes belong to its lease, the
+   lease to a conversation. What is not a process of ours (a simulator, an app) is written down
+   where it is started.
+2. **Short memory shortens the wait, it never changes who may be ended.** `resources::room` reads
+   the machine: `plenty`, `tight`, `short`.
+3. **What may be in use, may hold unsaved work or is the person's is never ended by Orochi.** An
+   app is only listed, and closed by the agent that opened it or by a press.
+4. **Whoever is affected is told.** The agent hears at its next message what it left and what was
+   stopped; the person sees everything under Settings → Resources and in `orochi resources`.
+
+## Lifetimes
+
+| What | Plenty | Tight | Short |
+|---|---|---|---|
+| Agent kept for the next message | `scheduler.keep_warm_secs` (600) | 60 s | ended with its turn |
+| Decision model | `decision.idle_secs` (1800) | 120 s | 30 s |
+| Process an agent detached | `resources.left_secs` (3600) | `resources.tight_secs` (600) | 60 s |
+| Simulator Orochi booted | the same | the same | the same |
+| Browser tab of the person's, unseen | 60 min | 10 min | 1 min |
+| Looking models up (a whole agent session) | runs | waits | waits |
+| A further helper beside a running one | started | started | refused, with the reason |
+| App an agent opened | listed | listed | listed |
+
+The clock of something left starts at the last of: the agent's end, the end of the conversation's
+latest turn, and the last time it was seen in use. A turn that runs or waits stops the clock. A
+deleted conversation ends it at once. In use means a client is connected to a port it listens on;
+for a device, that a session drives it, someone watches it, or Simulator.app is open.
+
+## How a process is known to be an agent's
+
+`process::supervise` follows the agent's process tree twice a second, which misses what leaves it
+faster than that. So each launch carries `OROCHI_LEASE=<id>`, which everything started below it
+inherits, and the supervisor reads it from every process it has not seen. macOS hides the
+environment of its own protected programs (`/bin/sleep`), which only the tree can follow.
+
+Orochi's own servers for the whole machine (the browser, the decision model), which an agent's
+tool may be the first to start, are never the agent's, and the mark is taken off them.
+
+A supervisor ends a process group only where it leads it. Found while testing this: started in a
+shell's group, it ended everything else the shell was running.
+
+A process whose parents no longer lead to the agent is **detached**. When the agent of a
+conversation's own session ends, the rest of its tree is ended as before and the detached ones are
+written to `<data>/left/`, where one process per machine (`orochi --internal-leftovers`) keeps
+time. Helpers, one-shot runs and agents that crashed leave nothing. A process with a terminal
+(a `tmux` someone is attached to) is let go of altogether.
+
+`<data>/left/` holds program names and ports, never a command line.
+
+An Android emulator is a child of the agent's own tool server and ends with it.
+
+## Memory, processor and graphics of Orochi's own
+
+- **The decision model** runs with `--ctx-size 32768 --parallel 4 --kv-unified`. Measured
+  2026-12-24 on lev: 1.5 GB against 8.6 GB, and three by-hand checks (model and effort, scale,
+  dispatch) printed the same answers in the same time.
+- **The window reads what changed.** `Activity::thread_since` answers from a point of the `changes`
+  feed with the rows that moved and how many there are now; a holder whose count differs reads the
+  whole again. What the window never draws (a call's raw output, an agent's list of commands) is
+  left out.
+- **A window nobody can see** asks for no browser frames and pauses its animations
+  (`data-unseen`), so it asks nothing of the graphics processor.
+- **A browser tab unseen for long** is closed and opened again at its address when shown. What was
+  typed into the page is lost.
+
+`orochi resources` and Settings → Resources show memory, processor and (macOS) graphics use, each
+thing held with its conversation and when it ends, and stop it on request.
+
+## Not covered
+
+Containers an agent starts, a remote machine's processes, Windows, an app opened by a script
+outside the project whose command and output do not name it, and the memory of apps that are not
+Orochi's.

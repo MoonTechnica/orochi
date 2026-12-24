@@ -22,6 +22,8 @@ pub mod harness;
 pub mod interrupt;
 pub mod keeper;
 pub mod learning;
+#[cfg(unix)]
+pub mod leftovers;
 pub mod login;
 pub mod mailbox;
 pub mod mcp;
@@ -59,6 +61,7 @@ pub mod quota_sources;
 pub mod reclaim;
 pub mod research;
 pub mod resident;
+pub mod resources;
 pub mod roster;
 pub mod router;
 pub mod routines;

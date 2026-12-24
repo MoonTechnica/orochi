@@ -400,6 +400,8 @@ pub fn spawn_if_due(config: &Config, data: &Path) {
         || researchers(config).is_empty()
         || pending(config, data, now()).is_empty()
         || busy(data)
+        // A look-up is a whole agent session, and nobody waits for it.
+        || crate::resources::room() != crate::resources::Room::Plenty
     {
         return;
     }

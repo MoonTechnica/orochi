@@ -2477,6 +2477,22 @@ impl Client {
         self.activity.thread(id)
     }
 
+    /// The conversation as the window draws it, or what changed since `since`. Read whole at
+    /// every change, a long one was 22 MB each time and kept the page's memory in gigabytes.
+    pub fn thread_since(
+        &self,
+        id: &str,
+        since: Option<i64>,
+    ) -> Result<Option<orochi::activity::Update>> {
+        let mut update = self.activity.thread_since(id, since)?;
+        for item in update.iter_mut().flat_map(|u| &mut u.thread.items) {
+            if let Some(data) = &mut item.data {
+                crate::conversation::undrawn(&item.kind, data);
+            }
+        }
+        Ok(update)
+    }
+
     /// One item's words in full, for a phone that was given them cut (`conversation`).
     pub fn item(&self, thread: &str, seq: i64) -> Result<Option<serde_json::Value>> {
         use rusqlite::OptionalExtension;

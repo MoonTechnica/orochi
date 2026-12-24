@@ -490,6 +490,15 @@ async fn server_lock(data: &Path, timeout: Duration) -> Result<std::fs::File> {
     .context("timed out waiting for the decision model server startup lock")?
 }
 
+const CONTEXT: &str = "32768";
+
+/// The model of the server that is up and the process that holds it.
+pub fn server(data: &Path) -> Option<(String, u32)> {
+    read_running(data)
+        .filter(|r| alive(r.pid))
+        .map(|r| (r.model, r.pid))
+}
+
 /// `orochi --internal-decision-server <data> <idle secs> <model> <port> <server> <gguf>`:
 /// runs the server, records where it is, and stops it when it dies or nothing has asked for
 /// the idle time. The server's log goes to `<data>/decision/server.log`, overwritten per start.
@@ -512,6 +521,10 @@ fn serve_inner(args: &[std::ffi::OsString]) -> Result<()> {
         .arg("-m")
         .arg(gguf)
         .args(["--host", "127.0.0.1", "--port", &port.to_string()])
+        // Left to itself the server reserves the model's whole context, which nothing asked
+        // here comes near: 262,144 tokens and 8.6 GB for lev, against 1.5 GB with this
+        // (measured 2026-12-24). It is shared by the questions of one request.
+        .args(["--ctx-size", CONTEXT, "--parallel", "4", "--kv-unified"])
         .stdin(std::process::Stdio::null())
         .stdout(log.try_clone()?)
         .stderr(log)
@@ -536,7 +549,7 @@ fn serve_inner(args: &[std::ffi::OsString]) -> Result<()> {
             .ok()
             .and_then(|t| SystemTime::now().duration_since(t).ok())
             .unwrap_or(idle);
-        if since >= idle || !mine(&data) {
+        if since >= crate::resources::keep(idle, 120, 30) || !mine(&data) {
             let _ = child.kill();
             let _ = child.wait();
             break;

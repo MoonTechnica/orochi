@@ -113,6 +113,8 @@ impl Workspace {
             "--cwd",
             self.dir.path().join("repo").to_str().unwrap(),
         ]);
+        // What a run does must not depend on how full the machine under the test is.
+        cmd.env("OROCHI_MEMORY_ROOM", "plenty");
         cmd
     }
     fn run(&self, args: &[&str]) -> Output {

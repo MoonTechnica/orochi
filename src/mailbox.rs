@@ -2431,7 +2431,7 @@ fn coordination_note(peer: &SessionPeer) -> String {
     if peer.manager || peer.team {
         note.push_str(" Use list_work for status, completed direct reports and their review IDs. Recheck against corrections before merging.");
     }
-    note.push_str(" Deliver media via share_file. Use show (A2UI v1.0) in chat for visual comparisons, choices and forms. Keep plain answers in prose. Do not build a page, launch a server or open another app or browser for this unless requested.");
+    note.push_str(" Deliver media via share_file. Use show (A2UI v1.0) in chat for visual comparisons, choices and forms. Keep plain answers in prose. Do not build a page, launch a server or open another app or browser for this unless requested. Reuse running apps, servers and simulators. Close those you started once done, unless the user wants them.");
     note
 }
 

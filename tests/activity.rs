@@ -2726,3 +2726,91 @@ fn a_japanese_mention_needs_no_space_after_the_name() {
     );
     assert!(found("@serverless").is_empty());
 }
+
+/// A reader that is handed only what changed holds what reading the whole would give it.
+#[test]
+fn a_conversation_read_by_its_changes_is_the_one_read_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Activity::open(dir.path(), 0).unwrap();
+    db.project("proj", dir.path()).unwrap();
+    let thread = db
+        .create_thread(
+            "proj",
+            dir.path(),
+            None,
+            "repo",
+            Origin::Console,
+            &Overrides::default(),
+            "ask",
+        )
+        .unwrap();
+    let run = |sql: &str| {
+        db.connection()
+            .execute_batch(&sql.replace("$T", &thread))
+            .unwrap()
+    };
+    run(
+        "INSERT INTO turns(id,thread_id,ordinal,state,source,created_at) VALUES('t1','$T',1,'running','desktop',1);
+         INSERT INTO seats(id,turn_id,ordinal,role,lead,state,started_at) VALUES('s1','t1',0,'lead',1,'working',1);
+         INSERT INTO attempts(id,seat_id,n,agent,provider,model,started_at) VALUES('a1','s1',0,'claude','anthropic','opus',1);
+         INSERT INTO items(thread_id,turn_id,attempt_id,kind,text,created_at,updated_at) VALUES('$T','t1','a1','agent_message','one',1,1),('$T','t1','a1','tool_call','two',1,1);",
+    );
+    let first = db.thread_since(&thread, None).unwrap().unwrap();
+    assert_eq!((first.base, first.count), (None, 2));
+    // Nobody runs that turn. Reading notices, and what it notices is kept.
+    let again = db
+        .thread_since(&thread, Some(first.cursor))
+        .unwrap()
+        .unwrap();
+    assert_eq!((again.cursor, again.thread.items.len()), (first.cursor, 0));
+    let mut held: std::collections::BTreeMap<i64, serde_json::Value> = first
+        .thread
+        .items
+        .iter()
+        .map(|i| (i.seq, serde_json::to_value(i).unwrap()))
+        .collect();
+    let mut cursor = first.cursor;
+    for (sql, changed) in [
+        ("UPDATE items SET text='two, done' WHERE text='two';", 1),
+        (
+            "INSERT INTO items(thread_id,turn_id,attempt_id,kind,text,created_at,updated_at) VALUES('$T','t1','a1','agent_message','three',2,2);",
+            1,
+        ),
+        (
+            "INSERT INTO patches(item_id,turn_id,path,change,added,removed,patch) SELECT id,'t1','a.rs','add',1,0,'+x' FROM items WHERE text='three';",
+            1,
+        ),
+        // What a row shows of its attempt changes with the attempt.
+        ("UPDATE attempts SET outcome='failure' WHERE id='a1';", 3),
+        ("UPDATE threads SET title='named' WHERE id='$T';", 0),
+    ] {
+        run(sql);
+        let update = db.thread_since(&thread, Some(cursor)).unwrap().unwrap();
+        assert_eq!(update.base, Some(cursor));
+        assert_eq!(update.thread.items.len(), changed, "{sql}");
+        for item in &update.thread.items {
+            held.insert(item.seq, serde_json::to_value(item).unwrap());
+        }
+        cursor = update.cursor;
+        let whole = db.thread(&thread).unwrap().unwrap();
+        assert_eq!(update.count, held.len() as i64);
+        assert_eq!(
+            held.values().cloned().collect::<Vec<_>>(),
+            whole
+                .items
+                .iter()
+                .map(|i| serde_json::to_value(i).unwrap())
+                .collect::<Vec<_>>(),
+            "{sql}"
+        );
+    }
+    // A row taken away shows in the count, and a cursor the feed does not know reads the whole.
+    run("DELETE FROM items WHERE text='three';");
+    let after = db.thread_since(&thread, Some(cursor)).unwrap().unwrap();
+    assert_eq!(after.count, held.len() as i64 - 1);
+    let unknown = db
+        .thread_since(&thread, Some(cursor + 1_000))
+        .unwrap()
+        .unwrap();
+    assert_eq!((unknown.base, unknown.thread.items.len()), (None, 2));
+}

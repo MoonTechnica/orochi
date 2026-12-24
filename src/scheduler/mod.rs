@@ -523,6 +523,8 @@ pub(crate) struct Turn {
     pub step: bool,
     /// Leave the agent running for the conversation's next turn (`warm`).
     pub keep_warm: bool,
+    /// This is the conversation's own session, so what it leaves running outlives it.
+    pub own: bool,
     pub warm: Option<warm::Parked>,
 }
 
@@ -1808,6 +1810,7 @@ async fn run_recorded(
         };
         // Freeze agent-side writes before running checks or starting a fallback. One that may
         // wait for the next turn is left only with nothing of this one running.
+        clients[index].keeps_left = turn.own;
         let mut parked = None;
         if let Some(servers) = started_with
             && matches!(result, Ok(true))

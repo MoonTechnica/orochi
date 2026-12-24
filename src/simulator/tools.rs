@@ -468,6 +468,15 @@ impl Session {
             }
             self.ctl.boot(&device.udid)?;
             device.state = "Booted".into();
+            crate::leftovers::booted(
+                &self.s.data,
+                &device.udid,
+                &device.name,
+                self.s.xcrun.as_deref(),
+                std::env::var(crate::process::THREAD)
+                    .ok()
+                    .filter(|t| !t.is_empty()),
+            );
         }
         self.drop_attached();
         self.attached = Some(Attached {

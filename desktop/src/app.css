@@ -2698,3 +2698,6 @@ button.branch-line:hover { background: var(--raised); color: var(--text); }
 .team-limits label { display:flex; justify-content:space-between; flex-direction:column; gap:6px; }
 .team-limits input { width:100%; min-width:0; font-variant-numeric:tabular-nums; }
 .development-summary { font-size:11px; font-variant-numeric:tabular-nums; color:var(--muted); margin-bottom:6px; }
+
+/* A window nobody can see (`markUnseen`). */
+:root[data-unseen] *, :root[data-unseen] *::before, :root[data-unseen] *::after { animation-play-state: paused !important; }

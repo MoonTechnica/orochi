@@ -876,6 +876,30 @@ pub struct Thread {
     pub files: Vec<FileRow>,
 }
 
+/// A conversation as the window holds it. With `base`, `thread.items` are only the rows that
+/// changed since that point of the `changes` feed, and `count` is how many there are now: a
+/// holder that ends with another number missed a deletion and reads the whole again.
+#[derive(Debug, Clone, Serialize)]
+pub struct Update {
+    #[serde(flatten)]
+    pub thread: Thread,
+    pub cursor: i64,
+    pub base: Option<i64>,
+    pub count: i64,
+}
+
+/// The rows of a conversation (`?1`) that anything since `?2` in the feed may have changed.
+const CHANGED_ITEMS: &str = "
+  SELECT CAST(row AS INTEGER) FROM changes WHERE id>?2 AND thread_id=?1 AND tbl='items'
+  UNION SELECT p.item_id FROM changes c JOIN patches p ON p.id=CAST(c.row AS INTEGER)
+    WHERE c.id>?2 AND c.thread_id=?1 AND c.tbl='patches'
+  UNION SELECT i.id FROM items i LEFT JOIN attempts a ON a.id=i.attempt_id
+    WHERE i.thread_id=?1 AND (
+      i.attempt_id IN (SELECT row FROM changes WHERE id>?2 AND thread_id=?1 AND tbl='attempts')
+      OR COALESCE(a.seat_id,i.seat_id) IN
+        (SELECT row FROM changes WHERE id>?2 AND thread_id=?1 AND tbl='seats')
+      OR i.turn_id IN (SELECT row FROM changes WHERE id>?2 AND thread_id=?1 AND tbl='turns'))";
+
 /// One connection, shared by everything in this process that writes the store.
 ///
 /// A connection per writer looked cheaper and was not: SQLite serializes writers to a
@@ -1393,6 +1417,16 @@ impl Activity {
         hidden: bool,
     ) -> Result<Vec<(String, String, String, bool, bool, ThreadRow)>> {
         self.reap_hosts()?;
+        self.rows_as_they_are(only, archived, hidden)
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn rows_as_they_are(
+        &self,
+        only: Option<&str>,
+        archived: bool,
+        hidden: bool,
+    ) -> Result<Vec<(String, String, String, bool, bool, ThreadRow)>> {
         let mut statement = self.connection.prepare(
             "SELECT id, project, project_id, project_root, project_pinned, project_collapsed,
                     title, cwd, branch, origin, worktree, pinned, archived_at, updated_at,
@@ -1577,8 +1611,44 @@ impl Activity {
 
     /// Everything one thread's screens need, in one read.
     pub fn thread(&self, id: &str) -> Result<Option<Thread>> {
+        self.reap_hosts()?;
+        self.thread_rows(id, None)
+    }
+
+    /// The conversation, or where the feed still reaches back to `since`, what changed in it.
+    pub fn thread_since(&self, id: &str, since: Option<i64>) -> Result<Option<Update>> {
+        // Before the transaction: it writes, and what is only read here is rolled back.
+        self.reap_hosts()?;
+        // One look at the store, so the rows are the ones the cursor stands for.
+        let tx = self.connection.unchecked_transaction()?;
+        let (first, cursor): (i64, i64) = tx.query_row(
+            "SELECT COALESCE(min(id),0), COALESCE(max(id),0) FROM changes",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let base = since.filter(|since| (first - 1..=cursor).contains(since));
+        let Some(thread) = self.thread_rows(id, base)? else {
+            return Ok(None);
+        };
+        let count = match base {
+            None => thread.items.len() as i64,
+            Some(_) => tx.query_row(
+                "SELECT count(*) FROM v_timeline WHERE thread_id=?1",
+                [id],
+                |r| r.get(0),
+            )?,
+        };
+        Ok(Some(Update {
+            thread,
+            cursor,
+            base,
+            count,
+        }))
+    }
+
+    fn thread_rows(&self, id: &str, since: Option<i64>) -> Result<Option<Thread>> {
         let Some(thread) = self
-            .rows(Some(id), true, true)?
+            .rows_as_they_are(Some(id), true, true)?
             .into_iter()
             .map(|(.., thread)| thread)
             .next()
@@ -1587,14 +1657,18 @@ impl Activity {
         };
         let items = self
             .connection
-            .prepare(
+            .prepare(&format!(
                 "SELECT seq, turn_id, turn_ordinal, lane, role, agent, model, kind, status,
                         text, data, truncated, patches, created_at,
                         (SELECT a.outcome FROM attempts a WHERE a.id=attempt_id), turn_origin,
                         provider, key, member, seat_id
-                 FROM v_timeline WHERE thread_id=?1 ORDER BY seq",
-            )?
-            .query_map([id], |r| {
+                 FROM v_timeline WHERE thread_id=?1 {} ORDER BY seq",
+                match since {
+                    Some(_) => format!("AND seq IN ({CHANGED_ITEMS})"),
+                    None => "AND ?2 IS NULL".into(),
+                }
+            ))?
+            .query_map(params![id, since], |r| {
                 Ok(ItemRow {
                     seq: r.get(0)?,
                     turn: r.get(1)?,

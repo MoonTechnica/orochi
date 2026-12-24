@@ -1310,6 +1310,14 @@ for line in sys.stdin:
         model = params["modelId"]
         result(request, {})
     elif method == "session/prompt":
+        if os.environ.get("MOCK_LEAVES_SERVER") and not (root / "server.pid").exists():
+            # `nohup server & disown`: nobody the agent still knows is its parent.
+            subprocess.run([sys.executable, "-c", """
+import subprocess, sys
+p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(90)"], start_new_session=True,
+    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+open(sys.argv[1], "w").write(str(p.pid))
+""", str(root / "server.pid")])
         if os.environ.get("MOCK_LEFT_RUNNING"):
             # A server the agent started with a tool and left running when its turn ended.
             send({"method": "session/update", "params": {"sessionId": session, "update": {

@@ -1124,6 +1124,9 @@ pub struct Client {
     session_meta: Option<Meta>,
     #[cfg_attr(not(unix), allow(dead_code))]
     lease: Option<std::path::PathBuf>,
+    /// What the agent detached goes on after it (`leftovers`): the conversation's own session,
+    /// never a helper's, an adviser's or a run nobody comes back to.
+    pub(crate) keeps_left: bool,
     /// Where this session works, and whether it may only look: what the browser tools it is
     /// offered are told.
     browser: Option<(bool, std::path::PathBuf)>,
@@ -1486,6 +1489,7 @@ impl Client {
                 .args(args)
                 .envs(crate::pane::quiet_hooks())
                 .envs(config.env.clone())
+                .envs(conversation_env(isolated))
                 .envs(codex_mailbox.then_some(("DISABLE_MCP_CONFIG_FILTERING", "true")))
                 .envs(
                     isolated
@@ -1810,7 +1814,7 @@ impl Client {
                 }
                 #[cfg(unix)]
                 if let Some(lease) = &lease {
-                    crate::process::release(lease);
+                    crate::process::release(lease, false);
                 }
                 // Which of the two it was, in words: `Ok(Err(RecvError(())))` reached the
                 // person's screen as the reason four agents were unavailable.
@@ -1864,6 +1868,7 @@ impl Client {
             timeout,
             session_meta,
             lease,
+            keeps_left: false,
             browser: (!isolated).then(|| (read_only, root.to_path_buf())),
         };
         let initialize = InitializeRequest::new(ProtocolVersion::V1)
@@ -3129,9 +3134,22 @@ impl Client {
     fn release(&mut self) {
         #[cfg(unix)]
         if let Some(lease) = self.lease.take() {
-            crate::process::release(&lease);
+            let left = crate::process::release(&lease, self.keeps_left);
+            crate::leftovers::keep(&left);
         }
     }
+}
+
+/// The conversation the agent works in, or none: an Orochi run by another's agent would
+/// otherwise pass on the one it found itself in.
+#[cfg(unix)]
+fn conversation_env(isolated: bool) -> Option<(&'static str, String)> {
+    let thread = (!isolated).then(crate::leftovers::conversation).flatten();
+    Some((crate::process::THREAD, thread.unwrap_or_default()))
+}
+#[cfg(not(unix))]
+fn conversation_env(_: bool) -> Option<(&'static str, String)> {
+    None
 }
 
 /// Only a one-time grant is ever selected, never an "always allow" option.

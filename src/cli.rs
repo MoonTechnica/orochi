@@ -340,6 +340,11 @@ pub enum Command {
         #[arg(long, requires = "number", conflicts_with = "brief")]
         comment: Option<String>,
     },
+    /// What Orochi and its agents hold of this machine: memory, processor, and when each ends.
+    Resources {
+        #[command(subcommand)]
+        command: Option<ResourcesCommand>,
+    },
     /// Where helpers' worktrees, a local decision model and the sandbox VM are kept.
     Places {
         #[command(subcommand)]
@@ -474,6 +479,11 @@ pub enum SecretCommand {
     },
     /// The names stored, never the values.
     List,
+}
+#[derive(Debug, Subcommand)]
+pub enum ResourcesCommand {
+    /// End one of them, by the id the listing gives. An app is asked to quit.
+    Stop { id: String },
 }
 #[derive(Debug, Subcommand)]
 pub enum PlacesCommand {
@@ -1080,6 +1090,19 @@ pub async fn execute(mut cli: Cli) -> Result<u8> {
         }
         return Ok(0);
     }
+    if let Some(Command::Resources { command }) = cli.command {
+        if let Some(ResourcesCommand::Stop { id }) = command {
+            crate::resources::stop(&config, &paths.data, &id)?;
+            return Ok(0);
+        }
+        let held = crate::resources::read(&config, &paths.data);
+        if cli.json {
+            println!("{}", serde_json::to_string_pretty(&held)?);
+        } else {
+            print!("{}", crate::resources::describe(&held));
+        }
+        return Ok(0);
+    }
     if let Some(Command::Places { command }) = cli.command {
         return places(&mut config, &paths.config, &paths.data, command, cli.json);
     }
@@ -1213,6 +1236,7 @@ pub async fn execute(mut cli: Cli) -> Result<u8> {
     if !cli.offline && !inventory_only {
         let leases = paths.data.join("processes");
         crate::process::enable(std::env::current_exe()?, leases.clone())?;
+        crate::leftovers::register(std::env::current_exe()?, &paths.data, &config.resources);
         if !cli.dry_run
             && !matches!(
                 cli.command,
@@ -2742,6 +2766,7 @@ pub async fn execute(mut cli: Cli) -> Result<u8> {
             | Command::Setup { .. }
             | Command::Decision(_)
             | Command::Places { .. }
+            | Command::Resources { .. }
             | Command::Issues { .. },
         ) => unreachable!(),
         #[cfg(unix)]

@@ -387,6 +387,11 @@ impl Recorder {
                 began - 60_000
             };
             let output = update.output.as_deref().unwrap_or_default();
+            #[cfg(unix)]
+            if let Some(home) = db.thread_cwd(&self.place.thread) {
+                let cwd = cwd.as_deref().unwrap_or(&home);
+                crate::leftovers::opened(&command, output, Path::new(cwd), since);
+            }
             references.extend(self.made_files(db, &command, output, cwd.as_deref(), since));
         } else if update.status.as_deref() == Some("completed") {
             let mut words = update.output.clone().unwrap_or_default();

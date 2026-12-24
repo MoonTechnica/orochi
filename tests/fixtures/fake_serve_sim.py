@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A stand-in for serve-sim: the CLI the broker-less MCP server runs, and the helper it starts
 (an HTTP accessibility tree and a WebSocket that logs the touches it is sent)."""
-import base64, hashlib, json, os, socket, subprocess, sys, threading
+import base64, hashlib, json, os, socket, subprocess, sys, threading, time
 
 D = os.environ["FAKE_SIM_DIR"]
 A = sys.argv[1:]
@@ -31,6 +31,13 @@ TREE = [{"type": "Application", "role_description": "application", "enabled": Tr
 def serve(port, udid):
     srv = socket.socket(); srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     srv.bind(("127.0.0.1", port)); srv.listen(8)
+
+    # A test ends without telling its helper: it goes with the test's folder.
+    def leave():
+        while os.path.isdir(D):
+            time.sleep(1)
+        os._exit(0)
+    threading.Thread(target=leave, daemon=True).start()
 
     def handle(c):
         data = b""

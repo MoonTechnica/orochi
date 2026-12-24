@@ -43,6 +43,17 @@ fn main() -> std::process::ExitCode {
     {
         close_inherited_pipes();
     }
+    // What Orochi's own servers start below an agent (the browser, a simulator's helper) has a
+    // lifetime of its own, so it does not carry the agent's mark.
+    #[cfg(unix)]
+    if args
+        .get(1)
+        .is_some_and(|a| a.as_encoded_bytes().starts_with(b"--internal-"))
+        && args[1] != orochi::process::SUPERVISE_FLAG
+    {
+        // SAFETY: no other thread runs yet.
+        unsafe { std::env::remove_var(orochi::process::LEASE) };
+    }
     if args
         .get(1)
         .is_some_and(|a| a == orochi::decision::local::SERVE_FLAG)
@@ -59,6 +70,9 @@ fn main() -> std::process::ExitCode {
             .is_some_and(|a| a == orochi::process::SUPERVISE_FLAG)
         {
             return orochi::process::supervise(&args[2..]);
+        }
+        if args.get(1).is_some_and(|a| a == orochi::leftovers::FLAG) {
+            return orochi::leftovers::serve(&args[2..]);
         }
         if args.get(1).is_some_and(|a| a == orochi::keeper::FLAG) {
             return orochi::keeper::serve(&args[2..]);

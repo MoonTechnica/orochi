@@ -537,6 +537,10 @@ A turn is stopped only for silence (`persist_idle_secs`, 15 minutes with no tool
 
 The agent that answered stays running for `scheduler.keep_warm_secs` (600; 0 ends it at once), so your next message does not wait for it and its MCP servers to start again. It is started afresh when anything it was started with has changed (the approval mode, the model you pinned, the MCP servers), and it is not kept when one of its tools left something running or it used a browser, a simulator or an emulator. How much each account has left is read behind your message rather than before it. Measured on Claude Code with three short questions, one run each: the second and third were being worked on after 1.2 and 0.9 seconds, against 15.5 and 24.6 before. The first message of a conversation still waits for the agent to start; other agents have not been measured.
 
+### What is left running
+
+Orochi gives back what nobody uses any more, and says what it still holds under **Settings → Resources** and in `orochi resources` (`orochi resources stop <id>` ends one of them): the agents, the decision model, the browser, simulators it booted, and what an agent left behind, such as a development server started with `nohup … &`. Something left behind ends once its conversation has been quiet for `resources.left_secs` (3600; 0 keeps it for good) and nobody is connected to it, or `resources.tight_secs` (600) while the computer is short of memory; the agent is told with your next message. An app an agent opened is listed and never closed by Orochi, since it may hold work that is not saved. Everything kept only for speed is let go of sooner when memory is short.
+
 ### Permissions
 
 The default is `ask`. ACP `session/request_permission` is shown, and an approval selects `allow_once`. Without a TTY, requests are denied.

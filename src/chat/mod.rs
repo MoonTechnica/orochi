@@ -621,6 +621,8 @@ impl Recorded {
         let host = self.store().register_host(Some(&thread), self.kind).ok();
         self.host = host;
         self.thread = Some(thread.clone());
+        #[cfg(unix)]
+        crate::leftovers::work_for(Some(&thread));
         Ok(thread)
     }
 
@@ -1018,7 +1020,7 @@ impl<'a> Session<'a> {
                     _ = resized.recv() => { self.view.term.resized(); continue }
                     // The console and desktop can both cancel this wait.
                     _ = hold_check.tick(), if self.waiting.is_some() || self.warm.is_some() || self.member_warm.is_some() => {
-                        let keep = Duration::from_secs(self.config.scheduler.keep_warm_secs);
+                        let keep = crate::resources::keep_warm(&self.config);
                         if self.warm.as_ref().is_some_and(|parked| parked.expired(keep)) {
                             self.warm = None;
                         }
@@ -6487,6 +6489,15 @@ impl Session<'_> {
             self.view
                 .note("a second agent would cost more than work like this has; going with one");
         }
+        if seats.len() > 1
+            && self.level == Level::Standard
+            && !crate::router::staffing::explicit_reader(&message.text)
+            && crate::resources::room() == crate::resources::Room::Short
+        {
+            seats.truncate(1);
+            self.view
+                .note("this machine is almost out of memory; going with one agent");
+        }
         if staffing.writers > 0 && !routine && seats[0].writes && self.config.adaptive.project_team
         {
             seats.truncate(1 + staffing.readers);
@@ -6812,6 +6823,10 @@ impl Session<'_> {
             && let Some(thread) = &recorded.thread
             && let Ok(names) = recorded.store().given_names(thread)
         {
+            #[cfg(unix)]
+            if let Some(left) = crate::leftovers::note(thread) {
+                task = format!("{left}\n\n{task}");
+            }
             // The person knows the team by its names, the agents by its keys.
             let used: Vec<String> = crate::activity::names::used(&message.text, &names)
                 .into_iter()
@@ -7128,7 +7143,10 @@ impl Session<'_> {
             revised: false,
         };
         let foreground = crate::interrupt::Foreground::new();
-        turn.keep_warm = own_session && self.config.scheduler.keep_warm_secs > 0;
+        turn.own = own_session && recorded.is_some();
+        #[cfg(unix)]
+        crate::leftovers::work_for(recorded.and_then(|r| r.thread.as_deref()));
+        turn.keep_warm = own_session && !crate::resources::keep_warm(&self.config).is_zero();
         if own_session {
             turn.warm = self.warm.take();
         }
@@ -8824,6 +8842,15 @@ fn grant<'a>(
             && !crate::router::roles::worth_seating(&env.config, env.store, descriptor)
         {
             refuse("work like this has cost less than a helper session costs here; do it yourself");
+            continue;
+        }
+        if !by_user
+            && !background.helpers.is_empty()
+            && crate::resources::room() == crate::resources::Room::Short
+        {
+            refuse(
+                "this machine is almost out of memory and a helper is already running; do this part yourself, or ask again when it has finished",
+            );
             continue;
         }
         if write && !unattended && !by_user && !env.worktrees {

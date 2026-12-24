@@ -251,8 +251,8 @@ pub fn chosen(config: &DecisionConfig) -> bool {
 /// Bumped whenever the questions change, so a cached answer to other questions is not reused.
 const QUESTIONS_VERSION: u32 = 9;
 
-/// What the model list may take of a decision model's context. A local model runs at
-/// llama-server's default, 8,192 tokens a slot (read from `server.log`, 2026-12-17), which the
+/// What the model list may take of a decision model's context. A local model is
+/// given 8,192 tokens a question (`local::CONTEXT` over four), which the
 /// request (up to `MAX_TASK_CHARS`, a token a character in Japanese) and the other questions
 /// share, and every criterion is read as a choice: a list that grows with each model looked up
 /// must not crowd the request out. Each line is cut to a line's worth, and lines are

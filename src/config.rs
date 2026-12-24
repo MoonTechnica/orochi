@@ -53,6 +53,7 @@ pub struct Config {
     pub routines: RoutinesConfig,
     pub residents: ResidentsConfig,
     pub notify: NotifyConfig,
+    pub resources: ResourcesConfig,
     pub extensions: ExtensionsConfig,
     /// Local, deterministic choices when a profile has not specified the behavior.
     pub adaptive: AdaptiveConfig,
@@ -94,6 +95,7 @@ impl Default for Config {
             routines: RoutinesConfig::default(),
             residents: ResidentsConfig::default(),
             notify: NotifyConfig::default(),
+            resources: ResourcesConfig::default(),
             extensions: ExtensionsConfig::default(),
             adaptive: AdaptiveConfig::default(),
             profiles: vec![],
@@ -1087,6 +1089,25 @@ impl Default for ClassifierConfig {
         }
     }
 }
+/// How long what an agent left running, and a simulator Orochi booted, stay once nobody uses
+/// them (`docs/resource-lifetime-design.md`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ResourcesConfig {
+    /// Seconds after the conversation went quiet. 0 leaves them for good.
+    pub left_secs: u64,
+    /// The same while the machine is short of memory.
+    pub tight_secs: u64,
+}
+impl Default for ResourcesConfig {
+    fn default() -> Self {
+        Self {
+            left_secs: 3600,
+            tight_secs: 600,
+        }
+    }
+}
+
 /// Where the typed questions about a request go (`decision.rs`): a decision model answers
 /// them with probabilities and no text, on this machine (a `llama-server` Orochi keeps) or in
 /// the cloud (each provider with its own key). `backend` unset means nobody has chosen yet,
@@ -1908,6 +1929,10 @@ impl Config {
         ensure!(
             (60..=86_400).contains(&self.activity.host_idle_secs),
             "activity.host_idle_secs must be 60..=86400"
+        );
+        ensure!(
+            self.resources.left_secs <= 30 * 86_400 && self.resources.tight_secs <= 30 * 86_400,
+            "resources.left_secs and tight_secs must be at most 2592000"
         );
         let mut probes = std::collections::BTreeSet::new();
         for probe in &self.quota.probes {

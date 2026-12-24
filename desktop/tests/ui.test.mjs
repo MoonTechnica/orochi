@@ -403,6 +403,68 @@ test("a quiet tick asks only what changed", async () => {
   assert.equal(reads, 1, "the conversation is read once on open, not per poll");
 });
 
+test("a conversation under way is read by what changed in it, and whole again where that does not add up", async () => {
+  const whole = { ...structuredClone(recorded.thread), cursor: 10, base: null };
+  whole.count = whole.items.length;
+  const last = whole.items.at(-1);
+  const said = { ...last, seq: last.seq + 1, kind: "agent_message", text: "only this row was sent" };
+  let mode = "changes";
+  const answers = {
+    changed: [],
+    thread: ({ since }) => {
+      if (since === undefined) return structuredClone(mode === "changes" ? whole : { ...whole, cursor: 30 });
+      if (mode === "changes") return { ...structuredClone(whole), items: [said], base: since, cursor: 20, count: whole.count + 1 };
+      return { ...structuredClone(whole), items: [], base: since, cursor: 30, count: whole.count };
+    },
+  };
+  const { el, tick, calls } = await open(answers);
+  const asked = () => calls.filter(([name]) => name === "thread").map(([, args]) => args.since);
+  assert.deepEqual(asked(), [undefined]);
+  answers.changed = [recorded.sidebar[0].threads[0].id, whole.thread.id];
+  await tick();
+  assert.equal(asked().at(-1), 10, "from where it was read last");
+  assert.match(el("timeline").render(), /only this row was sent/);
+  // A row was deleted: what is held has one too many.
+  mode = "deleted";
+  const before = asked().length;
+  await tick();
+  assert.deepEqual(asked().slice(before, before + 2), [20, undefined], "read whole");
+  assert.doesNotMatch(el("timeline").render(), /only this row was sent/);
+});
+
+test("settings list what is held of the computer, and a press ends one of them", async () => {
+  const id = recorded.sidebar[0].threads[0].id;
+  const held = (props) => ({ id: null, thread: null, bytes: 2 ** 30, cpu_percent: 3, processes: 1, ports: [], ends_in: null, ...props });
+  const { el, calls } = await open({
+    resources: {
+      room: "tight",
+      machine: { total: 64 * 2 ** 30, free_percent: 18, swap: 2 ** 34, pressure: 1, load_percent: 40, gpu_percent: 12, gpu_bytes: 2 ** 30 },
+      held: [
+        held({ kind: "process", name: "node", id: "one", thread: id, ports: [5173], ends_in: 540 }),
+        held({ kind: "app", name: "Studio", id: "two" }),
+        held({ kind: "agent", name: "claude-agent-acp" }),
+      ],
+    },
+    stop_resource: null,
+  }, { language: "ja-JP" });
+  el("settings-btn").dispatch("click");
+  await settle(20);
+  el("settings-nav").querySelectorAll("button").find((b) => b.dataset.page === "resources").dispatch("click");
+  await settle(20);
+  const drawn = el("settings-body").render();
+  assert.match(drawn, /18% が空き/);
+  assert.match(drawn, /GPU 12%/);
+  assert.match(drawn, /メモリが少なくなっている/);
+  assert.match(drawn, /ポート 5173/);
+  assert.match(drawn, /9 分後に終了/);
+  const cards = el("settings-body").querySelectorAll(".held");
+  assert.equal(cards[2].querySelectorAll("button").length, 0, "an agent at work is stopped in its conversation");
+  assert.equal(cards[1].querySelectorAll("button")[0].textContent, "終了", "an app is asked to quit");
+  cards[0].querySelectorAll("button").at(-1).dispatch("click");
+  await settle(20);
+  assert.deepEqual(calls.find(([name]) => name === "stop_resource")[1], { id: "one" });
+});
+
 test("the composer says which folder the work happens in", async () => {
   const { el } = await open();
   assert.equal(
@@ -1810,7 +1872,7 @@ test("the sidebar is headed by the product's name and everything that is not a c
   const pages = el("settings-nav").querySelectorAll("button").map((b) => b.dataset.page);
   assert.deepEqual(
     pages,
-    ["general", "roster", "profiles", "roles", "preferences", "accounts", "insights", "decision", "mcp", "skills", "plugins", "sandboxes", "storage", "mobile", "computers", "conversations", "notifications", "routines", "setup"],
+    ["general", "roster", "profiles", "roles", "preferences", "accounts", "insights", "decision", "mcp", "skills", "plugins", "sandboxes", "storage", "resources", "mobile", "computers", "conversations", "notifications", "routines", "setup"],
     "every former panel is a page of it",
   );
   el("settings-nav").querySelectorAll("button").find((b) => b.dataset.page === "insights").dispatch("click");
@@ -6210,6 +6272,53 @@ test("a browser tab sizes the page, asks for frames from the last it drew, paint
   await closeBrowsers(el);
   await settle(30);
   assert.equal(viewTools(calls).at(-1).tool, "view_close");
+});
+
+test("a browser tab nobody has looked at for long is closed, sooner when memory is short, and opened again when shown", async () => {
+  let room = "plenty";
+  const { el, calls, window, intervals } = await open({
+    browser_status: { enabled: true, chrome: "chrome" },
+    browser_call: ({ tool }) => (tool === "view_frame" ? { url: "http://localhost:3000/", title: "Dev" } : {}),
+    memory_room: () => room,
+  });
+  void window;
+  await newBrowser(el);
+  await settle(250);
+  const page = el("doc-body");
+  const field = page.querySelectorAll(".browser-address")[0];
+  field.value = "http://localhost:3000/";
+  field.dispatch("keydown", { key: "Enter" });
+  await settle(150);
+  const tools = () => viewTools(calls).map((c) => c.tool);
+  const count = (tool) => tools().filter((name) => name === tool).length;
+  const look = intervals.find(({ ms }) => ms === 30000).fn;
+  const real = Date.now;
+  const later = async (minutes) => {
+    Date.now = () => real() + minutes * 60000;
+    try { await look(); } finally { Date.now = real; }
+    await settle(20);
+  };
+  // Shown, it is looked at however long it stands there: only the clock moved here, so the
+  // conversation is put in front of it first.
+  const id = tabIds(el).find((tab) => tab.startsWith("b"));
+  tabButton(el, "chat").dispatch("click");
+  await settle(450);
+  const frames = count("view_frame");
+  await settle(450);
+  assert.equal(count("view_frame"), frames, "a hidden tab asks for no pictures");
+  await later(20);
+  assert.equal(count("view_close"), 0, "with room to spare it stays");
+  room = "tight";
+  await later(20);
+  assert.equal(count("view_close"), 1);
+  await later(40);
+  assert.equal(count("view_close"), 1, "once");
+  const opened = count("view_open");
+  tabButton(el, id).dispatch("click");
+  await settle(500);
+  assert.equal(count("view_open"), opened + 1);
+  assert.equal(viewTools(calls).filter((c) => c.tool === "view_open").at(-1).args.url, "http://localhost:3000/");
+  await closeBrowsers(el);
 });
 
 test("the address bar opens a web address, adds a scheme where one is missing, and refuses what is not one", async () => {

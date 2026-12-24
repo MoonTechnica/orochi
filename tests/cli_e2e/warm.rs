@@ -105,3 +105,45 @@ print(json.dumps({"schema_version":1,"windows":[{"bucket":"account","remaining":
     assert_eq!(count(&w, "session/prompt"), 1);
     assert!(!w.dir.path().join("waited").exists());
 }
+
+/// A server the agent put behind itself does not hold the agent, outlives it under the
+/// conversation's name, and is told of once.
+#[test]
+fn what_an_agent_leaves_running_goes_on_and_the_next_message_is_told_once() {
+    let mut w = Workspace::new();
+    w.config.scheduler.keep_warm_secs = 0;
+    w.config.agents[0]
+        .env
+        .insert("MOCK_LEAVES_SERVER".into(), "1".into());
+    success(&chat(
+        &w,
+        "/solo rename a\n/solo rename b\n/solo rename c\n",
+    ));
+    let pid: i32 = std::fs::read_to_string(w.dir.path().join("repo/server.pid"))
+        .unwrap()
+        .parse()
+        .unwrap();
+    let id = orochi::process::identity(pid);
+    let log = w.log();
+    let left: Vec<_> = std::fs::read_dir(w.dir.path().join("data/left"))
+        .map(|entries| {
+            entries
+                .flatten()
+                .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
+                .map(|e| std::fs::read_to_string(e.path()).unwrap())
+                .collect()
+        })
+        .unwrap_or_default();
+    let listed = w.run(&["resources", "--json"]);
+    // Ended before anything is asserted, so a failure leaves nothing on the machine.
+    if let Some(id) = id {
+        orochi::process::end(&std::collections::BTreeSet::from([id]));
+    }
+    assert!(id.is_some(), "it was ended with the agent");
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert!(!left[0].contains("server.pid"), "no command line is kept");
+    let told = log.matches("Still running from earlier work").count();
+    assert_eq!(told, 1, "told once, by the message after it");
+    success(&listed);
+    assert!(String::from_utf8_lossy(&listed.stdout).contains("\"process\""));
+}

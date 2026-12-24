@@ -630,3 +630,36 @@ fn an_agent_waits_while_a_person_has_the_simulator_on_a_phone() {
     assert!(!failed(&free), "{}", said(&free));
     mcp.end();
 }
+
+/// A simulator an agent's session booted is shut down once nobody has used it for as long as the
+/// settings say, and one that was up already is not Orochi's to end.
+#[test]
+fn a_simulator_booted_for_an_agent_is_shut_down_when_nobody_uses_it() {
+    let (dir, project) = setup();
+    let left = dir.path().join("data/left");
+    std::fs::create_dir_all(&left).unwrap();
+    std::fs::write(left.join("settings"), r#"{"left_secs":1,"tight_secs":1}"#).unwrap();
+    let mut mcp = Mcp::start(dir.path(), &project, "a", false, true);
+    // Already booted.
+    assert!(!failed(
+        &mcp.call("simulator_attach", json!({"device": "iPhone 18 Pro"}))
+    ));
+    assert!(!failed(
+        &mcp.call("simulator_attach", json!({"device": "iPhone Air"}))
+    ));
+    let shut = || {
+        lines(dir.path(), "xcrun.log")
+            .iter()
+            .filter(|c| c[1] == "shutdown")
+            .map(|c| c[2].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    std::thread::sleep(std::time::Duration::from_secs(4));
+    assert!(shut().is_empty(), "a session drives it");
+    mcp.end();
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while shut().is_empty() && std::time::Instant::now() < end {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert_eq!(shut(), ["AAAAAAAA-0000-0000-0000-000000000003"]);
+}

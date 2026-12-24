@@ -30,6 +30,47 @@ function peerSaid(error) {
   }
   return t(said);
 }
+/// The conversations read last, with the point of the store's feed each was read at: the next
+/// read brings only the rows that changed since. A few are kept, since a long one is large.
+const heldThreads = new Map();
+const HELD_THREADS = 3;
+async function readThread(id) {
+  const held = heldThreads.get(id);
+  let fresh = await call("thread", held ? { id, since: held.cursor } : { id });
+  if (fresh && fresh.base !== null && fresh.base !== undefined) {
+    const items = held && fresh.base === held.cursor ? mergeRows(held.thread.items, fresh.items) : [];
+    // A row was taken away, or the answer is to another question: read whole.
+    fresh = items.length === fresh.count ? { ...fresh, items } : await call("thread", { id });
+  }
+  if (!fresh) {
+    heldThreads.delete(id);
+    return fresh;
+  }
+  // Another computer, or an older one, answers whole and without a cursor.
+  if (fresh.cursor === undefined || (heldThreads.get(id)?.cursor ?? 0) > fresh.cursor) return fresh;
+  heldThreads.delete(id);
+  heldThreads.set(id, { cursor: fresh.cursor, thread: fresh });
+  for (const old of heldThreads.keys()) {
+    if (heldThreads.size <= HELD_THREADS) break;
+    heldThreads.delete(old);
+  }
+  return fresh;
+}
+/// Both are in the order of `seq`; a changed row takes the place of the one held.
+function mergeRows(held, changed) {
+  if (!changed.length) return held;
+  const rows = new Map(changed.map((item) => [item.seq, item]));
+  const merged = held.map((item) => {
+    const now = rows.get(item.seq);
+    rows.delete(item.seq);
+    return now || item;
+  });
+  if (!rows.size) return merged;
+  const last = merged.at(-1)?.seq ?? -1;
+  merged.push(...rows.values());
+  return changed.some((item) => rows.has(item.seq) && item.seq < last) ? merged.sort((a, b) => a.seq - b.seq) : merged;
+}
+
 const NOT_REMOTE = "That can only be done on the computer itself.";
 async function peerInvoke(name, args) {
   if (HERE.has(name)) return native(name, args);
@@ -746,6 +787,24 @@ const WORDS = {
     Setup: "初期設定",
     "Set up Orochi": "Orochi の初期設定",
     Storage: "保存場所",
+    Resources: "リソース",
+    Agent: "エージェント",
+    Quit: "終了",
+    "This computer": "このコンピューター",
+    "There is room to spare.": "メモリには余裕があります。",
+    "Memory is getting short, so what nobody uses is ended sooner.": "メモリが少なくなっているため、使われていないものを早めに終了します。",
+    "Memory is almost used up. What nobody uses is ended at once, and agents are started one at a time.": "メモリがほとんど残っていません。使われていないものはすぐに終了し、エージェントは 1 つずつ起動します。",
+    "{n}% of {total} memory free": "メモリ {total} のうち {n}% が空き",
+    "{n} moved to disk": "ディスクに退避 {n}",
+    "processor load {n}%": "CPU の負荷 {n}%",
+    "graphics {n}%": "GPU {n}%",
+    "processor {n}%": "CPU {n}%",
+    "port {n}": "ポート {n}",
+    "ends in {n} min if nobody uses it": "使われなければ {n} 分後に終了",
+    "Orochi holds nothing right now.": "Orochi が使っているものは、いまありません。",
+    "Left running by an agent": "エージェントが残したプロセス",
+    "App an agent opened": "エージェントが開いたアプリ",
+    "An app an agent opened is never closed by Orochi itself, since it may hold work that is not saved. Quit asks it to close as its own menu does.": "エージェントが開いたアプリは、保存していない作業が残っているかもしれないため、Orochi が自動で閉じることはありません。「終了」を押すと、アプリのメニューから終了するのと同じように閉じます。",
     "Orochi mobile app": "Orochi モバイルアプリ",
     "Other computers": "他のコンピューター",
     "Pairing link": "ペアリングリンク",
@@ -6582,6 +6641,11 @@ async function notify() {
   }
 }
 
+// Nothing moves in a window nobody can see: its animations would keep the graphics processor at
+// work for as long as an agent does.
+const markUnseen = () => document.documentElement?.toggleAttribute?.("data-unseen", Boolean(document.hidden));
+document.addEventListener?.("visibilitychange", markUnseen);
+
 async function workNotificationTick() {
   const focused = document.hasFocus() && !document.hidden;
   const viewing = focused && !state.office && !state.settings && !state.panel && state.view?.thread.id === state.thread
@@ -7844,7 +7908,7 @@ const scmBusy = { on: false };
 async function drawWorkingTree(host, thread, [sync, changes], unstagedStats, stagedStats) {
   const id = thread.thread.id;
   const again = async () => {
-    const fresh = await call("thread", { id });
+    const fresh = await readThread(id);
     if (fresh && state.thread === id && state.scope === "unstaged") await drawChanges(fresh);
     if (state.tree?.thread === id) drawFiles(true);
   };
@@ -8057,7 +8121,7 @@ for (const button of document.querySelectorAll(".scope")) {
     for (const other of document.querySelectorAll(".scope")) {
       other.setAttribute("aria-selected", String(other === button));
     }
-    const thread = await call("thread", { id: state.thread });
+    const thread = await readThread(state.thread);
     if (thread) await drawChanges(thread);
   });
 }
@@ -8753,7 +8817,7 @@ el("say-form").addEventListener("submit", async (event) => {
   if (!value || !state.thread) return;
   box.value = "";
   await call("say", { thread: state.thread, to: null, text: value });
-  const thread = await call("thread", { id: state.thread });
+  const thread = await readThread(state.thread);
   if (thread) await drawRoom(thread);
 });
 
@@ -9884,6 +9948,7 @@ const SETTINGS_PAGES = [
   ["plugins", "Plugins"],
   ["sandboxes", "Sandboxes"],
   ["storage", "Storage"],
+  ["resources", "Resources"],
   ["mobile", "Smartphone"],
   ["computers", "Other computers"],
   ["sep"],
@@ -10868,6 +10933,69 @@ async function drawStorage(host) {
   }
 }
 
+// Resources: what Orochi and its agents hold of this computer (`orochi resources`), when each
+// ends by itself, and a press that ends it now.
+const HELD_KINDS = {
+  agent: "Agent", model: "Decision model", browser: "Browser", process: "Left running by an agent",
+  app: "App an agent opened", simulator: "Simulator",
+};
+const ROOMS = {
+  plenty: "There is room to spare.",
+  tight: "Memory is getting short, so what nobody uses is ended sooner.",
+  short: "Memory is almost used up. What nobody uses is ended at once, and agents are started one at a time.",
+};
+const sizeOf = (bytes) => (bytes >= 2 ** 30 ? `${(bytes / 2 ** 30).toFixed(1)} GB` : `${Math.round(bytes / 2 ** 20)} MB`);
+
+async function drawResources(host) {
+  const now = await call("resources", {});
+  if (!now) return;
+  const machine = now.machine;
+  if (machine) {
+    const card = text("div", "card storage computer-room");
+    card.append(text("div", "where", t("This computer")));
+    const facts = [
+      t("{n}% of {total} memory free").replace("{n}", machine.free_percent).replace("{total}", sizeOf(machine.total)),
+      t("{n} moved to disk").replace("{n}", sizeOf(machine.swap)),
+      t("processor load {n}%").replace("{n}", machine.load_percent),
+    ];
+    if (machine.gpu_percent !== null) facts.push(t("graphics {n}%").replace("{n}", machine.gpu_percent));
+    card.append(text("div", "note", facts.join(" · ")), text("p", "caveat", t(ROOMS[now.room])));
+    host.append(card);
+  }
+  if (!now.held.length) host.append(text("p", "empty", t("Orochi holds nothing right now.")));
+  const titles = new Map(state.projects.flatMap((project) => project.threads).map((thread) => [thread.id, thread.title]));
+  for (const held of now.held) {
+    const card = text("div", "card storage held");
+    card.dataset.kind = held.kind;
+    card.append(text("div", "where", `${t(HELD_KINDS[held.kind] || held.kind)} · ${held.name}`));
+    const facts = [sizeOf(held.bytes), t("processor {n}%").replace("{n}", held.cpu_percent)];
+    if (held.ports.length) facts.push(t("port {n}").replace("{n}", held.ports.join(", ")));
+    if (held.ends_in !== null) facts.push(t("ends in {n} min if nobody uses it").replace("{n}", Math.ceil(held.ends_in / 60)));
+    card.append(text("div", "note", facts.join(" · ")));
+    const row = text("div", "row");
+    if (titles.has(held.thread)) {
+      const open = text("button", null, titles.get(held.thread) || t("New conversation"));
+      open.type = "button";
+      open.addEventListener("click", () => openThread(held.thread));
+      row.append(open);
+    }
+    if (held.id) {
+      const stop = text("button", null, t(held.kind === "app" ? "Quit" : "Stop"));
+      stop.type = "button";
+      stop.addEventListener("click", async () => {
+        stop.disabled = true;
+        const failed = await invoke("stop_resource", { id: held.id }).then(() => null, String);
+        if (failed) report(failed);
+        if (state.settings === "resources") await drawScreen();
+      });
+      row.append(stop);
+    }
+    if (row.childNodes.length) card.append(row);
+    host.append(card);
+  }
+  host.append(text("p", "caveat", t("An app an agent opened is never closed by Orochi itself, since it may hold work that is not saved. Quit asks it to close as its own menu does.")));
+}
+
 /// Moving the VM's home while a VM exists is refused by the core unless asked twice: the VM
 /// stays where it is and the new place starts without one.
 async function setPlace(place, path) {
@@ -11782,6 +11910,10 @@ async function drawSettingsPage(page, host) {
     await drawStorage(host);
     return;
   }
+  if (page === "resources") {
+    await drawResources(host);
+    return;
+  }
   if (page === "mcp") {
     await drawMcp(host);
     return;
@@ -12470,7 +12602,7 @@ async function openChangesAt(path) {
   for (const other of document.querySelectorAll(".scope")) {
     other.setAttribute("aria-selected", String(other.dataset.scope === "unstaged"));
   }
-  const thread = await call("thread", { id: state.thread });
+  const thread = await readThread(state.thread);
   if (!thread) return;
   await drawChanges(thread);
   const row = Array.from(el("files").querySelectorAll(".file")).find((file) => file.dataset.path === path);
@@ -13337,7 +13469,7 @@ async function startBrowser(id, panel) {
   typing.setAttribute("aria-label", t("Page input"));
   const notice = text("div", "browser-dialog");
   notice.hidden = true;
-  const entry = { id, thread, since: 0, alive: true, view: { w: 1024, h: 768 }, canvas, field };
+  const entry = { id, thread, since: 0, alive: true, view: { w: 1024, h: 768 }, canvas, field, seenAt: Date.now(), sleeps: !tab.preview };
   browsers.set(key, entry);
   const send = (tool, args) => viewCall(thread, id, tool, args);
   // Input is sent one event at a time, in order: a mouse-down must not overtake a mouse-move,
@@ -13445,9 +13577,16 @@ async function startBrowser(id, panel) {
     }
   };
   while (entry.alive && tabs.panels.get(id) === panel) {
-    if (panel.hidden) {
+    if (panel.hidden || document.hidden) {
       await new Promise((resolve) => setTimeout(resolve, 400));
       continue;
+    }
+    entry.seenAt = Date.now();
+    if (entry.asleep) {
+      entry.asleep = false;
+      entry.since = 0;
+      await resize();
+      if (tab.url) await send("view_open", { url: tab.url });
     }
     const r = await send("view_frame", { since: entry.since, width: entry.view.w, height: entry.view.h });
     if (r.error) {
@@ -13756,7 +13895,7 @@ async function startWatch(id, panel) {
   let agents = [];
   const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   while (entry.alive && tabs.panels.get(id) === panel) {
-    if (panel.hidden) {
+    if (panel.hidden || document.hidden) {
       await pause(500);
       continue;
     }
@@ -13827,6 +13966,22 @@ async function startWatch(id, panel) {
     await pause(100);
   }
 }
+
+/// Each browser tab is a process of its own. One nobody has looked at for this long is closed
+/// and opened again at its address when it is next shown; what was typed into it is lost, as in
+/// any browser that puts tabs to sleep, so with memory to spare that is an hour away.
+const TAB_SLEEPS = { plenty: 60 * 60000, tight: 10 * 60000, short: 60000 };
+async function sleepTabs(now = Date.now()) {
+  const unseen = [...browsers.values()].filter((entry) => entry.sleeps && !entry.asleep && now - entry.seenAt >= TAB_SLEEPS.short);
+  if (!unseen.length) return;
+  const after = TAB_SLEEPS[await quietly("memory_room", {})] || TAB_SLEEPS.plenty;
+  for (const entry of unseen) {
+    if (now - entry.seenAt < after || entry.asleep) continue;
+    entry.asleep = true;
+    viewCall(entry.thread, entry.id, "view_close");
+  }
+}
+if (!PEER) setInterval(() => sleepTabs(), 30000);
 
 function stopBrowser(id) {
   const key = `${tabs.thread}:${id}`;
@@ -16902,7 +17057,7 @@ async function refresh(full) {
   if (!full) return;
   const workViewAt = Date.now();
   const requestedThread = state.thread;
-  const thread = await call("thread", { id: requestedThread });
+  const thread = await readThread(requestedThread);
   if (!thread || state.thread !== requestedThread) return;
   state.resident = state.residents.find((resident) => resident.thread_id === thread.thread.id) || null;
   el("app").dataset.resident = String(Boolean(state.resident));

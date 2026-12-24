@@ -40,15 +40,36 @@ fn clip(text: &mut String, limit: usize) -> bool {
     }
 }
 
+/// Takes out of an item's data what neither the window nor a phone draws: a call's raw input
+/// (but for the file it names) and output, and the list of an agent's own commands.
+pub fn undrawn(kind: &str, data: &mut Value) {
+    if kind == "commands" {
+        *data = Value::Null;
+    }
+    let Some(data) = data
+        .as_object_mut()
+        .filter(|_| matches!(kind, "tool_call" | "thought"))
+    else {
+        return;
+    };
+    data.remove("raw_output");
+    if let Some(input) = data.remove("raw_input") {
+        let named: serde_json::Map<String, Value> = ["file_path", "path"]
+            .into_iter()
+            .filter_map(|key| Some((key.to_owned(), json!(input.get(key)?.as_str()?))))
+            .collect();
+        if !named.is_empty() {
+            data.insert("raw_input".into(), Value::Object(named));
+        }
+    }
+}
+
 /// An item without what no phone draws: a call's raw input and output (its text and detail are
 /// drawn), and the list of an agent's own commands.
 fn slim(item: &mut Value) {
-    let kind = item["kind"].as_str().unwrap_or_default();
-    if kind == "commands" {
-        item["data"] = Value::Null;
-        return;
-    }
-    if !matches!(kind, "tool_call" | "thought") {
+    let kind = item["kind"].as_str().unwrap_or_default().to_owned();
+    undrawn(&kind, &mut item["data"]);
+    if !matches!(kind.as_str(), "tool_call" | "thought") {
         return;
     }
     let mut clipped = false;
@@ -56,17 +77,6 @@ fn slim(item: &mut Value) {
         clipped |= clip(text, OUTPUT_CHARS);
     }
     if let Some(Value::Object(data)) = item.get_mut("data") {
-        data.remove("raw_output");
-        if let Some(input) = data.remove("raw_input") {
-            // The one part of the input a row is drawn from: the file it names.
-            let named: serde_json::Map<String, Value> = ["file_path", "path"]
-                .into_iter()
-                .filter_map(|key| Some((key.to_owned(), json!(input.get(key)?.as_str()?))))
-                .collect();
-            if !named.is_empty() {
-                data.insert("raw_input".into(), Value::Object(named));
-            }
-        }
         for key in ["title", "detail"] {
             if let Some(Value::String(text)) = data.get_mut(key) {
                 clipped |= clip(text, LABEL_CHARS);

@@ -1,7 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 //! The shell. It owns a window and a connection, and does nothing else: every command below
 //! is one call into `view`, which is where the app's behavior lives and where it is tested.
-use orochi::activity::{ProjectRow, Thread};
+use orochi::activity::ProjectRow;
 use orochi_desktop::view::{
     AgentRow, Client, Folder, PendingLogin, Prompt, Remembered, RouteStats, Said,
 };
@@ -1758,8 +1758,42 @@ fn sidebar(open: State<'_, Open>, limit: usize, archived: bool) -> Result<Vec<Pr
 }
 
 #[tauri::command]
-fn thread(open: State<'_, Open>, id: String) -> Result<Option<Thread>, String> {
-    open.0.lock().unwrap().thread(&id).map_err(fail)
+fn thread(
+    open: State<'_, Open>,
+    id: String,
+    since: Option<i64>,
+) -> Result<Option<orochi::activity::Update>, String> {
+    let open = open.0.lock().unwrap();
+    open.thread_since(&id, since).map_err(fail)
+}
+
+/// What Orochi and its agents hold of this machine, and ending one of them. Reading it starts
+/// programs and measures for a moment, so it is off the window's connection.
+#[tauri::command]
+async fn resources(open: State<'_, Open>) -> Result<orochi::resources::Resources, String> {
+    let (config, data) = open.0.lock().unwrap().paths();
+    tauri::async_runtime::spawn_blocking(move || {
+        let config = orochi::config::Config::load(&config).unwrap_or_default();
+        orochi::resources::read(&config, &data)
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+#[tauri::command]
+async fn stop_resource(open: State<'_, Open>, id: String) -> Result<(), String> {
+    let (config, data) = open.0.lock().unwrap().paths();
+    tauri::async_runtime::spawn_blocking(move || {
+        let config = orochi::config::Config::load(&config).unwrap_or_default();
+        orochi::resources::stop(&config, &data, &id)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(fail)
+}
+/// `plenty`, `tight` or `short`: how long a page nobody looks at may stay loaded.
+#[tauri::command]
+fn memory_room() -> orochi::resources::Room {
+    orochi::resources::room()
 }
 
 #[tauri::command]
@@ -2811,6 +2845,9 @@ fn main() {
             setup_status,
             decision_key,
             places,
+            resources,
+            stop_resource,
+            memory_room,
             set_place,
             setup_login,
             login_from_message,
