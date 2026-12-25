@@ -191,16 +191,20 @@ phone ask what changed since the last `seq` they drew.
   window lists agents from both engines (`view_agents`). Two tools are the agent's to call:
   **`browser_show`** only makes the page offered (`shown`), and the window, which asks while a
   conversation works, opens its Agents' browser tab on it; **`browser_handoff {reason}`**
-  gives the page to the person — the window shows the reason and a Done button, input is
-  accepted only while it is handed over (`view_input` with `watch` is refused otherwise), and
+  asks the person for something only they can do — the window shows the reason and a Done
+  button above the page. **Since 2026-12-25 the page takes the person's input at any time**, with
+  or without that: it is one browser that both use, and a line at its foot says when the AI is at
+  work in it. The agent's own acts wait until the person has done nothing for five seconds, and a
+  ref from before they used the page is refused until it looks again. While it is handed over
   the agent's other tools answer that the person has the page. The call waits 55 s at a time
   (a tool call held open longer meets its client's own timeout), says to call again if the
   person has not finished, and gives up after 30 minutes. It is not an approval: nothing the
-  person does there is asked about, and the policy is checked again on the agent's next call,
-  so a page left on a host `browser.allow` does not name is sent to `about:blank`. The agent
+  person does there is asked about. A page the person took to a host `browser.allow` does not
+  name stays there, unread by the agent; one the agent's own act led there is sent to
+  `about:blank`. A page still owed to the person when the agent's turn ends stays until Done. The agent
   is told never to type a password, a code or a card number itself. A login lasts as long as
   the session, since an agent's engine has no profile. Chrome sessions answer both tools
-  with that said; Chrome pages are still watched read-only.
+  with that said; Chrome pages take the person's input too, without the waiting.
 * **Still Chrome's, and so off by default:** `view_preview` (a folder served to a tab whose requests outside it are refused by Chrome's own interception; **decided 2026-11-18 not to build it for Servo: a page is opened from a web server the person or an agent runs**, and the Preview button answers saying so), `browser_upload`, the network log and several tabs. Each answers that `browser.engine` must be `chromium` (or `auto`) for it.
 * **Sign-ins are shared and kept (2026-11-18, the user's request: "do not make me sign in
   every time").** Servo writes its cookie jar only when an engine exits, and two engines on

@@ -509,7 +509,8 @@ pub(crate) fn advance(
         let pending = db
             .connection()
             .query_row(
-                "SELECT i.id, i.data FROM items i LEFT JOIN prompts p ON p.item_id=i.id
+                "SELECT i.id, i.data FROM items i INDEXED BY items_actions
+             LEFT JOIN prompts p ON p.item_id=i.id
              WHERE i.thread_id=?1 AND i.kind='brain_action' AND (i.status='queued' OR
                (i.status='awaiting_approval' AND (p.answer IS NOT NULL OR p.expires_at<=?2)))
              ORDER BY i.id LIMIT 1",

@@ -688,7 +688,7 @@ async fn logged(data: &Path, wanted: impl Fn(&Value) -> bool) {
 }
 
 #[tokio::test]
-async fn the_window_sees_an_agents_page_and_drives_it_only_while_the_agent_has_handed_it_over() {
+async fn an_agents_page_is_a_browser_the_person_uses_too_and_the_agent_waits_for_them() {
     let dir = tempfile::tempdir().unwrap();
     let hub = hub(dir.path(), BrowserEngine::Servo, Some(fake()));
     let project = dir.path().join("project");
@@ -745,37 +745,51 @@ async fn the_window_sees_an_agents_page_and_drives_it_only_while_the_agent_has_h
     logged(dir.path(), |c| c["cmd"] == "resize").await;
     assert_eq!(sizes(), [(json!(1375), json!(1215), json!(1.0))]);
 
-    // Watching is not driving.
-    let refused = error(
-        &window(
-            "view_input",
-            json!({"watch": AGENT, "type": "text", "text": "x"}),
-        )
-        .await,
-    );
-    assert!(refused.contains("watched, not driven"), "{refused}");
+    // A phone the person looks on comes before the window, for as long as they look.
+    let held = json!({"watch": AGENT, "width": 390, "height": 700, "fit": true, "phone": true, "ratio": 2.0});
+    answer(&window("view_frame", held).await);
+    let pane = json!({"watch": AGENT, "width": 1375, "height": 1215, "fit": true});
+    let seen = answer(&window("view_frame", pane).await);
+    assert_eq!(seen["page"], json!({"width": 390, "height": 700}), "{seen}");
+    assert_eq!(sizes().len(), 2, "{:?}", sizes());
 
-    // The address bar moves it, where the agent itself may go and nowhere else.
-    answer(
-        &window(
-            "view_navigate",
-            json!({"watch": AGENT, "url": "http://localhost:3000/next"}),
-        )
-        .await,
-    );
+    // The person types into it with nothing to ask for. What the agent does waits until they
+    // have let it be, and a ref from before is not acted on until it has looked again.
+    said(&agent("browser_snapshot", json!({})).await);
+    let press = json!({"watch": AGENT, "type": "text", "text": "typed by hand"});
+    answer(&window("view_input", press).await);
+    logged(dir.path(), |c| c["text"] == "typed by hand").await;
+    let from = std::time::Instant::now();
+    let stale = error(&agent("browser_click", json!({"ref": "e1"})).await);
+    assert!(from.elapsed() > Duration::from_secs(4), "it waited");
+    assert!(stale.contains("take a browser_snapshot"), "{stale}");
+    let looked = said(&agent("browser_snapshot", json!({})).await);
+    assert!(looked.contains("The person has used this page"), "{looked}");
+    assert!(looked.contains("Viewport: 390x700"), "{looked}");
+    said(&agent("browser_click", json!({"ref": "e1"})).await);
+    let seen = answer(&window("view_frame", json!({"watch": AGENT})).await);
+    assert_eq!(seen["acting"], true, "the window can say the AI is at work");
+
+    answer(&window("view_back", json!({"watch": AGENT})).await);
+    // They may take it anywhere, as when a sign-in goes through another site: it is not taken
+    // from under them, and the agent reads nothing there.
+    let away = json!({"watch": AGENT, "url": "https://example.com/"});
+    answer(&window("view_navigate", away).await);
     logged(dir.path(), |c| {
-        c["cmd"] == "navigate" && c["url"] == "http://localhost:3000/next"
+        c["cmd"] == "navigate" && c["url"] == "https://example.com/"
     })
     .await;
-    let elsewhere = error(
-        &window(
-            "view_navigate",
-            json!({"watch": AGENT, "url": "https://example.com/"}),
-        )
-        .await,
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let kept = error(&agent("browser_snapshot", json!({})).await);
+    assert!(kept.contains("the person has taken the page"), "{kept}");
+    assert!(
+        !agent_asked(dir.path())
+            .iter()
+            .any(|c| c["url"] == "about:blank"),
+        "left where they took it"
     );
-    assert!(elsewhere.contains("browser.allow"), "{elsewhere}");
-    answer(&window("view_back", json!({"watch": AGENT})).await);
+    let home = json!({"url": "http://localhost:3000/login"});
+    said(&agent("browser_navigate", home).await);
 
     said(&agent("browser_show", json!({})).await);
     let listed = answer(&window("view_agents", json!({})).await);
@@ -821,11 +835,37 @@ async fn the_window_sees_an_agents_page_and_drives_it_only_while_the_agent_has_h
     let back = said(&waiting.await.unwrap());
     assert!(back.contains("gave the page back"), "{back}");
     assert!(back.contains("http://localhost:3000/login"), "{back}");
+    let from = std::time::Instant::now();
     said(&agent("browser_snapshot", json!({})).await);
+    said(&agent("browser_click", json!({"ref": "e1"})).await);
+    assert!(from.elapsed() < Duration::from_secs(4), "Done is done");
 
     answer(&window("view_unwatch", json!({"watch": AGENT})).await);
     logged(dir.path(), |c| c["cmd"] == "frames" && c["on"] == false).await;
-    hub.forget(AGENT).await;
+
+    // An agent that asked for something and ended its turn does not take the page with it: it
+    // stays until the person is done, and goes then.
+    let asking = tokio::spawn(agent("browser_handoff", json!({"reason": "sign in"})));
+    for _ in 0..100 {
+        let listed = answer(&window("view_agents", json!({})).await);
+        if listed["agents"][0]["handoff"] == "sign in" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    asking.abort();
+    let ending = tokio::spawn({
+        let hub = hub.clone();
+        async move { hub.retire(AGENT).await }
+    });
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let listed = answer(&window("view_agents", json!({})).await);
+    assert_eq!(listed["agents"][0]["scope"], AGENT, "{listed}");
+    let done = answer(&window("view_handoff_done", json!({"watch": AGENT})).await);
+    assert_eq!(done["left"], true, "{done}");
+    ending.await.unwrap();
+    let listed = answer(&window("view_agents", json!({})).await);
+    assert_eq!(listed["agents"], json!([]), "{listed}");
 }
 
 #[tokio::test]

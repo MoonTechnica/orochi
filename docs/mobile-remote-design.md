@@ -36,8 +36,9 @@ it is tested without a webview) and calls the same `view::Client` the Tauri comm
   The one way to the browser is `browser` `{thread, tool, args}`: the person's **own** tab for
   that conversation (broker scope `user:<thread>:phone`, beside the window's `user:<thread>:<tab>`),
   limited to `view_open`/`navigate`/`back`/`forward`/`reload`/`resize`/`frame`/`input`/`dialog`/
-  `unwatch`/`close` — never `view_preview` (it serves a folder of the Mac) and never `watch` (an
-  agent's page stays look-only, through `agent_frame`). The app's **My browser** (the tools drawer,
+  `unwatch`/`close` — never `view_preview` (it serves a folder of the Mac) and never `watch`. An
+  agent's page is used through `agent_frame` and `agent_act` `{thread, agent, tool, args}`: the
+  same calls less opening, resizing and closing, and only for an agent of that conversation. The app's **My browser** (the tools drawer,
   or *Open a browser* where no agent has a page) draws it: address bar, a tap clicks, a drag
   scrolls, a field types. Leaving the screen stops the picture and keeps the page; × closes it.
   Files are read through the same bounded, traversal-checked code as the window (`files.rs`).

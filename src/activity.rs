@@ -596,6 +596,9 @@ pub struct ItemRow {
     pub provider: Option<String>,
     /// A tool call's own id, which the calls made inside it (`data.parent`) name.
     pub key: Option<String>,
+    /// How many lines the text has, where a reader was given only the beginning of it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub clipped: Option<usize>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -930,20 +933,19 @@ fn checkout(root: &str) -> (Option<String>, Option<String>) {
     // A linked worktree's `.git` is a file, and a reftable repository's HEAD never changes.
     let told = stamp.iter().all(Option::is_some) && !git.join("reftable").exists();
     let lock = || KNOWN.lock().unwrap_or_else(|e| e.into_inner());
-    if told
-        && let Some((was, at, answer)) = lock().get(root)
+    // Where no file tells, a folder that is no repository among them, `git` ran at every change.
+    let good = if told { 60 } else { 10 };
+    if let Some((was, at, answer)) = lock().get(root)
         && *was == stamp
-        && at.elapsed() < std::time::Duration::from_secs(60)
+        && at.elapsed() < std::time::Duration::from_secs(good)
     {
         return answer.clone();
     }
     let answer = (checkout_branch(root), checkout_github(root));
-    if told {
-        lock().insert(
-            root.to_owned(),
-            (stamp, std::time::Instant::now(), answer.clone()),
-        );
-    }
+    lock().insert(
+        root.to_owned(),
+        (stamp, std::time::Instant::now(), answer.clone()),
+    );
     answer
 }
 
@@ -1078,6 +1080,17 @@ impl Activity {
         connection.execute_batch(HOLDS)?;
         connection
             .execute_batch("CREATE INDEX IF NOT EXISTS messages_sender ON messages(sender,id);")?;
+        // What an agent is doing now is asked for every seat at every change. Without this each
+        // seat read every item ever kept: a team took 1.6 s, on the window's drawing thread.
+        connection.execute_batch(
+            // The last two are named by the host's own queries (`INDEXED BY`): the planner takes
+            // the conversation's index instead and reads all of it, ten times a second.
+            "CREATE INDEX IF NOT EXISTS items_attempt ON items(attempt_id, kind, status, id);
+             CREATE INDEX IF NOT EXISTS items_launches ON items(thread_id)
+               WHERE kind='project_launch';
+             CREATE INDEX IF NOT EXISTS items_actions ON items(thread_id)
+               WHERE kind='brain_action';",
+        )?;
         repair_checked_seats(&connection)?;
         repair_merges(&connection)?;
         // Threads an agent named after Orochi's own preamble before that was refused: named
@@ -1695,6 +1708,7 @@ impl Activity {
                     key: r.get(17)?,
                     member: r.get(18)?,
                     seat_id: r.get(19)?,
+                    clipped: None,
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;
@@ -3737,6 +3751,15 @@ impl Activity {
         &self,
         thread: &str,
     ) -> Result<Option<(String, Option<String>, Option<String>)>> {
+        // Asked all the time and hardly ever answered: the lock every writer needs is taken
+        // only where there is something to take.
+        if !self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM controls WHERE thread_id=?1 AND consumed_at IS NULL)",
+            [thread],
+            |r| r.get::<_, bool>(0),
+        )? {
+            return Ok(None);
+        }
         let tx = rusqlite::Transaction::new_unchecked(
             &self.connection,
             rusqlite::TransactionBehavior::Immediate,
@@ -4037,6 +4060,18 @@ impl Activity {
             [thread],
             |r| r.get(0),
         )?)
+    }
+
+    /// Whether anything was committed to the store since the last look, by this process or any
+    /// other: two counters, no table read.
+    pub fn moved(&self, seen: &mut (i64, u64)) -> bool {
+        let now = (
+            self.connection
+                .query_row("PRAGMA data_version", [], |r| r.get(0))
+                .unwrap_or(seen.0 + 1),
+            self.connection.total_changes(),
+        );
+        std::mem::replace(seen, now) != now
     }
 
     pub fn heartbeat(&self, host: &str) -> Result<()> {
@@ -4993,10 +5028,11 @@ SELECT i.id AS item_id, i.thread_id, t.project_id, i.turn_id, a.seat_id, s.role,
           FROM items c WHERE c.attempt_id=i.attempt_id AND json_extract(c.data,'$.parent')=i.key
            AND c.status IN ('pending','in_progress') ORDER BY c.id DESC LIMIT 1) AS doing,
        h.pid AS host_pid, h.start AS host_start
-FROM items i
+-- From the seats at work, few, and not from every call an agent ever left open.
+FROM seats s
+CROSS JOIN attempts a ON a.seat_id=s.id
+CROSS JOIN items i ON i.attempt_id=a.id
 JOIN threads t ON t.id=i.thread_id
-JOIN attempts a ON a.id=i.attempt_id
-JOIN seats s ON s.id=a.seat_id
 LEFT JOIN hosts h ON h.thread_id=i.thread_id
 WHERE i.kind='tool_call' AND i.status IN ('pending','in_progress') AND s.ended_at IS NULL
   AND (json_extract(i.data,'$.subagent')

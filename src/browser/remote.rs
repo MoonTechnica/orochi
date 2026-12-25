@@ -1147,9 +1147,12 @@ async fn answer(shared: &Shared, device: &str, call: &Value) -> Out {
             .insert(scope.clone(), device.to_owned());
         return Out::Text(json!({"id": id, "ok": {"driver": true}}).to_string());
     }
-    // A watched agent's page is read-only at the broker; only the person's own tabs need a driver.
+    // This page has no agents' pages to use, only to see: that is the window's and the app's.
     let watching = args["watch"].is_string();
-    if DRIVING.contains(&tool) && !watching && !drive(shared, device, &scope) {
+    if DRIVING.contains(&tool) && watching {
+        return error(id, "an agent's page is only looked at from here");
+    }
+    if DRIVING.contains(&tool) && !drive(shared, device, &scope) {
         return error(id, "another viewer is driving");
     }
     match dispatch(shared, &scope, tool, args).await {

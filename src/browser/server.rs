@@ -342,7 +342,8 @@ async fn broker_main(data: &Path) -> Result<()> {
                         let reply = match serde_json::from_str::<broker::Request>(&line) {
                             Ok(request) if request.tool == "__end" => {
                                 agents.remove(&request.scope);
-                                hub.forget(&request.scope).await;
+                                let hub = hub.clone();
+                                tokio::spawn(async move { hub.retire(&request.scope).await });
                                 broker::text("bye")
                             }
                             Ok(request) => {
@@ -361,7 +362,8 @@ async fn broker_main(data: &Path) -> Result<()> {
                         last.store(now(), Ordering::SeqCst);
                     }
                     for scope in agents {
-                        hub.forget(&scope).await;
+                        let hub = hub.clone();
+                        tokio::spawn(async move { hub.retire(&scope).await });
                     }
                     open.fetch_sub(1, Ordering::SeqCst);
                 });

@@ -1521,6 +1521,23 @@ async fn a_phone_sees_what_agents_drive_through_the_windows_own_settings() {
     let frame = rpc(&door, &token, "agent_frame", json!({"agent": "a"})).await;
     assert_eq!(frame.json()["off"], true);
 
+    // A page is used from the phone in its own conversation: another's, an unknown one's and
+    // what is not done to a page are refused.
+    let own = |thread: &str, tool: &str| json!({"thread": thread, "agent": "x-1a2b3c4d5e6f", "tool": tool, "args": {"type": "text", "text": "a"}});
+    let other = rpc(&door, &token, "agent_act", own(&thread, "view_input")).await;
+    assert_eq!(
+        other.status, 400,
+        "no such agent works in this conversation"
+    );
+    let nowhere = rpc(
+        &door,
+        &token,
+        "agent_act",
+        own("no-such-thread", "view_input"),
+    )
+    .await;
+    assert_eq!(nowhere.status, 400);
+
     // A Mac whose simulator tools cannot be run says so, rather than failing the door.
     let devices = rpc(&door, &token, "simulators", json!({})).await;
     assert_eq!(devices.status, 400);
@@ -1840,6 +1857,17 @@ async fn a_phone_reads_a_conversation_light_once_and_then_only_what_changed() {
         json!({"title": "Bash", "detail": "cargo test", "raw_input": {"file_path": "src/a.rs"}})
     );
     assert!(item(short).get("clipped").is_none());
+    // The window is given the beginning too, and how much there is of it.
+    let window = Client::open(&door.data).unwrap();
+    let given = window.thread_since(&door.thread, None).unwrap().unwrap();
+    let given = serde_json::to_value(&given).unwrap();
+    let row = |seq: i64| {
+        let items = given["items"].as_array().unwrap();
+        items.iter().find(|i| i["seq"] == seq).unwrap().clone()
+    };
+    assert_eq!(row(call)["text"].as_str().unwrap().len(), 2_000);
+    assert_eq!(row(call)["clipped"], output.split('\n').count());
+    assert!(row(short).get("clipped").is_none());
     // What was cut is there for the asking, in this conversation only.
     let full = rpc(
         &door,

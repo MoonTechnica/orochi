@@ -145,13 +145,24 @@ pub async fn detailed_in(
                         exit_code: None,
                         duration_ms: 0,
                         timed_out: false,
+                        unavailable: true,
                     });
                     continue;
                 }
             },
             None => {
-                let mut command = tokio::process::Command::new(&check.command);
-                command.args(&check.args);
+                // A window opened from Finder has no shell `PATH`: looked up on the process's own,
+                // `cargo` was not found and every finished turn read as failed (2026-12-25).
+                let path = crate::setup::search_path(None);
+                let program = if Path::new(&check.command).components().count() > 1 {
+                    None
+                } else {
+                    crate::discovery::find_in(&check.command, &path)
+                };
+                let mut command = tokio::process::Command::new(
+                    program.unwrap_or_else(|| check.command.clone().into()),
+                );
+                command.args(&check.args).env("PATH", path);
                 command
             }
         };
@@ -176,6 +187,7 @@ pub async fn detailed_in(
             crate::process::give_way(command.as_std_mut());
         }
         let mut tail: VecDeque<String> = VecDeque::new();
+        let mut unavailable = false;
         let (passed, exit_code, timed_out) = match command.spawn() {
             Ok(mut child) => {
                 let _guard = ProcessGuard(child.id());
@@ -213,7 +225,11 @@ pub async fn detailed_in(
                     }
                 }
             }
-            Err(_) => (false, None, false),
+            Err(error) => {
+                unavailable = true;
+                tail.push_back(format!("could not start `{}`: {error}", check.command));
+                (false, None, false)
+            }
         };
         if !passed && !tail.is_empty() {
             output.0.insert(
@@ -227,13 +243,14 @@ pub async fn detailed_in(
             exit_code,
             duration_ms: start.elapsed().as_millis() as u64,
             timed_out,
+            unavailable,
         });
     }
     (results, output)
 }
 
 pub fn outcome(completed: bool, checks: &[CheckResult]) -> Outcome {
-    if !completed || checks.iter().any(|c| !c.passed) {
+    if !completed || checks.iter().any(CheckResult::failed) {
         return Outcome::Failure;
     }
     if checks

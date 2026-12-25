@@ -657,12 +657,16 @@ export function TroubleView({ text }: { text: string }) {
   );
 }
 
-function CheckLine({ check }: { check: { name: string; passed: boolean; tail?: string } }) {
+function CheckLine({
+  check,
+}: {
+  check: { name: string; passed: boolean; unavailable?: boolean; tail?: string };
+}) {
   const { colors, t } = usePrefs();
   // What a failed check said is why it is being read; a passed one keeps its output folded.
-  const [open, setOpen] = useState(!check.passed);
-  const ink = check.passed ? colors.text : colors.dangerInk;
-  const label = `${check.name}, ${t(check.passed ? 'passed' : 'failed')}`;
+  const [open, setOpen] = useState(!check.passed && !check.unavailable);
+  const ink = check.passed ? colors.text : check.unavailable ? colors.sub : colors.dangerInk;
+  const label = `${check.name}, ${t(check.passed ? 'passed' : check.unavailable ? 'could not be started' : 'failed')}`;
   const line = {
     minHeight: 36,
     flexDirection: 'row' as const,
@@ -672,9 +676,19 @@ function CheckLine({ check }: { check: { name: string; passed: boolean; tail?: s
   };
   const body = (
     <>
-      <Icon name={check.passed ? 'checkmark-circle' : 'close-circle'} size={16} color={ink} />
+      <Icon
+        name={
+          check.passed
+            ? 'checkmark-circle'
+            : check.unavailable
+              ? 'remove-circle-outline'
+              : 'close-circle'
+        }
+        size={16}
+        color={ink}
+      />
       <Text numberOfLines={1} style={{ color: ink, fontSize: 13, flex: 1, fontFamily: mono }}>
-        {check.name}
+        {check.unavailable ? `${check.name} · ${t('could not be started')}` : check.name}
       </Text>
       {check.tail ? (
         <Icon name={open ? 'chevron-up' : 'chevron-down'} size={14} color={colors.sub} />
@@ -715,7 +729,7 @@ export function ChecksView({ entry }: { entry: Extract<Entry, { type: 'checks' }
     { success: 'verified', failure: 'failed', cancelled: 'stopped' } as Record<string, string>
   )[entry.outcome ?? ''];
   if (!verdict && !entry.checks.length) return null;
-  const bad = entry.outcome === 'failure' || entry.checks.some((c) => !c.passed);
+  const bad = entry.outcome === 'failure' || entry.checks.some((c) => !c.passed && !c.unavailable);
   const stopped = entry.outcome === 'cancelled';
   const ink = bad ? colors.dangerInk : colors.text;
   const passed = entry.checks.filter((c) => c.passed).length;

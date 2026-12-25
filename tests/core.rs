@@ -363,6 +363,7 @@ fn evaluation_does_not_equate_end_turn_or_clean_diff_with_success() {
         exit_code: Some(0),
         duration_ms: 0,
         timed_out: false,
+        unavailable: false,
     };
     assert_eq!(
         evaluator::outcome(true, &[check.clone()]),
@@ -6372,4 +6373,32 @@ fn project_crew_size_comes_from_people_assigned_not_players_or_files() {
         Complexity::Normal
     );
     assert_eq!(task("設計全体を修正して").complexity, Complexity::Complex);
+}
+
+/// Opened from Finder, the app could not find `cargo`, and work whose tests all passed was
+/// shown and learned from as failed (2026-12-25).
+#[tokio::test]
+async fn a_check_that_cannot_be_started_says_nothing_about_the_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = orochi::config::EvaluatorConfig {
+        checks: vec![orochi::config::CheckCommand {
+            name: "tests".into(),
+            command: "orochi-no-such-program".into(),
+            args: vec![],
+        }],
+        ..Default::default()
+    };
+    let (checks, output) = orochi::evaluator::detailed(&config, dir.path(), false).await;
+    assert!(checks[0].unavailable && !checks[0].passed && !checks[0].failed());
+    assert!(output.0["tests"].contains("could not start"));
+    assert_eq!(
+        orochi::evaluator::outcome(true, &checks),
+        Outcome::PartialSuccess
+    );
+    // A record written before this was told apart still reads.
+    let old: CheckResult = serde_json::from_str(
+        r#"{"name":"tests","passed":false,"exit_code":101,"duration_ms":5,"timed_out":false}"#,
+    )
+    .unwrap();
+    assert!(old.failed());
 }

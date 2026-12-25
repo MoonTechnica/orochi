@@ -1361,6 +1361,10 @@ open(sys.argv[1], "w").write(str(p.pid))
             send({"method": "session/update", "params": {"sessionId": session, "update": {
                 "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": said}}}})
             result(request, {"stopReason": "end_turn", "usage": {"totalTokens": 20, "inputTokens": 15, "outputTokens": 5}})
+        elif os.environ.get("MOCK_FOLLOW") and "You are Orochi Brain" in request["params"]["prompt"][0]["text"]:
+            send({"method": "session/update", "params": {"sessionId": session, "update": {
+                "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": os.environ["MOCK_FOLLOW"]}}}})
+            result(request, {"stopReason": "end_turn", "usage": {"totalTokens": 20, "inputTokens": 15, "outputTokens": 5}})
         elif os.environ.get("MOCK_ASKED") and "one change an agent now wants to make" in request["params"]["prompt"][0]["text"]:
             # The agent asked whether the person asked for a change to Orochi itself.
             # It runs in an empty folder of its own, so the test names where to note the question.

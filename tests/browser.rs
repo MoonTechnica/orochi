@@ -934,7 +934,7 @@ async fn a_screenshot_can_be_kept_as_a_png_in_the_project_folder_and_nowhere_els
 }
 
 #[tokio::test]
-async fn the_person_can_watch_an_agents_page_but_not_drive_it_and_watching_opens_nothing() {
+async fn the_person_sees_and_uses_an_agents_page_and_looking_opens_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let browser = start(dir.path(), &config()).await;
     let me = |tool: &str, args: Value| request("user:thread-1:b1", tool, args);
@@ -1020,8 +1020,17 @@ async fn the_person_can_watch_an_agents_page_but_not_drive_it_and_watching_opens
         "{elsewhere}"
     );
 
-    // Watched, not typed into: no input, no dialog answers, and not the person's own.
-    for tool in ["view_input", "view_dialog", "view_resize", "view_close"] {
+    // It takes the person's hands as well, but is not theirs to close or resize from here.
+    viewed(
+        &browser
+            .call(me(
+                "view_input",
+                json!({"watch": "implementer-1a2b3c4d", "type": "mouse", "kind": "mousePressed", "x": 5, "y": 5}),
+            ))
+            .await,
+    );
+    assert_eq!(of(&asked(dir.path()), "Input.dispatchMouseEvent").len(), 1);
+    for tool in ["view_resize", "view_close"] {
         let refused = browser
             .call(me(
                 tool,
@@ -1030,7 +1039,6 @@ async fn the_person_can_watch_an_agents_page_but_not_drive_it_and_watching_opens
             .await;
         assert!(failed(&refused), "{tool}: {refused}");
     }
-    assert!(of(&asked(dir.path()), "Input.dispatchMouseEvent").is_empty());
     assert!(failed(
         &browser
             .call(me("view_frame", json!({"watch": "user:thread-2:b1"})))

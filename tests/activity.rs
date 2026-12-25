@@ -1708,6 +1708,7 @@ fn a_worktree_is_a_row_from_open_to_closed_and_the_team_view_joins_its_seat_and_
             exit_code: Some(0),
             duration_ms: 10,
             timed_out: false,
+            unavailable: false,
         }],
         error: None,
     };
@@ -2813,4 +2814,47 @@ fn a_conversation_read_by_its_changes_is_the_one_read_whole() {
         .unwrap()
         .unwrap();
     assert_eq!((unknown.base, unknown.thread.items.len()), (None, 2));
+}
+
+/// Every list of agents asks what each is doing now, at every change of a conversation. It read
+/// every item ever kept once per seat, so the window stood still longer the more it was used.
+#[test]
+fn what_an_agent_is_doing_is_found_without_reading_every_item() {
+    let dir = tempfile::tempdir().unwrap();
+    drop(Activity::open(dir.path(), 30).unwrap());
+    // A store made before the index gets it at its next open.
+    rusqlite::Connection::open(dir.path().join("activity.sqlite3"))
+        .unwrap()
+        .execute_batch("DROP INDEX items_attempt")
+        .unwrap();
+    let db = Activity::open(dir.path(), 30).unwrap();
+    for view in ["v_roster", "v_team", "v_members", "v_live_seats"] {
+        let plan: Vec<String> = db
+            .connection()
+            .prepare(&format!(
+                "EXPLAIN QUERY PLAN SELECT * FROM {view} WHERE thread_id='t'"
+            ))
+            .unwrap()
+            .query_map([], |r| r.get(3))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert!(
+            !plan.iter().any(|step| step == "SCAN i"),
+            "{view} reads every item: {plan:#?}"
+        );
+    }
+    // And what is asked over all conversations starts from the seats at work.
+    let plan: Vec<String> = db
+        .connection()
+        .prepare("EXPLAIN QUERY PLAN SELECT * FROM v_live_tasks")
+        .unwrap()
+        .query_map([], |r| r.get(3))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert!(
+        !plan.iter().any(|step| step.starts_with("SCAN i")),
+        "{plan:#?}"
+    );
 }

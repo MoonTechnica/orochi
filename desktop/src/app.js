@@ -465,6 +465,8 @@ const WORDS = {
     "The file goes back to what was last staged or committed. This cannot be undone.": "ファイルは最後にステージまたはコミットした内容に戻ります。取り消せません。",
     "New terminal tab": "新しいターミナルタブ",
     "New browser tab": "新しいブラウザタブ",
+    "The AI is using this page": "AI が操作しています",
+    "Kept. The agent has already ended its turn: tell it to go on.": "保存しました。エージェントは返事を終えているので、続けるように伝えてください。",
     "Watch the agents' browser": "エージェントのブラウザを見る",
     "Open the simulator": "シミュレータを開く",
     "Split or join the view": "表示を分割／戻す",
@@ -1225,6 +1227,7 @@ const WORDS = {
     files: "ファイル",
     "no checks": "チェックなし",
     passed: "合格",
+    "could not be started": "起動できませんでした",
     overlap: "両側で変更",
     written: "書き込み",
     patch: "パッチ",
@@ -1312,7 +1315,6 @@ const WORDS = {
     "Refreshing account usage…": "アカウントの使用量を更新中…",
     "Type a web address": "ウェブのアドレスを入力",
     "Search or type a web address": "検索するか、アドレスを入力",
-    "Open in a tab of your own": "自分のタブで開く",
     "Open in a browser tab": "ブラウザタブで開く",
     "Open a conversation to browse": "ブラウザで開くには会話を開いてください",
     "That is not a web address.": "ウェブのアドレスではありません。",
@@ -3179,9 +3181,10 @@ function checks(item) {
   const verdict = { success: "verified", failure: "failed", cancelled: "stopped" }[d.outcome];
   if (verdict) node.append(text("div", d.outcome === "success" ? "pass" : "fail", t(verdict)));
   for (const check of d.checks || []) {
-    const row = text("div", check.passed ? "pass" : "fail");
-    row.append(drawn(check.passed ? "check" : "x"));
-    row.append(text("span", null, check.name));
+    // One that could not be started found nothing wrong: it is said, and is not a failure.
+    const row = text("div", check.passed ? "pass" : check.unavailable ? "unstarted" : "fail");
+    row.append(drawn(check.passed ? "check" : check.unavailable ? "minus" : "x"));
+    row.append(text("span", null, check.unavailable ? `${check.name} · ${t("could not be started")}` : check.name));
     node.append(row);
     // The one place check output is kept: the last lines of one that failed.
     if (check.tail) node.append(text("pre", null, check.tail));
@@ -3199,18 +3202,37 @@ function work(items, slot) {
   // What an agent ran inside a Task is listed under the Task, as its own work is.
   const inside = new Map();
   for (const { data } of items) if (data?.parent) inside.set(data.parent, (inside.get(data.parent) || 0) + 1);
-  for (const item of items) {
-    const children = item.kind === "tool_call" && item.key ? inside.get(item.key) || 0 : 0;
-    node.append(...drawnFrom(`step\n${item.seq}`, [item, children], () => step(item, children)));
-  }
+  // Made only while the section is open: a long conversation has thousands of calls, each with
+  // its output, and a page that held them all took 1.5 GB (2026-12-25).
+  const box = node.node;
+  const shared = basis;
+  const steps = () => {
+    const kept = box.steps || new Map();
+    box.steps = new Map();
+    return items.flatMap((item) => {
+      const children = item.kind === "tool_call" && item.key ? inside.get(item.key) || 0 : 0;
+      const sign = `${shared}\n${JSON.stringify([item, children])}`;
+      const had = kept.get(item.seq);
+      const made = had?.sign === sign ? had : { sign, rows: step(item, children) };
+      box.steps.set(item.seq, made);
+      return made.rows;
+    });
+  };
+  box.fill = () => { if (box.children.length === 1) box.append(...steps()); };
+  if (box.open) node.append(...steps());
+  else box.steps = null;
   return node;
 }
 
+/// As many characters of a call's title or detail as `conversation.rs` sends.
+const LABEL_CHARS = 400;
 function step(item, children) {
   const d = item.data || {};
-  let label = (item.kind === "thought" ? "thinking" : `${d.title || "tool"} ${d.detail || ""}`).trim();
-  if (children) label += ` · ${children} ${t(children === 1 ? "call inside" : "calls inside")}`;
-  const row = text("div", d.parent ? "inside" : null, label);
+  const calls = children ? ` · ${children} ${t(children === 1 ? "call inside" : "calls inside")}` : "";
+  const named = ({ title, detail }) => item.kind === "thought" ? "thinking" : `${title || "tool"} ${detail || ""}`.trim();
+  const label = text("span", null, `${named(d)}${item.clipped && [d.title, d.detail].some((words) => words?.length >= LABEL_CHARS) ? "…" : ""}${calls}`);
+  const row = text("div", d.parent ? "inside" : null);
+  row.append(label);
   // A file the call was about opens in Files, where it can be read as it is now.
   const where = Array.isArray(d.locations) ? d.locations[0] : null;
   const path = inTree(where?.path ?? d.raw_input?.file_path ?? d.raw_input?.path);
@@ -3220,19 +3242,30 @@ function step(item, children) {
     open.append(text("span", null, path));
     row.append(open);
   }
-  return item.text ? [row, output(item.text)] : [row];
+  if (!item.clipped) return item.text ? [row, output(item.text)] : [row];
+  // Only the beginning of a long one is held here; the rest is read when it is asked for.
+  const thread = state.thread;
+  return [row, output(item.text, item.clipped, async () => {
+    const whole = await call("item", { thread, seq: item.seq });
+    if (whole) label.textContent = `${named(whole)}${calls}`;
+    return whole?.text;
+  })];
 }
 
 // A tool's result is the tool's to size: Codex's Computer Use answers a failure with the error
 // and then its whole manual, 300 lines. The first lines are shown and the rest is one press away.
 const OUTPUT_LINES = 12;
-function output(said) {
+function output(said, total = 0, rest = null) {
   const lines = said.split("\n");
-  if (lines.length <= OUTPUT_LINES + 2) return text("pre", null, said);
+  if (!rest && lines.length <= OUTPUT_LINES + 2) return text("pre", null, said);
   const node = document.createElement("pre");
   const shown = text("span", null, lines.slice(0, OUTPUT_LINES).join("\n"));
-  const more = action(`… +${lines.length - OUTPUT_LINES} ${t("lines")}`, () => {
-    shown.textContent = said;
+  const hidden = Math.max(total, lines.length) - OUTPUT_LINES;
+  const more = action(hidden > 0 ? `… +${hidden} ${t("lines")}` : `… ${t("Show all")}`, async () => {
+    const whole = rest ? await rest() : said;
+    // It could not be read, which has been said; it can be asked for again.
+    if (whole === undefined) return;
+    shown.textContent = whole;
     more.remove();
   }, "output-more");
   node.append(shown, more);
@@ -3899,6 +3932,7 @@ function folded(slot, className, words) {
     made.head = text("summary", null);
     made.words = text("span", null, "");
     made.head.append(drawn("chevron-right"), made.words);
+    made.addEventListener("toggle", () => { if (made.open) made.fill?.(); });
     return made;
   });
   const made = new Frame(node, [node.head]);
@@ -4260,7 +4294,7 @@ function drawTimelineIn(host, thread, said) {
         voice = null;
         continue;
       }
-      const brainHandoff = ["project_launch", "brain_dispatch", "brain_team"].includes(origin);
+      const brainHandoff = ["project_launch", "brain_dispatch", "brain_team", "brain_follow_up"].includes(origin);
       const who = brainHandoff ? "Orochi Brain" : "you";
       turn.append(
         // A press of a surface's button is the person's message with the action under it.
@@ -4704,6 +4738,7 @@ const ICONS = {
   "chevron-right": ["m9 18 6-6-6-6"],
   "chevron-down": ["m6 9 6 6 6-6"],
   x: ["M18 6 6 18", "m6 6 12 12"],
+  minus: ["M5 12h14"],
   ellipsis: ["circle:12,12,1", "circle:19,12,1", "circle:5,12,1"],
   "circle-dot": ["circle:12,12,10", "circle:12,12,1"],
   alert: ["circle:12,12,10", "M12 8v4", "M12 16h.01"],
@@ -6643,7 +6678,16 @@ async function notify() {
 
 // Nothing moves in a window nobody can see: its animations would keep the graphics processor at
 // work for as long as an agent does.
-const markUnseen = () => document.documentElement?.toggleAttribute?.("data-unseen", Boolean(document.hidden));
+// Whether nobody can be looking. The system's word alone is not enough: a window that has the
+// keys, or that a pointer has just moved over, is in front of someone whatever it says, and a
+// watched page stood still at the size of a pane long gone (2026-12-25).
+let touchedAt = -Infinity;
+for (const kind of ["pointermove", "pointerdown", "keydown", "wheel", "focus"]) {
+  window.addEventListener(kind, () => { touchedAt = performance.now(); markUnseen(); }, { capture: true, passive: true });
+}
+const outOfSight = () => Boolean(document.hidden) &&
+  !(typeof document.hasFocus === "function" && document.hasFocus()) && performance.now() - touchedAt > 10000;
+const markUnseen = () => document.documentElement?.toggleAttribute?.("data-unseen", outOfSight());
 document.addEventListener?.("visibilitychange", markUnseen);
 
 async function workNotificationTick() {
@@ -8868,6 +8912,8 @@ function files(n) {
 /// A trial's checks in a few words: which ran and passed, or which failed.
 function checksPhrase(checks) {
   if (!checks || !checks.length) return t("no checks");
+  const unstarted = checks.filter((c) => c.unavailable);
+  if (unstarted.length === checks.length) return `${unstarted.map((c) => c.name).join(", ")} ${t("could not be started")}`;
   const failed = checks.filter((c) => c.passed === false);
   if (!failed.length) return `${checks.map((c) => c.name).join(", ")} ${t("passed")}`;
   return `${failed.map((c) => c.name).join(", ")} ${t("failed")}`;
@@ -13372,9 +13418,10 @@ function wireInput(canvas, typing, typed, view, allowed = () => true) {
     const box = canvas.getBoundingClientRect?.() || {};
     const w = box.width || view().w;
     const h = box.height || view().h;
+    // From the top, as a page is.
     const scale = Math.min(w / view().w, h / view().h);
     const left = (box.left || 0) + (w - view().w * scale) / 2;
-    const top = (box.top || 0) + (h - view().h * scale) / 2;
+    const top = box.top || 0;
     return {
       x: (event.clientX - left) / scale,
       y: (event.clientY - top) / scale,
@@ -13444,6 +13491,34 @@ function wireInput(canvas, typing, typed, view, allowed = () => true) {
     event.preventDefault();
     typed({ type: "text", text: pasted });
   });
+}
+
+/// A page's own alert, question or prompt, drawn over it and answered there.
+function pageDialog(notice, send) {
+  let drawn = null;
+  return (dialog) => {
+    const sign = dialog ? `${dialog.type}\n${dialog.message}` : null;
+    // Drawn once: made again at every frame, a prompt lost what was being typed into it.
+    if (sign === drawn) return;
+    drawn = sign;
+    notice.replaceChildren();
+    notice.hidden = !dialog;
+    if (!dialog) return;
+    notice.append(text("span", null, dialog.message));
+    const answer = document.createElement("input");
+    if (dialog.type === "prompt") notice.append(answer);
+    const respond = (accept) => send("view_dialog", { accept, text: answer.value || "" });
+    const ok = text("button", "link", t("OK"));
+    ok.type = "button";
+    ok.addEventListener("click", () => respond(true));
+    notice.append(ok);
+    if (dialog.type !== "alert") {
+      const no = text("button", "link", t("Cancel"));
+      no.type = "button";
+      no.addEventListener("click", () => respond(false));
+      notice.append(no);
+    }
+  };
 }
 
 async function startBrowser(id, panel) {
@@ -13557,27 +13632,9 @@ async function startBrowser(id, panel) {
     };
     image.src = `data:image/jpeg;base64,${frame.jpeg}`;
   };
-  const dialogs = (dialog) => {
-    notice.replaceChildren();
-    notice.hidden = !dialog;
-    if (!dialog) return;
-    notice.append(text("span", null, dialog.message));
-    const answer = document.createElement("input");
-    if (dialog.type === "prompt") notice.append(answer);
-    const respond = (accept) => send("view_dialog", { accept, text: answer.value || "" });
-    const ok = text("button", "link", t("OK"));
-    ok.type = "button";
-    ok.addEventListener("click", () => respond(true));
-    notice.append(ok);
-    if (dialog.type !== "alert") {
-      const no = text("button", "link", t("Cancel"));
-      no.type = "button";
-      no.addEventListener("click", () => respond(false));
-      notice.append(no);
-    }
-  };
+  const dialogs = pageDialog(notice, send);
   while (entry.alive && tabs.panels.get(id) === panel) {
-    if (panel.hidden || document.hidden) {
+    if (panel.hidden || outOfSight()) {
       await new Promise((resolve) => setTimeout(resolve, 400));
       continue;
     }
@@ -13616,8 +13673,6 @@ async function startBrowser(id, panel) {
   }
 }
 
-/// The agents' own pages, watched from here: a list of the agents that have a page open and
-/// the newest frame of the one chosen. Nothing in it sends input — the page is the agent's.
 /// A tab that appears by itself opens beside what the person is looking at: the screen splits
 /// and the new tab is shown on the other side, while the tab they were in and the side the keys
 /// go to stay as they are. Where the screen is already split it joins the other side, marked
@@ -13647,11 +13702,12 @@ const seenSimulators = new Set();
 const simulatorPanels = new WeakMap();
 let askingSimulators = false;
 setInterval(async () => {
-  if (askingSimulators || !tabs.thread || document.hidden) return;
+  if (askingSimulators || !tabs.thread || outOfSight()) return;
   askingSimulators = true;
   try {
     const thread = tabs.thread;
-    const devices = await call("simulator_devices", { thread });
+    const shown = tabs.panels.get(tabs.order.find((id) => tabs.tabs[id]?.kind === "simulator"));
+    const devices = await call("simulator_devices", { thread, driven: !(shown && !shown.hidden) });
     if (thread !== tabs.thread) return;
     const key = (d) => `${thread}\n${d.udid}`;
     const ours = (devices || []).filter((d) => d.state === "Booted" && d.mine);
@@ -13776,13 +13832,15 @@ function agentName(label) {
   return label && !/^t-[0-9a-f]+(-[0-9a-f]+)?$/.test(label) ? label : null;
 }
 
-const WATCHED_WIDTH = 1024;
+/// The size an agent's page is given: its pane's, as any browser's page is its window's.
 function watchedSize(wide, high) {
   if (!(wide >= 100 && high >= 100)) return null;
-  const scale = Math.max(1, WATCHED_WIDTH / wide);
-  return { width: Math.round(wide * scale), height: Math.min(4000, Math.round(high * scale)) };
+  return { width: Math.min(4000, Math.round(wide)), height: Math.min(4000, Math.round(high)) };
 }
 
+/// An agent's page: an ordinary browser that the person and the agent both use (the user's word,
+/// 2026-12-25). Everything works as in a tab of their own at any time, and a line at the foot says
+/// when the AI is at work in it. The broker has the agent wait while the person's hands are on it.
 async function startWatch(id, panel) {
   const thread = tabs.thread;
   const tab = tabs.tabs[id];
@@ -13795,9 +13853,6 @@ async function startWatch(id, panel) {
     return;
   }
   const send = (tool, args) => viewCall(thread, id, tool, args);
-  // A browser's bar on the agent's page: the person moves it as they would their own page (the
-  // user's choice, 2026-12-12), where the agent itself may go; only typing into the page waits
-  // for a handover. Its address also opens in a tab of the person's own.
   const moving = (tool) => () => tab.agent && send(tool, { watch: tab.agent }).then((r) => r.error && report(r.error));
   const chrome = browserChrome({ back: moving("view_back"), forward: moving("view_forward"), reload: moving("view_reload") });
   const bar = chrome.bar;
@@ -13821,23 +13876,13 @@ async function startWatch(id, panel) {
     address.blur?.();
     send("view_navigate", { watch: tab.agent, url }).then((r) => r.error && report(r.error));
   });
-  chrome.omnibox.append(address, text("span", "watch-label", t("Watching")));
-  const mine = document.createElement("button");
-  mine.type = "button";
-  mine.className = "browser-button";
-  mine.title = t("Open in a tab of your own");
-  mine.setAttribute("aria-label", mine.title);
-  mine.append(drawn("external-link"));
-  mine.addEventListener("click", () => {
-    const here = address.title;
-    if (here) openBrowserTab(here);
-  });
+  chrome.omnibox.append(address);
   // Which agent's page it is is a choice only when there are two.
   const choose = document.createElement("select");
   choose.className = "browser-address";
   choose.setAttribute("aria-label", t("An agent's page"));
   choose.hidden = true;
-  bar.append(mine, choose);
+  bar.append(choose);
   const view = text("div", "browser-view");
   const canvas = document.createElement("canvas");
   canvas.className = "browser-canvas";
@@ -13845,21 +13890,30 @@ async function startWatch(id, panel) {
   typing.className = "browser-typing";
   typing.setAttribute("aria-label", t("Page input"));
   const note = text("p", "empty", t("No agent has a page open yet."));
-  const banner = text("div", "browser-dialog");
+  const notice = text("div", "browser-dialog");
+  notice.hidden = true;
+  // What the agent asks of the person stands above the page, never over what they are to fill in.
+  const banner = text("div", "browser-asked");
   banner.hidden = true;
-  view.append(canvas, typing, note, banner);
-  panel.append(bar, chrome.progress, view);
+  const acting = text("div", "browser-acting", t("The AI is using this page"));
+  acting.setAttribute("role", "status");
+  acting.hidden = true;
+  view.append(canvas, typing, note, notice, acting);
+  panel.append(bar, chrome.progress, banner, view);
   const entry = { id, thread, alive: true, since: 0, watching: null, handoff: null, page: { w: 1024, h: 768 } };
   let tail = Promise.resolve();
   const typed = (args) => (tail = tail.then(() => send("view_input", { ...args, watch: entry.watching })));
-  wireInput(canvas, typing, typed, () => entry.page, () => Boolean(entry.handoff && entry.watching));
-  const handBack = () => send("view_handoff_done", { watch: entry.watching });
+  wireInput(canvas, typing, typed, () => entry.page, () => Boolean(entry.watching));
+  const dialogs = pageDialog(notice, (tool, args) => send(tool, { ...args, watch: entry.watching }));
+  const handBack = async () => {
+    const r = await send("view_handoff_done", { watch: entry.watching });
+    if (r.ok?.left) report(t("Kept. The agent has already ended its turn: tell it to go on."));
+  };
   const showHandoff = (reason) => {
     if (reason === entry.handoff) return;
     entry.handoff = reason;
     banner.replaceChildren();
     banner.hidden = !reason;
-    canvas.className = reason ? "browser-canvas handoff" : "browser-canvas";
     if (!reason) return;
     banner.append(text("span", null, reason));
     const done = text("button", "link", t("Done"));
@@ -13873,6 +13927,8 @@ async function startWatch(id, panel) {
     if (entry.watching) send("view_unwatch", { watch: entry.watching });
     entry.watching = null;
     entry.since = 0;
+    acting.hidden = true;
+    dialogs(null);
     showHandoff(null);
   };
   entry.stop = stopWatching;
@@ -13895,7 +13951,7 @@ async function startWatch(id, panel) {
   let agents = [];
   const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   while (entry.alive && tabs.panels.get(id) === panel) {
-    if (panel.hidden || document.hidden) {
+    if (panel.hidden || outOfSight()) {
       await pause(500);
       continue;
     }
@@ -13938,14 +13994,12 @@ async function startWatch(id, panel) {
     }
     if (entry.watching && entry.watching !== tab.agent) stopWatching();
     entry.watching = tab.agent;
-    // The page takes the pane's shape, so it is not stretched between empty bands. Never while
-    // the pane is still being dragged, and never narrower than a desktop page: an agent at work
-    // on one should not be handed its phone layout.
+    // The page takes the pane's size, once the pane is no longer being dragged.
     const size = watchedSize(view.clientWidth, view.clientHeight);
     const settled = size && entry.size && size.width === entry.size.width && size.height === entry.size.height;
     entry.size = size;
     const r = await send("view_frame", {
-      watch: tab.agent, since: entry.since, ...(size || { width: 1024, height: 768 }), ...(settled ? { fit: true } : {}),
+      watch: tab.agent, since: entry.since, ...(size || { width: 1024, height: 768 }), ...(settled ? { fit: true, ratio: Math.min(2, window.devicePixelRatio || 1) } : {}),
     });
     if (r.error) {
       // The agent's page went away between the list and the frame.
@@ -13956,14 +14010,17 @@ async function startWatch(id, panel) {
     }
     if (r.ok?.frame) {
       entry.since = r.ok.frame.seq;
-      entry.page = { w: r.ok.frame.width || entry.page.w, h: r.ok.frame.height || entry.page.h };
+      const page = r.ok.page || r.ok.frame;
+      entry.page = { w: page.width || entry.page.w, h: page.height || entry.page.h };
       paint(r.ok.frame);
     }
     if (r.ok && "back" in r.ok) chrome.back.disabled = !r.ok.back;
     if (r.ok && "forward" in r.ok) chrome.forward.disabled = !r.ok.forward;
     chrome.progress.dataset.loading = String(Boolean(r.ok?.loading));
+    dialogs(r.ok?.dialog || null);
     showHandoff(r.ok?.handoff || null);
-    await pause(100);
+    acting.hidden = !r.ok?.acting;
+    await pause(70);
   }
 }
 
@@ -17518,14 +17575,17 @@ setInterval(async () => {
   if (loginNames.length && !openingLogin && Date.now() - loginReadAt > (messageLogin ? 2500 : 15000)) void refreshLogins();
   // Over a network a read can outlast many ticks, so one is finished, and a moment let go by,
   // before the next is asked for. What moves meanwhile waits in the link.
-  if (PEER && (peerRead.busy || Date.now() < peerRead.next)) return;
+  // Here too everything is read again at a change, and an agent's words change it many times a
+  // second: three times a second is as fast as anyone reads, and a window nobody can see only
+  // has to notice what it should announce.
+  if (peerRead.busy || performance.now() < peerRead.next) return;
   peerRead.busy = true;
   try {
     const changed = await call("changed", {});
     if (!changed) return;
     if (changed.length === 0) return;
     await refresh(changed.includes(state.thread));
-    peerRead.next = Date.now() + 700;
+    peerRead.next = performance.now() + (outOfSight() ? 2000 : PEER ? 700 : 300);
   } finally {
     peerRead.busy = false;
   }

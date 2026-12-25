@@ -257,6 +257,7 @@ fn recent_verified_work_can_change_effort_but_never_an_explicit_choice() {
             exit_code: Some(code),
             duration_ms: 5,
             timed_out: false,
+            unavailable: false,
         }];
         store.record(&run).unwrap();
     };

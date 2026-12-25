@@ -2697,6 +2697,7 @@ fn a_simulator_is_a_conversations_own_only_while_its_agents_drive_it() {
     let before = listed(Some(&root));
     assert_eq!(before.len(), 3, "every device is listed: {before:?}");
     assert!(mine(&before).is_empty(), "nobody drives anything yet");
+    assert!(!orochi::simulator::lease::any(&data));
 
     let first = "AAAAAAAA-0000-0000-0000-000000000001";
     let second = "AAAAAAAA-0000-0000-0000-000000000002";
@@ -2712,6 +2713,7 @@ fn a_simulator_is_a_conversations_own_only_while_its_agents_drive_it() {
         &format!("lead-5678abcd\n{}", other.display()),
     )
     .unwrap();
+    assert!(orochi::simulator::lease::any(&data));
     let during = listed(Some(&root));
     assert_eq!(
         mine(&during),

@@ -88,6 +88,27 @@ fn slim(item: &mut Value) {
     }
 }
 
+/// The same for the window, which keeps every row of the conversations it has open: a long one
+/// was 30 MB of tool output nobody had unfolded, and the page held it more than once.
+pub fn beginning(item: &mut orochi::activity::ItemRow) {
+    if let Some(data) = &mut item.data {
+        undrawn(&item.kind, data);
+    }
+    if !matches!(item.kind.as_str(), "tool_call" | "thought") {
+        return;
+    }
+    let lines = item.text.split('\n').count();
+    let mut clipped = clip(&mut item.text, OUTPUT_CHARS);
+    if let Some(Value::Object(data)) = &mut item.data {
+        for key in ["title", "detail"] {
+            if let Some(Value::String(text)) = data.get_mut(key) {
+                clipped |= clip(text, LABEL_CHARS);
+            }
+        }
+    }
+    item.clipped = clipped.then_some(lines);
+}
+
 fn hash(value: &impl Serialize) -> Result<u64> {
     let mut hasher = DefaultHasher::new();
     serde_json::to_string(value)?.hash(&mut hasher);

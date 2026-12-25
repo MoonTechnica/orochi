@@ -14,6 +14,16 @@ supported models, effort settings and authentication.
 | The selected agent needs sign-in | Records a request for that account. A sign-in command does not send the task again. | Use [`/login`](agent-sign-in.md), complete the provider's flow, then tell Orochi to continue. |
 | The user cancels, permission is denied, or the agent returns an explicit refusal or turn limit | Ends the turn. Orochi respects that decision across agents. | Start a new turn if appropriate. |
 | The connection ends after a tool call | Passes counts of completed, failed and unresolved calls with the public progress. | Check the external system before repeating anything that might already have happened. |
+| A check fails, or an agent broke off and nobody could replace it, in a conversation of the desktop app | Orochi Brain reads the request, the end of the reply, what failed and the plan, and either tells the team how to go on or tells you what it needs from you. At most `scheduler.follow_ups` times in a row (2; 0 turns it off), counted again from your next message. After a service failure it waits first: 12, then 120 times `scheduler.retry_wait_secs` (1 and 10 minutes). | Nothing where it goes on. Answer where it asks. |
+| A check's program cannot be started | Says so. It is not counted as a failure of the work, and nothing is learned from it. | Install the program, or name the check in `[evaluator]`. |
+
+Brain never goes on after you stopped the work, a permission was denied, an agent refused, or a
+sign-in is needed. A one-shot command, a terminal conversation, an editor's session and the light
+level are left to whoever started them. The question goes to an agent you have enabled, with the
+request and the check's output in it, and costs what a short question costs there.
+
+At the persistent level a request Orochi Brain hands to a conversation is carried on until its
+plan is done, as one you wrote yourself is.
 
 ## What follows the work
 

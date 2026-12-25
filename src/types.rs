@@ -643,6 +643,15 @@ pub struct CheckResult {
     pub exit_code: Option<i32>,
     pub duration_ms: u64,
     pub timed_out: bool,
+    /// The check could not be started, so it says nothing about the work.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unavailable: bool,
+}
+impl CheckResult {
+    /// Whether it ran and found something wrong.
+    pub fn failed(&self) -> bool {
+        !self.passed && !self.unavailable
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

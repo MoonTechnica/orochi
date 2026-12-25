@@ -43,6 +43,10 @@ const ja: Record<string, string> = {
     'この会話のエージェントは、今ページを開いていません。',
   Yours: '自分のページ',
   'view only': '見るだけ',
+  'an agent uses it too': 'エージェントも使用',
+  'The AI is using this page': 'AI が操作しています',
+  'Kept. The agent has already ended its turn: tell it to go on.':
+    '保存しました。エージェントは返事を終えているので、続けるように伝えてください。',
   'An agent has a page open': 'エージェントがページを開いています',
   'Open a browser': 'ブラウザを開く',
   'Close the tab': 'タブを閉じる',
@@ -789,6 +793,7 @@ const ja: Record<string, string> = {
   check: '件のチェック',
   checks: '件のチェック',
   passed: '成功',
+  'could not be started': '起動できませんでした',
   'Tap again to stop it': 'もう一度タップすると停止します',
 };
 

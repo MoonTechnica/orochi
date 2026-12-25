@@ -60,6 +60,17 @@ pub fn driver(data: &Path, udid: &str) -> Option<(String, Option<std::path::Path
     Some((scope, cwd))
 }
 
+/// Whether any session drives a simulator or an emulator now, asked of the locks alone.
+pub fn any(data: &Path) -> bool {
+    std::fs::read_dir(data.join("simulator"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter_map(|name| name.strip_prefix("lease-").map(str::to_owned))
+        .any(|udid| driver(data, &udid).is_some())
+}
+
 /// How long a person's touch keeps the simulator theirs.
 pub const PERSON_SECS: u64 = 20;
 

@@ -21,6 +21,7 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 use std::{
+    collections::BTreeMap,
     ffi::OsString,
     path::{Path, PathBuf},
     process::Stdio,
@@ -531,8 +532,33 @@ fn wait_bounded(
     }
 }
 
-/// Whether `exe --help` advertises an `acp` subcommand. Runs no server and reads no credentials.
+/// Whether `exe --help` advertises an `acp` subcommand. Asked at every load of the config, so a
+/// program is run once and again only when its file changed: it is 300 MB, and an open window
+/// started it several times a second.
 pub fn antigravity_supports_acp(exe: &Path) -> bool {
+    type Known = BTreeMap<PathBuf, (std::time::SystemTime, u64, bool)>;
+    static KNOWN: std::sync::Mutex<Known> = std::sync::Mutex::new(BTreeMap::new());
+    let stamp = std::fs::metadata(exe)
+        .ok()
+        .and_then(|m| Some((m.modified().ok()?, m.len())));
+    if let Some((at, size)) = stamp
+        && let Some(known) = KNOWN.lock().expect("known programs").get(exe)
+        && (known.0, known.1) == (at, size)
+    {
+        return known.2;
+    }
+    let supports = ask_antigravity(exe);
+    if let Some((at, size)) = stamp {
+        KNOWN
+            .lock()
+            .expect("known programs")
+            .insert(exe.to_path_buf(), (at, size, supports));
+    }
+    supports
+}
+
+/// Runs no server and reads no credentials.
+fn ask_antigravity(exe: &Path) -> bool {
     let Ok(mut child) = std::process::Command::new(exe)
         .arg("--help")
         .stdin(Stdio::null())
@@ -594,6 +620,30 @@ mod antigravity_acp_tests {
             .expect("make CLI executable");
 
         assert!(antigravity_supports_acp(&cli));
+    }
+
+    #[test]
+    fn a_program_is_asked_again_only_once_its_file_changed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (cli, asked) = (dir.path().join("agy"), dir.path().join("asked"));
+        let write = |says: &str| {
+            std::fs::write(
+                &cli,
+                format!(
+                    "#!/bin/sh\necho x >> '{}'\necho '{says}'\n",
+                    asked.display()
+                ),
+            )
+            .unwrap();
+            std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        let times = || std::fs::read_to_string(&asked).unwrap().lines().count();
+        write("  acp  Start ACP");
+        assert!((0..5).all(|_| antigravity_supports_acp(&cli)));
+        assert_eq!(times(), 1);
+        write("  another subcommand");
+        assert!((0..5).all(|_| !antigravity_supports_acp(&cli)));
+        assert_eq!(times(), 2);
     }
 }
 

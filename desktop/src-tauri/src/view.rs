@@ -2486,14 +2486,12 @@ impl Client {
     ) -> Result<Option<orochi::activity::Update>> {
         let mut update = self.activity.thread_since(id, since)?;
         for item in update.iter_mut().flat_map(|u| &mut u.thread.items) {
-            if let Some(data) = &mut item.data {
-                crate::conversation::undrawn(&item.kind, data);
-            }
+            crate::conversation::beginning(item);
         }
         Ok(update)
     }
 
-    /// One item's words in full, for a phone that was given them cut (`conversation`).
+    /// One item's words in full, for a reader that was given them cut (`conversation`).
     pub fn item(&self, thread: &str, seq: i64) -> Result<Option<serde_json::Value>> {
         use rusqlite::OptionalExtension;
         Ok(self

@@ -415,9 +415,9 @@ function Live({
       {(pages ?? []).map((page) => (
         <TabRow
           key={page.scope}
-          icon="eye-outline"
+          icon="sparkles-outline"
           label={pageName(page)}
-          detail={[readableUrl(page.url), t('view only')].filter(Boolean).join(' · ')}
+          detail={readableUrl(page.url)}
           selected={current === `page:${page.scope}`}
           onPress={() => go('/viewer/browser', { agent: page.scope })}
         />

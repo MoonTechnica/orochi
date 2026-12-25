@@ -177,7 +177,7 @@ pub fn definitions(config: &BrowserConfig, read_only: bool) -> Value {
         ),
         (
             "browser_show",
-            "Show this page to the person in their window, so they can watch you work. Do it when they asked to see the browser, or when seeing it would help them. They cannot act on it.",
+            "Show this page to the person in their window, so they can follow your work. Do it when they asked to see the browser, or when seeing it would help them. It is one browser for both of you: they can click and type in it at any time, and your own actions wait while they do.",
             object(json!({}), &[]),
         ),
         (
@@ -408,8 +408,8 @@ impl Browser {
         if tool == "view_agents" {
             return Ok(json!({"agents": self.agents()}));
         }
-        // An agent's page is watched and moved, never typed into: frames, and the address bar's
-        // own calls, which go only where the agent itself may go. Never a page of the person's own.
+        // An agent's page is the person's to use as well: frames, input, and the address bar's own
+        // calls, which here go only where the agent itself may go. Never a page of their own.
         let watching = args["watch"].as_str();
         if let Some(agent) = watching {
             anyhow::ensure!(
@@ -425,8 +425,10 @@ impl Browser {
                         | "view_back"
                         | "view_forward"
                         | "view_reload"
+                        | "view_input"
+                        | "view_dialog"
                 ),
-                "that is the agent's page: it is watched, not driven"
+                "{tool} is not something the window does to an agent's page"
             );
             if tool == "view_navigate"
                 && let Some(url) = args["url"].as_str().filter(|u| !u.is_empty())

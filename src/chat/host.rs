@@ -275,11 +275,20 @@ async fn feed(
     let mut launches = tokio::task::JoinSet::new();
     let mut actions = tokio::task::JoinSet::new();
     let mut last = Instant::now();
-    let (mut looked, mut still) = (Instant::now(), 0);
+    let (mut looked, mut still, mut lost) = (Instant::now(), 0, 0);
     let line = |keys: &tokio::sync::mpsc::UnboundedSender<Key>, text: &str| {
         keys.send(Key::Paste(text.to_owned())).is_ok() && keys.send(Key::Enter).is_ok()
     };
+    let (mut seen, mut whole, mut beat) = ((-1, 0), None::<Instant>, None::<Instant>);
     loop {
+        // Every open conversation has one of these. Nothing below can have changed while the
+        // store has not, but for what falls due with time, looked at once a second.
+        let moved = activity.lock().expect("activity store").moved(&mut seen);
+        if !moved && whole.is_some_and(|at| at.elapsed() < Duration::from_secs(1)) {
+            tokio::time::sleep(POLL).await;
+            continue;
+        }
+        whole = Some(Instant::now());
         let stop = activity
             .lock()
             .expect("activity store")
@@ -366,10 +375,23 @@ async fn feed(
         // Between two turns of one request nothing runs for a moment, so it is looked at twice.
         if looked.elapsed() >= Duration::from_secs(1) {
             looked = Instant::now();
+            // The store was deleted, or its folder was: nothing said or done here is kept any
+            // more and nobody can reach it, so it does not go on spending.
+            let gone = {
+                let db = activity.lock().expect("activity store");
+                db.connection().path().is_some_and(|path| {
+                    !path.is_empty() && matches!(Path::new(path).try_exists(), Ok(false))
+                })
+            };
+            lost = if gone { lost + 1 } else { 0 };
+            if lost >= 2 {
+                return;
+            }
             let leaving = program.as_ref().is_some_and(Program::replaced)
                 && actions.is_empty()
                 && launches.is_empty()
                 && !crate::chat::holding()
+                && !crate::chat::carrying()
                 && !activity
                     .lock()
                     .expect("activity store")
@@ -431,6 +453,7 @@ async fn feed(
                     .unwrap_or(false)
                     // A request held for an agent's limit resumes here, so the host stays up.
                     || crate::chat::holding()
+                    || crate::chat::carrying()
                     || held
                     // A question nobody has answered is a turn waiting on a person: ending the
                     // host would end the turn the answer was for.
@@ -460,7 +483,11 @@ async fn feed(
                 if !exists {
                     return;
                 }
-                let _ = activity.lock().expect("activity store").heartbeat(&host);
+                // A write, so not at every look: a host is told alive by its process.
+                if beat.is_none_or(|at| at.elapsed() >= Duration::from_secs(60)) {
+                    beat = Some(Instant::now());
+                    let _ = activity.lock().expect("activity store").heartbeat(&host);
+                }
                 tokio::time::sleep(POLL).await;
             }
         }
@@ -595,6 +622,7 @@ pub(super) fn origin(source: Option<&str>) -> Option<&'static str> {
         "project_launch",
         "brain_dispatch",
         "brain_team",
+        super::follow::ORIGIN,
         "greeting",
     ]
     .into_iter()

@@ -1,0 +1,265 @@
+//! A turn that ended without finishing is gone on with, or handed to the person, on Orochi
+//! Brain's word, and a request Brain gave is carried through like the person's own (2026-12-25).
+use super::{Workspace, committed_repository, fixture, notes, success, thread_in, until};
+use orochi::{activity::Activity, config::CheckCommand};
+use serde_json::json;
+use std::time::Duration;
+
+/// Every turn, oldest first: who began it and how it ended.
+fn turns(w: &Workspace) -> Vec<(String, String)> {
+    Activity::attach(&w.dir.path().join("data"), 30)
+        .unwrap()
+        .connection()
+        .prepare("SELECT COALESCE(origin,'person'), state FROM turns ORDER BY ordinal")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap()
+}
+
+/// A project whose check passes from its `passes`th run on.
+fn workspace(brain: serde_json::Value, passes: u32) -> Workspace {
+    let mut w = Workspace::new();
+    committed_repository(&w);
+    w.config.activity.host_idle_secs = 60;
+    w.config.scheduler.discovery_timeout_secs = 20;
+    w.config.scheduler.prompt_timeout_secs = 20;
+    w.config.scheduler.max_attempts = 1;
+    w.config.scheduler.retry_wait_secs = 0;
+    let mut agent = fixture(
+        "test",
+        "success",
+        "sol-test",
+        &w.dir.path().join("agent.jsonl"),
+    );
+    agent.env.insert("MOCK_FOLLOW".into(), brain.to_string());
+    w.config.agents = vec![agent];
+    let count = w.dir.path().join("runs");
+    w.config.evaluator.checks = vec![CheckCommand {
+        name: "tests".into(),
+        command: "/bin/sh".into(),
+        args: vec![
+            "-c".into(),
+            format!(
+                "echo x >> '{0}'; echo 'assertion left == right in paging'; [ $(wc -l < '{0}') -ge {passes} ]",
+                count.display()
+            ),
+        ],
+    }];
+    w
+}
+
+/// What Brain was shown, one entry for each time it was asked.
+fn asked(w: &Workspace) -> Vec<String> {
+    w.log()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|r| r["method"] == "session/prompt")
+        .filter_map(|r| r["params"]["prompt"][0]["text"].as_str().map(str::to_owned))
+        .filter(|text| text.contains("You are Orochi Brain"))
+        .collect()
+}
+
+#[test]
+fn a_failed_check_is_gone_on_with_on_brains_word_until_it_passes() {
+    let w = workspace(
+        json!({"action": "continue", "say": "The paging test fails. Fix it and run the tests."}),
+        2,
+    );
+    let thread = thread_in(&w);
+    success(&w.run(&["threads", "send", &thread, "Implement paging"]));
+    until("the work did not go on", || {
+        turns(&w).last().is_some_and(|t| t.1 == "completed")
+    });
+    assert_eq!(
+        turns(&w),
+        [("person", "failed"), ("brain_follow_up", "completed")]
+            .map(|(a, b)| (a.to_owned(), b.to_owned()))
+    );
+    let asked = asked(&w);
+    assert_eq!(asked.len(), 1);
+    for part in [
+        "Implement paging",
+        "`tests` failed",
+        "left == right in paging",
+    ] {
+        assert!(asked[0].contains(part), "{part}: {}", asked[0]);
+    }
+}
+
+#[test]
+fn what_only_the_person_can_settle_is_said_and_waits_for_them() {
+    let w = workspace(
+        json!({"action": "ask", "say": "Choose a payment provider."}),
+        9,
+    );
+    let thread = thread_in(&w);
+    success(&w.run(&["threads", "send", &thread, "Implement paging"]));
+    until("nobody was told", || {
+        notes(&w)
+            .iter()
+            .any(|n| n.contains("Choose a payment provider."))
+    });
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(turns(&w), [("person".to_owned(), "failed".to_owned())]);
+}
+
+#[test]
+fn brain_goes_on_only_so_often_before_it_waits_for_the_person() {
+    let w = workspace(json!({"action": "continue", "say": "Try again."}), 99);
+    let thread = thread_in(&w);
+    success(&w.run(&["threads", "send", &thread, "Implement paging"]));
+    until("it did not go on twice", || {
+        turns(&w).iter().filter(|t| t.1 == "failed").count() == 3
+    });
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(turns(&w).len(), 3, "{:?}", turns(&w));
+    assert_eq!(asked(&w).len(), 2);
+    success(&w.run(&["threads", "interrupt", &thread]));
+}
+
+/// Hours of work Brain had handed to a conversation at the persistent level ended after one
+/// turn, with steps of its plan still open, and waited all night for the person.
+#[test]
+fn a_request_brain_gave_is_carried_through_until_its_plan_is_done() {
+    for origin in ["brain_team", "brain_dispatch"] {
+        let mut w = Workspace::new();
+        let root = committed_repository(&w);
+        w.config.mailbox.enabled = true;
+        w.config.scheduler.discovery_timeout_secs = 20;
+        w.config.scheduler.prompt_timeout_secs = 40;
+        w.config.agents[0]
+            .env
+            .insert("MOCK_BEHAVIOR".into(), "persist".into());
+        let thread = thread_in(&w);
+        success(&w.run(&["threads", "level", &thread, "persistent"]));
+        success(&w.run(&[
+            "threads",
+            "send",
+            "--no-host",
+            &thread,
+            "Write a short report",
+        ]));
+        Activity::attach(&w.dir.path().join("data"), 30)
+            .unwrap()
+            .connection()
+            .execute("UPDATE turns SET origin=?1", [origin])
+            .unwrap();
+        let mut host = w
+            .command()
+            .args(["host", "--thread", &thread])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        until("the first turn did not end", || {
+            turns(&w)
+                .first()
+                .is_some_and(|t| t.1 != "running" && t.1 != "queued")
+        });
+        let log = || std::fs::read_to_string(root.join(".orochi/persist-log.txt")).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while log() != "FIRST\nWAKE\nWAKE\nWAKE\n" {
+            assert!(std::time::Instant::now() < deadline, "{origin}: {}", log());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        success(&w.run(&["threads", "stop", &thread]));
+        host.wait().unwrap();
+    }
+}
+
+/// A service that broke is given time before Brain looks, and an update of the app in that time
+/// must not take the host away.
+#[test]
+fn a_replaced_host_stays_for_what_brain_is_still_to_look_at() {
+    let mut w = workspace(json!({"action": "continue", "say": "Carry on."}), 1);
+    w.config.activity.host_idle_secs = 600;
+    w.config.scheduler.retry_wait_secs = 1;
+    let env = &mut w.config.agents[0].env;
+    env.insert("MOCK_BREAK_ON".into(), "Implement paging".into());
+    env.insert("MOCK_BREAK_TIMES".into(), "1".into());
+    let thread = thread_in(&w);
+    success(&w.run(&["threads", "send", "--no-host", &thread, "Implement paging"]));
+    let template = w.command();
+    let installed = w.dir.path().join("orochi-installed");
+    std::fs::copy(template.get_program(), &installed).unwrap();
+    let mut host = std::process::Command::new(&installed)
+        .args(template.get_args())
+        .args(["host", "--thread", &thread])
+        .env("OROCHI_MEMORY_ROOM", "plenty")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    until("the first turn did not break off", || {
+        turns(&w).first().is_some_and(|t| t.1 == "failed")
+    });
+    let next = w.dir.path().join("orochi-next");
+    std::fs::copy(template.get_program(), &next).unwrap();
+    std::fs::File::options()
+        .append(true)
+        .open(&next)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() + Duration::from_secs(5))
+        .unwrap();
+    std::fs::rename(&next, &installed).unwrap();
+    until("the replaced host did not leave", || {
+        host.try_wait().unwrap().is_some()
+    });
+    assert_eq!(turns(&w).len(), 2, "{:?}", turns(&w));
+    assert_eq!(turns(&w)[1].0, "brain_follow_up");
+}
+
+/// Where the store does not keep that a turn was Brain's, the count in it stays at nothing, and
+/// one host went on by itself without end (2026-12-25).
+#[test]
+fn brain_stops_going_on_even_where_the_store_does_not_count_it() {
+    let w = workspace(json!({"action": "continue", "say": "Try again."}), 99);
+    let thread = thread_in(&w);
+    Activity::attach(&w.dir.path().join("data"), 30)
+        .unwrap()
+        .connection()
+        .execute_batch(
+            "CREATE TRIGGER forgets AFTER UPDATE OF origin ON turns
+             WHEN NEW.origin='brain_follow_up'
+             BEGIN UPDATE turns SET origin='background' WHERE id=NEW.id; END;",
+        )
+        .unwrap();
+    success(&w.run(&["threads", "send", &thread, "Implement paging"]));
+    until("it did not go on twice", || {
+        turns(&w).iter().filter(|t| t.1 == "failed").count() == 3
+    });
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(turns(&w).len(), 3, "{:?}", turns(&w));
+    assert_eq!(turns(&w)[1].0, "background", "the trigger took");
+    success(&w.run(&["threads", "interrupt", &thread]));
+}
+
+#[test]
+fn a_host_whose_store_was_deleted_leaves() {
+    let mut w = workspace(json!({"action": "done"}), 1);
+    w.config.activity.host_idle_secs = 600;
+    let thread = thread_in(&w);
+    let mut host = w
+        .command()
+        .args(["host", "--thread", &thread])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let registered = || {
+        Activity::attach(&w.dir.path().join("data"), 30)
+            .unwrap()
+            .connection()
+            .query_row("SELECT count(*) FROM hosts", [], |r| r.get::<_, i64>(0))
+            .unwrap()
+            == 1
+    };
+    until("the host did not start", registered);
+    std::fs::remove_dir_all(w.dir.path().join("data")).unwrap();
+    until("the host stayed", || host.try_wait().unwrap().is_some());
+}

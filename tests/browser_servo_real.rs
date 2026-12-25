@@ -399,14 +399,6 @@ async fn the_real_engine_shows_an_agents_page_and_takes_the_persons_hands_only_w
         .unwrap();
     assert!(jpeg.starts_with(b"\xff\xd8"), "a JPEG");
 
-    // Watched, not driven.
-    let (failed, _) = window(
-        "view_input",
-        json!({"watch": agent, "type": "text", "text": "nope"}),
-    )
-    .await;
-    assert!(failed, "input before a handoff is refused");
-
     let waiting = tokio::spawn({
         let hub = hub.clone();
         async move {

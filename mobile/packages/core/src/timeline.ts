@@ -104,7 +104,7 @@ export type Entry =
       type: 'checks';
       key: string;
       outcome: string | null;
-      checks: { name: string; passed: boolean; tail?: string }[];
+      checks: { name: string; passed: boolean; unavailable?: boolean; tail?: string }[];
     }
   | { type: 'media'; key: string; media: MediaData; at: number }
   /** An interface an agent composed; `live` until the person has said something after it. */
@@ -451,7 +451,9 @@ export function buildTimeline(input: TimelineInput): Entry[] {
         voice = null;
         continue;
       }
-      const who = ['project_launch', 'brain_dispatch', 'brain_team'].includes(origin ?? '')
+      const who = ['project_launch', 'brain_dispatch', 'brain_team', 'brain_follow_up'].includes(
+        origin ?? '',
+      )
         ? 'Orochi Brain'
         : 'you';
       post(

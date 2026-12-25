@@ -108,8 +108,21 @@ export const api = (c: RemoteClient) => ({
     c.rpc<string>('keep_upload', { thread, name, data }, 120_000),
   /** The pages agents' browsers are on (the window's Agents' browser tab). Looking only. */
   agentPages: (thread?: string) => c.rpc<AgentPages>('agent_pages', thread ? { thread } : {}),
-  agentFrame: (agent: string, since: number | null, width: number, height: number) =>
-    c.rpc<AgentFrame>('agent_frame', { agent, since, width, height }, 30_000),
+  agentFrame: (
+    agent: string,
+    since: number | null,
+    width: number,
+    height: number,
+    /** The page takes this size while it is looked at here: the page itself, not a thumbnail. */
+    fit = false,
+  ) => c.rpc<AgentFrame>('agent_frame', { agent, since, width, height, fit }, 30_000),
+  /** What the person does in the page an agent of this conversation has open. */
+  agentAct: (
+    thread: string,
+    agent: string,
+    tool: OwnTabTool | 'view_handoff_done',
+    args: Record<string, unknown> = {},
+  ) => c.rpc<{ left?: boolean }>('agent_act', { thread, agent, tool, args }, 30_000),
   agentUnwatch: (agent: string) => c.rpc<unknown>('agent_unwatch', { agent }),
   /** The person's own browser tab for this conversation, on the desktop: one `view_*` call of
    *  it (open, navigate, back, forward, reload, resize, frame, input, dialog, unwatch, close). */
@@ -180,9 +193,14 @@ export interface AgentPages {
   /** The browser is off in the desktop's settings. */
   off?: boolean;
 }
-export interface AgentFrame {
-  frame?: { seq: number; jpeg: string; width?: number; height?: number } | null;
-  handoff?: { reason?: string } | null;
+/** An agent's page as it stands: what a tab says, and what the agent asks or is doing. */
+export interface AgentFrame extends OwnTab {
+  /** The page's own size, which a touch is placed within. */
+  page?: { width: number; height: number };
+  /** What the agent asks the person to do in it. */
+  handoff?: string | null;
+  /** The agent is at work in it now. */
+  acting?: boolean;
 }
 export type OwnTabTool =
   | 'view_open'

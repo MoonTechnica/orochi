@@ -251,8 +251,8 @@ pub fn advance(
         let pending = db
             .connection()
             .query_row(
-                "SELECT id, data FROM items WHERE thread_id=?1 AND kind='project_launch'
-             AND status IN ('queued','awaiting_approval') ORDER BY id LIMIT 1",
+                "SELECT id, data FROM items INDEXED BY items_launches
+             WHERE thread_id=?1 AND kind='project_launch' AND status IN ('queued','awaiting_approval') ORDER BY id LIMIT 1",
                 [source],
                 |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
             )

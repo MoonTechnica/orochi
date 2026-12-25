@@ -907,6 +907,9 @@ pub struct SchedulerConfig {
     /// long, times the number of attempts made. An error that ends a turn is often the
     /// provider's of the moment, and a retry at once meets it again.
     pub retry_wait_secs: u64,
+    /// How often in a row Orochi Brain may go on with a conversation's work by itself after a
+    /// turn failed, before it waits for the person (`chat/follow.rs`). 0 leaves it to them.
+    pub follow_ups: u32,
     pub cache_ttl_secs: i64,
     pub permission: PermissionMode,
     /// Let several Orochi runs share one working directory (shared instead of exclusive lock).
@@ -946,6 +949,7 @@ impl Default for SchedulerConfig {
             discovery_timeout_secs: 30,
             prompt_timeout_secs: 1800,
             retry_wait_secs: 5,
+            follow_ups: 2,
             cache_ttl_secs: 1800,
             permission: PermissionMode::Ask,
             shared_workspace: false,
@@ -1779,6 +1783,7 @@ impl Config {
             s.retry_wait_secs <= 600,
             "retry_wait_secs must be at most 600"
         );
+        ensure!(s.follow_ups <= 10, "follow_ups must be at most 10");
         ensure!(
             s.persist_idle_secs >= 60 && s.persist_total_secs >= s.persist_idle_secs,
             "persist_idle_secs must be at least 60, and persist_total_secs at least that"

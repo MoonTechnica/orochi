@@ -37,6 +37,9 @@ async function openSettingsPage(el, page) {
   await new Promise((resolve) => setTimeout(resolve, 20));
 }
 
+/// Opens every folded section, as a click on each would: what is in one is made only then.
+const unfold = (node) => { for (const details of node.querySelectorAll("details")) details.open = true; };
+
 async function open(answers = {}, { prompt, pick, language, stored = {}, setup } = {}) {
   const calls = [];
   page([
@@ -132,7 +135,9 @@ async function open(answers = {}, { prompt, pick, language, stored = {}, setup }
   // A wait of two seconds or more is held the same way (a test runs it with `fn()`); a shorter
   // one is an animation or a debounce and runs.
   const timeouts = [];
-  new Function("window", "document", "localStorage", "setInterval", "setTimeout", "clearTimeout", source)(
+  // The page leaves a while between two reads: every tick here is a later one.
+  let later = 0;
+  new Function("window", "document", "localStorage", "setInterval", "setTimeout", "clearTimeout", "performance", source)(
     window,
     document,
     localStorage,
@@ -151,10 +156,12 @@ async function open(answers = {}, { prompt, pick, language, stored = {}, setup }
       if (id && typeof id === "object" && "cleared" in id) id.cleared = true;
       else clearTimeout(id);
     },
+    { now: () => performance.now() + later },
   );
   // The app refreshes on load; give its promises a tick to settle.
   await new Promise((resolve) => setTimeout(resolve, 20));
-  const tick = async () => {
+  const tick = async ({ after = 5000 } = {}) => {
+    later += after;
     await poll();
     await new Promise((resolve) => setTimeout(resolve, 20));
   };
@@ -897,6 +904,10 @@ test("a turn says it was verified or that it failed, and says nothing of what wa
   // What was established is said.
   assert.match(await draw({ outcome: "success", checks: [{ name: "tests", passed: true }] }), /verified/);
   assert.match(await draw({ outcome: "failure", checks: [{ name: "tests", passed: false }] }), /failed/);
+  // A check whose program was not found is not work that failed.
+  const unstarted = await draw({ outcome: "partial_success", checks: [{ name: "tests", passed: false, unavailable: true }] });
+  assert.match(unstarted, /could not be started/);
+  assert.doesNotMatch(unstarted, /failed/);
 });
 
 test("what a failed attempt said is kept, folded, and not read as the agent's own words", async () => {
@@ -1126,6 +1137,8 @@ test("the route, its notes, the tools and the thinking behind a reply are one li
   ];
   const { el } = await open({ thread, room: [] });
   const timeline = el("timeline");
+  assert.doesNotMatch(timeline.render(), /not logged in/, "a closed section holds no steps");
+  unfold(timeline);
   const traces = timeline.querySelectorAll("details").filter((d) => d.className === "trace");
   assert.equal(traces.length, 1, `one line: ${timeline.render()}`);
   const head = traces[0].children[0].render();
@@ -2049,9 +2062,10 @@ test("an agent a seat's CLI runs inside a Task is a row under that seat, in the 
   el("activity").dispatch("click");
   const bucket = el("activity-page-body").querySelectorAll(".bucket").find((b) => b.dataset.bucket === "In the background");
   assert.match(bucket.render(), /spec[\s\S]*Research Agents API model support[\s\S]*sub-agent[\s\S]*Audit the parser/);
+  unfold(el("timeline"));
   const timeline = el("timeline").render();
   assert.match(timeline, /Audit the parser · 2 calls inside/, "the Task counts what ran inside it");
-  assert.match(timeline, /div\.inside Grep parse/, "and each inner call sits under it");
+  assert.match(timeline, /div\.inside\s+span Grep parse/, "and each inner call sits under it");
 });
 
 test("the Activity screen sorts every conversation by what it needs, and puts done ones away until they change", async () => {
@@ -2946,6 +2960,7 @@ test("a file a tool call was about opens in Files at its line; one outside the f
       data: { title: "Read", locations: [{ path: "/etc/hosts", line: null }] } },
   );
   const { el, calls } = await open(tree({ thread }));
+  unfold(el("timeline"));
   const links = el("timeline").querySelectorAll(".open-file");
   assert.equal(links.length, 1, "only a path inside the thread's folder is offered");
   assert.match(links[0].render(), /src\/chat\/term\.rs/);
@@ -3099,6 +3114,7 @@ test("a tool's long result is shown by its first lines, and whole when asked", a
     data: { title: "mcp.cua_repl.js" },
   });
   const { el } = await open({ thread });
+  unfold(el("timeline"));
   const pre = el("timeline").querySelectorAll("pre")[0];
   const shown = pre.querySelectorAll("span")[0];
   assert.ok(shown.textContent.startsWith("line 1\n"), "the result is drawn");
@@ -3108,6 +3124,52 @@ test("a tool's long result is shown by its first lines, and whole when asked", a
   more.dispatch("click");
   assert.equal(shown.textContent, said);
   assert.equal(pre.querySelectorAll(".output-more").length, 0);
+});
+
+test("a long result the window was given the beginning of is read whole when asked", async () => {
+  const thread = structuredClone(recorded.thread);
+  const said = Array.from({ length: 900 }, (_, i) => `line ${i + 1}`).join("\n");
+  const at = thread.items.findLastIndex((item) => item.kind === "agent_message");
+  const reply = thread.items[at];
+  const seq = reply.seq - 0.5;
+  thread.items.splice(at, 0, {
+    ...reply, seq, kind: "tool_call", status: "completed", key: "call-1", text: said.slice(0, 2000), clipped: 900,
+    data: { title: "c".repeat(400) },
+  });
+  let failing = true;
+  const { el, calls } = await open({
+    thread, item: () => { if (failing) throw new Error("gone"); return { text: said, title: "c".repeat(500) }; },
+  });
+  assert.ok(!calls.some(([name]) => name === "item"), "nothing is fetched for a closed section");
+  unfold(el("timeline"));
+  const pre = el("timeline").querySelectorAll("pre")[0];
+  assert.match(el("timeline").render(), /c{400}…/);
+  const more = pre.querySelectorAll(".output-more")[0];
+  assert.match(more.textContent, /\+888/, "it counts the lines that were not sent");
+  more.dispatch("click");
+  await settle();
+  assert.equal(pre.querySelectorAll(".output-more").length, 1, "what could not be read can be asked for again");
+  failing = false;
+  more.dispatch("click");
+  await settle();
+  assert.deepEqual(calls.findLast(([name]) => name === "item")[1], { thread: calls.find(([name]) => name === "thread")[1].id, seq });
+  assert.equal(pre.querySelectorAll("span")[0].textContent, said);
+  assert.match(el("timeline").render(), /c{500}/);
+  assert.equal(pre.querySelectorAll(".output-more").length, 0);
+});
+
+test("changes that come quickly are read together, and none is lost", async () => {
+  const answers = { changed: [recorded.sidebar[0].threads[0].id] };
+  const { tick, calls } = await open(answers);
+  await tick();
+  const read = () => calls.filter(([name]) => name === "sidebar").length;
+  const before = read();
+  const asked = calls.filter(([name]) => name === "changed").length;
+  await tick({ after: 10 });
+  assert.equal(read(), before);
+  assert.equal(calls.filter(([name]) => name === "changed").length, asked, "what changed is not taken before it is read");
+  await tick({ after: 400 });
+  assert.equal(read(), before + 1);
 });
 
 test("a file an agent handed over is drawn in the conversation, with what the agent said it is", async () => {
@@ -5756,8 +5818,9 @@ test("what did not change is left on the page, and what was opened stays open", 
   const timeline = el("timeline");
   const posts = timeline.querySelectorAll(".post");
   const steps = timeline.querySelectorAll(".work").at(-1);
-  const rows = [...steps.children].slice(1);
   steps.open = true;
+  const rows = [...steps.children].slice(1);
+  assert.ok(rows.length, "opened, it holds its steps");
   for (const [, state] of states.slice(1)) {
     Object.assign(answers, state, { changed: [state.sidebar[0].threads[0].id] });
     await tick();
@@ -6679,15 +6742,16 @@ test("an agent's page in a sandbox reads as its port, and a conversation's own s
   await closeBrowsers(el, "w");
 });
 
-test("the agents' browser lists the agents that have a page, shows the chosen one's frames, and sends nothing to it", async () => {
+test("the agents' browser lists the agents that have a page, shows the chosen one's page, and it works as a browser", async () => {
   const agent = { scope: "implementer-1a2b3c4d", label: "implementer", title: "Dev server", url: "http://localhost:3000/", tabs: 1 };
   let agents = [];
+  let busy = false;
   const painted = [];
   const { el, calls } = await open({
     browser_status: { enabled: true, chrome: "chrome" },
     browser_call: ({ tool }) => {
       if (tool === "view_agents") return { agents };
-      if (tool === "view_frame") return { url: agent.url, frame: { seq: 7, jpeg: "QQ==", width: 100, height: 50 } };
+      if (tool === "view_frame") return { url: agent.url, acting: busy, frame: { seq: 7, jpeg: "QQ==", width: 100, height: 50 } };
       return {};
     },
   }, { setup: () => { globalThis.Image = class { set src(value) { painted.push(value); } }; } });
@@ -6710,7 +6774,7 @@ test("the agents' browser lists the agents that have a page, shows the chosen on
   assert.equal(el("doc-body").querySelectorAll(".browser-address")[0].hidden, true, "one page: nothing to choose");
   const frames = viewTools(calls).filter((c) => c.tool === "view_frame");
   assert.ok(frames.length > 0 && frames.every((f) => f.args.watch === agent.scope), "frames of that agent's page");
-  // Once the pane holds still the page is given its shape, never narrower than a desktop's.
+  // Once the pane holds still the page is given its size.
   const pane = el("doc-body").querySelectorAll(".browser-view")[0];
   const asked = async (wide, high) => {
     Object.assign(pane, { clientWidth: wide, clientHeight: high });
@@ -6721,16 +6785,39 @@ test("the agents' browser lists the agents that have a page, shows the chosen on
   const wide = await asked(1375, 1215);
   assert.ok(wide.some((f) => String(f) === "1375,1215,true"), JSON.stringify(wide));
   const narrow = await asked(512, 600);
-  assert.equal(narrow.find((f) => f[0] === 1024)?.[2], false, "not while it is being dragged");
-  assert.deepEqual(narrow.at(-1), [1024, 1200, true]);
+  assert.equal(narrow.find((f) => f[0] === 512)?.[2], false, "not while it is being dragged");
+  assert.deepEqual(narrow.at(-1), [512, 600, true]);
   assert.ok(painted.length > 0);
+  // The system can call a window hidden that the person is working in: it is still followed.
+  document.hidden = true;
+  document.hasFocus = () => true;
+  assert.deepEqual((await asked(640, 640)).at(-1), [640, 640, true], "followed while it has the keys");
+  document.hasFocus = () => false;
+  assert.deepEqual(await asked(1100, 700), [], "nothing is asked for a window nobody can see");
+  delete document.hidden;
+  delete document.hasFocus;
 
-  // Nothing the person does on it reaches the agent's page.
+  // A press and a key reach the page, with nothing to ask or wait for.
   const canvas = el("doc-body").querySelectorAll(".browser-canvas")[0];
   canvas.dispatch("mousedown", { clientX: 5, clientY: 5, button: 0, buttons: 1, detail: 1 });
-  canvas.dispatch("keydown", { key: "a" });
+  el("doc-body").querySelectorAll(".browser-typing")[0].dispatch("keydown", { key: "a", code: "KeyA" });
   await settle(30);
-  assert.equal(viewTools(calls).some((c) => c.tool === "view_input"), false);
+  const did = viewTools(calls).filter((c) => c.tool === "view_input");
+  assert.deepEqual(did.map((c) => [c.args.type, c.args.watch]), [["mouse", agent.scope], ["key", agent.scope]]);
+
+  // While the AI is at work in it a line says so, and it still takes the person's hands.
+  const acting = el("doc-body").querySelectorAll(".browser-acting")[0];
+  assert.equal(acting.hidden, true);
+  busy = true;
+  await settle(250);
+  assert.equal(acting.hidden, false);
+  assert.match(acting.textContent, /The AI is using this page/);
+  canvas.dispatch("mousedown", { clientX: 5, clientY: 5, button: 0, buttons: 1, detail: 1 });
+  await settle(30);
+  assert.equal(viewTools(calls).filter((c) => c.tool === "view_input").length, 3);
+  busy = false;
+  await settle(250);
+  assert.equal(acting.hidden, true);
 
   // Its address bar moves it, as a browser's does; the broker holds it to where the agent may go.
   const bar = el("doc-body").querySelectorAll(".watch-url")[0];
@@ -6749,7 +6836,7 @@ test("the agents' browser lists the agents that have a page, shows the chosen on
   assert.equal(last.at(-1), "view_close");
 });
 
-test("an agent's page takes the person's input only while the agent has handed it over, and Done gives it back", async () => {
+test("what an agent asks of the person stands above its page, and Done gives it back", async () => {
   const agent = { scope: "implementer-1a2b3c4d", label: "implementer", title: "Sign in", url: "http://localhost:3000/login", tabs: 1 };
   let handoff = null;
   const { el, calls } = await open({
@@ -6765,21 +6852,23 @@ test("an agent's page takes the person's input only while the agent has handed i
   const canvas = el("doc-body").querySelectorAll(".browser-canvas")[0];
   canvas.dispatch("mousedown", { clientX: 5, clientY: 5, button: 0, buttons: 1, detail: 1 });
   await settle(30);
-  assert.equal(viewTools(calls).some((c) => c.tool === "view_input"), false, "watched, not driven");
+  const asked = el("doc-body").querySelectorAll(".browser-asked")[0];
+  assert.equal(asked.hidden, true);
 
   handoff = "sign in to the shop";
   await settle(1800);
-  assert.match(el("doc-body").render(), /sign in to the shop/, "the person is told what to do");
+  assert.equal(asked.hidden, false);
+  assert.match(asked.render(), /sign in to the shop/, "the person is told what to do");
   canvas.dispatch("mousedown", { clientX: 5, clientY: 5, button: 0, buttons: 1, detail: 1 });
   await settle(30);
   const input = viewTools(calls).filter((c) => c.tool === "view_input");
   assert.ok(input.length > 0 && input.every((c) => c.args.watch === agent.scope), "input goes to that page");
 
   // The page keeps its shape in a pane of another shape, so a point is read within the frame as
-  // drawn: a 200×100 page in a 400×800 pane is drawn at twice its size, 300 down from the top.
+  // drawn: a 200×100 page in a 400×800 pane is drawn at twice its size, from the top.
   canvas.getBoundingClientRect = () => ({ left: 0, top: 0, width: 400, height: 800 });
   const before = viewTools(calls).filter((c) => c.tool === "view_input").length;
-  canvas.dispatch("mousedown", { clientX: 200, clientY: 400, button: 0, buttons: 1, detail: 1 });
+  canvas.dispatch("mousedown", { clientX: 200, clientY: 100, button: 0, buttons: 1, detail: 1 });
   await settle(30);
   const placed = viewTools(calls).filter((c) => c.tool === "view_input").slice(before)[0];
   assert.deepEqual([placed.args.x, placed.args.y], [100, 50], "the middle of the drawn page is the middle of the page");
@@ -7891,6 +7980,16 @@ test("what was typed under one issue is still there after reading another", asyn
   page.querySelectorAll("button").find((b) => b.dataset.number === "9").dispatch("click");
   await settle();
   assert.equal(replyBox(page).value, "half a thought");
+});
+
+test("what Brain says after a failed turn is drawn as Brain's and not as the person's", async () => {
+  const request = recorded.thread.items.find((item) => item.kind === "user_message");
+  const { el } = await open({
+    thread: { ...recorded.thread, running_turn: null,
+      items: [{ ...request, text: "Fix the paging test first.", turn_origin: "brain_follow_up" }] },
+  });
+  const said = el("timeline").querySelectorAll(".post").find((post) => /paging test/.test(post.textContent));
+  assert.equal(said.dataset.who, "Orochi Brain");
 });
 
 test("an assistant's project card survives its turn and opens the development conversation", async () => {

@@ -92,8 +92,21 @@ struct State {
     frames_on: bool,
     /// The last time the window asked for a frame of this agent's page.
     watched: Option<Instant>,
-    /// The size the window looking at this agent's page last gave it.
-    fitted: Option<(u32, u32)>,
+    /// The size, and device pixels to a page's one, that whoever looks at this agent's page
+    /// last gave it.
+    fitted: Option<(u32, u32, f64)>,
+    /// The last time a phone asked for the page at its own size: the person is there, not at
+    /// the window that may still be open on the desktop.
+    phone: Option<Instant>,
+    /// The last time the person did something in this agent's page.
+    person: Option<Instant>,
+    /// The person has used the page since the agent last read it.
+    used: bool,
+    /// The agent is doing something in the page now, and when it last did: a client says so.
+    acting: bool,
+    acted: Option<Instant>,
+    /// The agent's session is over and the page is only kept for the person.
+    left: bool,
     /// The agent asked for the window to show its page.
     shown: bool,
     /// The agent has handed the page to the person: why, and since when.
@@ -115,6 +128,13 @@ struct Tab {
 
 /// How long a page may stay with the person before the agent is told nobody came.
 const HANDOFF_LIMIT: Duration = Duration::from_secs(30 * 60);
+/// A page the person has done nothing in for this long is no longer theirs to finish with.
+const HANDED_BACK: Duration = Duration::from_secs(2 * 60);
+/// The person's hands are off the page once they have done nothing in it for this long: an
+/// agent's own clicks and keys wait for that.
+const YIELD: Duration = Duration::from_secs(5);
+/// How long after an act the agent still counts as at work in the page.
+const ACTING_HELD: Duration = Duration::from_secs(3);
 /// A window that has not asked for a frame this long is no longer looking.
 const WATCH_IDLE: Duration = Duration::from_secs(5);
 
@@ -176,6 +196,24 @@ impl Engines {
 
     pub fn owns(&self, scope: &str) -> bool {
         self.tabs.lock().unwrap().contains_key(scope)
+    }
+
+    /// The agent's session is over: its page goes, once the person is done with it. An agent
+    /// that asks for a sign-in and ends its turn took the page away with it before this.
+    pub async fn retire(&self, scope: &str) {
+        loop {
+            {
+                let tabs = self.tabs.lock().unwrap();
+                let Some(tab) = tabs.get(scope) else { return };
+                let mut state = tab.state.lock().unwrap();
+                state.left = true;
+                if !state.owed() {
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        self.forget(scope).await;
     }
 
     pub async fn forget(&self, scope: &str) {
@@ -448,8 +486,9 @@ impl Engines {
         agents
     }
 
-    /// A `view_*` call about an agent's page. The window may look at it and, only while the
-    /// agent has handed it over, drive it.
+    /// A `view_*` call about an agent's page. It is one browser that two use (the user's word,
+    /// 2026-12-25: shown as an ordinary browser they can operate, which the AI operates too):
+    /// the person may do anything in it at any time, and `tools.rs` has the agent wait for them.
     pub async fn watch(&self, agent: &str, tool: &str, args: &Value) -> Result<Value> {
         let tab = self
             .tabs
@@ -461,21 +500,31 @@ impl Engines {
         match tool {
             "view_frame" => {
                 tab.state.lock().unwrap().watched = Some(Instant::now());
-                // The window's pane, once it holds still; a phone looking on asks for no size.
-                // Pixels stay one to one, since an agent's screenshot is cut in them. The size
-                // is kept when nobody looks, so the page does not change shape under the agent.
+                // The pane it is shown in, once that holds still, as any browser's page is the
+                // size of its window. A phone the person is looking on comes before the window.
+                // The size is kept when nobody looks, so the page does not change shape under
+                // the agent.
                 if args["fit"] == true
                     && let (Some(width), Some(height)) =
                         (args["width"].as_f64(), args["height"].as_f64())
                 {
                     let size = (
-                        width.clamp(1024.0, 4000.0).round() as u32,
-                        height.clamp(300.0, 4000.0).round() as u32,
+                        width.clamp(200.0, 4000.0).round() as u32,
+                        height.clamp(200.0, 4000.0).round() as u32,
+                        args["ratio"].as_f64().unwrap_or(1.0).clamp(1.0, 3.0),
                     );
-                    let changed = tab.state.lock().unwrap().fitted.replace(size) != Some(size);
+                    let changed = {
+                        let mut state = tab.state.lock().unwrap();
+                        if args["phone"] == true {
+                            state.phone = Some(Instant::now());
+                        }
+                        let wins = args["phone"] == true
+                            || state.phone.is_none_or(|at| at.elapsed() > WATCH_IDLE);
+                        wins && state.fitted.replace(size) != Some(size)
+                    };
                     if changed {
                         tab.send(&json!({"cmd": "resize", "width": size.0,
-                                         "height": size.1, "ratio": 1.0}))
+                                         "height": size.1, "ratio": size.2}))
                             .await?;
                     }
                 }
@@ -483,7 +532,14 @@ impl Engines {
                 let since = args["since"].as_u64().unwrap_or(0);
                 let state = tab.state.lock().unwrap();
                 let mut reply = frame_reply(&state, since);
+                // What a press is placed within: the page's own pixels, not the picture's.
+                if let Some((width, height, _)) = state.fitted {
+                    reply["page"] = json!({"width": width, "height": height});
+                }
                 reply["handoff"] = json!(state.handoff.as_ref().map(|(reason, _)| reason));
+                // Held a moment past each act, so a row of them reads as one.
+                reply["acting"] =
+                    json!(state.acting || state.acted.is_some_and(|at| at.elapsed() < ACTING_HELD));
                 Ok(reply)
             }
             "view_unwatch" => {
@@ -492,10 +548,15 @@ impl Engines {
                 Ok(json!({"unwatched": true}))
             }
             "view_input" | "view_dialog" => {
-                anyhow::ensure!(
-                    tab.state.lock().unwrap().handoff.is_some(),
-                    "that is the agent's page: it is watched, not driven, until it hands it over"
-                );
+                // Moving over a page is looking at it, and scrolling it changes nothing the
+                // agent has read.
+                match args["kind"].as_str() {
+                    Some("mouseMoved") => {}
+                    Some("mouseWheel") => {
+                        tab.state.lock().unwrap().person = Some(Instant::now());
+                    }
+                    _ => tab.used(),
+                }
                 if tool == "view_input" {
                     let kind = args["type"].as_str().unwrap_or("");
                     anyhow::ensure!(
@@ -517,19 +578,15 @@ impl Engines {
                 }
                 Ok(json!({"ok": true}))
             }
-            // The person may move an agent's page as they would their own (the user's choice,
-            // 2026-12-12), only where the agent itself may go: the agent's own policy, not the
-            // person's tab's, or the agent's next call would find its page sent to a blank one.
+            // Anywhere on the web, as in a tab of their own. Where the agent may not go it reads
+            // nothing: its tools say where the page is and wait (`tools.rs`, `guard`).
             "view_navigate" => {
                 let url = args["url"]
                     .as_str()
                     .filter(|u| !u.is_empty())
                     .context("an address is needed")?;
-                self.policy.check(url).map_err(|r| {
-                    anyhow::anyhow!(
-                        "{r}: the agents' browser goes only where `browser.allow` lets it"
-                    )
-                })?;
+                Policy::web(url).map_err(|r| anyhow::anyhow!("{r}"))?;
+                tab.used();
                 {
                     let mut state = tab.state.lock().unwrap();
                     state.refused = None;
@@ -539,6 +596,7 @@ impl Engines {
                 Ok(json!({"ok": true}))
             }
             "view_back" | "view_forward" | "view_reload" => {
+                tab.used();
                 tab.send(&json!({ "cmd": tool.trim_start_matches("view_") }))
                     .await?;
                 Ok(json!({"ok": true}))
@@ -546,9 +604,15 @@ impl Engines {
             "view_handoff_done" => {
                 // What the person signed in with is kept before the agent goes on.
                 tab.save_logins().await;
-                let had = tab.state.lock().unwrap().handoff.take().is_some();
+                let (had, left) = {
+                    let mut state = tab.state.lock().unwrap();
+                    // They said they are done: nothing to wait out.
+                    state.person = None;
+                    (state.handoff.take().is_some(), state.left)
+                };
                 tab.returned.notify_waiters();
-                Ok(json!({"returned": had}))
+                // `left`: no agent is waiting any more, so somebody has to tell one to go on.
+                Ok(json!({"returned": had, "left": left}))
             }
             other => bail!("{other} is not something the window does to an agent's page"),
         }
@@ -612,7 +676,25 @@ fn frame_reply(state: &State, since: u64) -> Value {
     reply
 }
 
+impl State {
+    /// Whether the person is owed this page though its agent is gone: it was handed to them
+    /// and they have not finished, or they are in the middle of using it.
+    fn owed(&self) -> bool {
+        let recent = |at: Option<Instant>, limit| at.is_some_and(|at| at.elapsed() < limit);
+        !self.ended
+            && (self.handoff.as_ref().is_some_and(|(_, since)| {
+                since.elapsed() < HANDOFF_LIMIT || recent(self.person, HANDED_BACK)
+            }) || (recent(self.watched, WATCH_IDLE) && recent(self.person, HANDED_BACK)))
+    }
+}
+
 impl Tab {
+    fn used(&self) {
+        let mut state = self.state.lock().unwrap();
+        state.person = Some(Instant::now());
+        state.used = true;
+    }
+
     /// Starts or stops the engine's frames, once per change.
     async fn frames(&self, on: bool) -> Result<()> {
         {
@@ -743,7 +825,10 @@ impl Tab {
             id
         };
         let mut command = json!({"cmd": "screenshot", "id": id});
-        if let Some([x, y, width, height]) = clip {
+        if let Some(clip) = clip {
+            // A picture is cut in device pixels and a page measures in its own.
+            let ratio = self.state.lock().unwrap().fitted.map_or(1.0, |f| f.2);
+            let [x, y, width, height] = clip.map(|n| n * ratio);
             command["x"] = json!(x);
             command["y"] = json!(y);
             command["width"] = json!(width);

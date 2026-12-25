@@ -154,6 +154,12 @@ impl Hub {
         }
     }
 
+    /// An agent's session ended: what it had open goes, a page the person is using last.
+    pub async fn retire(&self, scope: &str) {
+        self.engines.retire(scope).await;
+        self.forget(scope).await;
+    }
+
     pub async fn forget(&self, scope: &str) {
         self.engines.forget(scope).await;
         if let Some(browser) = &self.browser {

@@ -508,14 +508,5 @@ async fn a_real_chrome_lets_the_person_watch_the_page_an_agent_opened() {
     // The agent's own tools still work on the page being watched.
     let snapshot = call(agent, "browser_snapshot", json!({})).await;
     assert!(said(&snapshot).contains("Welcome"), "{snapshot}");
-    assert!(
-        call(
-            "user:t:w1",
-            "view_input",
-            json!({"watch": agent, "type": "mouse", "kind": "mousePressed"})
-        )
-        .await["isError"]
-            == true
-    );
     parse(call("user:t:w1", "view_unwatch", json!({"watch": agent})).await);
 }

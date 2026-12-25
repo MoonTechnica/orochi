@@ -18,6 +18,15 @@ class Node {
     this.hidden = false;
     this.open = false;
   }
+  // A section says it was opened or closed, whoever did it, as a browser does.
+  get open() { return this._open; }
+  set open(value) {
+    const was = this._open;
+    this._open = value;
+    if (this.tagName === "DETAILS" && was !== undefined && was !== value) {
+      for (const handler of [...(this.listeners.get("toggle") || [])]) handler({ target: this });
+    }
+  }
   set className(value) { this.attributes.set("class", value); }
   get className() { return this.attributes.get("class") || ""; }
   set textContent(value) { this._text = String(value); this.children = []; }

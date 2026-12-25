@@ -14,6 +14,8 @@ use std::{
 mod charge;
 #[path = "cli_e2e/dispatch.rs"]
 mod dispatch;
+#[path = "cli_e2e/follow_up.rs"]
+mod follow_up;
 #[path = "cli_e2e/handoff.rs"]
 mod handoff;
 #[path = "cli_e2e/homeless.rs"]

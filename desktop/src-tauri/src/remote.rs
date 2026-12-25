@@ -84,7 +84,7 @@ const READS: &[&str] = &[
     "work_notices",
     "work_notice",
     "keeper",
-    // Looking at what agents drive: their browser pages and this Mac's simulators. Never input.
+    // Looking at what agents drive: their browser pages and this Mac's simulators.
     "agent_pages",
     "agent_frame",
     "agent_unwatch",
@@ -119,8 +119,10 @@ const WRITES: &[&str] = &[
     "see_work_notice",
     "resident_add",
     "resident_action",
-    // The person's own browser tab, opened from the phone (`own_tab`): never an agent's page.
+    // The person's own browser tab, opened from the phone (`own_tab`).
     "browser",
+    // Using the page an agent of a conversation has open, as the window does.
+    "agent_act",
 ];
 
 fn known_folder(client: &Client, root: &str) -> Result<Folder, Failure> {
@@ -1764,7 +1766,8 @@ async fn call_rpc(shared: Arc<Shared>, name: &str, args: Value) -> Result<Value,
                     "the command failed".into(),
                 )
             })?,
-        "agent_pages" | "agent_frame" | "agent_unwatch" | "simulators" | "simulator_frame" => {
+        "agent_pages" | "agent_frame" | "agent_act" | "agent_unwatch" | "simulators"
+        | "simulator_frame" => {
             let name = name.to_owned();
             tokio::task::spawn_blocking(move || watching(&shared, &name, &args))
                 .await
@@ -1837,6 +1840,10 @@ fn watching(shared: &Shared, name: &str, args: &Value) -> Result<Value, Failure>
         tool => {
             #[cfg(unix)]
             {
+                // Whose page it is comes before anything else about it.
+                let act = (tool == "agent_act")
+                    .then(|| agent_act(shared, args))
+                    .transpose()?;
                 if !config.browser.enabled {
                     return Ok(json!({ "agents": [], "off": true }));
                 }
@@ -1850,8 +1857,14 @@ fn watching(shared: &Shared, name: &str, args: &Value) -> Result<Value, Failure>
                             "since": args.get("since").cloned().unwrap_or(Value::Null),
                             "width": args.get("width").and_then(Value::as_u64).unwrap_or(390).clamp(200, 2000),
                             "height": args.get("height").and_then(Value::as_u64).unwrap_or(700).clamp(200, 3000),
+                            // The page itself, opened on the phone: it takes the phone's size
+                            // while it is looked at there. A thumbnail asks for no such thing.
+                            "fit": args.get("fit") == Some(&Value::Bool(true)),
+                            "phone": true,
+                            "ratio": 2,
                         }),
                     ),
+                    "agent_act" => act.expect("asked for above"),
                     _ => ("view_unwatch", json!({ "watch": text(args, "agent")? })),
                 };
                 orochi::browser::register(&shared.data, shared.binary.clone(), &config.browser)
@@ -1890,8 +1903,41 @@ fn watching(shared: &Shared, name: &str, args: &Value) -> Result<Value, Failure>
     }
 }
 
+/// What a person does in an agent's page from the phone, as in the window: the page of an agent of
+/// the conversation they are in, and no other.
+#[cfg(unix)]
+fn agent_act(shared: &Shared, args: &Value) -> Result<(&'static str, Value), Failure> {
+    let asked = text(args, "tool")?;
+    let tool = [
+        "view_navigate",
+        "view_back",
+        "view_forward",
+        "view_reload",
+        "view_input",
+        "view_dialog",
+        "view_handoff_done",
+    ]
+    .into_iter()
+    .find(|tool| *tool == asked)
+    .ok_or_else(|| Failure::bad(format!("{asked} is not done to an agent's page")))?;
+    let agent = text(args, "agent")?;
+    let mut of = [json!({ "scope": agent })];
+    locked(&shared.client)
+        .own_agents(&text(args, "thread")?, &mut of)
+        .map_err(|e| Failure::bad(format!("{e:#}")))?;
+    if of[0]["mine"] != true {
+        return Err(Failure::bad("that page is another conversation's"));
+    }
+    let mut given = args.get("args").cloned().unwrap_or_else(|| json!({}));
+    let Some(fields) = given.as_object_mut() else {
+        return Err(Failure::bad("`args` must be an object"));
+    };
+    fields.insert("watch".into(), json!(agent));
+    Ok((tool, given))
+}
+
 /// What the phone's own tab may be asked: the window tab's calls, less a preview (which serves a
-/// folder of this Mac) and watching an agent (which `agent_frame` does, looking only).
+/// folder of this Mac) and an agent's page (`agent_frame`, `agent_act`).
 const OWN_TAB: &[&str] = &[
     "view_open",
     "view_navigate",

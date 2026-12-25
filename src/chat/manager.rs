@@ -966,10 +966,17 @@ fn checks_phrase(checks: &[crate::types::CheckResult]) -> String {
     }
     let failed: Vec<&str> = checks
         .iter()
-        .filter(|c| !c.passed)
+        .filter(|c| c.failed())
         .map(|c| c.name.as_str())
         .collect();
-    if failed.is_empty() {
+    let unstarted: Vec<&str> = checks
+        .iter()
+        .filter(|c| c.unavailable)
+        .map(|c| c.name.as_str())
+        .collect();
+    if failed.is_empty() && !unstarted.is_empty() {
+        format!("checks could not be started ({})", unstarted.join(", "))
+    } else if failed.is_empty() {
         format!(
             "checks passed ({})",
             checks

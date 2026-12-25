@@ -8,7 +8,7 @@ import { Text } from './Text';
 // One browser, as the person sees it: their own page first, then whatever page each agent has
 // open, as tabs of the same screen. They were two entries in the tools drawer ("Browser" and
 // "My browser") and nobody could tell which was which (the user, 2026-12-15). An agent's page
-// is marked with an eye: it is looked at, not driven.
+// is marked with a sparkle: the AI uses it too.
 export function BrowserTabs({
   thread,
   current,
@@ -27,7 +27,7 @@ export function BrowserTabs({
   const chip = (
     key: string,
     label: string,
-    icon: 'compass-outline' | 'eye-outline',
+    icon: 'compass-outline' | 'sparkles-outline',
     selected: boolean,
     onPress: () => void,
     hint?: string,
@@ -79,10 +79,10 @@ export function BrowserTabs({
           chip(
             p.scope,
             pageName(p),
-            'eye-outline',
+            'sparkles-outline',
             p.scope === current,
             () => onAgent(p.scope),
-            t('view only'),
+            t('an agent uses it too'),
           ),
         )}
       </ScrollView>

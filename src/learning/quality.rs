@@ -5,7 +5,10 @@ use crate::types::{CheckResult, Complexity, ExecutionCandidate, Outcome, Pace, R
 use std::collections::BTreeSet;
 
 pub(super) fn unavailable(check: &CheckResult) -> bool {
-    !check.passed && (check.timed_out || matches!(check.exit_code, None | Some(126 | 127)))
+    !check.passed
+        && (check.unavailable
+            || check.timed_out
+            || matches!(check.exit_code, None | Some(126 | 127)))
 }
 
 /// One observation per task, newest first. A successful retry does not prove

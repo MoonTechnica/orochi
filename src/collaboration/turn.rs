@@ -1051,9 +1051,10 @@ async fn attempt(
                 exit_code: None,
                 duration_ms: 0,
                 timed_out: false,
+                unavailable: false,
             });
         }
-        if result.is_ok() && session.checks.iter().any(|c| !c.passed) {
+        if result.is_ok() && session.checks.iter().any(CheckResult::failed) {
             result = Err(anyhow::anyhow!("participant evaluation failed"));
         }
         // What the seat shows a reader: the route it took and how it ended. A collaboration

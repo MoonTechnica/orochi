@@ -733,7 +733,7 @@ body.resizing { cursor: col-resize; user-select: none; -webkit-user-select: none
 .icon svg, .state svg, .term svg, .tick svg, .live svg, .fold svg { width: 14px; height: 14px; }
 summary { display: flex; align-items: center; gap: 6px; }
 details[open] > summary .icon { transform: rotate(90deg); }
-.checks .pass, .checks .fail { display: flex; align-items: center; gap: 6px; }
+.checks .pass, .checks .fail, .checks .unstarted { display: flex; align-items: center; gap: 6px; }
 .route .chip { display: inline-flex; align-items: center; gap: 6px; }
 #new-thread { display: flex; align-items: center; gap: 6px; }
 #folder { display: inline-flex; align-items: center; gap: 6px; }
@@ -757,6 +757,7 @@ details[open] > summary .icon { transform: rotate(90deg); }
 
 /* A turn with nothing to check is not a turn that failed a check. */
 .checks .pass { color: var(--ok); }
+.checks .unstarted { color: var(--muted); }
 .checks div.pass:first-child { color: var(--muted); }
 
 /* Supervising -------------------------------------------------------------- */
@@ -2090,8 +2091,8 @@ table.data .n { color: var(--muted); text-align: right; cursor: default; }
 .browser-progress { height: 2px; background: transparent; overflow: hidden; position: relative; }
 .browser-progress[data-loading="true"]::after { content: ""; position: absolute; inset: 0 auto 0 0; width: 40%; background: var(--text); animation: browser-loading 1.1s ease-in-out infinite; }
 @keyframes browser-loading { from { left: -40%; } to { left: 100%; } }
-.browser-view { position: relative; flex: 1; min-height: 0; background: #fff; }
-.browser-canvas { display: block; width: 100%; height: 100%; outline: none; object-fit: contain; }
+.browser-view { position: relative; flex: 1; min-height: 0; background: var(--bg); }
+.browser-canvas { display: block; width: 100%; height: 100%; outline: none; object-fit: contain; object-position: 50% 0; }
 .simulator-view { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; overflow: hidden; }
 /* The device around the simulator's screen, drawn in CSS from the screen's own size (--unit is
    the screen's short side): a dark bezel with a lighter edge, the side buttons, and the
@@ -2147,7 +2148,10 @@ table.data .n { color: var(--muted); text-align: right; cursor: default; }
 .doc-split { margin-left: auto; font: inherit; color: var(--muted); background: transparent; border: 1px solid transparent; border-radius: 4px; padding: 2px 6px; cursor: pointer; flex: none; }
 .doc-split[aria-pressed="true"] { color: var(--brand); border-color: var(--line); }
 
-.browser-canvas.handoff { outline: 2px solid var(--accent, #39f); outline-offset: -2px; cursor: pointer; }
+.browser-asked { flex: none; padding: 8px 12px; display: flex; gap: 12px; align-items: center; justify-content: space-between; background: var(--panel, #222); border-bottom: 1px solid var(--line, #8884); }
+.browser-asked[hidden], .browser-acting[hidden] { display: none; }
+/* Says the AI is at work in the page, and takes no press meant for the page under it. */
+.browser-acting { position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%); padding: 8px 16px; border-radius: 999px; background: var(--panel, #222); color: var(--text); border: 1px solid var(--line, #8884); box-shadow: 0 4px 16px #0006; font-size: 13px; white-space: nowrap; pointer-events: none; }
 .watch-label { color: var(--muted); font-size: 11px; flex: none; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--line, #8884); }
 .watch-url { flex: 1; min-width: 0; font: inherit; font-size: 14px; padding: 0; border: 0; outline: none; background: transparent; color: inherit; text-align: center; text-overflow: ellipsis; }
 .watch-url:focus { text-align: left; }

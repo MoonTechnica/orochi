@@ -582,6 +582,7 @@ web = false
 required_success = 0.7
 routing_confidence = 0.8
 max_attempts = 3
+follow_ups = 2               # how often in a row Orochi Brain goes on with a conversation whose turn failed; 0 = never
 discovery_timeout_secs = 30
 prompt_timeout_secs = 1800   # how long an agent may say and do nothing before its turn is stopped; a turn still at work is not cut off
 permission = "ask"

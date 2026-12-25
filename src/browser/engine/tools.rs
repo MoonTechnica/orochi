@@ -5,7 +5,7 @@
 //! kept in the page under a property that is not enumerable (the page could still read it,
 //! as it can read anything in its own window). What Chrome gives and this engine does not —
 //! file choosers, the network log, several tabs, an awaited promise — answers with that said.
-use super::{Engines, HANDOFF_LIMIT, Tab};
+use super::{Engines, HANDED_BACK, HANDOFF_LIMIT, Tab, YIELD};
 use crate::browser::broker::{
     NOTICE, Request, SNAPSHOT_CHARS, definitions, failure, save_picture, text,
 };
@@ -18,6 +18,22 @@ use tokio::time::Instant;
 const SNAPSHOT: &str = include_str!("snapshot.js");
 const CLIP: &str = include_str!("clip.js");
 const FOCUS: &str = include_str!("focus.js");
+
+/// The agent is at work in the page for as long as this is held.
+struct Acting(Arc<Tab>);
+impl Acting {
+    fn on(tab: &Arc<Tab>) -> Self {
+        tab.state.lock().unwrap().acting = true;
+        Self(tab.clone())
+    }
+}
+impl Drop for Acting {
+    fn drop(&mut self) {
+        let mut state = self.0.state.lock().unwrap();
+        state.acting = false;
+        state.acted = Some(std::time::Instant::now());
+    }
+}
 
 fn script_for(template: &str, reference: &str) -> String {
     template.replace(
@@ -75,6 +91,15 @@ impl Engines {
             return Ok(());
         }
         if let Err(refusal) = self.policy.check(&url) {
+            // Where the person took it, it stays: they may be in the middle of signing in
+            // through another site. The agent reads nothing of it.
+            if tab.state.lock().unwrap().used {
+                bail!(
+                    "the person has taken the page to {url}, which you may not read ({refusal}). \
+                     Wait for them (browser_wait) and look again, or open an allowed address with \
+                     browser_navigate if they have finished."
+                );
+            }
             tab.send(&json!({"cmd": "navigate", "url": "about:blank"}))
                 .await?;
             bail!(
@@ -152,7 +177,10 @@ impl Engines {
         {
             let mut state = tab.state.lock().unwrap();
             match &state.handoff {
-                Some((_, since)) if since.elapsed() > HANDOFF_LIMIT => {
+                Some((_, since))
+                    if since.elapsed() > HANDOFF_LIMIT
+                        && state.person.is_none_or(|at| at.elapsed() > HANDED_BACK) =>
+                {
                     state.handoff = None;
                     bail!("the person did not come back to the page within 30 minutes");
                 }
@@ -187,6 +215,47 @@ impl Engines {
         )))
     }
 
+    /// One page, two pairs of hands: what the agent does in it waits until the person has let
+    /// it be for a moment, and a ref from before they used it is not acted on.
+    async fn give_way(&self, tab: &Tab, tool: &str, by_ref: bool) -> Result<()> {
+        if !matches!(
+            tool,
+            "browser_navigate"
+                | "browser_back"
+                | "browser_reload"
+                | "browser_click"
+                | "browser_hover"
+                | "browser_type"
+                | "browser_press"
+                | "browser_evaluate"
+        ) {
+            return Ok(());
+        }
+        let end = Instant::now() + Duration::from_secs(50);
+        while tab
+            .state
+            .lock()
+            .unwrap()
+            .person
+            .is_some_and(|at| at.elapsed() < YIELD)
+        {
+            if Instant::now() >= end {
+                bail!(
+                    "the person is using the page now, so nothing was done; wait (browser_wait), \
+                     take a browser_snapshot and go on from there"
+                );
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        if by_ref && tab.state.lock().unwrap().used {
+            bail!(
+                "the person has used this page since your last snapshot, so nothing was done; \
+                 take a browser_snapshot and go on from what it shows"
+            );
+        }
+        Ok(())
+    }
+
     async fn run(&self, request: &Request) -> Result<Value> {
         let args = &request.args;
         let tool = request.tool.as_str();
@@ -209,11 +278,15 @@ impl Engines {
         if tool == "browser_show" {
             tab.state.lock().unwrap().shown = true;
             return Ok(text(
-                "the person can now see this page in the window (the Agents' browser tab); \
-                 they cannot act on it unless you hand it over with browser_handoff",
+                "the person can now see this page in the window and use it as you do; ask for \
+                 something only they can do with browser_handoff",
             ));
         }
-        if tool != "browser_navigate" && tool != "browser_tabs" {
+        self.give_way(&tab, tool, args["ref"].is_string()).await?;
+        let _acting = (tool != "browser_wait").then(|| Acting::on(&tab));
+        if tool == "browser_navigate" {
+            tab.state.lock().unwrap().used = false;
+        } else if !matches!(tool, "browser_tabs" | "browser_wait") || args["text"].is_string() {
             self.guard(&tab).await?;
         }
         match tool {
@@ -270,9 +343,22 @@ impl Engines {
                 Ok(text("reloaded"))
             }
             "browser_snapshot" => {
+                let used = std::mem::take(&mut tab.state.lock().unwrap().used);
                 let tree = self.snapshot(&tab).await?;
-                let url = tab.state.lock().unwrap().url.clone();
-                Ok(text(format!("{NOTICE}\nURL: {url}\n{tree}")))
+                let (url, size) = {
+                    let state = tab.state.lock().unwrap();
+                    (state.url.clone(), state.fitted)
+                };
+                // The page is as wide as the pane it is shown in, which decides its layout.
+                let size = size.map_or_else(String::new, |(width, height, _)| {
+                    format!("\nViewport: {width}x{height}, the pane the person sees it in")
+                });
+                let used = if used {
+                    "\nThe person has used this page since you last looked."
+                } else {
+                    ""
+                };
+                Ok(text(format!("{NOTICE}\nURL: {url}{size}{used}\n{tree}")))
             }
             "browser_screenshot" => {
                 let clip = match string("ref") {

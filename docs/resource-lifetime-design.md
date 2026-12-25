@@ -87,6 +87,25 @@ An Android emulator is a child of the agent's own tool server and ends with it.
   feed with the rows that moved and how many there are now; a holder whose count differs reads the
   whole again. What the window never draws (a call's raw output, an agent's list of commands) is
   left out.
+- **The window never waits for the store.** What an agent is doing is looked up by its attempt
+  (`items_attempt`), not by reading every item there is: with 14,787 items the list of a
+  conversation's team took 1,630 ms and now takes under 1 ms, measured on a copy of a store in use.
+  It was read at every change, on the thread that draws, so the window stood still while agents
+  worked and got slower with every conversation. Reads run on another thread as well.
+- **A program is asked what it can do once**, until its file changes. Reading the settings had
+  started a 313 MB CLI again each time.
+- **The window holds what is shown.** It is given the first 2,000 characters of a tool's result and
+  asks for the rest when someone opens it, and the steps of a folded section are made when it is
+  unfolded. One long conversation was 30.2 MB and is 7.3 MB (measured on the same copy).
+- **What is polled does nothing while nothing changed.** The window reads at most three times a
+  second, and every two seconds while hidden. A conversation's host reads its store when something
+  was committed to it, or once a second; it had read the seats at work ten times a second, 15 ms
+  each on a store in use without the index and 0.2 ms with it. The simulators are listed only
+  while an agent drives one or the tab is open: listing them starts three programs and takes about
+  200 ms, and was done every four seconds. Folders without a readable `HEAD` ask `git` at most
+  every ten seconds instead of at every change (32 ms a read of the sidebar, now 3 ms).
+- **A host whose store was deleted leaves**, and Brain's going on by itself is counted in the
+  process as well as in the store, so it ends where the store cannot be written.
 - **A window nobody can see** asks for no browser frames and pauses its animations
   (`data-unseen`), so it asks nothing of the graphics processor.
 - **A browser tab unseen for long** is closed and opened again at its address when shown. What was

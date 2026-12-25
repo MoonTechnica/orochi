@@ -8,6 +8,7 @@
 //! supports. Keys, the queue and questions behave as Claude Code documents them.
 mod background;
 mod banner;
+mod follow;
 mod hold;
 pub mod host;
 pub mod manager;
@@ -494,6 +495,10 @@ struct Session<'a> {
     level: Level,
     /// The request the persistent level is carrying through, while it is.
     persisting: Option<Persisting>,
+    /// A failed turn Orochi Brain is to look at.
+    follow: Option<follow::Follow>,
+    /// How often it has gone on by itself since the person last said something.
+    followed: usize,
     /// The next wake opens a session of its own instead of resuming the long one.
     fresh_start: bool,
     /// What the current request started from, until its change is measured for a review.
@@ -775,6 +780,8 @@ pub async fn run_with(
         reporting_previous: false,
         level,
         persisting: None,
+        follow: None,
+        followed: 0,
         fresh_start: false,
         baseline: None,
         corrections: String::new(),
@@ -871,6 +878,10 @@ impl<'a> Session<'a> {
                 if self.interrupt.interrupted() {
                     self.stop_current_request();
                 }
+                CARRYING.store(
+                    self.persisting.is_some() || self.follow.is_some() || !self.results.is_empty(),
+                    std::sync::atomic::Ordering::SeqCst,
+                );
                 if self.waiting.is_none() && !self.team_working() {
                     self.settle_level();
                 }
@@ -978,6 +989,15 @@ impl<'a> Session<'a> {
                 {
                     break Some(self.completion_message());
                 }
+                if self.waiting.is_none()
+                    && self.queue.is_empty()
+                    && self.asks.is_empty()
+                    && !self.team_working()
+                    && self.follow.as_ref().is_some_and(follow::Follow::due)
+                    && let Some(message) = self.follow_up().await
+                {
+                    break Some(message);
+                }
                 // The persistent level: once the team has gone quiet with work still open, the
                 // lead is woken to carry on, until the plan is done or it stops moving.
                 if self.waiting.is_none()
@@ -1019,7 +1039,7 @@ impl<'a> Session<'a> {
                     }
                     _ = resized.recv() => { self.view.term.resized(); continue }
                     // The console and desktop can both cancel this wait.
-                    _ = hold_check.tick(), if self.waiting.is_some() || self.warm.is_some() || self.member_warm.is_some() => {
+                    _ = hold_check.tick(), if self.waiting.is_some() || self.warm.is_some() || self.member_warm.is_some() || self.follow.is_some() => {
                         let keep = crate::resources::keep_warm(&self.config);
                         if self.warm.as_ref().is_some_and(|parked| parked.expired(keep)) {
                             self.warm = None;
@@ -1205,6 +1225,7 @@ impl<'a> Session<'a> {
                 self.refresh_status(None);
             };
             let Some(message) = message else { break };
+            CARRYING.store(true, std::sync::atomic::Ordering::SeqCst);
             // A turn that could not run (no agent could start, say) has said so; at a terminal
             // or for a host the conversation goes on. Piped, it still ends the run with its error.
             if let Some(recorded) = &mut self.recorded {
@@ -3705,6 +3726,29 @@ pub fn holding() -> bool {
     HOLDS.load(std::sync::atomic::Ordering::SeqCst) > 0
 }
 
+/// Whether this process still has a turn of its own to begin: a persistent request that is not
+/// finished, or reports the lead has not been given.
+static CARRYING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Between two turns of one request nothing runs, for as long as the next one takes to begin. A
+/// host whose program an update replaced must not stop listening in that moment: a stop or a
+/// message sent during the rest of the work would reach nobody, and what Brain is about to
+/// look at would be dropped.
+pub fn carrying() -> bool {
+    CARRYING.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Whether a message is a request of its own rather than a wake or a routine: the person's, or
+/// one Orochi Brain gave the conversation. Brain's were left out until 2026-12-25: hours of work
+/// it had handed over at the persistent level ended with one turn, and nobody carried it on.
+fn is_request(origin: Option<&str>) -> bool {
+    matches!(origin, None | Some("project_launch") | Some(follow::ORIGIN)) || from_brain(origin)
+}
+
+fn from_brain(origin: Option<&str>) -> bool {
+    matches!(origin, Some("brain_team" | "brain_dispatch"))
+}
+
 impl Session<'_> {
     fn is_resident(&self) -> bool {
         self.headless
@@ -3723,6 +3767,11 @@ impl Session<'_> {
     async fn run_turn(&mut self, mut message: Message) -> Result<()> {
         let written = message.text.clone();
         let mut resumed_request = None;
+        // Whatever comes next takes the place of what Brain was going to say.
+        let followed = self
+            .follow
+            .take()
+            .filter(|_| message.origin == Some(follow::ORIGIN));
         // Settings edited in the window take effect for the next turn, without restarting
         // a conversation or changing the rules of helpers already running.
         // So do the MCP servers, skills and plugins every agent is given, whether the window
@@ -3842,6 +3891,9 @@ impl Session<'_> {
         }
         // `@lead` only says who the message is for; the lead is asked what follows it.
         let person = !message.from_helpers && message.origin.is_none();
+        if person {
+            self.followed = 0;
+        }
         let stopped = person && self.background.paused();
         let addressed = if message.from_helpers || message.origin.is_some() {
             None
@@ -3907,7 +3959,7 @@ impl Session<'_> {
         // A level Orochi raised for the last request ends with it: a question asked afterwards
         // is not the hours-long work that was.
         // What is said while that work is still open belongs to it, and so does "continue".
-        let own = !message.from_helpers && message.origin.is_none();
+        let own = !message.from_helpers && (message.origin.is_none() || from_brain(message.origin));
         let goes_on = own
             && is_bare_continuation(&written)
             && (self.carried_last
@@ -3997,9 +4049,14 @@ impl Session<'_> {
             self.carried_last = true;
         }
         // Said while the work Orochi carries on is still open: added to it, not in its place.
-        let carrying = (own && self.carried)
-            .then(|| self.persisting.take())
-            .flatten();
+        let carries_on = message.origin == Some(follow::ORIGIN);
+        let carrying = if carries_on {
+            followed.and_then(|follow| follow.open)
+        } else {
+            (own && self.carried)
+                .then(|| self.persisting.take())
+                .flatten()
+        };
         // A routine reads only, so a design → implement → review split would be three
         // read-only sessions in a row; its team sits beside it in one turn instead.
         let project_kickoff = matches!(message.origin, Some("project_launch" | "brain_team"));
@@ -4022,7 +4079,7 @@ impl Session<'_> {
         };
         // A request the person makes at the persistent level is carried through to the end;
         // what Orochi itself sends on (a wake, the helpers' results) goes on with the same one.
-        if !message.from_helpers && matches!(message.origin, None | Some("project_launch")) {
+        if !message.from_helpers && is_request(message.origin) {
             let old = self.background.request;
             if self
                 .background
@@ -4064,6 +4121,7 @@ impl Session<'_> {
             }
             if resumed_request.is_none()
                 && carrying.is_none()
+                && !carries_on
                 && message.checkpoint.is_none()
                 && !is_bare_continuation(&written)
             {
@@ -4132,7 +4190,7 @@ impl Session<'_> {
             }
         }
         if !message.from_helpers
-            && matches!(message.origin, None | Some("project_launch"))
+            && is_request(message.origin)
             && let Some(recorded) = &mut self.recorded
         {
             recorded.request_turn = resumed_request.or_else(|| recorded.turn.clone());
@@ -4237,6 +4295,8 @@ impl Session<'_> {
             self.suspend_work();
             self.persisting = None;
         }
+        let mut ended = None;
+        let routine = message.origin == Some("routine");
         // A gateway request has an external owner. Once we return a final
         // response, only that owner can ask for another attempt.
         let external = message
@@ -4260,7 +4320,7 @@ impl Session<'_> {
         } else if turn.interruption.is_some() || result.is_err() {
             // The scheduler has exhausted the usable replacements or stopped
             // at a user boundary. A persistent round must not restart the work.
-            self.persisting = None;
+            ended = self.persisting.take();
         }
         let failure = match turn.interruption {
             Some(ErrorKind::Authentication) => Some((
@@ -4300,6 +4360,7 @@ impl Session<'_> {
                 reset.as_deref(),
             );
         }
+        let failed = self.recorded.as_ref().and_then(|r| r.turn.clone());
         let stopped = self.close_turn(match &result {
             Ok(0) => crate::activity::TurnState::Completed,
             Ok(130) => crate::activity::TurnState::Interrupted,
@@ -4322,6 +4383,18 @@ impl Session<'_> {
             _ => {
                 if let Some(persisting) = self.persisting.as_mut() {
                     persisting.failed = true;
+                } else if !external
+                    && !self.reporting_previous
+                    && !turn.user_followup_pending
+                    && !turn.pause_reports
+                    && self.waiting.is_none()
+                    && !routine
+                {
+                    let kind = match &result {
+                        Err(_) => Some(turn.interruption.unwrap_or(ErrorKind::Unavailable)),
+                        Ok(_) => turn.interruption,
+                    };
+                    self.plan_follow_up(failed, kind, ended);
                 }
             }
         }
@@ -4352,6 +4425,7 @@ impl Session<'_> {
     }
 
     fn stop_current_request(&mut self) {
+        self.follow = None;
         if !self.team_working() && self.waiting.is_none() && self.persisting.is_none() {
             self.interrupt = crate::interrupt::mark();
             return;
@@ -4584,6 +4658,8 @@ impl Session<'_> {
                 if message.origin == Some("routine") {
                     recorded.store().continue_firing(&thread, &turn)?;
                 }
+            } else if message.origin == Some(follow::ORIGIN) {
+                recorded.store().turn_origin(&turn, follow::ORIGIN)?;
             }
             recorded.turn = Some(turn);
             Ok(())
@@ -6893,10 +6969,7 @@ impl Session<'_> {
         // language, after pages of English instructions, answered in English anyway.
         // The persistent level runs its lead long and tells it how the request is carried on.
         let persist = self.level == Level::Persistent && own_session && !guest;
-        if persist
-            && matches!(message.origin, None | Some("project_launch"))
-            && !message.from_helpers
-        {
+        if persist && is_request(message.origin) && !message.from_helpers {
             task = format!("{}\n\n{task}", persist::BRIEF);
         }
         task = format!("{LANGUAGE}\n\n{task}");
@@ -12415,7 +12488,7 @@ impl<'v> Screen<'v> {
         let names = |passed: bool| {
             checks
                 .iter()
-                .filter(|c| c.passed == passed)
+                .filter(|c| if passed { c.passed } else { c.failed() })
                 .map(|c| c.name.as_str())
                 .collect::<Vec<_>>()
                 .join(", ")
@@ -12429,7 +12502,7 @@ impl<'v> Screen<'v> {
             ),
             (Outcome::Cancelled, _) => (WARN, "Interrupted".into()),
             (Outcome::Failure, Some(error)) => (ERR, format!("✗ {}", friendly(&error))),
-            (Outcome::Failure, None) if checks.iter().any(|c| !c.passed) => {
+            (Outcome::Failure, None) if checks.iter().any(|c| c.failed()) => {
                 (ERR, format!("✗ Checks failed: {}", names(false)))
             }
             (Outcome::Failure, None) => {
@@ -13393,24 +13466,32 @@ impl Feed {
         feed.peers = feed.others()?;
         Some(feed)
     }
-    /// Peers other people's processes run; this process's own sessions are shown as ours.
-    fn others(&self) -> Option<BTreeMap<String, crate::mailbox::Peer>> {
+    /// Everyone in the room, with whether this process runs them: theirs are other people's.
+    fn room(&self) -> Option<Vec<(bool, crate::mailbox::Peer)>> {
         let ours = crate::mailbox::ours();
+        let peers = self.mailbox.peers(&self.channel).ok()?;
         Some(
-            self.mailbox
-                .peers(&self.channel)
-                .ok()?
+            peers
                 .into_iter()
-                .filter(|p| !ours.iter().any(|(id, _)| *id == p.id))
-                .map(|p| (p.id.clone(), p))
+                .map(|p| (ours.iter().any(|(id, _)| *id == p.id), p))
                 .collect(),
         )
+    }
+    fn others(&self) -> Option<BTreeMap<String, crate::mailbox::Peer>> {
+        Some(theirs(self.room()?))
     }
     /// Arrivals, then messages, then departures, so a short-lived peer reads in order.
     fn poll(&mut self) -> Vec<Mail> {
         let mut events = Vec::new();
         self.mine = crate::mailbox::our_names();
-        let current = self.others();
+        let room = self.room();
+        for (_, peer) in room.iter().flatten().filter(|(ours, _)| *ours) {
+            if let Some(route) = &peer.route {
+                self.routes
+                    .insert(peer.name.clone(), route.replace(" / ", " · "));
+            }
+        }
+        let current = room.map(theirs);
         if let Some(current) = &current {
             for (id, peer) in current {
                 if let Some(route) = &peer.route {
@@ -13420,11 +13501,6 @@ impl Feed {
                 if !self.peers.contains_key(id) {
                     events.push(Mail::Joined(peer.clone()));
                 }
-            }
-        }
-        for (_, name) in crate::mailbox::ours() {
-            if let Some(route) = crate::mailbox::route_of(&name) {
-                self.routes.insert(name, route.replace(" / ", " · "));
             }
         }
         if let Ok(messages) = self.mailbox.history(&self.channel, 50) {
@@ -13445,6 +13521,13 @@ impl Feed {
         }
         events
     }
+}
+
+fn theirs(room: Vec<(bool, crate::mailbox::Peer)>) -> BTreeMap<String, crate::mailbox::Peer> {
+    room.into_iter()
+        .filter(|(ours, _)| !ours)
+        .map(|(_, p)| (p.id.clone(), p))
+        .collect()
 }
 
 fn peer_color(name: &str) -> String {

@@ -585,7 +585,7 @@ impl TaskEnvelope {
         self.git_diff_summary = bounded(&format!("Unstaged:\n{unstaged}\nStaged:\n{staged}"), 4000);
         self.failed_tests = checks
             .iter()
-            .filter(|c| !c.passed)
+            .filter(|c| c.failed())
             .map(|c| c.name.clone())
             .collect();
         self.completed_items = checks

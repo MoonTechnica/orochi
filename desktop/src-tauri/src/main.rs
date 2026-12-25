@@ -33,7 +33,7 @@ fn fail(error: anyhow::Error) -> String {
 
 /// The folders a thread can be started in, and starting one. Choosing where the work happens
 /// is the one thing a window must ask before anything else can be done.
-#[tauri::command]
+#[tauri::command(async)]
 fn folders(open: State<'_, Open>) -> Result<Vec<Folder>, String> {
     open.0.lock().unwrap().folders().map_err(fail)
 }
@@ -166,7 +166,7 @@ async fn mcp_list(open: State<'_, Open>, root: Option<String>) -> Result<ext::Mc
         .map_err(fail)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn mcp_get(open: State<'_, Open>, name: String) -> Result<ext::McpForm, String> {
     let (config, _) = open.0.lock().unwrap().paths();
     ext::mcp_get(&config, &name).map_err(fail)
@@ -215,7 +215,7 @@ fn mcp_decide(
     ext::mcp_decide(&data, std::path::Path::new(&root), &name, &digest, allow).map_err(fail)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn execution_profiles(open: State<'_, Open>) -> Result<Vec<orochi::profiles::Profile>, String> {
     let (config, _) = open.0.lock().unwrap().paths();
     ext::profiles(&config).map_err(fail)
@@ -319,7 +319,7 @@ fn decision_key(open: State<'_, Open>, provider: String, key: String) -> Result<
     orochi_desktop::view::decision_key(&config, &data, &provider, &key).map_err(fail)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn pending_logins(open: State<'_, Open>) -> Result<Vec<PendingLogin>, String> {
     open.0.lock().unwrap().pending_logins().map_err(fail)
 }
@@ -608,7 +608,7 @@ fn sandbox_job(
 }
 
 /// Where a folder's agents run, and whether a new project should be asked.
-#[tauri::command]
+#[tauri::command(async)]
 fn placement(
     open: State<'_, Open>,
     root: String,
@@ -642,7 +642,7 @@ async fn place(
 }
 
 /// One look at a thread: has the agent running it gone, and is anything waiting to be run.
-#[tauri::command]
+#[tauri::command(async)]
 fn watch(open: State<'_, Open>, thread: String) -> Result<orochi_desktop::view::Watch, String> {
     open.0.lock().unwrap().watch(&thread).map_err(fail)
 }
@@ -667,13 +667,13 @@ async fn ensure_host(open: State<'_, Open>, thread: String) -> Result<bool, Stri
     Ok(true)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn room(open: State<'_, Open>, thread: String) -> Result<Vec<Said>, String> {
     open.0.lock().unwrap().room(&thread).map_err(fail)
 }
 
 /// What agents said to each other lately across every conversation, for the office.
-#[tauri::command]
+#[tauri::command(async)]
 fn chatter(open: State<'_, Open>, since: i64) -> Result<Vec<orochi_desktop::view::Talk>, String> {
     open.0.lock().unwrap().chatter(since, 60).map_err(fail)
 }
@@ -703,7 +703,7 @@ fn say(
 }
 
 /// The agents the lead works with in one conversation: a thread each in the channel.
-#[tauri::command]
+#[tauri::command(async)]
 fn members(open: State<'_, Open>, thread: String) -> Result<Vec<orochi::activity::Member>, String> {
     open.0.lock().unwrap().members(&thread).map_err(fail)
 }
@@ -723,7 +723,7 @@ fn rename_member(
 }
 
 /// What the agents have said to the user that they have not seen yet.
-#[tauri::command]
+#[tauri::command(async)]
 fn mentions(open: State<'_, Open>) -> Result<Vec<orochi::activity::Mention>, String> {
     open.0.lock().unwrap().mentions().map_err(fail)
 }
@@ -733,7 +733,7 @@ fn see_mentions(open: State<'_, Open>, thread: String) -> Result<(), String> {
     open.0.lock().unwrap().see_mentions(&thread).map_err(fail)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn agents(open: State<'_, Open>) -> Result<Vec<AgentRow>, String> {
     open.0.lock().unwrap().agents().map_err(fail)
 }
@@ -757,17 +757,17 @@ async fn refresh_quota(open: State<'_, Open>) -> Result<(), String> {
 }
 
 // Residents, routines, notices and the keeper (`docs/resident-agent-design.md` §14).
-#[tauri::command]
+#[tauri::command(async)]
 fn residents(open: State<'_, Open>) -> Result<Vec<serde_json::Value>, String> {
     open.0.lock().unwrap().residents().map_err(fail)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn routines(open: State<'_, Open>) -> Result<Vec<serde_json::Value>, String> {
     open.0.lock().unwrap().routines().map_err(fail)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn routine_firings(
     open: State<'_, Open>,
     id: String,
@@ -893,7 +893,7 @@ fn resident_action(
         .map_err(fail)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn resident_notes(open: State<'_, Open>, name: String) -> Result<serde_json::Value, String> {
     open.0.lock().unwrap().resident_notes(&name).map_err(fail)
 }
@@ -912,7 +912,7 @@ fn save_resident(
         .map_err(fail)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn notices(
     open: State<'_, Open>,
     unread: Option<bool>,
@@ -929,7 +929,7 @@ fn read_notices(open: State<'_, Open>, id: Option<i64>) -> Result<(), String> {
     open.0.lock().unwrap().read_notices(id).map_err(fail)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn keeper(open: State<'_, Open>) -> Result<serde_json::Value, String> {
     open.0.lock().unwrap().keeper().map_err(fail)
 }
@@ -943,7 +943,7 @@ fn keeper_login(open: State<'_, Open>, on: bool) -> Result<serde_json::Value, St
         .map_err(fail)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn notify_settings(open: State<'_, Open>) -> Result<serde_json::Value, String> {
     open.0.lock().unwrap().notify_settings().map_err(fail)
 }
@@ -1010,7 +1010,7 @@ async fn notify_test(
     Ok(serde_json::json!({ "notice": id, "mac": desktop_status, "phone": sent.phone }))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn work_notices(
     open: State<'_, Open>,
 ) -> Result<Vec<orochi::activity::work_notices::WorkNotice>, String> {
@@ -1082,22 +1082,22 @@ fn touch_active(open: State<'_, Open>) -> Result<(), String> {
     open.0.lock().unwrap().touch_active().map_err(fail)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn insights(open: State<'_, Open>) -> Result<Vec<RouteStats>, String> {
     open.0.lock().unwrap().insights().map_err(fail)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn board(open: State<'_, Open>, thread: String) -> Result<Vec<serde_json::Value>, String> {
     open.0.lock().unwrap().board(&thread).map_err(fail)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn team(open: State<'_, Open>, thread: String) -> Result<orochi::activity::Team, String> {
     open.0.lock().unwrap().team(&thread).map_err(fail)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn tree_files(
     open: State<'_, Open>,
     thread: String,
@@ -1110,7 +1110,7 @@ fn tree_files(
         .map_err(fail)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn git_overview(
     open: State<'_, Open>,
     thread: String,
@@ -1118,7 +1118,7 @@ fn git_overview(
     open.0.lock().unwrap().git_overview(&thread).map_err(fail)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn git_show(open: State<'_, Open>, thread: String, hash: String) -> Result<String, String> {
     open.0
         .lock()
@@ -1127,7 +1127,7 @@ fn git_show(open: State<'_, Open>, thread: String, hash: String) -> Result<Strin
         .map_err(fail)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn tree_patch(
     open: State<'_, Open>,
     thread: String,
@@ -1149,7 +1149,7 @@ fn tree_refresh(
     open.0.lock().unwrap().tree_refresh(&thread).map_err(fail)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn tree_list(
     open: State<'_, Open>,
     thread: String,
@@ -1162,7 +1162,7 @@ fn tree_list(
         .map_err(fail)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn tree_read(
     open: State<'_, Open>,
     thread: String,
@@ -1218,7 +1218,7 @@ fn tree_rename(
         .map_err(fail)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn tree_original(
     open: State<'_, Open>,
     thread: String,
@@ -1364,7 +1364,7 @@ async fn scm_pull_request(
     .await
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn tree_media(
     open: State<'_, Open>,
     thread: String,
@@ -1377,7 +1377,7 @@ fn tree_media(
         .map_err(fail)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn tree_find(
     open: State<'_, Open>,
     thread: String,
@@ -1441,12 +1441,12 @@ fn comment(
         .map_err(fail)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn settings(open: State<'_, Open>) -> Result<serde_json::Value, String> {
     open.0.lock().unwrap().settings().map_err(fail)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn org_roles(open: State<'_, Open>) -> Result<serde_json::Value, String> {
     open.0.lock().unwrap().org_roles().map_err(fail)
 }
@@ -1498,7 +1498,7 @@ fn save_settings(open: State<'_, Open>, settings: serde_json::Value) -> Result<(
         .map_err(fail)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn roster(open: State<'_, Open>) -> Result<orochi::roster::Listing, String> {
     open.0.lock().unwrap().roster().map_err(fail)
 }
@@ -1519,6 +1519,7 @@ async fn detect_installed(
 async fn simulator_devices(
     open: State<'_, Open>,
     thread: Option<String>,
+    driven: Option<bool>,
 ) -> Result<serde_json::Value, String> {
     let (config, data, root) = {
         let client = open.0.lock().unwrap();
@@ -1526,6 +1527,14 @@ async fn simulator_devices(
         (config, data, thread.and_then(|t| client.cwd(&t).ok()))
     };
     tauri::async_runtime::spawn_blocking(move || {
+        // Listing them starts three programs of the SDKs. Asked only which ones agents drive,
+        // the locks say when there is none.
+        #[cfg(unix)]
+        if driven == Some(true) && !orochi::simulator::lease::any(&data) {
+            return Ok(serde_json::json!([]));
+        }
+        #[cfg(not(unix))]
+        let _ = driven;
         orochi_desktop::view::simulators_for(&config, &data, root.as_deref())
     })
     .await
@@ -1641,7 +1650,7 @@ async fn suggest_roster(open: State<'_, Open>) -> Result<orochi::roster::Suggest
     .map_err(fail)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn harnesses(open: State<'_, Open>) -> Result<Vec<orochi_desktop::view::HarnessRow>, String> {
     open.0.lock().unwrap().harnesses().map_err(fail)
 }
@@ -1732,7 +1741,7 @@ async fn refresh_models(open: State<'_, Open>) -> Result<(), String> {
     .map_err(fail)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn memory(open: State<'_, Open>) -> Result<Remembered, String> {
     open.0.lock().unwrap().memory().map_err(fail)
 }
@@ -1748,7 +1757,7 @@ fn forget_all(open: State<'_, Open>) -> Result<usize, String> {
     open.0.lock().unwrap().forget_all().map_err(fail)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn sidebar(open: State<'_, Open>, limit: usize, archived: bool) -> Result<Vec<ProjectRow>, String> {
     open.0
         .lock()
@@ -1757,7 +1766,7 @@ fn sidebar(open: State<'_, Open>, limit: usize, archived: bool) -> Result<Vec<Pr
         .map_err(fail)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn thread(
     open: State<'_, Open>,
     id: String,
@@ -1765,6 +1774,16 @@ fn thread(
 ) -> Result<Option<orochi::activity::Update>, String> {
     let open = open.0.lock().unwrap();
     open.thread_since(&id, since).map_err(fail)
+}
+
+/// One call's words in full, when the person asks for the rest of it.
+#[tauri::command(async)]
+fn item(
+    open: State<'_, Open>,
+    thread: String,
+    seq: i64,
+) -> Result<Option<serde_json::Value>, String> {
+    open.0.lock().unwrap().item(&thread, seq).map_err(fail)
 }
 
 /// What Orochi and its agents hold of this machine, and ending one of them. Reading it starts
@@ -1796,12 +1815,12 @@ fn memory_room() -> orochi::resources::Room {
     orochi::resources::room()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn patch(open: State<'_, Open>, id: i64) -> Result<Option<String>, String> {
     open.0.lock().unwrap().patch(id).map_err(fail)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn open_prompts(open: State<'_, Open>) -> Result<Vec<Prompt>, String> {
     open.0.lock().unwrap().open_prompts().map_err(fail)
 }
@@ -1879,7 +1898,7 @@ fn seen(open: State<'_, Open>, thread: String, notifications: Option<bool>) -> R
 
 /// The threads something has happened in since the window last asked. The window polls this
 /// and re-reads only what it names, rather than the whole conversation.
-#[tauri::command]
+#[tauri::command(async)]
 fn changed(open: State<'_, Open>) -> Result<Vec<String>, String> {
     open.0
         .lock()
@@ -2155,7 +2174,7 @@ fn set_route(open: State<'_, Open>, thread: String, route: Option<String>) -> Re
         .map_err(fail)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn search(
     open: State<'_, Open>,
     query: String,
@@ -2181,13 +2200,13 @@ fn stop_seat(open: State<'_, Open>, thread: String, seat: Option<String>) -> Res
         .map_err(fail)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn live_seats(open: State<'_, Open>) -> Result<Vec<orochi::activity::LiveSeat>, String> {
     open.0.lock().unwrap().live_seats().map_err(fail)
 }
 
 /// Every agent a seat's own CLI runs inside a `Task` right now, drawn under that seat.
-#[tauri::command]
+#[tauri::command(async)]
 fn live_tasks(open: State<'_, Open>) -> Result<Vec<orochi::activity::LiveTask>, String> {
     open.0.lock().unwrap().live_tasks().map_err(fail)
 }
@@ -2497,7 +2516,7 @@ fn data_dir() -> anyhow::Result<std::path::PathBuf> {
 
 /// Whether the browser is on and which Chrome and `orochi-servo` it would use. The window
 /// draws a tab when either exists: a machine with only Servo has a browser too.
-#[tauri::command]
+#[tauri::command(async)]
 fn browser_status(open: State<'_, Open>) -> serde_json::Value {
     let (config, data) = open.0.lock().unwrap().paths();
     let config = orochi::config::Config::load(&config).unwrap_or_default();
@@ -2955,6 +2974,7 @@ fn main() {
             forget_all,
             sidebar,
             thread,
+            item,
             patch,
             open_prompts,
             answer,
