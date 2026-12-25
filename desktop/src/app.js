@@ -732,6 +732,7 @@ const WORDS = {
     Image: "画像",
     "Preparing the conversation": "会話を準備",
     "Reading the request": "依頼を読み取り",
+    "Waiting for free memory": "メモリの空きを待っています",
     "Preparing the sandbox": "サンドボックスを準備",
     "Choosing the agent": "エージェントを選択",
     "Starting the agent": "エージェントを起動",
@@ -1208,7 +1209,7 @@ const WORDS = {
     Plan: "計画",
     next: "次",
     seat: "担当",
-    trial: "trial",
+    trial: "試しのマージ",
     clean: "clean",
     conflicts: "競合",
     resolving: "競合を解消中",
@@ -1232,6 +1233,12 @@ const WORDS = {
     written: "書き込み",
     patch: "パッチ",
     "changed nothing": "変更なし",
+    "and {n} more": "ほか {n} 件",
+    "Member": "担当",
+    "Time": "時間",
+    "Result": "結果",
+    "Reason": "理由",
+    "Changed": "変更したファイル",
     stale: "stale",
     declined: "見送り",
     running: "実行中",
@@ -2069,7 +2076,7 @@ function member(thread, used, live) {
   if (work) row.append(text("span", "duty", work));
   row.append(text("span", "model", [used.agent, used.model].filter(Boolean).join(" · ")));
   const seat = seatOf(thread, used, live);
-  const what = seat?.doing?.split("\n")[0] || seat?.title;
+  const what = doingNow(seat) || seat?.title;
   if (used.live > 0 && what) row.append(text("span", "doing", what));
   if (used.seats > 1) row.append(text("span", "times", `×${used.seats}`));
   row.append(text("span", "since", since(used.live > 0 ? seat?.started_at : used.last_at)));
@@ -4594,9 +4601,14 @@ const QUIET_MS = 2 * 60 * 1000;
 
 /// What a turn waits for before its agent says anything, in the order it happens. `sandbox` is
 /// listed only once it has begun: most conversations have none.
+/// What a helper that has not begun says it does (`v_roster`): Orochi's words, not an agent's.
+const WAITS = "Waiting for free memory";
+const doingNow = (seat) => (seat?.doing === WAITS ? t(WAITS) : (seat?.doing || "").split("\n")[0]);
+
 const START_STEPS = [
   ["open", "Preparing the conversation"],
   ["reading", "Reading the request"],
+  ["memory", "Waiting for free memory"],
   ["sandbox", "Preparing the sandbox"],
   ["agents", "Choosing the agent"],
   ["start", "Starting the agent"],
@@ -4638,7 +4650,7 @@ function startSteps(thread, turn) {
       const detail = key === "start" ? route.data?.agent : "";
       return [{ key, label: key === "sandbox" && vm && !next ? "Starting the sandbox VM…" : label, detail, from: begun.get(key), to: next ? begun.get(next[0]) : null, state: next ? "done" : "running" }];
     }
-    return index > last && key !== "sandbox" ? [{ key, label, state: "pending" }] : [];
+    return index > last && key !== "sandbox" && key !== "memory" ? [{ key, label, state: "pending" }] : [];
   });
 }
 
@@ -7761,7 +7773,7 @@ function developmentRow(host, group, seatsById) {
     if (route.checks) proof.push(`${t("Checks passed")} ${route.passed}/${route.checks}`);
     row.append(text("div", "what development-proof", proof.join("   ·   ")));
     if (seat && !integratedWorkspaceStates.has(route.workspace) && !["done", "failed", "cancelled"].includes(route.state)) {
-      const doing = seat.peer_status || seat.doing?.split("\n")[0];
+      const doing = seat.peer_status || doingNow(seat);
       if (doing) row.append(text("div", "what doing", doing));
     }
     host.append(row);
@@ -8229,7 +8241,8 @@ function memberState(m) {
   const working = m.live || ["working", "choosing", "starting"].includes(m.state);
   if (m.state === "asking") return { tone: "ask", label: t("asking") };
   if (working) {
-    const doing = (m.doing || "").split("\n")[0];
+    const doing = doingNow(m);
+    if (m.doing === WAITS) return { tone: "live", label: doing };
     return { tone: "live", label: doing ? `${t("working")} — ${doing}` : t("working") };
   }
   if (m.state === "failed") return { tone: "danger", label: t("failed") };
@@ -8573,9 +8586,9 @@ function drawMemberIn(host, thread, { name, key, mine, m, said, team, stick }) {
     const asking = (state.prompts || []).filter((p) => p.thread_id === thread.thread.id && p.kind === "apply" && lowered(p.workspace) === key);
     const { events } = workEvents(thread, worktrees, trials, asking);
     const shown = events.filter((e) => e.kind !== "turn");
-    page.append(drawnFrom("graph", [shown, worktrees], () => {
+    page.append(drawnFrom("graph", [shown, worktrees, trials], () => {
       const graph = text("div", "work-graph");
-      drawEvents(graph, thread, shown, null, worktrees);
+      drawEvents(graph, thread, shown, null, worktrees, trials);
       return graph;
     }));
   }
@@ -8936,6 +8949,20 @@ function showTurn(id) {
 const GRAPH_ROW = 26;
 const GRAPH_COL = 18;
 
+/// The column each worktree is drawn in: the first whose last one has ended, as git's graph does.
+/// One each, a conversation of twenty worktrees was all lines, with its words pushed out of sight.
+function workColumns(worktrees) {
+  const ends = [];
+  const columns = new Map();
+  for (const row of [...worktrees].sort((a, b) => a.created_at - b.created_at)) {
+    const free = ends.findIndex((end) => end < row.created_at);
+    const at = free < 0 ? ends.length : free;
+    ends[at] = row.state === "open" ? Infinity : row.closed_at || row.created_at;
+    columns.set(row, at + 1);
+  }
+  return columns;
+}
+
 /// Every row of the graph, in the order it happened: a turn, a worktree opened, its report,
 /// each trial of it, the apply question while it is open, and its end.
 function workEvents(thread, worktrees, trials, asking) {
@@ -8955,8 +8982,9 @@ function workEvents(thread, worktrees, trials, asking) {
   // The graph is branches only: a helper's branch opened, worked on, reported, and merged into
   // the root. Messages are not events of it, so they do not draw a row.
   const events = [];
-  worktrees.forEach((row, index) => {
-    const column = index + 1;
+  const columns = workColumns(worktrees);
+  worktrees.forEach((row) => {
+    const column = columns.get(row);
     events.push({ at: row.created_at, kind: "open", row, column });
     if (row.reported && row.ended_at) events.push({ at: row.ended_at, kind: "report", row, column });
     for (const trial of trials.filter((m) => m.workspace === row.name && m.created_at >= row.created_at)) {
@@ -8977,7 +9005,8 @@ function workEvents(thread, worktrees, trials, asking) {
 /// One row's slice of the graph: the columns alive through it, the branch or return that
 /// starts or ends here, and the mark of the event itself.
 function gutter(event, index, events, running, worktrees) {
-  const width = GRAPH_COL * (worktrees.length + 1) + 10;
+  const columns = workColumns(worktrees);
+  const width = GRAPH_COL * (Math.max(0, ...columns.values()) + 1) + 10;
   const svg = svgNode("svg", { width, height: GRAPH_ROW, viewBox: `0 0 ${width} ${GRAPH_ROW}` }, "gutter");
   const mid = GRAPH_ROW / 2;
   const cx = (column) => 8 + GRAPH_COL * column;
@@ -8987,9 +9016,8 @@ function gutter(event, index, events, running, worktrees) {
   svg.append(svgNode("line", { x1: leadX, y1: 0, x2: leadX, y2: GRAPH_ROW }, "lane-line"));
   if (running && event.at >= running.from) svg.append(svgNode("rect", { x: leadX - 3, y: 0, width: 6, height: GRAPH_ROW }, "lane-work live"));
   // Each worktree's column, through the rows it is alive in.
-  worktrees.forEach((row, i) => {
-    const column = i + 1;
-    const x = cx(column);
+  worktrees.forEach((row) => {
+    const x = cx(columns.get(row));
     const opened = events.findIndex((e) => e.kind === "open" && e.row === row);
     const closed = events.findIndex((e) => e.kind === "close" && e.row === row);
     const reported = events.findIndex((e) => e.kind === "report" && e.row === row);
@@ -9037,13 +9065,18 @@ function gutter(event, index, events, running, worktrees) {
 }
 
 /// One row: the gutter, the words, and what sits at the right edge.
-function workRow({ gutter: slice, key, detail, status, buttons, title, onClick }) {
+function workRow({ gutter: slice, key, detail, status, buttons, title, onClick, about }) {
   const row = text("div", "work-row");
   row.append(slice);
   const words = text("span", "words");
   words.append(text("span", "k", key));
   if (detail) words.append(text("span", "d", detail));
-  if (title) words.setAttribute("title", title);
+  if (about) {
+    row.dataset.about = about;
+    row.tabIndex = 0;
+    for (const on of ["mouseenter", "focus"]) row.addEventListener(on, () => showWork(row));
+    for (const off of ["mouseleave", "blur"]) row.addEventListener(off, hideWork);
+  } else if (title) words.setAttribute("title", title);
   row.append(words);
   const right = text("span", "s");
   if (status) {
@@ -9060,12 +9093,95 @@ function workRow({ gutter: slice, key, detail, status, buttons, title, onClick }
   return row;
 }
 
+/// What each row of a drawn graph is about, by its `data-about`: read when it is pointed at, so a
+/// row kept from an earlier drawing says what holds now.
+const workFacts = new Map();
+let workShown = null;
+
+function hideWork() {
+  workShown = null;
+  el("work-card").hidden = true;
+}
+document.addEventListener("scroll", hideWork, true);
+
+/// The work a row stands for, beside it: what was asked, who did it, the files, how the trial
+/// merge and its checks went, and what the member said of it.
+function showWork(row) {
+  const known = workFacts.get(row.dataset.about);
+  if (!known) return;
+  const { worktree, trial, thread } = known;
+  const card = el("work-card");
+  card.replaceChildren();
+  const closed = worktree.closed || {};
+  const line = (name, value, tone) => {
+    if (!value) return;
+    const fact = text("div", "fact");
+    if (tone) fact.dataset.tone = tone;
+    fact.append(text("span", "k", name), text("span", "v", value));
+    card.append(fact);
+  };
+  const named = (name, paths, tone) => {
+    if (!paths?.length) return;
+    const list = text("div", "files");
+    if (tone) list.dataset.tone = tone;
+    list.append(text("div", "k", `${name} · ${files(paths.length)}`));
+    for (const path of paths.slice(0, 12)) list.append(text("div", "path", path));
+    if (paths.length > 12) list.append(text("div", "k", t("and {n} more").replace("{n}", paths.length - 12)));
+    card.append(list);
+  };
+  const end = worktree.state === "open" ? worktreeState(worktree) : worktreeEnd(worktree);
+  card.append(text("b", null, worktree.title || worktree.name));
+  line(t("Member"), [seatLabel(thread.thread, worktree.name, false), worktree.agent, worktree.model, worktree.reasoning].filter(Boolean).join(" · "));
+  const took = worktree.started_at && worktree.ended_at ? span(worktree.ended_at - worktree.started_at) : null;
+  line(t("Time"), [`${clock(worktree.created_at)}${worktree.closed_at ? ` – ${clock(worktree.closed_at)}` : ""}`, took].filter(Boolean).join(" · "));
+  line(t("Result"), end.label, end.tone);
+  line(t("pull request"), closed.pr);
+  line(t("Branch"), closed.branch);
+  if (closed.patch) line(t("patch"), String(closed.patch).split("/").pop());
+  if (trial) {
+    line(`${t("trial")} #${trial.n}`, `${t(trial.state)}${trial.state === "running" ? "" : ` · ${checksPhrase(trial.checks)}`}`);
+  }
+  const changed = closed.changed?.length ? closed.changed : closed.merged?.length ? closed.merged : trial?.files;
+  named(t("Changed"), changed);
+  named(t("overlap"), trial?.overlap, "warn");
+  named(t("conflicts"), trial?.conflicts?.length ? trial.conflicts : closed.conflicts, "warn");
+  line(t("Reason"), trial?.error || closed.error, "danger");
+  // The member's last words while this worktree was its own; a name can be hired again.
+  const said = thread.items.filter((i) => i.kind === "agent_message" && i.text?.trim()
+    && lowered(i.member) === lowered(worktree.name)
+    && i.at >= worktree.created_at && (!worktree.closed_at || i.at <= worktree.closed_at)).at(-1);
+  if (said) card.append(text("div", "said", clipped(withoutStatus(said.text), 400)));
+  card.hidden = false;
+  workShown = row;
+  // Left of the row, where the conversation is, so it never covers the graph being read; under
+  // it where there is no room. Always inside the window.
+  const at = row.getBoundingClientRect();
+  const wide = card.offsetWidth || 0;
+  const high = card.offsetHeight || 0;
+  const beside = at.left - wide - 8 >= 8;
+  const left = beside ? at.left - wide - 8 : Math.min(at.left, window.innerWidth - wide - 8);
+  const top = beside ? at.top : at.bottom + 4;
+  card.style.setProperty("left", `${Math.max(8, left)}px`);
+  card.style.setProperty("top", `${Math.max(8, Math.min(top, window.innerHeight - high - 8))}px`);
+}
+
+function clipped(words, most) {
+  const said = words.trim();
+  return said.length > most ? `${said.slice(0, most)}…` : said;
+}
+
 /// The rows of a work graph, one per event; the Work pane draws every worktree with them and a
 /// thread draws its member's one.
-function drawEvents(graph, thread, events, running, worktrees) {
+function drawEvents(graph, thread, events, running, worktrees, trials = []) {
+  // A row about a trial is about that one; the others are about the latest.
+  const aboutOf = (worktree, trial) => {
+    const own = trials.filter((m) => m.workspace === worktree.name && m.created_at >= worktree.created_at
+      && (!worktree.closed_at || m.created_at <= worktree.closed_at));
+    const key = `${worktree.id}\n${trial?.id || ""}`;
+    workFacts.set(key, { worktree, trial: trial || own.at(-1) || null, thread });
+    return key;
+  };
   const called = (row) => seatLabel(thread.thread, row.name, false);
-  const where = (row) =>
-    row.root.startsWith(thread.thread.project_root) ? row.root.slice(thread.thread.project_root.length + 1) : row.root;
   events.forEach((event, index) => {
     const slice = gutter(event, index, events, running, worktrees);
     if (event.kind === "turn") {
@@ -9091,12 +9207,12 @@ function drawEvents(graph, thread, events, running, worktrees) {
           key: called(row),
           detail: row.title || t("opened"),
           status: row.state === "open" ? worktreeState(row) : { tone: "muted", label: clock(row.created_at) },
-          title: `${called(row)} · ${where(row)}`,
+          about: aboutOf(row),
         }),
       );
     } else if (event.kind === "report") {
       const detail = [row.agent, row.model, row.reasoning, row.started_at ? span(row.ended_at - row.started_at) : null].filter(Boolean).join(" · ");
-      graph.append(workRow({ gutter: slice, key: t("reported"), detail, status: { tone: "muted", label: clock(row.ended_at) }, title: `${called(row)} · ${detail}` }));
+      graph.append(workRow({ gutter: slice, key: t("reported"), detail, status: { tone: "muted", label: clock(row.ended_at) }, about: aboutOf(row) }));
     } else if (event.kind === "trial") {
       const { trial } = event;
       const parts = trial.state === "running" ? [t("merging…")] : [files(trial.files.length), checksPhrase(trial.checks)];
@@ -9106,7 +9222,7 @@ function drawEvents(graph, thread, events, running, worktrees) {
       const tone = trial.state === "clean" || trial.state === "applied" ? "ok"
         : trial.state === "conflicts" || trial.state === "resolving" || trial.state === "stale" ? "warn"
         : trial.state === "failed" ? "danger" : trial.state === "running" ? "live" : "muted";
-      graph.append(workRow({ gutter: slice, key: `${t("trial")} #${trial.n}`, detail: parts.join(" · "), status: { tone, label: t(trial.state) }, title: parts.join(" · ") }));
+      graph.append(workRow({ gutter: slice, key: `${t("trial")} #${trial.n}`, detail: parts.join(" · "), status: { tone, label: t(trial.state) }, about: aboutOf(row, trial) }));
     } else if (event.kind === "ask") {
       const { prompt } = event;
       const buttons = [];
@@ -9120,7 +9236,7 @@ function drawEvents(graph, thread, events, running, worktrees) {
       no.type = "button";
       no.addEventListener("click", () => answer(prompt.id, null));
       buttons.push(no);
-      graph.append(workRow({ gutter: slice, key: t("apply?"), detail: prompt.detail || "", buttons, title: prompt.detail || "" }));
+      graph.append(workRow({ gutter: slice, key: t("apply?"), detail: prompt.detail || "", buttons, about: aboutOf(row) }));
     } else {
       const end = worktreeEnd(row);
       graph.append(
@@ -9129,7 +9245,7 @@ function drawEvents(graph, thread, events, running, worktrees) {
           key: end.label,
           detail: end.detail,
           status: row.closed_at ? { tone: end.tone, label: clock(row.closed_at) } : null,
-          title: `${called(row)} · ${end.label} · ${end.detail}`,
+          about: aboutOf(row),
         }),
       );
     }
@@ -9141,6 +9257,8 @@ function drawWork(thread, team) {
   workRows(host, thread, team);
   // A question's buttons act on its row, which the page does not show.
   settleRows(el("work"), host, JSON.stringify([thread.thread.id, state.prompts]));
+  // A row drawn again under a still pointer is a new one, and says nothing of being left.
+  if (workShown && !document.body.contains(workShown)) hideWork();
 }
 function workRows(host, thread, team) {
   const worktrees = team.workspaces || [];
@@ -9164,7 +9282,7 @@ function workRows(host, thread, team) {
   const asking = (state.prompts || []).filter((p) => p.thread_id === thread.thread.id && p.kind === "apply");
   const { events, running } = workEvents(thread, worktrees, trials, asking);
   const graph = text("div", "work-graph");
-  drawEvents(graph, thread, events, running, worktrees);
+  drawEvents(graph, thread, events, running, worktrees, trials);
   host.append(graph);
   // What the marks mean, in one line: the graph is read by people who did not draw it.
   const legend = text("div", "work-legend");
@@ -15653,7 +15771,7 @@ function desk(thread, m) {
   node.dataset.lead = String(Boolean(m.lead));
   node.dataset.asking = String(asking);
   node.dataset.background = String(Boolean(m.background));
-  const what = (seat?.doing || seat?.title || "").split("\n")[0].replace(/^Task:\s*/, "");
+  const what = (doingNow(seat) || seat?.title || "").split("\n")[0].replace(/^Task:\s*/, "");
   const lines = floorOf().talk || [];
   const finished = thread.wrap === "done";
   const talk = finished ? null : lines.find((line) => line.from_thread === thread.id && speaks(m, line.from_role));
@@ -17359,6 +17477,7 @@ function runSlash(name) {
 // What was sent from this box, newest last: Up in an empty box brings the last one back.
 const sentBefore = { list: [], at: -1 };
 
+let lastSent = Promise.resolve();
 el("composer").addEventListener("submit", async (event) => {
   event.preventDefault();
   const box = el("message");
@@ -17391,10 +17510,17 @@ el("composer").addEventListener("submit", async (event) => {
   // A post naming a member reaches that member directly; it is a turn for the lead only when
   // it names no one, the lead, or everyone.
   const named_ = mentionedIn(value);
-  if (named_.members.length) await call("say", { thread: state.thread, to: null, text: value, member: null, files });
-  if (!named_.members.length || named_.lead) await call("send", { thread: state.thread, text: value, files });
+  // One at a time, in the order they were written: the core takes calls side by side. To the
+  // conversation it was written in, whichever is open once its turn comes.
+  const thread = state.thread;
+  const sent = lastSent.then(async () => {
+    if (named_.members.length) await call("say", { thread, to: null, text: value, member: null, files });
+    if (!named_.members.length || named_.lead) await call("send", { thread, text: value, files });
+  });
+  lastSent = sent;
+  await sent;
   // A message is only a row until something runs it.
-  await call("ensure_host", { thread: state.thread });
+  await call("ensure_host", { thread });
   await refresh(true);
 });
 

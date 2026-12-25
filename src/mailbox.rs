@@ -1,6 +1,7 @@
 //! Cross-process messages between agents that Orochi runs in the same repository (including
 //! its git worktrees). Messages live in their own time-limited SQLite file, separate from
 //! telemetry, and reach agents through a small stdio MCP server Orochi attaches to sessions.
+use crate::prepared::Prepared;
 use crate::{config::MailboxConfig, types::now};
 use anyhow::{Context, Result, bail, ensure};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -178,6 +179,7 @@ impl Mailbox {
                     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
                 }
                 connection.busy_timeout(Duration::from_secs(5))?;
+                connection.set_prepared_statement_cache_capacity(crate::prepared::KEPT);
                 crate::storage::setup(&connection, crate::activity::ROOM_SCHEMA)?;
                 connection
             }
@@ -255,13 +257,13 @@ impl Mailbox {
         task: &str,
         write: bool,
     ) -> Result<String> {
-        let (channel, requester): (String, String) = self.connection.query_row(
+        let (channel, requester): (String, String) = self.connection.one(
             "SELECT project_id, name FROM peers WHERE id=?1",
             [peer],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
         let id = uuid::Uuid::new_v4().to_string();
-        self.connection.execute(
+        self.connection.run(
             "INSERT INTO agent_requests (id, project_id, requester, requester_name, name, title,
                 task, state, created_at, write_workspace) VALUES (?1,?2,?3,?4,?5,?6,?7,'open',?8,?9)",
             params![
@@ -286,7 +288,7 @@ impl Mailbox {
             !body.trim().is_empty() && body.len() <= MAX_BODY,
             "message body must be 1-{MAX_BODY} bytes"
         );
-        self.connection.execute(
+        self.connection.run(
             "INSERT INTO project_mail (to_channel, from_project, body, sent_at) VALUES (?1,?2,?3,?4)",
             params![to_channel, from, body, now()],
         )?;
@@ -300,7 +302,7 @@ impl Mailbox {
     }
 
     fn take_project_mail_batch(&self, channel: &str, limit: i64) -> Result<Vec<(String, String)>> {
-        let pending: bool = self.connection.query_row(
+        let pending: bool = self.connection.one(
             "SELECT EXISTS (SELECT 1 FROM project_mail WHERE to_channel=?1 AND read_at IS NULL)",
             [channel],
             |r| r.get(0),
@@ -309,7 +311,7 @@ impl Mailbox {
             return Ok(vec![]);
         }
         // The active and idle readers share this inbox. Claim and read atomically.
-        let mut statement = self.connection.prepare(
+        let mut statement = self.connection.prepare_cached(
             "UPDATE project_mail SET read_at=?2
              WHERE id IN (
                SELECT id FROM project_mail WHERE to_channel=?1 AND read_at IS NULL
@@ -342,7 +344,7 @@ impl Mailbox {
     ) -> Result<String> {
         let id = self.request_agent_workspace(peer, name, title, task, write)?;
         if let Some(role) = role {
-            self.connection.execute(
+            self.connection.run(
                 "UPDATE agent_requests SET payload=?2 WHERE id=?1",
                 params![id, json!({"role": role}).to_string()],
             )?;
@@ -394,7 +396,7 @@ impl Mailbox {
         reply_in_channel: bool,
     ) -> Result<String> {
         let id = self.request_agent_workspace(peer, name, title, task, write)?;
-        self.connection.execute(
+        self.connection.run(
             "UPDATE agent_requests SET payload=?2 WHERE id=?1",
             params![
                 id,
@@ -407,13 +409,13 @@ impl Mailbox {
     /// Writes any other request of the lead's — a plan, a listing, a stop, a merge trial or an
     /// apply — with its arguments as written, for its console to decide.
     pub fn request(&self, peer: &str, kind: &str, payload: &Value) -> Result<String> {
-        let (channel, requester): (String, String) = self.connection.query_row(
+        let (channel, requester): (String, String) = self.connection.one(
             "SELECT project_id, name FROM peers WHERE id=?1",
             [peer],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
         let id = uuid::Uuid::new_v4().to_string();
-        self.connection.execute(
+        self.connection.run(
             "INSERT INTO agent_requests (id, project_id, requester, requester_name, name, title,
                 task, state, created_at, kind, payload) VALUES (?1,?2,?3,?4,'','','','open',?5,?6,?7)",
             params![
@@ -432,13 +434,13 @@ impl Mailbox {
     /// A lead's request to close one of its helpers' worktrees: `how` is what becomes of the
     /// changes (`workspaces::Finish`), or empty for the configured default.
     pub fn request_finish(&self, peer: &str, name: &str, how: &str) -> Result<String> {
-        let (channel, requester): (String, String) = self.connection.query_row(
+        let (channel, requester): (String, String) = self.connection.one(
             "SELECT project_id, name FROM peers WHERE id=?1",
             [peer],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
         let id = uuid::Uuid::new_v4().to_string();
-        self.connection.execute(
+        self.connection.run(
             "INSERT INTO agent_requests (id, project_id, requester, requester_name, name, title,
                 task, state, created_at, write_workspace, kind)
              VALUES (?1,?2,?3,?4,?5,'',?6,'open',?7,0,'finish')",
@@ -459,7 +461,7 @@ impl Mailbox {
         let id = uuid::Uuid::new_v4().to_string();
         // The relay can outlive the requesting turn. Test membership in the write itself so
         // leave() either expires this batch or prevents it from being submitted at all.
-        let inserted = self.connection.execute(
+        let inserted = self.connection.run(
             "INSERT INTO agent_requests
                 (id, project_id, requester, requester_name, name, title,
                  task, state, created_at, write_workspace, kind)
@@ -474,7 +476,7 @@ impl Mailbox {
     /// Claims the complete batch while leaving the MCP client waiting for its outcome.
     pub(crate) fn claim_finish_team(&self, id: &str) -> Result<bool> {
         let now = crate::activity::millis();
-        Ok(self.connection.execute(
+        Ok(self.connection.run(
             "UPDATE agent_requests SET answered_at=?2
              WHERE id=?1 AND kind='finish_team' AND state='open'
                AND answered_at IS NULL AND created_at > ?3",
@@ -483,7 +485,7 @@ impl Mailbox {
     }
 
     pub(crate) fn finish_team_pending(&self, id: &str) -> Result<bool> {
-        Ok(self.connection.query_row(
+        Ok(self.connection.one(
             "SELECT EXISTS(SELECT 1 FROM agent_requests
                 WHERE id=?1 AND kind='finish_team' AND state='open'
                   AND answered_at IS NOT NULL AND created_at > ?2
@@ -497,7 +499,7 @@ impl Mailbox {
     }
 
     pub(crate) fn end_finish_team(&self, id: &str, result: &str) -> Result<bool> {
-        Ok(self.connection.execute(
+        Ok(self.connection.run(
             "UPDATE agent_requests SET state='started', reason=?2
              WHERE id=?1 AND kind='finish_team' AND state='open' AND answered_at IS NOT NULL",
             params![id, result],
@@ -506,7 +508,7 @@ impl Mailbox {
 
     fn cancel_finish_team(&self, id: &str) -> Result<bool> {
         // A claimed request can still publish any results already produced by the host.
-        Ok(self.connection.execute(
+        Ok(self.connection.run(
             "UPDATE agent_requests
              SET state=CASE WHEN answered_at IS NULL THEN 'expired' ELSE state END,
                  payload=json_set(coalesce(payload, '{}'), '$.cancelled', 1)
@@ -516,7 +518,7 @@ impl Mailbox {
     }
 
     fn receive_finish(&self, id: &str, peer: &str) -> Result<()> {
-        self.connection.execute(
+        self.connection.run(
             "UPDATE agent_requests SET payload=json_set(coalesce(payload, '{}'), '$.received', 1)
              WHERE id=?1 AND requester=?2 AND kind IN ('finish','finish_team') AND state='started'",
             params![id, peer],
@@ -527,7 +529,7 @@ impl Mailbox {
     pub(crate) fn finish_received(&self, id: &str) -> Result<bool> {
         Ok(self
             .connection
-            .query_row(
+            .one(
                 "SELECT coalesce(json_extract(payload, '$.received'), 0)
              FROM agent_requests WHERE id=?1 AND kind IN ('finish','finish_team') AND state='started'",
                 [id],
@@ -538,14 +540,14 @@ impl Mailbox {
     }
 
     pub fn request_workspace(&self, id: &str) -> Result<Option<String>> {
-        Ok(self.connection.query_row(
+        Ok(self.connection.one(
             "SELECT workspace_path FROM agent_requests WHERE id=?1",
             [id],
             |r| r.get(0),
         )?)
     }
     pub(crate) fn request_workspace_id(&self, id: &str) -> Result<Option<String>> {
-        Ok(self.connection.query_row(
+        Ok(self.connection.one(
             "SELECT json_extract(payload, '$.workspace_id') FROM agent_requests WHERE id=?1",
             [id],
             |row| row.get(0),
@@ -553,7 +555,7 @@ impl Mailbox {
     }
 
     pub(crate) fn set_request_workspace_id(&self, id: &str, workspace: uuid::Uuid) -> Result<()> {
-        self.connection.execute(
+        self.connection.run(
             "UPDATE agent_requests SET payload=json_set(coalesce(payload, '{}'), '$.workspace_id', ?2)
              WHERE id=?1 AND state='open'",
             params![id, workspace.to_string()],
@@ -562,7 +564,7 @@ impl Mailbox {
     }
 
     pub fn set_request_workspace(&self, id: &str, root: &Path) -> Result<()> {
-        self.connection.execute(
+        self.connection.run(
             "UPDATE agent_requests SET workspace_path=?2 WHERE id=?1 AND state='open'",
             params![id, root.to_string_lossy()],
         )?;
@@ -573,7 +575,7 @@ impl Mailbox {
     pub fn agent_request(&self, id: &str) -> Result<Option<Decision>> {
         Ok(self
             .connection
-            .query_row(
+            .one(
                 "SELECT state, reason, CASE WHEN state='started' THEN name END
                  FROM agent_requests WHERE id=?1",
                 [id],
@@ -587,7 +589,7 @@ impl Mailbox {
         if requesters.is_empty() {
             return Ok(vec![]);
         }
-        let mut statement = self.connection.prepare(
+        let mut statement = self.connection.prepare_cached(
             "SELECT id, requester, requester_name, name, title, task, write_workspace, kind, payload, created_at
              FROM agent_requests WHERE state='open' AND answered_at IS NULL ORDER BY created_at,rowid",
         )?;
@@ -628,7 +630,7 @@ impl Mailbox {
         name: Option<&str>,
         seat: Option<&str>,
     ) -> Result<bool> {
-        Ok(self.connection.execute(
+        Ok(self.connection.run(
             "UPDATE agent_requests SET state=?2, reason=?3, name=COALESCE(?4, name), seat_id=?5,
                 answered_at=?6 WHERE id=?1 AND state='open'",
             params![id, state, reason, name, seat, crate::activity::millis()],
@@ -638,7 +640,7 @@ impl Mailbox {
     /// A template lookup may take a network round trip. Claim it once before leaving the
     /// chat loop so subsequent polls cannot start another copy.
     pub fn claim_catalog(&self, id: &str) -> Result<bool> {
-        Ok(self.connection.execute(
+        Ok(self.connection.run(
             "UPDATE agent_requests SET answered_at=?2
              WHERE id=?1 AND state='open' AND answered_at IS NULL AND kind IN ('find_project_templates','add_mcp_server','install_plugin','remove_extension')",
             params![id, crate::activity::millis()],
@@ -646,7 +648,7 @@ impl Mailbox {
     }
 
     pub fn end_catalog(&self, id: &str, state: &str, reason: &str) -> Result<()> {
-        self.connection.execute(
+        self.connection.run(
             "UPDATE agent_requests SET state=?2, reason=?3, answered_at=?4
              WHERE id=?1 AND state='open' AND answered_at IS NOT NULL AND kind IN ('find_project_templates','add_mcp_server','install_plugin','remove_extension')",
             params![id, state, reason, crate::activity::millis()],
@@ -672,29 +674,29 @@ impl Mailbox {
     fn clear_old(&self) -> Result<()> {
         // A message that belongs to a conversation lives as long as that conversation does;
         // the window is for the ones that belong to none.
-        self.connection.execute(
+        self.connection.run(
             "DELETE FROM messages WHERE sent_at < ?1 AND thread_id IS NULL",
             [now() - self.config.retention_secs],
         )?;
-        self.connection.execute(
+        self.connection.run(
             "DELETE FROM project_mail WHERE sent_at < ?1",
             [now() - self.config.retention_secs],
         )?;
         // A request is decided within seconds; what is left of it is the task text, and a
         // day is long enough to read back why a helper was or was not started.
-        self.connection.execute(
+        self.connection.run(
             "DELETE FROM agent_requests WHERE created_at < ?1",
             [crate::activity::millis() - 86_400_000],
         )?;
         // A peer that left keeps its row for as long as something still says who it was: a
         // message it sent or was sent, or an attempt of a conversation that still exists.
         // Once the conversation is deleted and the window has passed, nothing does.
-        let attempts: bool = self.connection.query_row(
+        let attempts: bool = self.connection.one(
             "SELECT count(*) > 0 FROM sqlite_master WHERE type='table' AND name='attempts'",
             [],
             |r| r.get(0),
         )?;
-        self.connection.execute(
+        self.connection.run(
             &format!(
                 "DELETE FROM peers WHERE left_at IS NOT NULL AND left_at < ?1
                    AND attempt_id IS NULL
@@ -709,7 +711,7 @@ impl Mailbox {
             [now() - self.config.retention_secs],
         )?;
         // The room's own file has no foreign keys to take a peer's events with it.
-        self.connection.execute(
+        self.connection.run(
             "DELETE FROM peer_events WHERE peer_id NOT IN (SELECT id FROM peers)",
             [],
         )?;
@@ -719,7 +721,7 @@ impl Mailbox {
     fn leave_dead(&self) -> Result<()> {
         let mut stmt = self
             .connection
-            .prepare("SELECT id, owner_pid, owner_start FROM peers WHERE left_at IS NULL")?;
+            .prepare_cached("SELECT id, owner_pid, owner_start FROM peers WHERE left_at IS NULL")?;
         let dead: Vec<String> = stmt
             .query_map([], |r| {
                 Ok((
@@ -764,7 +766,7 @@ impl Mailbox {
     /// rather than being sent to look for a name that is not coming back.
     fn finished_peer(&self, channel: &str, name: &str) -> bool {
         self.connection
-            .query_row(
+            .one(
                 "SELECT 1 FROM peers WHERE project_id = ?1 AND lower(name) = lower(?2)
                  AND left_at IS NOT NULL LIMIT 1",
                 params![channel, name.trim()],
@@ -791,7 +793,7 @@ impl Mailbox {
     /// The conversation a peer is working in, when it is working in one.
     fn thread_of(&self, peer: &str) -> Option<String> {
         self.connection
-            .query_row(
+            .one(
                 "SELECT t.thread_id FROM attempts a
                  JOIN seats s ON s.id = a.seat_id
                  JOIN turns t ON t.id = s.turn_id
@@ -805,7 +807,7 @@ impl Mailbox {
 
     /// One line in the room: joined, left, or what a peer said it was doing.
     fn event(&self, peer: &str, kind: &str, text: &str) -> Result<()> {
-        self.connection.execute(
+        self.connection.run(
             "INSERT INTO peer_events (peer_id, kind, text, at) VALUES (?1,?2,?3,?4)",
             params![peer, kind, text, now()],
         )?;
@@ -864,7 +866,7 @@ impl Mailbox {
         let taken = |candidate: &str| -> Result<bool> {
             Ok(self
                 .connection
-                .query_row(
+                .one(
                     "SELECT 1 FROM peers WHERE project_id = ?1 AND lower(name) = lower(?2) AND left_at IS NULL",
                     params![channel, candidate],
                     |_| Ok(()),
@@ -882,13 +884,13 @@ impl Mailbox {
         // from an earlier turn is worse than not answering at all.
         let heard: i64 = self
             .connection
-            .query_row(
+            .one(
                 "SELECT COALESCE(MAX(id), 0) FROM messages WHERE project_id = ?1",
                 [channel],
                 |r| r.get(0),
             )
             .unwrap_or(0);
-        self.connection.execute(
+        self.connection.run(
             "INSERT INTO peers (id, project_id, name, worktree, branch, route, status,
                 owner_pid, owner_start, last_read, started_at)
              VALUES (?1,?2,?3,?4,?5,NULL,'',?6,?7,?9,?8)
@@ -918,7 +920,7 @@ impl Mailbox {
     pub fn peer(&self, id: &str) -> Result<Option<Peer>> {
         Ok(self
             .connection
-            .query_row(
+            .one(
                 "SELECT id, name, worktree, branch, route, status, started_at FROM peers
                  WHERE id = ?1 AND left_at IS NULL",
                 [id],
@@ -929,7 +931,7 @@ impl Mailbox {
 
     fn channel_of(&self, id: &str) -> Result<String> {
         self.connection
-            .query_row(
+            .one(
                 "SELECT project_id FROM peers WHERE id = ?1 AND left_at IS NULL",
                 [id],
                 |r| r.get(0),
@@ -940,7 +942,7 @@ impl Mailbox {
 
     pub fn peers(&self, channel: &str) -> Result<Vec<Peer>> {
         self.prune()?;
-        let mut stmt = self.connection.prepare(
+        let mut stmt = self.connection.prepare_cached(
             "SELECT id, name, worktree, branch, route, status, started_at FROM peers
             WHERE project_id = ?1 AND left_at IS NULL ORDER BY started_at, name",
         )?;
@@ -952,7 +954,7 @@ impl Mailbox {
 
     pub fn set_route(&self, id: &str, route: &str) -> Result<()> {
         let route = crate::context::bounded(route, MAX_STATUS);
-        self.connection.execute(
+        self.connection.run(
             "UPDATE peers SET route = ?2 WHERE id = ?1",
             params![id, route],
         )?;
@@ -964,7 +966,7 @@ impl Mailbox {
             status.len() <= MAX_STATUS,
             "status exceeds {MAX_STATUS} bytes"
         );
-        self.connection.execute(
+        self.connection.run(
             "UPDATE peers SET status = ?2 WHERE id = ?1",
             params![id, status.trim()],
         )?;
@@ -979,7 +981,7 @@ impl Mailbox {
             .map(|peers| peers.into_iter().map(|p| p.name).collect())
             .unwrap_or_default();
         let mut members = |sql: &str, key: &str| {
-            if let Ok(mut stmt) = self.connection.prepare(sql)
+            if let Ok(mut stmt) = self.connection.prepare_cached(sql)
                 && let Ok(rows) = stmt.query_map([key], |r| r.get::<_, String>(0))
             {
                 for name in rows.flatten() {
@@ -1008,7 +1010,7 @@ impl Mailbox {
     fn member_of(&self, peer: &str) -> Option<String> {
         let seat = self
             .connection
-            .query_row(
+            .one(
                 "SELECT s.member FROM attempts a JOIN seats s ON s.id=a.seat_id
                  WHERE a.peer_id=?1 AND s.member IS NOT NULL
                  ORDER BY a.started_at DESC LIMIT 1",
@@ -1018,7 +1020,7 @@ impl Mailbox {
             .ok();
         seat.or_else(|| {
             self.connection
-                .query_row(
+                .one(
                     "SELECT r.name FROM agent_requests r JOIN peers p ON p.project_id=r.project_id
                      WHERE p.id=?1 AND r.state='started' AND lower(r.name)=lower(p.name)
                      ORDER BY r.created_at DESC LIMIT 1",
@@ -1034,7 +1036,7 @@ impl Mailbox {
     fn lead_of(&self, channel: &str, member: &str, thread: Option<&str>) -> Option<Peer> {
         let requester: Option<String> = self
             .connection
-            .query_row(
+            .one(
                 "SELECT requester FROM agent_requests
                  WHERE project_id=?1 AND lower(name)=lower(?2) AND state='started' AND kind='start'
                  ORDER BY created_at DESC, rowid DESC LIMIT 1",
@@ -1049,7 +1051,7 @@ impl Mailbox {
         }
         let successor: String = self
             .connection
-            .query_row(
+            .one(
                 "SELECT p.id FROM peers p
                      JOIN attempts a ON a.peer_id=p.id JOIN seats s ON s.id=a.seat_id
                      JOIN turns t ON t.id=s.turn_id
@@ -1086,7 +1088,7 @@ impl Mailbox {
         }
         let seat = |peer: &str| {
             self.connection
-                .query_row(
+                .one(
                     "SELECT s.id, s.turn_id, s.member, s.manager, s.lead, s.background,
                         a.ended_at IS NULL AND s.ended_at IS NULL AND NOT EXISTS
                           (SELECT 1 FROM attempts newer WHERE newer.seat_id=s.id AND newer.n>a.n)
@@ -1120,7 +1122,7 @@ impl Mailbox {
             .unwrap_or(name);
         let hire = self
             .connection
-            .query_row(
+            .one(
                 "SELECT requester, seat_id FROM agent_requests
              WHERE project_id=?1 AND state='started' AND kind='start'
                AND (seat_id=?2 OR lower(name)=lower(?3))
@@ -1162,7 +1164,7 @@ impl Mailbox {
     }
 
     fn limit(&self, from: &str) -> Result<()> {
-        let recent: i64 = self.connection.query_row(
+        let recent: i64 = self.connection.one(
             "SELECT (SELECT count(*) FROM messages WHERE sender=?1 AND sent_at>?2)
                   + (SELECT count(*) FROM agent_requests
                      WHERE requester=?1 AND kind='link' AND created_at>?2*1000)",
@@ -1180,7 +1182,7 @@ impl Mailbox {
     /// The post that handed a member its work, which its thread hangs from.
     fn assignment(&self, channel: &str, member: &str) -> Option<i64> {
         self.connection
-            .query_row(
+            .one(
                 "SELECT id FROM messages WHERE project_id=?1 AND lower(member)=lower(?2)
                  AND via='handoff' ORDER BY id DESC LIMIT 1",
                 params![channel, member],
@@ -1205,7 +1207,7 @@ impl Mailbox {
     ) -> Result<Message> {
         let sent_at = now();
         let parent = member.and_then(|m| self.assignment(channel, m));
-        self.connection.execute(
+        self.connection.run(
             "INSERT INTO messages (project_id, thread_id, sender, sender_name, recipient,
                 recipient_name, via, body, sent_at, parent, member, mentions, broadcast, steering)
              VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",
@@ -1478,7 +1480,7 @@ impl Mailbox {
         let known = self.known_names(channel, thread);
         let aliases = thread.map_or_else(Vec::new, |thread| {
             self.connection
-                .prepare(
+                .prepare_cached(
                     "SELECT a.key,a.value FROM ui_state u,json_each(u.member_names) a
                  WHERE u.thread_id=?1",
                 )
@@ -1565,7 +1567,7 @@ impl Mailbox {
         self.prune()?;
         let messages = self.unread(id, limit)?;
         if let Some(last) = messages.last() {
-            self.connection.execute(
+            self.connection.run(
                 "UPDATE peers SET last_read = max(last_read, ?2) WHERE id = ?1",
                 params![id, last.id],
             )?;
@@ -1577,7 +1579,7 @@ impl Mailbox {
     /// not be taken.
     pub fn unread(&self, id: &str, limit: usize) -> Result<Vec<Message>> {
         let channel = self.channel_of(id)?;
-        let (last_read, name): (i64, String) = self.connection.query_row(
+        let (last_read, name): (i64, String) = self.connection.one(
             "SELECT last_read, name FROM peers WHERE id = ?1",
             [id],
             |r| Ok((r.get(0)?, r.get(1)?)),
@@ -1585,7 +1587,7 @@ impl Mailbox {
         // An assignment's '*' keeps its post in the channel history, not in
         // every agent's inbox. The assignee and named mentions still match.
         // Apply this before LIMIT so a large batch cannot hide real mail.
-        let mut stmt = self.connection.prepare(&format!(
+        let mut stmt = self.connection.prepare_cached(&format!(
             "SELECT {} FROM messages
             WHERE project_id = ?1 AND id > ?2 AND sender != ?3
               AND NOT (recipient = ?3 AND steering = 2)
@@ -1607,7 +1609,7 @@ impl Mailbox {
         let thread = self.thread_of(peer);
         Ok(self
             .connection
-            .query_row(
+            .one(
                 &format!(
                     "SELECT {} FROM messages
              WHERE recipient=?1 AND thread_id IS ?2 AND steering!=2
@@ -1631,7 +1633,7 @@ impl Mailbox {
         seat: Option<&crate::activity::SeatRef>,
     ) -> Result<Option<String>> {
         self.connection
-            .query_row(
+            .one(
                 "SELECT m.body FROM messages m
              WHERE m.id=?1 AND m.recipient=?2 AND m.via='user' AND m.sender='user'
                AND m.steering=2 AND m.broadcast=0 AND m.thread_id IS ?3
@@ -1653,7 +1655,7 @@ impl Mailbox {
     }
 
     pub(crate) fn user_correction_pending(&self, seat: &crate::activity::SeatRef) -> Result<bool> {
-        Ok(self.connection.query_row(
+        Ok(self.connection.one(
             "SELECT EXISTS(
                SELECT 1 FROM attempts a JOIN peers p ON p.id=a.peer_id
                JOIN messages m ON m.recipient=p.id
@@ -1666,7 +1668,7 @@ impl Mailbox {
     }
 
     fn correction_received(&self, peer: &str, id: i64) -> Result<()> {
-        self.connection.execute(
+        self.connection.run(
             "UPDATE messages SET steering=2 WHERE id=?1 AND recipient=?2
              AND (steering=1 OR (via='user' AND sender='user'))",
             params![id, peer],
@@ -1677,7 +1679,7 @@ impl Mailbox {
     /// Marks everything up to `last` read, never moving back: the agent may have read past it
     /// itself in the meantime.
     pub fn mark_read(&self, id: &str, last: i64) -> Result<()> {
-        self.connection.execute(
+        self.connection.run(
             "UPDATE peers SET last_read = max(last_read, ?2) WHERE id = ?1",
             params![id, last],
         )?;
@@ -1689,7 +1691,7 @@ impl Mailbox {
     /// read: it is a look, not a delivery.
     pub fn read_channel(&self, id: &str, since: Option<i64>, limit: usize) -> Result<Vec<Message>> {
         let channel = self.channel_of(id)?;
-        let mut stmt = self.connection.prepare(&format!(
+        let mut stmt = self.connection.prepare_cached(&format!(
             "SELECT {} FROM messages
              WHERE project_id=?1 AND id > ?2 AND sender != ?3
                AND (member IS NULL OR broadcast=1)
@@ -1709,7 +1711,7 @@ impl Mailbox {
     /// One member's thread, newest last, for an agent that was mentioned into it.
     pub fn read_thread(&self, id: &str, member: &str, limit: usize) -> Result<Vec<Message>> {
         let channel = self.channel_of(id)?;
-        let mut stmt = self.connection.prepare(&format!(
+        let mut stmt = self.connection.prepare_cached(&format!(
             "SELECT {} FROM messages
              WHERE project_id=?1 AND lower(member)=lower(?2) ORDER BY id DESC LIMIT ?3",
             Self::COLUMNS
@@ -1727,7 +1729,7 @@ impl Mailbox {
     /// Recent messages in a channel, newest last (for `orochi peers --messages`).
     pub fn history(&self, channel: &str, limit: usize) -> Result<Vec<Message>> {
         self.prune()?;
-        let mut stmt = self.connection.prepare(&format!(
+        let mut stmt = self.connection.prepare_cached(&format!(
             "SELECT {} FROM messages WHERE project_id = ?1 ORDER BY id DESC LIMIT ?2",
             Self::COLUMNS
         ))?;

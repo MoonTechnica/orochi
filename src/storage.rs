@@ -1,3 +1,4 @@
+use crate::prepared::Prepared;
 use crate::types::*;
 use anyhow::{Result, ensure};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -251,6 +252,7 @@ impl Store {
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
         }
         connection.busy_timeout(Duration::from_secs(5))?;
+        connection.set_prepared_statement_cache_capacity(crate::prepared::KEPT);
         setup(
             &connection,
             "PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;
@@ -312,7 +314,7 @@ impl Store {
     pub(crate) fn observe_login(&self, agent: &str) -> Result<i64> {
         // Return the exact observation that won this write. A different conversation
         // may be using the same profile, so never read it back in a second query.
-        Ok(self.connection.query_row(
+        Ok(self.connection.one(
             "INSERT INTO login_requests(agent, observed_at) VALUES (?1, ?2)
              ON CONFLICT(agent) DO UPDATE SET observed_at=max(login_requests.observed_at+1, excluded.observed_at)
              RETURNING observed_at",
@@ -323,14 +325,14 @@ impl Store {
     pub fn login_requests(&self) -> Result<BTreeMap<String, i64>> {
         let mut request = self
             .connection
-            .prepare("SELECT agent, observed_at FROM login_requests")?;
+            .prepare_cached("SELECT agent, observed_at FROM login_requests")?;
         Ok(request
             .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
             .collect::<rusqlite::Result<_>>()?)
     }
     /// An older successful session cannot clear a newer authentication failure.
     pub fn signed_in(&self, agent: &str, started: i64) -> Result<()> {
-        self.connection.execute(
+        self.connection.run(
             "DELETE FROM login_requests WHERE agent = ?1 AND observed_at <= ?2",
             params![agent, started],
         )?;
@@ -342,7 +344,7 @@ impl Store {
         &self.connection
     }
     pub fn salt(&self) -> Result<String> {
-        Ok(self.connection.query_row(
+        Ok(self.connection.one(
             "SELECT value FROM metadata WHERE key='repository_salt'",
             [],
             |r| r.get(0),
@@ -355,7 +357,7 @@ impl Store {
         ]))
     }
     pub fn record(&self, run: &RunRecord) -> Result<()> {
-        self.connection.execute(
+        self.connection.run(
             "INSERT INTO runs (id, task_id, repository_id, task_type, agent, model, started_at, record)
              VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
             params![
@@ -377,7 +379,7 @@ impl Store {
     /// there is anything to go by.
     pub fn typical(&self, task_type: &str, complexity: Complexity) -> Result<Option<Typical>> {
         const SAMPLES: usize = 3;
-        let mut statement = self.connection.prepare(
+        let mut statement = self.connection.prepare_cached(
             "SELECT record FROM runs WHERE purpose='execution'
              ORDER BY started_at DESC, rowid DESC LIMIT 128",
         )?;
@@ -465,7 +467,7 @@ impl Store {
     /// recent records of that purpose. Advice is not execution and never teaches the router;
     /// this is only about what the question itself costs.
     pub fn advice_cost(&self, purpose: &str, limit: usize) -> Result<BTreeMap<String, f64>> {
-        let mut statement = self.connection.prepare(
+        let mut statement = self.connection.prepare_cached(
             "SELECT record FROM runs WHERE purpose=?1
              ORDER BY started_at DESC, rowid DESC LIMIT ?2",
         )?;
@@ -517,7 +519,7 @@ impl Store {
         limit: usize,
         key: impl Fn(&RunRecord) -> Option<String>,
     ) -> Result<BTreeMap<String, f64>> {
-        let mut statement = self.connection.prepare(
+        let mut statement = self.connection.prepare_cached(
             "SELECT record FROM runs WHERE purpose=?1
              ORDER BY started_at DESC, rowid DESC LIMIT ?2",
         )?;
@@ -555,9 +557,9 @@ impl Store {
     }
 
     pub fn recent_runs(&self, limit: usize) -> Result<Vec<RunRecord>> {
-        let mut stmt = self
-            .connection
-            .prepare("SELECT record FROM runs ORDER BY started_at DESC, rowid DESC LIMIT ?1")?;
+        let mut stmt = self.connection.prepare_cached(
+            "SELECT record FROM runs ORDER BY started_at DESC, rowid DESC LIMIT ?1",
+        )?;
         let rows = stmt.query_map([limit as i64], |row| row.get::<_, String>(0))?;
         rows.map(|s| Ok(serde_json::from_str(&s?)?)).collect()
     }
@@ -566,7 +568,7 @@ impl Store {
         candidate: &ExecutionCandidate,
         descriptor: &TaskDescriptor,
     ) -> Result<History> {
-        let mut stmt = self.connection.prepare("SELECT record FROM runs WHERE agent=?1 AND model=?2 AND task_type=?3 ORDER BY started_at DESC LIMIT 100")?;
+        let mut stmt = self.connection.prepare_cached("SELECT record FROM runs WHERE agent=?1 AND model=?2 AND task_type=?3 ORDER BY started_at DESC LIMIT 100")?;
         let rows = stmt.query_map(
             params![candidate.agent, candidate.model, descriptor.task_type],
             |r| r.get::<_, String>(0),
@@ -740,7 +742,9 @@ impl Store {
         Ok(runs)
     }
     pub fn runtime(&self) -> Result<RuntimeMap> {
-        let mut stmt = self.connection.prepare("SELECT record FROM runtime")?;
+        let mut stmt = self
+            .connection
+            .prepare_cached("SELECT record FROM runtime")?;
         let mut map = RuntimeMap::new();
         for row in stmt.query_map([], |row| row.get::<_, String>(0))? {
             let state: RuntimeState = serde_json::from_str(&row?)?;
@@ -754,7 +758,7 @@ impl Store {
     /// Adds what the user did after a run. The first signal is the one that counts, and nothing
     /// else in the record changes — in particular not its frozen prediction.
     pub fn feedback(&self, run_id: &str, feedback: &Feedback) -> Result<bool> {
-        Ok(self.connection.execute(
+        Ok(self.connection.run(
             "UPDATE runs SET record=json_set(record, '$.feedback', json(?2))
             WHERE id=?1 AND json_extract(record, '$.feedback') IS NULL",
             params![run_id, serde_json::to_string(feedback)?],
@@ -772,7 +776,7 @@ impl Store {
     pub fn classification(&self, key: &str) -> Result<Option<String>> {
         Ok(self
             .connection
-            .query_row(
+            .one(
                 "SELECT record FROM classifications WHERE task_hash=?1 AND created_at>?2",
                 params![key, crate::types::now() - CLASSIFICATION_TTL],
                 |r| r.get(0),
@@ -781,11 +785,11 @@ impl Store {
     }
     pub fn save_classification(&self, key: &str, record: &str) -> Result<()> {
         let now = crate::types::now();
-        self.connection.execute(
+        self.connection.run(
             "INSERT INTO classifications VALUES (?1,?2,?3) ON CONFLICT(task_hash) DO UPDATE SET record=excluded.record, created_at=excluded.created_at",
             params![key, record, now],
         )?;
-        self.connection.execute(
+        self.connection.run(
             "DELETE FROM classifications WHERE created_at<=?1",
             [now - CLASSIFICATION_TTL],
         )?;
@@ -794,7 +798,7 @@ impl Store {
 
     pub fn save_quota_snapshot(&self, snapshot: &crate::quota_sources::Snapshot) -> Result<()> {
         // A slow probe can finish after a newer native status-line reading.
-        self.connection.execute(
+        self.connection.run(
             "INSERT INTO quota_snapshots VALUES (?1,?2)
              ON CONFLICT(agent) DO UPDATE SET record=excluded.record
              WHERE json_extract(quota_snapshots.record, '$.observed_at') <= ?3
@@ -831,7 +835,7 @@ impl Store {
     pub(crate) fn last_empty_probe(&self, agent: &str) -> Result<Option<i64>> {
         Ok(self
             .connection
-            .query_row(
+            .one(
                 "SELECT CAST(value AS INTEGER) FROM metadata WHERE key=?1",
                 [format!("quota_empty:{agent}")],
                 |row| row.get(0),
@@ -839,7 +843,7 @@ impl Store {
             .optional()?)
     }
     pub(crate) fn record_empty_probe(&self, agent: &str) -> Result<()> {
-        self.connection.execute(
+        self.connection.run(
             "INSERT INTO metadata(key,value) VALUES (?1,?2)
              ON CONFLICT(key) DO UPDATE SET value=excluded.value",
             params![format!("quota_empty:{agent}"), now()],
@@ -849,13 +853,13 @@ impl Store {
     pub fn quota_snapshots(&self) -> Result<Vec<crate::quota_sources::Snapshot>> {
         let mut stmt = self
             .connection
-            .prepare("SELECT record FROM quota_snapshots ORDER BY agent")?;
+            .prepare_cached("SELECT record FROM quota_snapshots ORDER BY agent")?;
         stmt.query_map([], |r| r.get::<_, String>(0))?
             .map(|s| Ok(serde_json::from_str(&s?)?))
             .collect()
     }
     pub fn save_runtime(&self, state: &RuntimeState) -> Result<()> {
-        self.connection.execute("INSERT INTO runtime VALUES (?1,?2,?3) ON CONFLICT(agent,model) DO UPDATE SET record=excluded.record", params![state.agent, state.model, serde_json::to_string(state)?])?;
+        self.connection.run("INSERT INTO runtime VALUES (?1,?2,?3) ON CONFLICT(agent,model) DO UPDATE SET record=excluded.record", params![state.agent, state.model, serde_json::to_string(state)?])?;
         Ok(())
     }
     /// Serialize read-modify-write across runs in different repositories sharing an account.
@@ -889,9 +893,7 @@ impl Store {
     pub fn forget_runs(&self, runs: &[String]) -> Result<usize> {
         let mut gone = 0;
         for run in runs {
-            gone += self
-                .connection
-                .execute("DELETE FROM runs WHERE id=?1", [run])?;
+            gone += self.connection.run("DELETE FROM runs WHERE id=?1", [run])?;
         }
         Ok(gone)
     }
@@ -899,14 +901,14 @@ impl Store {
     /// Everything recorded under one repository id: its runs and its agents' sessions.
     pub fn forget_repository(&self, repository: &str) -> Result<usize> {
         self.connection
-            .execute("DELETE FROM sessions WHERE repository_id=?1", [repository])?;
+            .run("DELETE FROM sessions WHERE repository_id=?1", [repository])?;
         Ok(self
             .connection
-            .execute("DELETE FROM runs WHERE repository_id=?1", [repository])?)
+            .run("DELETE FROM runs WHERE repository_id=?1", [repository])?)
     }
 
     pub fn session(&self, session: &SessionRecord) -> Result<()> {
-        self.connection.execute("INSERT INTO sessions VALUES (?1,?2,?3,?4,?5) ON CONFLICT(agent,session_id) DO UPDATE SET updated_at=excluded.updated_at, record=excluded.record", params![session.session_id, session.agent, session.repository_id, session.updated_at, serde_json::to_string(session)?])?;
+        self.connection.run("INSERT INTO sessions VALUES (?1,?2,?3,?4,?5) ON CONFLICT(agent,session_id) DO UPDATE SET updated_at=excluded.updated_at, record=excluded.record", params![session.session_id, session.agent, session.repository_id, session.updated_at, serde_json::to_string(session)?])?;
         Ok(())
     }
     pub fn sessions(&self, repo: Option<&str>) -> Result<Vec<SessionRecord>> {
@@ -930,7 +932,7 @@ impl Store {
         id: &str,
         agent: Option<&str>,
     ) -> Result<SessionRecord> {
-        let mut stmt = self.connection.prepare(
+        let mut stmt = self.connection.prepare_cached(
             "SELECT record FROM sessions WHERE repository_id=?1 AND session_id=?2
              AND (?3 IS NULL OR agent=?3) LIMIT 2",
         )?;
@@ -949,7 +951,7 @@ impl Store {
     pub fn get_session(&self, agent: &str, id: &str, repo: &str) -> Result<Option<SessionRecord>> {
         let value: Option<String> = self
             .connection
-            .query_row(
+            .one(
                 "SELECT record FROM sessions WHERE agent=?1 AND session_id=?2 AND repository_id=?3",
                 params![agent, id, repo],
                 |r| r.get(0),

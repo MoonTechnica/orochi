@@ -285,6 +285,7 @@ const ja: Record<string, string> = {
   Image: '画像',
   'Preparing the conversation': '会話を準備',
   'Reading the request': '依頼を読み取り',
+  'Waiting for free memory': 'メモリの空きを待っています',
   'Preparing the sandbox': 'サンドボックスを準備',
   'Starting the sandbox VM': 'サンドボックスの VM を起動',
   'Choosing the agent': 'エージェントを選択',

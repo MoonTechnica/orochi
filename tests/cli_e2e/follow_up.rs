@@ -260,6 +260,69 @@ fn a_host_whose_store_was_deleted_leaves() {
             == 1
     };
     until("the host did not start", registered);
-    std::fs::remove_dir_all(w.dir.path().join("data")).unwrap();
+    // Moved away rather than deleted, which fails while the starting host still writes there,
+    // and another store made in its place: what is there now is not this host's.
+    let data = w.dir.path().join("data");
+    std::fs::rename(&data, w.dir.path().join("gone")).unwrap();
+    drop(Activity::open(&data, 30).unwrap());
     until("the host stayed", || host.try_wait().unwrap().is_some());
+}
+
+/// Nothing that runs is ended for memory, so what is new waits, says so, and goes on by itself.
+#[cfg(unix)]
+#[test]
+fn a_message_waits_while_other_agents_hold_the_memory_and_then_runs() {
+    use orochi::process::{Lease, identity};
+    let w = workspace(json!({"action": "done"}), 0);
+    let thread = thread_in(&w);
+    let mut other = std::process::Command::new("python3")
+        .args(["-c", "import time; time.sleep(120)"])
+        .spawn()
+        .unwrap();
+    let me = identity(std::process::id() as i32).unwrap();
+    let leases = w.dir.path().join("data/processes");
+    std::fs::create_dir_all(&leases).unwrap();
+    let lease = Lease {
+        owner: me,
+        supervisor: me,
+        agent: identity(other.id() as i32),
+        descendants: vec![],
+        detached: vec![],
+        thread: None,
+    };
+    std::fs::write(
+        leases.join("another.json"),
+        serde_json::to_vec(&lease).unwrap(),
+    )
+    .unwrap();
+    let sent = w
+        .command()
+        .args(["threads", "send", &thread, "Implement paging"])
+        .env("OROCHI_MEMORY_ROOM", "short")
+        .output()
+        .unwrap();
+    success(&sent);
+    let stages = || -> Vec<String> {
+        let store = Activity::attach(&w.dir.path().join("data"), 30).unwrap();
+        let mut asked = store
+            .connection()
+            .prepare("SELECT text FROM items WHERE kind='stage' ORDER BY id")
+            .unwrap();
+        let rows = asked.query_map([], |r| r.get(0)).unwrap();
+        rows.collect::<Result<_, _>>().unwrap()
+    };
+    until("it did not say that it waits", || {
+        stages().iter().any(|s| s == "memory")
+    });
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(!stages().iter().any(|s| s == "agents"), "{:?}", stages());
+    other.kill().unwrap();
+    other.wait().unwrap();
+    until("it did not go on", || {
+        turns(&w)
+            .first()
+            .is_some_and(|t| t.1 != "running" && t.1 != "queued")
+    });
+    assert_eq!(stages().last().map(String::as_str), Some("agents"));
+    success(&w.run(&["threads", "interrupt", &thread]));
 }

@@ -77,6 +77,8 @@ export function memberState(m: Member | undefined | null, lang: Lang = 'en'): Me
   if (m.state === 'asking') return { tone: 'ask', label: t('asking', lang) };
   if (working) {
     const doing = (m.doing || '').split('\n')[0];
+    // Orochi's own words (`v_roster`): it has not begun.
+    if (doing === 'Waiting for free memory') return { tone: 'live', label: t(doing, lang) };
     return { tone: 'live', label: doing ? `${t('working', lang)} — ${doing}` : t('working', lang) };
   }
   if (m.state === 'failed') return { tone: 'danger', label: t('failed', lang) };

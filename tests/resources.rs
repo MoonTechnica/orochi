@@ -3,7 +3,7 @@
 use orochi::{
     leftovers::{app_of, name_of, names, read_sockets},
     process::{self, Identity},
-    resources::{Machine, Room, figure},
+    resources::{Gate, Machine, Room, figure},
 };
 use std::{
     collections::BTreeSet,
@@ -445,4 +445,68 @@ args = ["-c", "import os; open('nice', 'w').write(str(os.nice(0)))"]
     let mine = unsafe { libc::getpriority(libc::PRIO_PROCESS, 0) };
     let its = std::fs::read_to_string(dir.path().join("nice")).unwrap();
     assert_eq!(its.parse::<i32>().unwrap(), (mine + 10).min(19));
+}
+
+fn mac(free_percent: u64) -> Machine {
+    Machine {
+        total: 64 * GB,
+        free_percent,
+        pressure: 1,
+        ..Default::default()
+    }
+}
+const LIMIT: Duration = Duration::from_secs(600);
+
+#[test]
+fn another_agent_waits_for_memory_and_never_for_ever() {
+    // What the person asked for starts while there is any; a helper leaves some over.
+    let free =
+        |percent, person| Gate::default().enter("a", person, LIMIT, mac(percent), 9, 1_000_000);
+    assert!(free(50, true) && free(50, false));
+    assert!(free(15, true) && !free(15, false));
+    assert!(!free(8, true) && !free(8, false));
+    // Swap stays in use after a shortage is over.
+    let swapped = Machine {
+        swap: 30 * GB,
+        ..mac(28)
+    };
+    assert!(Gate::default().enter("a", false, LIMIT, swapped, 9, 1_000_000));
+    // With nobody whose end would give any back, and for the one its helper is waited for by.
+    assert!(Gate::default().enter("a", true, LIMIT, mac(2), 0, 1_000_000));
+    assert!(!Gate::default().enter("a", true, LIMIT, mac(2), 1, 1_000_000));
+    assert!(Gate::default().enter("a", false, LIMIT, mac(2), 1, 1_000_000));
+    // A machine nobody can read holds nobody.
+    assert!(Gate::default().enter("a", false, LIMIT, Machine::default(), 9, 1_000_000));
+
+    // Two whose time is up are not let in together.
+    let mut gate = Gate::default();
+    let mut let_in = vec![];
+    for second in 0..1_300 {
+        for id in ["one", "two"] {
+            if !let_in.iter().any(|(who, _)| *who == id)
+                && gate.enter(id, false, LIMIT, mac(2), 9, 1_000_000 + second * 1000)
+            {
+                let_in.push((id, second));
+            }
+        }
+    }
+    assert_eq!(let_in, [("one", 600), ("two", 660)]);
+}
+
+#[test]
+fn a_burst_is_counted_before_the_machine_shows_it_and_the_person_goes_first() {
+    // 30 % of 64 GB leaves room for ten more above the fifth kept free, not for thirty.
+    let mut gate = Gate::default();
+    let started = (0..30)
+        .filter(|n| gate.enter(&n.to_string(), false, LIMIT, mac(30), 0, 1_000_000 + n))
+        .count();
+    assert!((8..=12).contains(&started), "{started}");
+    // Those still wait, in their order, and the person's comes before them.
+    let now = 1_001_000;
+    assert!(!gate.enter("person", true, LIMIT, mac(5), 9, now));
+    assert!(!gate.enter("29", false, LIMIT, mac(90), 9, now));
+    assert!(gate.enter("person", true, LIMIT, mac(90), 9, now + 1));
+    // One that stopped asking holds nobody up.
+    assert!(gate.enter("late", false, LIMIT, mac(90), 9, now + 6_000));
+    assert!(gate.waiting.is_empty());
 }

@@ -22,6 +22,7 @@ mod stop;
 pub(crate) use stop::{StopSeats, TurnStop};
 pub mod work_notices;
 
+use crate::prepared::{KEPT, Prepared};
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -1053,6 +1054,7 @@ impl Activity {
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
         }
         connection.busy_timeout(Duration::from_secs(5))?;
+        connection.set_prepared_statement_cache_capacity(KEPT);
         crate::storage::setup(
             &connection,
             "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;
@@ -1078,18 +1080,27 @@ impl Activity {
         // the schema above runs only when the version is behind, and a store without this table
         // makes the sidebar fail to read.
         connection.execute_batch(HOLDS)?;
-        connection
-            .execute_batch("CREATE INDEX IF NOT EXISTS messages_sender ON messages(sender,id);")?;
+        connection.execute_batch(
+            "CREATE INDEX IF NOT EXISTS messages_sender ON messages(sender,id);
+                 -- A list of members counted every message ever sent, once per member.
+                 CREATE INDEX IF NOT EXISTS messages_thread ON messages(thread_id,id);",
+        )?;
         // What an agent is doing now is asked for every seat at every change. Without this each
         // seat read every item ever kept: a team took 1.6 s, on the window's drawing thread.
         connection.execute_batch(
-            // The last two are named by the host's own queries (`INDEXED BY`): the planner takes
+            // `items_launches` and `items_actions` are named by the host's own queries (`INDEXED BY`): the planner takes
             // the conversation's index instead and reads all of it, ten times a second.
             "CREATE INDEX IF NOT EXISTS items_attempt ON items(attempt_id, kind, status, id);
              CREATE INDEX IF NOT EXISTS items_launches ON items(thread_id)
                WHERE kind='project_launch';
              CREATE INDEX IF NOT EXISTS items_actions ON items(thread_id)
-               WHERE kind='brain_action';",
+               WHERE kind='brain_action';
+             -- What runs under a tool call: `v_live_tasks` asks it of every call under way, and
+             -- read every item of every agent at work, 143 ms with 300 of them.
+             CREATE INDEX IF NOT EXISTS items_parent ON items(attempt_id, json_extract(data,'$.parent'))
+               WHERE json_extract(data,'$.parent') IS NOT NULL;
+             CREATE INDEX IF NOT EXISTS items_stage ON items(seat_id, id) WHERE kind='stage';
+             CREATE INDEX IF NOT EXISTS seats_member ON seats(member) WHERE member IS NOT NULL;",
         )?;
         repair_checked_seats(&connection)?;
         repair_merges(&connection)?;
@@ -1117,6 +1128,7 @@ impl Activity {
         ensure!(path.exists(), "no activity database at {}", path.display());
         let connection = Connection::open(&path)?;
         connection.busy_timeout(Duration::from_secs(5))?;
+        connection.set_prepared_statement_cache_capacity(KEPT);
         connection.execute_batch("PRAGMA secure_delete=ON; PRAGMA foreign_keys=ON;")?;
         let version: i64 = connection.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         ensure!(
@@ -1143,6 +1155,7 @@ impl Activity {
         ensure!(path.exists(), "no activity database at {}", path.display());
         let connection = Connection::open(&path)?;
         connection.busy_timeout(Duration::from_secs(5))?;
+        connection.set_prepared_statement_cache_capacity(KEPT);
         let id: i64 = connection.query_row("PRAGMA application_id", [], |r| r.get(0))?;
         ensure!(
             id == APPLICATION_ID,
@@ -1161,7 +1174,7 @@ impl Activity {
     /// Drops threads past the retention window (pinned ones are exempt) and the change feed's
     /// old rows. `0` keeps everything until it is deleted by hand.
     pub fn prune(&self) -> Result<()> {
-        self.connection.execute(
+        self.connection.run(
             "DELETE FROM changes WHERE at < ?1 AND id < (SELECT COALESCE(max(id),0)-10000 FROM changes)",
             [millis() - 3_600_000],
         )?;
@@ -1169,7 +1182,7 @@ impl Activity {
             return Ok(());
         }
         let cutoff = millis() - self.retention_days * 86_400_000;
-        self.connection.execute(
+        self.connection.run(
             "DELETE FROM threads WHERE pinned=0 AND updated_at < ?1",
             [cutoff],
         )?;
@@ -1188,7 +1201,7 @@ impl Activity {
     /// A thread's media in the order it appeared, as `v_media` reads them: what `orochi threads
     /// media` lists and the desktop's gallery draws.
     pub fn media(&self, thread: &str) -> Result<Vec<MediaRow>> {
-        let mut statement = self.connection.prepare(
+        let mut statement = self.connection.prepare_cached(
             "SELECT seq, turn_id, created_at, sha, mime, bytes, name, kind, kept
              FROM v_media WHERE thread_id=?1 ORDER BY seq",
         )?;
@@ -1214,7 +1227,7 @@ impl Activity {
 
     pub fn thread_cwd(&self, thread: &str) -> Option<String> {
         self.connection
-            .query_row("SELECT cwd FROM threads WHERE id=?1", [thread], |r| {
+            .one("SELECT cwd FROM threads WHERE id=?1", [thread], |r| {
                 r.get(0)
             })
             .optional()
@@ -1233,7 +1246,7 @@ impl Activity {
     pub fn delete_thread(&self, id: &str) -> Result<bool> {
         let deleted = self
             .connection
-            .execute("DELETE FROM threads WHERE id=?1", [id])?
+            .run("DELETE FROM threads WHERE id=?1", [id])?
             == 1;
         self.sweep_media();
         Ok(deleted)
@@ -1242,13 +1255,15 @@ impl Activity {
     /// Where every thread works and every project's root: what `reclaim` needs to tell what a
     /// deleted thread left on disk from what a live one still uses.
     pub fn places(&self) -> Result<Places> {
-        let mut statement = self.connection.prepare("SELECT id, cwd FROM threads")?;
+        let mut statement = self
+            .connection
+            .prepare_cached("SELECT id, cwd FROM threads")?;
         let threads = statement
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         let mut statement = self
             .connection
-            .prepare("SELECT DISTINCT root FROM projects")?;
+            .prepare_cached("SELECT DISTINCT root FROM projects")?;
         let roots = statement
             .query_map([], |r| r.get(0))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -1258,14 +1273,14 @@ impl Activity {
     /// Every thread there is, archived and in hidden projects included: what `delete --all`
     /// and the window's "delete every conversation" go through.
     pub fn all_threads(&self) -> Result<Vec<String>> {
-        let mut statement = self.connection.prepare("SELECT id FROM threads")?;
+        let mut statement = self.connection.prepare_cached("SELECT id FROM threads")?;
         let ids = statement.query_map([], |r| r.get(0))?;
         ids.map(|id| Ok(id?)).collect()
     }
 
     /// A pinned thread heads its project's list and outlives the retention window.
     pub fn pin_thread(&self, id: &str, pinned: bool) -> Result<bool> {
-        Ok(self.connection.execute(
+        Ok(self.connection.run(
             "UPDATE threads SET pinned=?2 WHERE id=?1",
             params![id, i64::from(pinned)],
         )? == 1)
@@ -1274,7 +1289,7 @@ impl Activity {
     /// An archived thread leaves the sidebar and is no longer what `--continue` picks up; its
     /// rows stay, so it still reads back and can be brought back.
     pub fn archive_thread(&self, id: &str, archived: bool) -> Result<bool> {
-        Ok(self.connection.execute(
+        Ok(self.connection.run(
             "UPDATE threads SET archived_at=?2 WHERE id=?1",
             params![id, archived.then(millis)],
         )? == 1)
@@ -1287,13 +1302,13 @@ impl Activity {
         ensure!(!name.is_empty(), "a project needs a name");
         Ok(self
             .connection
-            .execute("UPDATE projects SET name=?2 WHERE id=?1", params![id, name])?
+            .run("UPDATE projects SET name=?2 WHERE id=?1", params![id, name])?
             == 1)
     }
 
     /// A pinned project heads the sidebar.
     pub fn pin_project(&self, id: &str, pinned: bool) -> Result<bool> {
-        Ok(self.connection.execute(
+        Ok(self.connection.run(
             "UPDATE projects SET pinned=?2 WHERE id=?1",
             params![id, i64::from(pinned)],
         )? == 1)
@@ -1302,7 +1317,7 @@ impl Activity {
     /// A hidden project leaves the sidebar and the folder picker, conversations intact, until
     /// something works in it again (`project` clears it).
     pub fn hide_project(&self, id: &str, hidden: bool) -> Result<bool> {
-        Ok(self.connection.execute(
+        Ok(self.connection.run(
             "UPDATE projects SET hidden_at=?2 WHERE id=?1",
             params![id, hidden.then(millis)],
         )? == 1)
@@ -1313,7 +1328,7 @@ impl Activity {
     pub fn delete_project(&self, id: &str) -> Result<bool> {
         let deleted = self
             .connection
-            .execute("DELETE FROM projects WHERE id=?1", [id])?
+            .run("DELETE FROM projects WHERE id=?1", [id])?
             == 1;
         self.sweep_media();
         Ok(deleted)
@@ -1321,7 +1336,9 @@ impl Activity {
 
     /// The telemetry runs of attempts deleted since they were last taken.
     pub fn gone_runs(&self) -> Result<Vec<String>> {
-        let mut statement = self.connection.prepare("SELECT run_id FROM gone_runs")?;
+        let mut statement = self
+            .connection
+            .prepare_cached("SELECT run_id FROM gone_runs")?;
         let runs = statement
             .query_map([], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?;
@@ -1332,7 +1349,7 @@ impl Activity {
     pub fn runs_taken(&self, runs: &[String]) -> Result<()> {
         for run in runs {
             self.connection
-                .execute("DELETE FROM gone_runs WHERE run_id=?1", [run])?;
+                .run("DELETE FROM gone_runs WHERE run_id=?1", [run])?;
         }
         Ok(())
     }
@@ -1388,7 +1405,7 @@ impl Activity {
         }
         // A project with every thread archived or deleted keeps its place, so the list of
         // projects is stable between visits.
-        let mut statement = self.connection.prepare(
+        let mut statement = self.connection.prepare_cached(
             "SELECT id, name, root, pinned, collapsed FROM projects WHERE ?1 OR hidden_at IS NULL",
         )?;
         let empty = statement.query_map(params![hidden], |r| {
@@ -1440,7 +1457,7 @@ impl Activity {
         archived: bool,
         hidden: bool,
     ) -> Result<Vec<(String, String, String, bool, bool, ThreadRow)>> {
-        let mut statement = self.connection.prepare(
+        let mut statement = self.connection.prepare_cached(
             "SELECT id, project, project_id, project_root, project_pinned, project_collapsed,
                     title, cwd, branch, origin, worktree, pinned, archived_at, updated_at,
                     running, queued, asking, seats, last_state, last_item, last_seen_item,
@@ -1564,7 +1581,7 @@ impl Activity {
 
     /// Which agents each conversation has had, from the latest attempt of every seat.
     fn agents_by_thread(&self) -> Result<std::collections::BTreeMap<String, Vec<AgentUse>>> {
-        let mut statement = self.connection.prepare(
+        let mut statement = self.connection.prepare_cached(
             "SELECT tn.thread_id, s.role, a.agent, a.provider, a.model, count(*),
                     sum(s.ended_at IS NULL), max(s.lead), max(s.background), max(s.started_at),
                     max(s.manager), max(CASE WHEN s.lead THEN s.started_at END),
@@ -1609,7 +1626,7 @@ impl Activity {
     pub fn resolve_thread(&self, id: &str) -> Result<Option<String>> {
         let mut statement = self
             .connection
-            .prepare("SELECT id FROM threads WHERE id=?1 OR id LIKE ?1 || '%' LIMIT 2")?;
+            .prepare_cached("SELECT id FROM threads WHERE id=?1 OR id LIKE ?1 || '%' LIMIT 2")?;
         let mut found: Vec<String> = statement
             .query_map(params![id], |row| row.get::<_, String>(0))?
             .collect::<rusqlite::Result<_>>()?;
@@ -1634,7 +1651,7 @@ impl Activity {
         self.reap_hosts()?;
         // One look at the store, so the rows are the ones the cursor stands for.
         let tx = self.connection.unchecked_transaction()?;
-        let (first, cursor): (i64, i64) = tx.query_row(
+        let (first, cursor): (i64, i64) = tx.one(
             "SELECT COALESCE(min(id),0), COALESCE(max(id),0) FROM changes",
             [],
             |r| Ok((r.get(0)?, r.get(1)?)),
@@ -1645,7 +1662,7 @@ impl Activity {
         };
         let count = match base {
             None => thread.items.len() as i64,
-            Some(_) => tx.query_row(
+            Some(_) => tx.one(
                 "SELECT count(*) FROM v_timeline WHERE thread_id=?1",
                 [id],
                 |r| r.get(0),
@@ -1670,7 +1687,7 @@ impl Activity {
         };
         let items = self
             .connection
-            .prepare(&format!(
+            .prepare_cached(&format!(
                 "SELECT seq, turn_id, turn_ordinal, lane, role, agent, model, kind, status,
                         text, data, truncated, patches, created_at,
                         (SELECT a.outcome FROM attempts a WHERE a.id=attempt_id), turn_origin,
@@ -1714,7 +1731,7 @@ impl Activity {
             .collect::<rusqlite::Result<_>>()?;
         let seats = self
             .connection
-            .prepare(
+            .prepare_cached(
                 "SELECT seat_id, turn_id, ordinal, role, lead, read_only, phase, state,
                         agent, model, reasoning, outcome, peer, peer_status, doing,
                         title, background, reported, seat_origin, member
@@ -1747,7 +1764,7 @@ impl Activity {
             .collect::<rusqlite::Result<_>>()?;
         let files = self
             .connection
-            .prepare(
+            .prepare_cached(
                 "SELECT turn_id, path, change, added, removed, latest_patch
                  FROM v_turn_files WHERE thread_id=?1 ORDER BY turn_id, path",
             )?
@@ -1762,7 +1779,7 @@ impl Activity {
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;
-        let running_turn = self.connection.query_row(
+        let running_turn = self.connection.one(
             "SELECT id FROM turns WHERE thread_id=?1 AND state='running' ORDER BY ordinal LIMIT 1",
             [id],
             |row| row.get(0),
@@ -1782,7 +1799,7 @@ impl Activity {
     pub fn patch_text(&self, id: i64) -> Result<Option<String>> {
         Ok(self
             .connection
-            .query_row("SELECT patch FROM patches WHERE id=?1", [id], |r| r.get(0))
+            .one("SELECT patch FROM patches WHERE id=?1", [id], |r| r.get(0))
             .optional()?)
     }
 
@@ -1796,7 +1813,7 @@ impl Activity {
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| root.display().to_string());
         // Working in a hidden project is what brings it back: there is no list of hidden ones.
-        self.connection.execute(
+        self.connection.run(
             "INSERT INTO projects (id, root, name, created_at) VALUES (?1,?2,?3,?4)
              ON CONFLICT(id) DO UPDATE SET root=excluded.root, hidden_at=NULL",
             params![id, root.display().to_string(), name, millis()],
@@ -1812,7 +1829,7 @@ impl Activity {
     /// Every project the user has not hidden, as `(id, root, name)`: the id is the mailbox
     /// channel, so a project is addressed as its room is.
     pub fn projects(&self) -> Result<Vec<(String, String, String)>> {
-        let mut statement = self.connection.prepare(
+        let mut statement = self.connection.prepare_cached(
             "SELECT id, root, name FROM projects WHERE hidden_at IS NULL ORDER BY created_at",
         )?;
         let rows = statement
@@ -1899,7 +1916,7 @@ impl Activity {
     ) -> Result<String> {
         let id = uuid::Uuid::new_v4().to_string();
         let at = millis();
-        self.connection.execute(
+        self.connection.run(
             "INSERT INTO threads (id, project_id, cwd, branch, repository_id, origin, overrides,
                 permission, created_at, updated_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?9)",
             params![
@@ -1918,7 +1935,7 @@ impl Activity {
     }
 
     fn touch(&self, thread: &str) -> Result<()> {
-        self.connection.execute(
+        self.connection.run(
             "UPDATE threads SET updated_at=?2 WHERE id=?1",
             params![thread, millis()],
         )?;
@@ -1943,7 +1960,7 @@ impl Activity {
         } else {
             derive_title(title)
         };
-        self.connection.execute(
+        self.connection.run(
             "UPDATE threads SET title=?2, titled=?3, updated_at=?4
              WHERE id=?1 AND (?3=1 OR titled=0)",
             params![thread, title, i64::from(from_user), millis()],
@@ -1955,7 +1972,7 @@ impl Activity {
     /// after what it was started to do.
     fn autotitle(&self, thread: &str, text: &str) -> Result<()> {
         let title = derive_title(text);
-        self.connection.execute(
+        self.connection.run(
             "UPDATE threads SET title=?2 WHERE id=?1 AND title=''",
             params![thread, title],
         )?;
@@ -1964,14 +1981,14 @@ impl Activity {
 
     /// The lead's plan, as `set_plan` wrote it.
     pub fn set_management(&self, thread: &str, management: &str) -> Result<()> {
-        self.connection.execute(
+        self.connection.run(
             "UPDATE threads SET management=?2, updated_at=?3 WHERE id=?1",
             params![thread, management, millis()],
         )?;
         Ok(())
     }
     pub(crate) fn clear_management(&self, thread: &str) -> Result<()> {
-        self.connection.execute(
+        self.connection.run(
             "UPDATE threads SET management=NULL WHERE id=?1 AND management IS NOT NULL",
             [thread],
         )?;
@@ -1980,7 +1997,7 @@ impl Activity {
     /// A side seat is a future owned by the foreground turn. A dropped future cannot
     /// emit its final event. Do not touch background helpers, which can outlive the turn.
     pub fn reconcile_side_seats(&self, thread: &str) -> Result<usize> {
-        Ok(self.connection.execute(
+        Ok(self.connection.run(
             "UPDATE seats SET state='cancelled', ended_at=(SELECT ended_at FROM turns WHERE id=seats.turn_id)
              WHERE lead=0 AND background=0 AND ended_at IS NULL
                AND state IN ('choosing','starting','working','asking','checking')
@@ -1993,7 +2010,7 @@ impl Activity {
     pub fn management(&self, thread: &str) -> Result<Option<String>> {
         Ok(self
             .connection
-            .query_row(
+            .one(
                 "SELECT management FROM threads WHERE id=?1 AND management IS NOT NULL",
                 [thread],
                 |r| r.get(0),
@@ -2004,7 +2021,7 @@ impl Activity {
     /// A merge trial the moment it starts, so its row is dated from then and a client can show
     /// it running; `record_merge` fills the row in when it ends and keeps that date.
     pub fn merge_started(&self, thread: &str, id: &str, workspace: &str, n: usize) -> Result<()> {
-        self.connection.execute(
+        self.connection.run(
             "INSERT OR IGNORE INTO merges (id, thread_id, workspace, n, state, trial, created_at,
                 updated_at) VALUES (?1,?2,?3,?4,'running','{}',?5,?5)",
             params![id, thread, workspace, n as i64, millis()],
@@ -2015,7 +2032,7 @@ impl Activity {
     /// A merge trial as it stands, written whole each time it changes.
     pub fn record_merge(&self, thread: &str, trial: &crate::merge::Trial) -> Result<()> {
         let state = serde_json::to_value(&trial.state)?;
-        self.connection.execute(
+        self.connection.run(
             "INSERT INTO merges (id, thread_id, workspace, n, state, trial, created_at, updated_at)
              VALUES (?1,?2,?3,?4,?5,?6,?7,?7)
              ON CONFLICT(thread_id, id) DO UPDATE SET state=excluded.state, trial=excluded.trial,
@@ -2035,7 +2052,7 @@ impl Activity {
     pub fn merges(&self, thread: &str) -> Result<Vec<crate::merge::Trial>> {
         let mut statement = self
             .connection
-            .prepare("SELECT trial FROM merges WHERE thread_id=?1 ORDER BY created_at")?;
+            .prepare_cached("SELECT trial FROM merges WHERE thread_id=?1 ORDER BY created_at")?;
         let rows = statement.query_map([thread], |r| r.get::<_, String>(0))?;
         let mut trials = vec![];
         for row in rows {
@@ -2055,7 +2072,7 @@ impl Activity {
     ) -> Result<String> {
         // The review token returned by start_team identifies this exact checkout.
         let id = workspace.id.unwrap_or_else(uuid::Uuid::new_v4).to_string();
-        self.connection.execute(
+        self.connection.run(
             "INSERT INTO workspaces (id, thread_id, name, title, root, base, seat_id, state,
                 created_at) VALUES (?1,?2,?3,?4,?5,?6,?7,'open',?8)",
             params![
@@ -2079,7 +2096,7 @@ impl Activity {
         thread: &str,
         closed: &crate::workspaces::Closed,
     ) -> Result<bool> {
-        let changed = self.connection.execute(
+        let changed = self.connection.run(
             "UPDATE workspaces SET state=?3, closed=?4, closed_at=?5
              WHERE id=(SELECT id FROM workspaces WHERE thread_id=?1 AND name=?2 AND state='open'
                        ORDER BY created_at DESC LIMIT 1)",
@@ -2102,7 +2119,7 @@ impl Activity {
         closed: &crate::workspaces::Closed,
     ) -> Result<bool> {
         let worktree = worktree.display().to_string();
-        let changed = self.connection.execute(
+        let changed = self.connection.run(
             "UPDATE workspaces SET state=?2, closed=?3, closed_at=?4
              WHERE state='open' AND (root=?1 OR root LIKE ?1 || '/%')",
             params![
@@ -2129,7 +2146,7 @@ impl Activity {
         };
         let workspaces = self
             .connection
-            .prepare(
+            .prepare_cached(
                 "SELECT workspace_id, name, title, root, base, state, closed, created_at,
                         closed_at, seat_id, seat_state, agent, model, reasoning, started_at,
                         ended_at, usage, reported, doing, trial_id, trial_state, trials,
@@ -2167,7 +2184,7 @@ impl Activity {
             .collect::<rusqlite::Result<_>>()?;
         let merges = self
             .connection
-            .prepare(
+            .prepare_cached(
                 "SELECT merge_id, workspace, n, state, files, overlap, conflicts, checks, error,
                         created_at, updated_at
                  FROM v_merges WHERE thread_id=?1 ORDER BY created_at",
@@ -2202,7 +2219,7 @@ impl Activity {
     /// What was said in a thread, as (user, agent) pairs per turn, oldest first: what a fresh
     /// session of an agent without `session/load` is told the conversation was.
     pub fn transcript(&self, thread: &str) -> Result<Vec<(String, String)>> {
-        let mut statement = self.connection.prepare(
+        let mut statement = self.connection.prepare_cached(
             "SELECT i.turn_id, i.kind, i.text FROM items i JOIN turns t ON t.id=i.turn_id
              WHERE i.thread_id=?1
                AND ((t.brain_check=0 AND (i.kind='user_message'
@@ -2254,7 +2271,7 @@ impl Activity {
     }
 
     pub(crate) fn save_hold(&self, thread: &str, wake: i64, request: &str) -> Result<i64> {
-        Ok(self.connection.query_row(
+        Ok(self.connection.one(
             "INSERT INTO holds (thread_id, wake, request, created_at) VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT(thread_id) DO UPDATE SET wake=excluded.wake, request=excluded.request,
                 created_at=max(holds.created_at+1, excluded.created_at) RETURNING created_at",
@@ -2267,7 +2284,7 @@ impl Activity {
     pub(crate) fn hold_since(&self, thread: &str) -> Result<Option<i64>> {
         Ok(self
             .connection
-            .query_row(
+            .one(
                 "SELECT created_at FROM holds WHERE thread_id=?1",
                 [thread],
                 |row| row.get(0),
@@ -2283,7 +2300,7 @@ impl Activity {
     pub(crate) fn saved_hold(&self, thread: &str) -> Result<Option<(i64, String, i64)>> {
         Ok(self
             .connection
-            .query_row(
+            .one(
                 "SELECT wake, request, created_at FROM holds WHERE thread_id=?1",
                 [thread],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
@@ -2300,7 +2317,7 @@ impl Activity {
         text: &str,
     ) -> Result<(String, Option<String>, bool)> {
         let legacy_input = turn.is_none().then(|| bounded_tail(text, MAX_TEXT).0);
-        self.connection.query_row(
+        self.connection.one(
             "SELECT t.id, t.origin, EXISTS (
                 SELECT 1 FROM seats s WHERE s.turn_id=t.id AND s.lead=1 AND s.read_only=1
              ) FROM turns t
@@ -2325,7 +2342,7 @@ impl Activity {
     ) -> Result<bool> {
         let tx = self.connection.unchecked_transaction()?;
         if let Some(since) = since
-            && tx.execute(
+            && tx.run(
                 "DELETE FROM holds WHERE thread_id=?1 AND created_at=?2",
                 params![thread, since],
             )? == 0
@@ -2334,7 +2351,7 @@ impl Activity {
         }
         let resumed = match turn {
             Some(turn) => {
-                tx.execute(
+                tx.run(
                     "UPDATE turns SET state='running', host_id=?3, ended_at=NULL
                      WHERE id=?2 AND thread_id=?1 AND source!='acp' AND state IN ('failed','interrupted')
                        AND NOT EXISTS(SELECT 1 FROM stop_requests WHERE turn_id=?2)",
@@ -2358,27 +2375,27 @@ impl Activity {
 
     fn cancel_hold_in_transaction(&self, thread: &str, since: Option<i64>) -> Result<bool> {
         let tx = &self.connection;
-        let turn: Option<Option<String>> = tx.query_row(
+        let turn: Option<Option<String>> = tx.one(
             "DELETE FROM holds WHERE thread_id=?1 AND (?2 IS NULL OR created_at=?2)
              RETURNING CASE WHEN json_valid(request) THEN CAST(json_extract(request, '$.checkpoint.turn') AS TEXT) END",
             params![thread, since], |row| row.get(0)
         ).optional()?;
         let Some(turn) = turn else { return Ok(false) };
         if let Some(turn) = turn {
-            tx.execute(
+            tx.run(
                 "UPDATE turns SET state='interrupted', ended_at=?3
                  WHERE id=?1 AND thread_id=?2 AND state IN ('running','failed')",
                 params![turn, thread, millis()],
             )?;
             // A deliberate cancellation should not generate an incident
             // notification. Account for any work already performed.
-            tx.execute(
+            tx.run(
                 "UPDATE firings SET settled=1, tokens=?2 WHERE turn_id=?1 AND settled=0
                  AND EXISTS(SELECT 1 FROM turns WHERE id=?1 AND thread_id=?3 AND state='interrupted')",
                 params![turn, self.turn_tokens(&turn)?, thread],
             )?;
         }
-        tx.execute(
+        tx.run(
             "UPDATE threads SET updated_at=?2 WHERE id=?1",
             params![thread, millis()],
         )?;
@@ -2388,13 +2405,13 @@ impl Activity {
     /// Gives up the request `thread` holds, if it holds one.
     pub fn clear_hold(&self, thread: &str) -> Result<()> {
         self.connection
-            .execute("DELETE FROM holds WHERE thread_id=?1", [thread])?;
+            .run("DELETE FROM holds WHERE thread_id=?1", [thread])?;
         Ok(())
     }
 
     /// Recent user requests, including turns interrupted before an agent answered.
     pub fn recent_user_requests(&self, thread: &str) -> Result<Vec<(String, String)>> {
-        let mut query = self.connection.prepare(
+        let mut query = self.connection.prepare_cached(
             "SELECT i.turn_id, i.text FROM items i JOIN turns t ON t.id=i.turn_id
              WHERE i.thread_id=?1 AND i.kind='user_message' AND t.origin IS NULL
                AND i.id=(SELECT min(u.id) FROM items u WHERE u.turn_id=t.id AND u.kind='user_message')
@@ -2405,7 +2422,7 @@ impl Activity {
     }
 
     pub fn user_corrections(&self, turn: &str) -> Result<String> {
-        let mut query = self.connection.prepare(
+        let mut query = self.connection.prepare_cached(
             "SELECT text FROM items WHERE turn_id=?1 AND kind='note' AND key='user_correction'
              ORDER BY id DESC LIMIT 64",
         )?;
@@ -2419,7 +2436,7 @@ impl Activity {
     }
 
     pub fn set_continuation(&self, thread: &str, continuation: Option<&str>) -> Result<()> {
-        self.connection.execute(
+        self.connection.run(
             "UPDATE threads SET continuation=?2, updated_at=?3 WHERE id=?1",
             params![thread, continuation, millis()],
         )?;
@@ -2475,18 +2492,18 @@ impl Activity {
     ) -> Result<String> {
         let id = uuid::Uuid::new_v4().to_string();
         let at = millis();
-        let ordinal: i64 = self.connection.query_row(
+        let ordinal: i64 = self.connection.one(
             "SELECT COALESCE(max(ordinal),0)+1 FROM turns WHERE thread_id=?1",
             [thread],
             |r| r.get(0),
         )?;
-        self.connection.execute(
+        self.connection.run(
             "INSERT INTO turns (id, thread_id, ordinal, state, source, steps, created_at)
              VALUES (?1,?2,?3,'queued',?4,?5,?6)",
             params![id, thread, ordinal, source, steps, at],
         )?;
         let (text, truncated) = bounded_tail(text, MAX_TEXT);
-        self.connection.execute(
+        self.connection.run(
             "INSERT INTO items (thread_id, turn_id, kind, text, data, truncated, created_at, updated_at)
              VALUES (?1,?2,'user_message',?3,?4,?5,?6,?6)",
             params![
@@ -2499,7 +2516,7 @@ impl Activity {
                 at
             ],
         )?;
-        self.connection.execute(
+        self.connection.run(
             "UPDATE threads SET updated_at=?2 WHERE id=?1",
             params![thread, at],
         )?;
@@ -2510,7 +2527,7 @@ impl Activity {
     /// Takes a queued turn. The row count decides who won, so two hosts racing for one thread
     /// cannot both run it.
     pub fn claim_turn(&self, turn: &str, host: &str) -> Result<bool> {
-        Ok(self.connection.execute(
+        Ok(self.connection.run(
             "UPDATE turns SET state='running', host_id=?2, started_at=?3
              WHERE id=?1 AND state='queued'",
             params![turn, host, millis()],
@@ -2522,7 +2539,7 @@ impl Activity {
     pub fn absorb_queued(&self, turn: &str) -> Result<()> {
         // A host has claimed the row by the time the console holds the message; nothing has
         // run under it while it has no seat.
-        self.connection.execute(
+        self.connection.run(
             "DELETE FROM turns WHERE id=?1 AND state IN ('queued','running')
                AND NOT EXISTS (SELECT 1 FROM seats WHERE turn_id=?1)",
             [turn],
@@ -2542,7 +2559,7 @@ impl Activity {
         let done = !matches!(state, TurnState::Queued | TurnState::Running);
         // An interrupt can win just after the host saved a hold and before
         // it writes the attempt's failure. Preserve the person's cancellation.
-        self.connection.execute(
+        self.connection.run(
             "UPDATE turns SET state=?2, ended_at=CASE WHEN ?3 THEN ?4 ELSE ended_at END
              WHERE id=?1 AND NOT (state='interrupted' AND ?2='failed')",
             params![turn, state.key(), done, millis()],
@@ -2559,7 +2576,7 @@ impl Activity {
         shape: Option<&str>,
         descriptor: Option<&str>,
     ) -> Result<()> {
-        self.connection.execute(
+        self.connection.run(
             "UPDATE turns SET shape=COALESCE(shape, ?2), descriptor=COALESCE(descriptor, ?3)
              WHERE id=?1",
             params![turn, shape, descriptor],
@@ -2579,7 +2596,7 @@ impl Activity {
         workspace: Option<&Path>,
     ) -> Result<String> {
         let id = uuid::Uuid::new_v4().to_string();
-        self.connection.execute(
+        self.connection.run(
             "INSERT INTO seats (id, turn_id, ordinal, role, lead, read_only, phase, workspace,
                 state, started_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,'choosing',?9)",
             params![
@@ -2609,7 +2626,7 @@ impl Activity {
         wave: Option<usize>,
         part: Option<&str>,
     ) -> Result<()> {
-        self.connection.execute(
+        self.connection.run(
             "UPDATE seats SET stage=?2, wave=?3, part_id=?4 WHERE id=?1",
             params![seat, stage as i64, wave.map(|w| w as i64), part],
         )?;
@@ -2621,7 +2638,7 @@ impl Activity {
             state,
             SeatState::Done | SeatState::Failed | SeatState::Cancelled
         );
-        self.connection.execute(
+        self.connection.run(
             "UPDATE seats SET state=?2, ended_at=CASE WHEN ?3 THEN ?4 ELSE ended_at END WHERE id=?1",
             params![seat, state.key(), done, millis()],
         )?;
@@ -2636,7 +2653,7 @@ impl Activity {
         background: bool,
         origin: &str,
     ) -> Result<()> {
-        self.connection.execute(
+        self.connection.run(
             "UPDATE seats SET title=?2, background=?3, origin=?4 WHERE id=?1",
             params![seat, title, i64::from(background), origin],
         )?;
@@ -2645,7 +2662,7 @@ impl Activity {
 
     /// What a background seat handed back, bounded by the caller.
     pub fn seat_result(&self, seat: &str, result: &str) -> Result<()> {
-        self.connection.execute(
+        self.connection.run(
             "UPDATE seats SET result=?2 WHERE id=?1",
             params![seat, result],
         )?;
@@ -2654,7 +2671,7 @@ impl Activity {
 
     /// The route the user pinned for a thread; what its host starts from next time.
     pub fn set_overrides(&self, thread: &str, overrides: &crate::types::Overrides) -> Result<()> {
-        self.connection.execute(
+        self.connection.run(
             "UPDATE threads SET overrides=?2 WHERE id=?1",
             params![thread, serde_json::to_string(overrides)?],
         )?;
@@ -2685,7 +2702,7 @@ impl Activity {
     /// How far the conversation takes each request: what a client chose, or what its console last
     /// set. The host reads it and moves its session there (`chat::host`).
     pub fn set_level(&self, thread: &str, level: crate::types::Level) -> Result<()> {
-        self.connection.execute(
+        self.connection.run(
             "UPDATE threads SET level=?2 WHERE id=?1 AND level IS NOT ?2",
             params![thread, level.key()],
         )?;
@@ -2695,7 +2712,7 @@ impl Activity {
     pub fn level(&self, thread: &str) -> Result<Option<String>> {
         Ok(self
             .connection
-            .query_row("SELECT level FROM threads WHERE id=?1", [thread], |r| {
+            .one("SELECT level FROM threads WHERE id=?1", [thread], |r| {
                 r.get::<_, Option<String>>(0)
             })
             .optional()?
@@ -2704,7 +2721,7 @@ impl Activity {
 
     /// Marks a turn Orochi wrote rather than someone typed.
     pub fn turn_origin(&self, turn: &str, origin: &str) -> Result<()> {
-        self.connection.execute(
+        self.connection.run(
             "UPDATE turns SET origin=?2 WHERE id=?1",
             params![turn, origin],
         )?;
@@ -2714,7 +2731,7 @@ impl Activity {
     /// Seats still working under a live host, oldest first.
     /// The agents the lead works with in a conversation, running ones first.
     pub fn members(&self, thread: &str) -> Result<Vec<Member>> {
-        let mut statement = self.connection.prepare(
+        let mut statement = self.connection.prepare_cached(
             "SELECT thread_id, name, seat_id, role, read_only, state, live, agent, provider, model,
                     reasoning, doing, reported, title, started_at, ended_at, seats, replies,
                     last_reply_at, workspace_state, trial_state, needs, manager, org_role,
@@ -2802,14 +2819,14 @@ impl Activity {
                 "That name is already used in this conversation.",
             );
         }
-        tx.execute(
+        tx.run(
             "INSERT INTO ui_state (thread_id, member_names)
              VALUES (?1,json_object(?2,?3))
              ON CONFLICT(thread_id) DO UPDATE SET
                  member_names=json_patch(ui_state.member_names,json_object(?2,?3))",
             params![thread, key, name],
         )?;
-        tx.execute(
+        tx.run(
             "INSERT INTO changes(tbl,row,thread_id,at) VALUES ('ui_state',?1,?1,?2)",
             params![thread, millis()],
         )?;
@@ -2819,7 +2836,7 @@ impl Activity {
 
     /// Mentions of the user nobody has seen yet, for one conversation or for all.
     pub fn mentions(&self, thread: Option<&str>) -> Result<Vec<Mention>> {
-        let mut statement = self.connection.prepare(
+        let mut statement = self.connection.prepare_cached(
             "SELECT message_id, thread_id, project_id, thread_title, project, who, member, parent,
                     text, at FROM v_mentions WHERE (?1 IS NULL OR thread_id=?1)
              ORDER BY message_id",
@@ -2843,7 +2860,7 @@ impl Activity {
 
     /// The user has read what this conversation's agents said to them up to now.
     pub fn see_mentions(&self, thread: &str) -> Result<()> {
-        self.connection.execute(
+        self.connection.run(
             "INSERT INTO ui_state (thread_id, seen_mention)
              VALUES (?1, COALESCE((SELECT max(id) FROM messages WHERE thread_id=?1), 0))
              ON CONFLICT(thread_id) DO UPDATE SET seen_mention=excluded.seen_mention",
@@ -2855,7 +2872,7 @@ impl Activity {
     /// Names a seat as the member it is, and the seat of that member it continues. A member is
     /// a name within one conversation: every seat that ran under it is the same thread.
     pub fn seat_member(&self, seat: &str, member: &str, continues: Option<&str>) -> Result<()> {
-        self.connection.execute(
+        self.connection.run(
             "UPDATE seats SET member=?2, continues=?3 WHERE id=?1",
             params![seat, member, continues],
         )?;
@@ -2864,7 +2881,7 @@ impl Activity {
 
     /// Where a member sits in the organization: the lead that hired it and the role.
     pub fn seat_org(&self, seat: &str, manager: Option<&str>, role: Option<&str>) -> Result<()> {
-        self.connection.execute(
+        self.connection.run(
             "UPDATE seats SET manager=?2, org_role=?3 WHERE id=?1",
             params![seat, manager, role],
         )?;
@@ -2873,7 +2890,7 @@ impl Activity {
 
     /// How to resume a member: what its last seat said it ran and the session it left.
     pub fn seat_continuation(&self, seat: &str, continuation: &serde_json::Value) -> Result<()> {
-        self.connection.execute(
+        self.connection.run(
             "UPDATE seats SET continuation=?2 WHERE id=?1",
             params![seat, continuation.to_string()],
         )?;
@@ -2884,7 +2901,7 @@ impl Activity {
     /// continued member has of its earlier work when its agent cannot load the session.
     pub fn member_history(&self, thread: &str, member: &str, chars: usize) -> Result<String> {
         let mut lines: Vec<(i64, String)> = vec![];
-        let mut messages = self.connection.prepare(
+        let mut messages = self.connection.prepare_cached(
             "SELECT sent_at, sender_name, body FROM messages
              WHERE thread_id=?1 AND lower(member)=lower(?2) ORDER BY id",
         )?;
@@ -2898,7 +2915,7 @@ impl Activity {
             let (at, who, body) = row?;
             lines.push((at, format!("{who}: {body}")));
         }
-        let mut reports = self.connection.prepare(
+        let mut reports = self.connection.prepare_cached(
             "SELECT s.started_at / 1000, s.result FROM seats s JOIN turns t ON t.id=s.turn_id
              WHERE t.thread_id=?1 AND lower(s.member)=lower(?2) AND s.result IS NOT NULL
              ORDER BY s.started_at",
@@ -2922,7 +2939,7 @@ impl Activity {
     pub fn thread_sandbox(&self, thread: &str) -> Result<Option<String>> {
         Ok(self
             .connection
-            .query_row("SELECT sandbox FROM threads WHERE id=?1", [thread], |r| {
+            .one("SELECT sandbox FROM threads WHERE id=?1", [thread], |r| {
                 r.get(0)
             })
             .optional()?
@@ -2930,7 +2947,7 @@ impl Activity {
     }
 
     pub fn set_thread_sandbox(&self, thread: &str, mode: Option<&str>) -> Result<()> {
-        self.connection.execute(
+        self.connection.run(
             "UPDATE threads SET sandbox=?2 WHERE id=?1",
             params![thread, mode],
         )?;
@@ -2939,7 +2956,7 @@ impl Activity {
 
     /// The mailbox room a conversation's posts are written to.
     pub fn thread_project(&self, thread: &str) -> Result<String> {
-        Ok(self.connection.query_row(
+        Ok(self.connection.one(
             "SELECT project_id FROM threads WHERE id=?1",
             [thread],
             |r| r.get(0),
@@ -2950,7 +2967,7 @@ impl Activity {
     /// what it did, as plain lines — what `orochi threads show --member` prints.
     pub fn member_thread(&self, thread: &str, member: &str) -> Result<Vec<MemberLine>> {
         let mut lines: Vec<MemberLine> = vec![];
-        let mut messages = self.connection.prepare(
+        let mut messages = self.connection.prepare_cached(
             "SELECT sent_at * 1000, sender_name, body, via FROM messages
              WHERE thread_id=?1 AND lower(member)=lower(?2) ORDER BY id",
         )?;
@@ -2968,7 +2985,7 @@ impl Activity {
         })? {
             lines.push(row?);
         }
-        let mut items = self.connection.prepare(
+        let mut items = self.connection.prepare_cached(
             "SELECT created_at, kind, text, role FROM v_timeline
              WHERE thread_id=?1 AND lower(member)=lower(?2)
                AND kind IN ('agent_message','tool_call') ORDER BY seq",
@@ -3003,7 +3020,7 @@ impl Activity {
     /// thread is for that member; a post in the channel is for each member it mentions, and is
     /// marked as written in the channel so the member answers there.
     pub fn unheard_notes(&self, thread: &str) -> Result<Vec<(i64, String, String, bool)>> {
-        let mut statement = self.connection.prepare(
+        let mut statement = self.connection.prepare_cached(
             "SELECT id, member, body, recipient_name='channel' FROM messages
              WHERE thread_id=?1 AND via='user' AND recipient='-' AND member IS NOT NULL
              UNION
@@ -3030,7 +3047,7 @@ impl Activity {
     /// Whether anything of a conversation is under way: a turn, an agent, a held request or a
     /// question waiting for its answer.
     pub fn occupied(&self, thread: &str) -> Result<bool> {
-        let running: bool = self.connection.query_row(
+        let running: bool = self.connection.one(
             "SELECT EXISTS(SELECT 1 FROM turns WHERE thread_id=?1 AND state='running')",
             [thread],
             |r| r.get(0),
@@ -3046,7 +3063,7 @@ impl Activity {
     /// members' threads, without the text Orochi wrote to hand results back. What a decision
     /// model reads to tell who an unaddressed message is for.
     pub fn recent_said(&self, thread: &str, limit: usize) -> Result<Vec<String>> {
-        let mut statement = self.connection.prepare(
+        let mut statement = self.connection.prepare_cached(
             "SELECT at, who, text FROM (
                SELECT created_at AS at,
                       CASE WHEN kind='user_message' THEN 'user'
@@ -3076,7 +3093,7 @@ impl Activity {
 
     /// Ties an item written before its seat's first attempt to that seat.
     pub fn item_seat(&self, item: i64, seat: &str) -> Result<()> {
-        self.connection.execute(
+        self.connection.run(
             "UPDATE items SET seat_id=?2 WHERE id=?1",
             params![item, seat],
         )?;
@@ -3087,7 +3104,7 @@ impl Activity {
     /// conversation, private exchanges between peers or background work. Bind both
     /// endpoints to attempts on this turn, not to names or wall-clock timestamps.
     pub(crate) fn reports_for_lead(&self, lead: &SeatRef) -> Result<Vec<(String, String)>> {
-        let mut query = self.connection.prepare(
+        let mut query = self.connection.prepare_cached(
             "SELECT s.role, substr(m.body,1,1500) FROM messages m
              JOIN attempts a ON a.peer_id = m.sender
              JOIN seats s ON s.id = a.seat_id
@@ -3114,7 +3131,7 @@ impl Activity {
         );
         Ok(self
             .connection
-            .query_row(
+            .one(
                 "SELECT t.thread_id FROM attempts a
                  JOIN seats s ON s.id = a.seat_id JOIN turns t ON t.id = s.turn_id
                  WHERE a.peer_id GLOB ?1 || '*' ORDER BY a.started_at DESC LIMIT 1",
@@ -3128,7 +3145,7 @@ impl Activity {
     pub fn seat_turn(&self, seat: &str) -> Result<String> {
         Ok(self
             .connection
-            .query_row("SELECT turn_id FROM seats WHERE id=?1", [seat], |r| {
+            .one("SELECT turn_id FROM seats WHERE id=?1", [seat], |r| {
                 r.get(0)
             })?)
     }
@@ -3138,7 +3155,7 @@ impl Activity {
     pub fn in_charge(&self, turn: &str) -> Result<Option<String>> {
         Ok(self
             .connection
-            .query_row(
+            .one(
                 &format!(
                     "SELECT s.member FROM seats s WHERE s.turn_id=?1 AND {IN_CHARGE}
                      ORDER BY s.started_at DESC LIMIT 1"
@@ -3151,7 +3168,7 @@ impl Activity {
 
     /// What a member was asked for, newest first, and the start of what it last answered.
     pub fn member_work(&self, thread: &str, member: &str, limit: usize) -> Result<Vec<String>> {
-        let mut statement = self.connection.prepare(
+        let mut statement = self.connection.prepare_cached(
             "SELECT s.title, s.result FROM seats s JOIN turns t ON t.id=s.turn_id
              WHERE t.thread_id=?1 AND lower(s.member)=lower(?2)
              ORDER BY s.started_at DESC, s.ordinal DESC LIMIT ?3",
@@ -3176,7 +3193,7 @@ impl Activity {
     /// What the lead was asked for and worked on itself, newest first: the turns in which its
     /// own seat used a tool. What was only talked over is nobody's work.
     pub fn lead_work(&self, thread: &str, limit: usize) -> Result<Vec<String>> {
-        let mut statement = self.connection.prepare(
+        let mut statement = self.connection.prepare_cached(
             "SELECT (SELECT u.text FROM items u WHERE u.turn_id=t.id AND u.kind='user_message'
                       ORDER BY u.id LIMIT 1)
              FROM turns t
@@ -3198,7 +3215,7 @@ impl Activity {
 
     /// What a seat was for and whether it wrote, so a continuation asks for the same.
     pub fn seat_title_and_write(&self, seat: &str) -> Result<(String, bool)> {
-        Ok(self.connection.query_row(
+        Ok(self.connection.one(
             "SELECT COALESCE(title, role), read_only=0 FROM seats WHERE id=?1",
             [seat],
             |r| Ok((r.get(0)?, r.get::<_, i64>(1)? != 0)),
@@ -3208,7 +3225,7 @@ impl Activity {
     /// Marks a note as taken up, so it is not continued twice.
     pub fn heard_note(&self, id: i64) -> Result<()> {
         self.connection
-            .execute("UPDATE messages SET recipient='-heard' WHERE id=?1", [id])?;
+            .run("UPDATE messages SET recipient='-heard' WHERE id=?1", [id])?;
         Ok(())
     }
 
@@ -3220,7 +3237,7 @@ impl Activity {
     ) -> Result<Option<(String, Option<serde_json::Value>)>> {
         Ok(self
             .connection
-            .query_row(
+            .one(
                 "SELECT s.id, s.continuation FROM seats s JOIN turns t ON t.id=s.turn_id
                  WHERE t.thread_id=?1 AND lower(s.member)=lower(?2)
                  ORDER BY s.started_at DESC, s.ordinal DESC LIMIT 1",
@@ -3237,7 +3254,7 @@ impl Activity {
     }
 
     pub fn live_seats(&self) -> Result<Vec<LiveSeat>> {
-        let mut statement = self.connection.prepare(
+        let mut statement = self.connection.prepare_cached(
             "SELECT seat_id, thread_id, project_id, turn_id, ordinal, role, lead, read_only,
                     title, background, state, started_at, agent, model, doing, usage,
                     host_pid, host_start, provider
@@ -3284,7 +3301,7 @@ impl Activity {
     /// Every agent a seat's CLI is running inside a `Task` right now, across threads, under a
     /// host that is still alive — read with `live_seats`, whose rows these hang under.
     pub fn live_tasks(&self) -> Result<Vec<LiveTask>> {
-        let mut statement = self.connection.prepare(
+        let mut statement = self.connection.prepare_cached(
             "SELECT item_id, thread_id, project_id, turn_id, seat_id, role, key, title,
                     started_at, calls, doing, host_pid, host_start
              FROM v_live_tasks ORDER BY started_at, item_id",
@@ -3332,7 +3349,7 @@ impl Activity {
         }
         let mut hits: Vec<SearchHit> = vec![];
         let like = format!("%{}%", query.trim().replace('%', "\\%").replace('_', "\\_"));
-        let mut statement = self.connection.prepare(
+        let mut statement = self.connection.prepare_cached(
             "SELECT t.id, t.title, p.name FROM threads t JOIN projects p ON p.id=t.project_id
              WHERE t.title LIKE ?1 ESCAPE '\\' ORDER BY t.updated_at DESC LIMIT ?2",
         )?;
@@ -3351,7 +3368,7 @@ impl Activity {
             .map(|word| format!("\"{word}\"*"))
             .collect::<Vec<_>>()
             .join(" ");
-        let mut statement = self.connection.prepare(
+        let mut statement = self.connection.prepare_cached(
             "SELECT s.thread_id, t.title, p.name,
                     snippet(search, 0, '[', ']', '…', 12)
              FROM search s JOIN threads t ON t.id=s.thread_id JOIN projects p ON p.id=t.project_id
@@ -3389,12 +3406,12 @@ impl Activity {
             &self.connection,
             rusqlite::TransactionBehavior::Immediate,
         )?;
-        let n: i64 = tx.query_row(
+        let n: i64 = tx.one(
             "SELECT COALESCE(max(n),0)+1 FROM attempts WHERE seat_id=?1",
             [seat],
             |r| r.get(0),
         )?;
-        tx.execute(
+        tx.run(
             "INSERT INTO attempts (id, seat_id, n, agent, provider, model, reasoning, mode,
                 resumed, considered, started_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
             params![
@@ -3416,7 +3433,7 @@ impl Activity {
     }
 
     pub fn attempt_session(&self, attempt: &str, session: &str, peer: Option<&str>) -> Result<()> {
-        self.connection.execute(
+        self.connection.run(
             "UPDATE attempts SET acp_session_id=?2, peer_id=COALESCE(?3, peer_id) WHERE id=?1",
             params![attempt, session, peer],
         )?;
@@ -3432,7 +3449,7 @@ impl Activity {
         mode: Option<&str>,
         resumed: bool,
     ) -> Result<()> {
-        self.connection.execute(
+        self.connection.run(
             "UPDATE attempts SET acp_session_id=?2, mode=?3, resumed=?4 WHERE id=?1",
             params![attempt, session, mode, resumed],
         )?;
@@ -3452,7 +3469,7 @@ impl Activity {
         checks: Option<&str>,
         usage: Option<&crate::types::Usage>,
     ) -> Result<()> {
-        self.connection.execute(
+        self.connection.run(
             "UPDATE attempts SET run_id=COALESCE(?2, run_id), outcome=?3, error_kind=?4,
                 error=?5, checks=?6, usage=?7, ended_at=?8 WHERE id=?1",
             params![
@@ -3489,21 +3506,21 @@ impl Activity {
             && let Some(attempt) = attempt
             && let Some(id) = self
                 .connection
-                .query_row(
+                .one(
                     "SELECT id FROM items WHERE attempt_id=?1 AND kind=?2 ORDER BY id DESC LIMIT 1",
                     params![attempt, kind.key()],
                     |r| r.get::<_, i64>(0),
                 )
                 .optional()?
         {
-            self.connection.execute(
+            self.connection.run(
                 "UPDATE items SET text=?2, data=?3, status=?4, truncated=?5, updated_at=?6 WHERE id=?1",
                 params![id, text, data, status, i64::from(truncated), at],
             )?;
             self.touch(thread)?;
             return Ok(id);
         }
-        self.connection.execute(
+        self.connection.run(
             "INSERT INTO items (thread_id, turn_id, attempt_id, kind, status, key, text, data,
                 truncated, created_at, updated_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?10)",
             params![
@@ -3527,7 +3544,7 @@ impl Activity {
     /// Grows a streaming row. The head is kept, because a reply is read from the top; a
     /// stream that will not stop is clipped rather than allowed to fill the disk.
     pub fn append(&self, item: i64, chunk: &str) -> Result<()> {
-        self.connection.execute(
+        self.connection.run(
             "UPDATE items SET text=substr(text || ?2, 1, ?3),
                 truncated=CASE WHEN length(text)+length(?2) > ?3 THEN 1 ELSE truncated END,
                 updated_at=?4 WHERE id=?1",
@@ -3537,7 +3554,7 @@ impl Activity {
     }
 
     pub fn item_status(&self, item: i64, status: &str) -> Result<()> {
-        self.connection.execute(
+        self.connection.run(
             "UPDATE items SET status=?2, updated_at=?3 WHERE id=?1",
             params![item, status, millis()],
         )?;
@@ -3550,7 +3567,7 @@ impl Activity {
     /// the same name is the same row, where an update to a tool call is merged.
     pub fn replace_item(&self, item: i64, text: &str, data: &str) -> Result<()> {
         let (text, truncated) = bounded_tail(text, MAX_TEXT);
-        self.connection.execute(
+        self.connection.run(
             "UPDATE items SET text=?2, data=?3, truncated=?4, updated_at=?5 WHERE id=?1",
             params![item, text, data, i64::from(truncated), millis()],
         )?;
@@ -3560,7 +3577,7 @@ impl Activity {
     pub fn tool_item(&self, attempt: &str, key: &str) -> Result<Option<i64>> {
         Ok(self
             .connection
-            .query_row(
+            .one(
                 "SELECT id FROM items WHERE attempt_id=?1 AND key=?2",
                 params![attempt, key],
                 |r| r.get(0),
@@ -3570,7 +3587,7 @@ impl Activity {
 
     /// The shell command a call ran, where it ran and when it began; none for any other call.
     pub fn command_of(&self, item: i64) -> Result<Option<(String, Option<String>, i64)>> {
-        let (data, began): (Option<String>, i64) = self.connection.query_row(
+        let (data, began): (Option<String>, i64) = self.connection.one(
             "SELECT json_extract(data,'$.raw_input'), created_at FROM items WHERE id=?1",
             [item],
             |r| Ok((r.get(0)?, r.get(1)?)),
@@ -3606,7 +3623,7 @@ impl Activity {
         data: Option<&str>,
     ) -> Result<()> {
         let bounded = text.map(|t| bounded_tail(t, MAX_TEXT));
-        self.connection.execute(
+        self.connection.run(
             "UPDATE items SET status=COALESCE(?2, status), text=COALESCE(?3, text),
                 data=CASE WHEN ?4 IS NULL THEN data
                      ELSE json_patch(COALESCE(data,'{}'), ?4) END,
@@ -3654,7 +3671,7 @@ impl Activity {
             .filter(|l| l.starts_with('-') && !l.starts_with("---"))
             .count();
         let (patch, truncated) = bounded_tail(&diff, MAX_PATCH);
-        self.connection.execute(
+        self.connection.run(
             "INSERT INTO patches (item_id, turn_id, path, change, added, removed, patch, truncated)
              VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
             params![
@@ -3676,7 +3693,7 @@ impl Activity {
     pub fn latest_thread(&self, repository_id: &str) -> Result<Option<String>> {
         Ok(self
             .connection
-            .query_row(
+            .one(
                 "SELECT id FROM threads WHERE repository_id=?1 AND archived_at IS NULL
                  AND origin IN ('console','desktop') ORDER BY updated_at DESC LIMIT 1",
                 [repository_id],
@@ -3690,7 +3707,7 @@ impl Activity {
     pub fn next_queued(&self, thread: &str) -> Result<Option<(String, String, Vec<PathBuf>)>> {
         let row: Option<(String, String, Option<String>)> = self
             .connection
-            .query_row(
+            .one(
                 "SELECT t.id,
                     COALESCE((SELECT i.text FROM items i WHERE i.turn_id=t.id
                         AND i.kind='user_message' ORDER BY i.id LIMIT 1), ''),
@@ -3718,7 +3735,7 @@ impl Activity {
     pub fn continuation(&self, thread: &str) -> Result<Option<serde_json::Value>> {
         Ok(self
             .connection
-            .query_row(
+            .one(
                 "SELECT continuation FROM threads WHERE id=?1 AND continuation IS NOT NULL",
                 [thread],
                 |r| r.get::<_, String>(0),
@@ -3730,7 +3747,7 @@ impl Activity {
     pub fn thread_settings(&self, thread: &str) -> Result<Option<(String, String, String)>> {
         Ok(self
             .connection
-            .query_row(
+            .one(
                 "SELECT cwd, overrides, permission FROM threads WHERE id=?1",
                 [thread],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
@@ -3753,7 +3770,7 @@ impl Activity {
     ) -> Result<Option<(String, Option<String>, Option<String>)>> {
         // Asked all the time and hardly ever answered: the lock every writer needs is taken
         // only where there is something to take.
-        if !self.connection.query_row(
+        if !self.connection.one(
             "SELECT EXISTS(SELECT 1 FROM controls WHERE thread_id=?1 AND consumed_at IS NULL)",
             [thread],
             |r| r.get::<_, bool>(0),
@@ -3765,7 +3782,7 @@ impl Activity {
             rusqlite::TransactionBehavior::Immediate,
         )?;
         let next = tx
-            .query_row(
+            .one(
                 "SELECT id, kind, payload, interrupt_turn FROM controls
                  WHERE thread_id=?1 AND consumed_at IS NULL ORDER BY id LIMIT 1",
                 [thread],
@@ -3773,7 +3790,7 @@ impl Activity {
             )
             .optional()?;
         if let Some((id, ..)) = &next {
-            tx.execute(
+            tx.run(
                 "UPDATE controls SET consumed_at=?2 WHERE id=?1",
                 params![id, millis()],
             )?;
@@ -3791,7 +3808,7 @@ impl Activity {
         {
             return self.queue_seat_stop(thread, payload);
         }
-        self.connection.execute(
+        self.connection.run(
             "INSERT INTO controls (thread_id, kind, payload, created_at) VALUES (?1,?2,?3,?4)",
             params![thread, kind, payload, millis()],
         )?;
@@ -3811,7 +3828,7 @@ impl Activity {
         request: &str,
     ) -> Result<String> {
         let id = uuid::Uuid::new_v4().to_string();
-        self.connection.execute(
+        self.connection.run(
             "INSERT INTO prompts (id, thread_id, turn_id, attempt_id, item_id, kind, request,
                 created_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
             params![id, thread, turn, attempt, item, kind, request, millis()],
@@ -3823,7 +3840,7 @@ impl Activity {
     /// Answers one. Whoever gets here first decides: the row count is the race, so a terminal
     /// dialog and a client's card cannot both answer the same question.
     pub fn answer_prompt(&self, id: &str, answer: Option<&str>, by: &str) -> Result<bool> {
-        Ok(self.connection.execute(
+        Ok(self.connection.run(
             "UPDATE prompts SET answer=?2, answered_by=?3, answered_at=?4
              WHERE id=?1 AND answer IS NULL",
             params![id, answer.unwrap_or(""), by, millis()],
@@ -3832,7 +3849,7 @@ impl Activity {
 
     /// How the conversation answers its agents' requests: what its next host starts with.
     pub fn set_permission(&self, thread: &str, permission: &str) -> Result<()> {
-        self.connection.execute(
+        self.connection.run(
             "UPDATE threads SET permission=?2 WHERE id=?1 AND permission IS NOT ?2",
             params![thread, permission],
         )?;
@@ -3845,7 +3862,7 @@ impl Activity {
     pub fn allow_open_requests(&self, thread: &str) -> Result<()> {
         let open = self
             .connection
-            .prepare(
+            .prepare_cached(
                 "SELECT id, request FROM prompts WHERE thread_id=?1 AND answer IS NULL
                  AND kind='permission' AND attempt_id IS NOT NULL",
             )?
@@ -3864,7 +3881,7 @@ impl Activity {
     pub fn prompt_answer(&self, id: &str) -> Result<Option<Option<String>>> {
         Ok(self
             .connection
-            .query_row(
+            .one(
                 "SELECT answer FROM prompts WHERE id=?1 AND answer IS NOT NULL",
                 [id],
                 |r| r.get::<_, String>(0),
@@ -3881,7 +3898,7 @@ impl Activity {
         }
         let cwd: String = self
             .connection
-            .query_row(
+            .one(
                 "SELECT t.cwd FROM threads t JOIN turns tn ON tn.thread_id=t.id WHERE tn.id=?1",
                 [turn],
                 |r| r.get(0),
@@ -3907,14 +3924,14 @@ impl Activity {
         let id = uuid::Uuid::new_v4().to_string();
         let (pid, start) = crate::process::owner_identity()?;
         let at = millis();
-        self.connection.execute(
+        self.connection.run(
             "INSERT INTO hosts (id, pid, start, kind, thread_id, version, started_at, heartbeat_at)
              VALUES (?1,?2,?3,?4,?5,?6,?7,?7)",
             params![id, pid, start, kind, thread, env!("CARGO_PKG_VERSION"), at],
         )?;
         // It started after all: what was said about a start that failed no longer holds.
         if let Some(thread) = thread {
-            self.connection.execute(
+            self.connection.run(
                 "DELETE FROM items WHERE thread_id=?1 AND kind='note'
                    AND json_extract(data,'$.host_failed') IS NOT NULL
                    AND turn_id IN (SELECT id FROM turns WHERE thread_id=?1 AND state='queued')",
@@ -3931,7 +3948,9 @@ impl Activity {
     pub fn host_failed(&self, thread: &str, reason: &str) -> Result<()> {
         let turns: Vec<String> = self
             .connection
-            .prepare("SELECT id FROM turns WHERE thread_id=?1 AND state='queued' ORDER BY ordinal")?
+            .prepare_cached(
+                "SELECT id FROM turns WHERE thread_id=?1 AND state='queued' ORDER BY ordinal",
+            )?
             .query_map([thread], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?;
         let (text, _) = bounded_tail(reason, 600);
@@ -3941,7 +3960,7 @@ impl Activity {
         for turn in turns {
             let said: Option<String> = self
                 .connection
-                .query_row(
+                .one(
                     "SELECT text FROM items WHERE turn_id=?1 AND kind='note'
                        AND json_extract(data,'$.host_failed') IS NOT NULL",
                     [&turn],
@@ -3955,13 +3974,13 @@ impl Activity {
             }
             changed = true;
             if said.is_some() {
-                self.connection.execute(
+                self.connection.run(
                     "UPDATE items SET text=?2, updated_at=?3 WHERE turn_id=?1 AND kind='note'
                        AND json_extract(data,'$.host_failed') IS NOT NULL",
                     params![turn, text, at],
                 )?;
             } else {
-                self.connection.execute(
+                self.connection.run(
                     "INSERT INTO items (thread_id, turn_id, kind, status, text, data, created_at,
                         updated_at) VALUES (?1,?2,'note','failed',?3,?4,?5,?5)",
                     params![thread, turn, text, r#"{"host_failed":true}"#, at],
@@ -3976,7 +3995,7 @@ impl Activity {
 
     /// The main folder of the project a thread belongs to.
     pub fn thread_project_root(&self, thread: &str) -> Result<String> {
-        Ok(self.connection.query_row(
+        Ok(self.connection.one(
             "SELECT p.root FROM threads t JOIN projects p ON p.id=t.project_id WHERE t.id=?1",
             [thread],
             |r| r.get(0),
@@ -3996,12 +4015,12 @@ impl Activity {
     ) -> Result<()> {
         let at = millis();
         let tx = self.connection.unchecked_transaction()?;
-        tx.execute(
+        tx.run(
             "UPDATE threads SET cwd=?2, branch=?3, repository_id=?4, continuation=NULL,
                 updated_at=?5 WHERE id=?1",
             params![thread, to.display().to_string(), branch, repository_id, at],
         )?;
-        tx.execute(
+        tx.run(
             "INSERT INTO items (thread_id, turn_id, kind, text, data, created_at, updated_at)
              SELECT thread_id, id, 'note', ?2, '{\"moved\":true}', ?3, ?3 FROM turns
              WHERE thread_id=?1 AND state='queued'",
@@ -4013,7 +4032,7 @@ impl Activity {
 
     /// Lets a question stand for `secs` more and then be declined by itself.
     pub fn expire_prompt_after(&self, prompt: &str, secs: i64) -> Result<()> {
-        self.connection.execute(
+        self.connection.run(
             "UPDATE prompts SET expires_at=?2 WHERE id=?1 AND answer IS NULL",
             params![prompt, millis() + secs * 1000],
         )?;
@@ -4023,7 +4042,7 @@ impl Activity {
     /// Declines a question whose time has run out. The empty answer is a refusal, and
     /// `answered_by = 'expired'` is how a reader tells it from a person's.
     pub fn expire_prompt(&self, prompt: &str) -> Result<bool> {
-        Ok(self.connection.execute(
+        Ok(self.connection.run(
             "UPDATE prompts SET answer='', answered_by='expired', answered_at=?2
              WHERE id=?1 AND answer IS NULL AND expires_at IS NOT NULL AND expires_at<=?2",
             params![prompt, millis()],
@@ -4032,7 +4051,7 @@ impl Activity {
 
     /// Whether the turn was written by a routine.
     pub fn turn_is_routine(&self, turn: &str) -> Result<bool> {
-        Ok(self.connection.query_row(
+        Ok(self.connection.one(
             "SELECT COALESCE(origin = 'routine', 0) FROM turns WHERE id=?1",
             [turn],
             |r| r.get(0),
@@ -4040,22 +4059,22 @@ impl Activity {
     }
 
     pub(crate) fn acp_turn(&self, turn: &str) -> Result<bool> {
-        Ok(self.connection.query_row(
-            "SELECT source='acp' FROM turns WHERE id=?1",
-            [turn],
-            |r| r.get(0),
-        )?)
+        Ok(self
+            .connection
+            .one("SELECT source='acp' FROM turns WHERE id=?1", [turn], |r| {
+                r.get(0)
+            })?)
     }
 
     pub fn queued_origin(&self, turn: &str) -> Result<Option<String>> {
         Ok(self
             .connection
-            .query_row("SELECT origin FROM turns WHERE id=?1", [turn], |r| r.get(0))?)
+            .one("SELECT origin FROM turns WHERE id=?1", [turn], |r| r.get(0))?)
     }
 
     /// Whether a question in this thread is still waiting for an answer.
     pub fn has_open_prompt(&self, thread: &str) -> Result<bool> {
-        Ok(self.connection.query_row(
+        Ok(self.connection.one(
             "SELECT EXISTS(SELECT 1 FROM prompts WHERE thread_id=?1 AND answer IS NULL)",
             [thread],
             |r| r.get(0),
@@ -4067,7 +4086,7 @@ impl Activity {
     pub fn moved(&self, seen: &mut (i64, u64)) -> bool {
         let now = (
             self.connection
-                .query_row("PRAGMA data_version", [], |r| r.get(0))
+                .one("PRAGMA data_version", [], |r| r.get(0))
                 .unwrap_or(seen.0 + 1),
             self.connection.total_changes(),
         );
@@ -4075,7 +4094,7 @@ impl Activity {
     }
 
     pub fn heartbeat(&self, host: &str) -> Result<()> {
-        self.connection.execute(
+        self.connection.run(
             "UPDATE hosts SET heartbeat_at=?2 WHERE id=?1",
             params![host, millis()],
         )?;
@@ -4084,12 +4103,12 @@ impl Activity {
 
     pub fn unregister_host(&self, host: &str) -> Result<()> {
         let tx = self.connection.unchecked_transaction()?;
-        tx.execute(
+        tx.run(
             "UPDATE turns SET state='interrupted', ended_at=?2
              WHERE host_id=?1 AND state='running'",
             params![host, millis()],
         )?;
-        tx.execute("DELETE FROM hosts WHERE id=?1", [host])?;
+        tx.run("DELETE FROM hosts WHERE id=?1", [host])?;
         close_orphan_seats(&tx)?;
         tx.commit()?;
         Ok(())
@@ -4100,7 +4119,7 @@ impl Activity {
     pub fn reap_hosts(&self) -> Result<()> {
         let dead: Vec<String> = self
             .connection
-            .prepare("SELECT id, pid, start FROM hosts")?
+            .prepare_cached("SELECT id, pid, start FROM hosts")?
             .query_map([], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
@@ -4113,17 +4132,16 @@ impl Activity {
             .map(|(id, ..)| id)
             .collect();
         for id in dead {
-            self.connection.execute(
+            self.connection.run(
                 "UPDATE turns SET state='interrupted', ended_at=?2
                  WHERE host_id=?1 AND state='running'",
                 params![id, millis()],
             )?;
-            self.connection
-                .execute("DELETE FROM hosts WHERE id=?1", [id])?;
+            self.connection.run("DELETE FROM hosts WHERE id=?1", [id])?;
         }
         // Older hosts could unregister without finishing their turn. There is no process
         // left to finish it, and the missing host cannot be found by the loop above.
-        self.connection.execute(
+        self.connection.run(
             "UPDATE turns SET state='interrupted', ended_at=?1
              WHERE state='running' AND host_id IS NOT NULL
                AND NOT EXISTS(SELECT 1 FROM hosts WHERE id=turns.host_id)",
@@ -4995,8 +5013,12 @@ SELECT s.id AS seat_id, tn.thread_id, s.turn_id, s.ordinal, s.role, s.lead, s.re
        a.id AS attempt_id, a.n, a.agent, a.provider, a.model, a.reasoning, a.mode, a.resumed,
        a.outcome, a.error_kind, a.usage, a.run_id,
        pe.name AS peer, pe.status AS peer_status, pe.left_at AS peer_left_at,
-       (SELECT i.text FROM items i WHERE i.attempt_id=a.id AND i.kind='tool_call'
-         AND i.status='in_progress' ORDER BY i.id DESC LIMIT 1) AS doing,
+       COALESCE((SELECT i.text FROM items i WHERE i.attempt_id=a.id AND i.kind='tool_call'
+         AND i.status='in_progress' ORDER BY i.id DESC LIMIT 1),
+         -- A helper that has not begun; the lead's wait is among its start steps.
+         CASE WHEN a.id IS NULL AND s.background AND s.ended_at IS NULL AND
+           (SELECT w.text FROM items w WHERE w.seat_id=s.id AND w.kind='stage'
+             ORDER BY w.id DESC LIMIT 1)='memory' THEN 'Waiting for free memory' END) AS doing,
        (SELECT i.data FROM items i WHERE i.attempt_id=a.id AND i.kind='context'
          ORDER BY i.id DESC LIMIT 1) AS context,
        s.title, s.background, s.origin AS seat_origin, s.result IS NOT NULL AS reported,
@@ -5138,8 +5160,9 @@ DROP VIEW IF EXISTS v_team;
 CREATE VIEW v_team AS
 SELECT w.id AS workspace_id, w.thread_id, w.name, w.title, w.root, w.base, w.state, w.closed,
        w.created_at, w.closed_at, w.seat_id,
-       r.state AS seat_state, r.agent, r.model, r.reasoning, r.started_at, r.ended_at,
-       r.usage, r.reported, r.doing,
+       r.state AS seat_state, a.agent, a.model, a.reasoning, r.started_at, r.ended_at,
+       a.usage, r.result IS NOT NULL AS reported,
+       (SELECT d.doing FROM v_roster d WHERE d.seat_id=w.seat_id) AS doing,
        (SELECT m.id FROM merges m WHERE m.thread_id=w.thread_id AND m.workspace=w.name
           AND m.created_at>=w.created_at ORDER BY m.n DESC LIMIT 1) AS trial_id,
        (SELECT m.state FROM merges m WHERE m.thread_id=w.thread_id AND m.workspace=w.name
@@ -5148,7 +5171,10 @@ SELECT w.id AS workspace_id, w.thread_id, w.name, w.title, w.root, w.base, w.sta
           AND m.created_at>=w.created_at) AS trials,
        r.manager, r.org_role
 FROM workspaces w
-LEFT JOIN v_roster r ON r.seat_id=w.seat_id;
+-- Not `v_roster`, which an outer join makes whole first: every agent there ever was.
+LEFT JOIN seats r ON r.id=w.seat_id
+LEFT JOIN attempts a ON a.seat_id=r.id
+  AND a.n=(SELECT max(a2.n) FROM attempts a2 WHERE a2.seat_id=r.id);
 
 DROP VIEW IF EXISTS v_mentions;
 CREATE VIEW v_mentions AS
@@ -5168,11 +5194,13 @@ SELECT l.thread_id, l.member AS name, l.seat_id, l.turn_id, l.role, l.read_only,
        l.agent, l.provider, l.model, l.reasoning, l.doing, l.usage, l.reported,
        l.started_at AS seat_started_at, l.ended_at,
        l.ended_at IS NULL AS live,
-       (SELECT min(f.started_at) FROM v_roster f
-         WHERE f.thread_id=l.thread_id AND f.member=l.member) AS started_at,
-       (SELECT count(*) FROM v_roster f
-         WHERE f.thread_id=l.thread_id AND f.member=l.member) AS seats,
-       (SELECT f.title FROM v_roster f WHERE f.thread_id=l.thread_id AND f.member=l.member
+       -- By the member's name, few seats, and not all the conversation's once per member.
+       (SELECT min(f.started_at) FROM seats f JOIN turns ft ON ft.id=f.turn_id
+         WHERE ft.thread_id=l.thread_id AND f.member=l.member) AS started_at,
+       (SELECT count(*) FROM seats f JOIN turns ft ON ft.id=f.turn_id
+         WHERE ft.thread_id=l.thread_id AND f.member=l.member) AS seats,
+       (SELECT f.title FROM seats f JOIN turns ft ON ft.id=f.turn_id
+         WHERE ft.thread_id=l.thread_id AND f.member=l.member
          ORDER BY f.started_at LIMIT 1) AS title,
        (SELECT count(*) FROM messages m WHERE m.thread_id=l.thread_id
          AND lower(m.member)=lower(l.member) AND m.via<>'handoff') AS replies,
@@ -5185,7 +5213,8 @@ SELECT l.thread_id, l.member AS name, l.seat_id, l.turn_id, l.role, l.read_only,
        CASE
          WHEN EXISTS (SELECT 1 FROM prompts pr JOIN attempts a ON a.id=pr.attempt_id
                        JOIN seats s2 ON s2.id=a.seat_id JOIN turns t2 ON t2.id=s2.turn_id
-                      WHERE t2.thread_id=l.thread_id AND s2.member=l.member AND pr.answer IS NULL)
+                      WHERE pr.thread_id=l.thread_id AND t2.thread_id=l.thread_id
+                        AND s2.member=l.member AND pr.answer IS NULL)
            THEN 'asking'
          WHEN EXISTS (SELECT 1 FROM v_mentions mn WHERE mn.thread_id=l.thread_id
                        AND lower(mn.member)=lower(l.member)) THEN 'mention'
@@ -5198,8 +5227,8 @@ SELECT l.thread_id, l.member AS name, l.seat_id, l.turn_id, l.role, l.read_only,
        l.manager, l.org_role
 FROM v_roster l
 WHERE l.member IS NOT NULL
-  AND l.seat_id=(SELECT f.seat_id FROM v_roster f WHERE f.thread_id=l.thread_id
-                  AND f.member=l.member ORDER BY f.started_at DESC, f.ordinal DESC LIMIT 1);
+  AND l.seat_id=(SELECT f.id FROM seats f JOIN turns ft ON ft.id=f.turn_id
+                  WHERE ft.thread_id=l.thread_id AND f.member=l.member ORDER BY f.started_at DESC, f.ordinal DESC LIMIT 1);
 
 DROP VIEW IF EXISTS v_route;
 CREATE VIEW v_route AS

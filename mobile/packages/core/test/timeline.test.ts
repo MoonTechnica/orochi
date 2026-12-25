@@ -262,6 +262,14 @@ describe('a new conversation getting ready', () => {
       'agents:pending',
       'start:pending',
     ]);
+    // Held for memory: listed only where it happens.
+    expect(states(read([...start.slice(0, 2), row(3, 'stage', 'memory', 5000)]))).toEqual([
+      'open:done',
+      'reading:done',
+      'memory:running',
+      'agents:pending',
+      'start:pending',
+    ]);
     const live = read(start);
     expect(live.first).toBe(true);
     expect(states(live)).toEqual([

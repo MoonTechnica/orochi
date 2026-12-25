@@ -597,6 +597,15 @@ async fn select(
             )
         });
         let sink = tee.as_ref().map_or(tx, |tee| tee.sink());
+        let held = || {
+            let _ = sink.send(ExecutionEvent::Progress(crate::acp::Progress::Stage(
+                crate::acp::Stage::Memory,
+            )));
+        };
+        tokio::select! {
+            _ = crate::resources::admit(config, store.data_dir(), false, held) => {}
+            _ = cx.since.wait() => return Err(AgentError::new(ErrorKind::Cancelled, "interrupted while waiting for memory").into()),
+        }
         let (mut clients, discovered) = tokio::select! {
             result = scheduler::discover_as(&scoped, root, store, overrides.agent.as_deref(), config.scheduler.permission, Some(sink), overrides.model.as_deref(), Some(&participant.id), read_only, &[], &report.task) => result?,
             _ = cx.since.wait() => return Err(AgentError::new(ErrorKind::Cancelled, "interrupted during discovery").into()),

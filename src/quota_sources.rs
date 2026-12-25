@@ -311,6 +311,10 @@ async fn probe(
     }
     #[cfg(unix)]
     command.process_group(0);
+    // Starting the vendors' CLIs took 5 s of processor time and 740 MB at its peak (measured
+    // 2026-12-25), every five minutes, for a meter: it is never in the person's way.
+    #[cfg(unix)]
+    crate::process::give_way(command.as_std_mut());
     let mut child = command.spawn().context("quota CLI could not be started")?;
     let _guard = ProcessGuard(child.id());
     let output = child.stdout.take().context("quota stdout unavailable")?;

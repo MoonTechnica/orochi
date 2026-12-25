@@ -39,7 +39,7 @@ fn folders(open: State<'_, Open>) -> Result<Vec<Folder>, String> {
 }
 
 /// Adds a folder as a project, with no thread in it yet.
-#[tauri::command]
+#[tauri::command(async)]
 fn add_project(open: State<'_, Open>, root: String) -> Result<String, String> {
     open.0
         .lock()
@@ -172,7 +172,7 @@ fn mcp_get(open: State<'_, Open>, name: String) -> Result<ext::McpForm, String> 
     ext::mcp_get(&config, &name).map_err(fail)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn mcp_save(
     open: State<'_, Open>,
     original: Option<String>,
@@ -182,7 +182,7 @@ fn mcp_save(
     ext::mcp_save(&config, original.as_deref(), server).map_err(fail)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn mcp_remove(open: State<'_, Open>, name: String) -> Result<(), String> {
     let (config, data) = open.0.lock().unwrap().paths();
     ext::mcp_remove(&config, &data, &name).map_err(fail)?;
@@ -197,13 +197,13 @@ async fn mcp_login(open: State<'_, Open>, name: String) -> Result<(), String> {
     ext::mcp_login(&config, &data, &name).await.map_err(fail)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn mcp_logout(open: State<'_, Open>, name: String) -> Result<bool, String> {
     let (config, data) = open.0.lock().unwrap().paths();
     ext::mcp_logout(&config, &data, &name).map_err(fail)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn mcp_decide(
     open: State<'_, Open>,
     root: String,
@@ -246,25 +246,25 @@ async fn extensions(open: State<'_, Open>) -> Result<ext::Extensions, String> {
     blocking(move || Ok(ext::extensions(&config, &data))).await
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn extension_toggle(open: State<'_, Open>, id: String, on: bool) -> Result<(), String> {
     let (config, _) = open.0.lock().unwrap().paths();
     ext::toggle(&config, &id, on).map_err(fail)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn extensions_machine(open: State<'_, Open>, on: bool) -> Result<(), String> {
     let (config, _) = open.0.lock().unwrap().paths();
     ext::set_machine(&config, on).map_err(fail)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn skill_add(open: State<'_, Open>, path: String) -> Result<orochi::skills::Skill, String> {
     let (_, data) = open.0.lock().unwrap().paths();
     orochi::skills::add(&data, std::path::Path::new(&path)).map_err(fail)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn skill_create(
     open: State<'_, Open>,
     name: String,
@@ -275,7 +275,7 @@ fn skill_create(
     orochi::skills::create(&data, &name, &description, &body).map_err(fail)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn skill_remove(open: State<'_, Open>, name: String) -> Result<(), String> {
     let (_, data) = open.0.lock().unwrap().paths();
     orochi::skills::remove(&data, &name).map_err(fail)?;
@@ -294,7 +294,7 @@ async fn plugin_install(
     blocking(move || orochi::plugins::install(&data, &source, plugin.as_deref())).await
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn plugin_remove(open: State<'_, Open>, name: String) -> Result<(), String> {
     let (_, data) = open.0.lock().unwrap().paths();
     orochi::plugins::remove(&data, &name).map_err(fail)?;
@@ -313,7 +313,7 @@ async fn setup_status(open: State<'_, Open>) -> Result<orochi_desktop::view::Set
 }
 
 /// Stores the key a cloud decision model is reached with.
-#[tauri::command]
+#[tauri::command(async)]
 fn decision_key(open: State<'_, Open>, provider: String, key: String) -> Result<(), String> {
     let (config, data) = open.0.lock().unwrap().paths();
     orochi_desktop::view::decision_key(&config, &data, &provider, &key).map_err(fail)
@@ -325,7 +325,7 @@ fn pending_logins(open: State<'_, Open>) -> Result<Vec<PendingLogin>, String> {
 }
 
 /// Open one Terminal for pending sign-ins or an explicitly selected agent.
-#[tauri::command]
+#[tauri::command(async)]
 fn setup_login(open: State<'_, Open>, agent: Option<String>) -> Result<(), String> {
     let (config, data) = open.0.lock().unwrap().paths();
     let login = orochi_desktop::view::login_invocation(&orochi(), &config, &data, agent.as_deref())
@@ -333,7 +333,7 @@ fn setup_login(open: State<'_, Open>, agent: Option<String>) -> Result<(), Strin
     open_login(login)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn login_from_message(open: State<'_, Open>, thread: String, seq: i64) -> Result<bool, String> {
     let login = open
         .0
@@ -359,14 +359,14 @@ fn open_login(login: std::process::Command) -> Result<(), String> {
 }
 
 /// Stops a setup job: the whole process group, so nothing it started is left downloading.
-#[tauri::command]
+#[tauri::command(async)]
 fn cancel_job(open: State<'_, Open>, id: String) -> Result<(), String> {
     let (_, data) = open.0.lock().unwrap().paths();
     orochi_desktop::view::cancel_job(&data, &id).map_err(fail)
 }
 
 /// Opens an agent's install instructions in the browser, from the Setup screen.
-#[tauri::command]
+#[tauri::command(async)]
 fn open_docs(open: State<'_, Open>, url: String) -> Result<(), String> {
     let (config, _) = open.0.lock().unwrap().paths();
     orochi_desktop::view::open_docs(&config, &url).map_err(fail)
@@ -434,7 +434,7 @@ async fn issue_comment(
 }
 
 /// Opens Terminal on `gh auth login`, for a project's host or for GitHub.com.
-#[tauri::command]
+#[tauri::command(async)]
 fn github_login(open: State<'_, Open>, root: Option<String>) -> Result<(), String> {
     let (_, data) = open.0.lock().unwrap().paths();
     let command = match root {
@@ -460,13 +460,13 @@ async fn github_install(open: State<'_, Open>) -> Result<(), String> {
         .map_err(fail)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn open_issue(root: String, number: Option<u64>) -> Result<(), String> {
     orochi_desktop::view::open_issue(std::path::Path::new(&root), number).map_err(fail)
 }
 
 /// Stores an API key for agents in sandboxes; the value goes straight to the keychain.
-#[tauri::command]
+#[tauri::command(async)]
 fn sandbox_secret(open: State<'_, Open>, name: String, value: String) -> Result<(), String> {
     let (config, data) = open.0.lock().unwrap().paths();
     orochi_desktop::view::sandbox_secret(&config, &data, &name, &value).map_err(fail)
@@ -474,7 +474,7 @@ fn sandbox_secret(open: State<'_, Open>, name: String, value: String) -> Result<
 
 /// Opens Terminal on `orochi sandbox login <agent>`: a browser sign-in and a token pasted
 /// back, which only a terminal can take.
-#[tauri::command]
+#[tauri::command(async)]
 fn sandbox_login(open: State<'_, Open>, agent: String) -> Result<(), String> {
     let (config, data) = open.0.lock().unwrap().paths();
     let command = orochi_desktop::view::sandbox_login_command(&orochi(), &config, &data, &agent)
@@ -502,7 +502,7 @@ fn in_terminal(command: &str) -> Result<(), String> {
 // The sidebar's context menus: a thread or a project renamed, pinned, archived, hidden or
 // deleted is a row changed, and the window redraws from the view like anyone else.
 
-#[tauri::command]
+#[tauri::command(async)]
 fn rename_thread(open: State<'_, Open>, thread: String, title: String) -> Result<(), String> {
     open.0
         .lock()
@@ -511,7 +511,7 @@ fn rename_thread(open: State<'_, Open>, thread: String, title: String) -> Result
         .map_err(fail)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn pin_thread(open: State<'_, Open>, thread: String, pinned: bool) -> Result<(), String> {
     open.0
         .lock()
@@ -520,7 +520,7 @@ fn pin_thread(open: State<'_, Open>, thread: String, pinned: bool) -> Result<(),
         .map_err(fail)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn archive_thread(open: State<'_, Open>, thread: String, archived: bool) -> Result<(), String> {
     open.0
         .lock()
@@ -530,18 +530,18 @@ fn archive_thread(open: State<'_, Open>, thread: String, archived: bool) -> Resu
 }
 
 /// Deletes one conversation. The window asks first; this does it.
-#[tauri::command]
+#[tauri::command(async)]
 fn delete_thread(open: State<'_, Open>, thread: String) -> Result<(), String> {
     open.0.lock().unwrap().delete_thread(&thread).map_err(fail)
 }
 
 /// Deletes a thread worktree with the conversations in it, and says which those were.
-#[tauri::command]
+#[tauri::command(async)]
 fn delete_worktree(open: State<'_, Open>, cwd: String) -> Result<Vec<String>, String> {
     open.0.lock().unwrap().delete_worktree(&cwd).map_err(fail)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn rename_project(open: State<'_, Open>, project: String, name: String) -> Result<(), String> {
     open.0
         .lock()
@@ -550,7 +550,7 @@ fn rename_project(open: State<'_, Open>, project: String, name: String) -> Resul
         .map_err(fail)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn pin_project(open: State<'_, Open>, project: String, pinned: bool) -> Result<(), String> {
     open.0
         .lock()
@@ -559,7 +559,7 @@ fn pin_project(open: State<'_, Open>, project: String, pinned: bool) -> Result<(
         .map_err(fail)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn hide_project(open: State<'_, Open>, project: String, hidden: bool) -> Result<(), String> {
     open.0
         .lock()
@@ -569,7 +569,7 @@ fn hide_project(open: State<'_, Open>, project: String, hidden: bool) -> Result<
 }
 
 /// Deletes a project and every conversation in it. The window asks first; this does it.
-#[tauri::command]
+#[tauri::command(async)]
 fn delete_project(open: State<'_, Open>, project: String) -> Result<usize, String> {
     open.0
         .lock()
@@ -579,14 +579,14 @@ fn delete_project(open: State<'_, Open>, project: String) -> Result<usize, Strin
 }
 
 /// Shows a folder in the Finder.
-#[tauri::command]
+#[tauri::command(async)]
 fn open_folder(open: State<'_, Open>, root: String) -> Result<(), String> {
     open.0.lock().unwrap().open_folder(&root).map_err(fail)
 }
 
 /// Opens Terminal on `orochi chat --thread <id>` in the thread's folder: the conversation
 /// carries on there, as `/desktop` hands one the other way in Claude Code.
-#[tauri::command]
+#[tauri::command(async)]
 fn open_terminal(open: State<'_, Open>, thread: String) -> Result<(), String> {
     let command = open
         .0
@@ -598,7 +598,7 @@ fn open_terminal(open: State<'_, Open>, thread: String) -> Result<(), String> {
 }
 
 /// One sandbox operation, started in the background; the screen follows its output.
-#[tauri::command]
+#[tauri::command(async)]
 fn sandbox_job(
     open: State<'_, Open>,
     request: orochi::sandbox::jobs::Request,
@@ -680,7 +680,7 @@ fn chatter(open: State<'_, Open>, since: i64) -> Result<Vec<orochi_desktop::view
 
 /// Leaves a note in the room. It reaches the agents when they next read their messages; with
 /// a `member` it is a reply in that member's thread, and a mention reaches whoever it names.
-#[tauri::command]
+#[tauri::command(async)]
 fn say(
     open: State<'_, Open>,
     thread: String,
@@ -708,7 +708,7 @@ fn members(open: State<'_, Open>, thread: String) -> Result<Vec<orochi::activity
     open.0.lock().unwrap().members(&thread).map_err(fail)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn rename_member(
     open: State<'_, Open>,
     thread: String,
@@ -728,7 +728,7 @@ fn mentions(open: State<'_, Open>) -> Result<Vec<orochi::activity::Mention>, Str
     open.0.lock().unwrap().mentions().map_err(fail)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn see_mentions(open: State<'_, Open>, thread: String) -> Result<(), String> {
     open.0.lock().unwrap().see_mentions(&thread).map_err(fail)
 }
@@ -775,7 +775,7 @@ fn routine_firings(
     open.0.lock().unwrap().routine_firings(&id).map_err(fail)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn routine_preview(
     open: State<'_, Open>,
     when: String,
@@ -788,7 +788,7 @@ fn routine_preview(
         .map_err(fail)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 #[allow(clippy::too_many_arguments)]
 fn routine_add(
     open: State<'_, Open>,
@@ -842,7 +842,7 @@ async fn routine_try(
     Ok(serde_json::json!({ "ok": ok, "output": output }))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn routine_action(
     open: State<'_, Open>,
     id: String,
@@ -856,7 +856,7 @@ fn routine_action(
 }
 
 /// A page the assistant read for an answer, opened in the browser.
-#[tauri::command]
+#[tauri::command(async)]
 fn open_source(open: State<'_, Open>, thread: String, url: String) -> Result<(), String> {
     open.0
         .lock()
@@ -865,7 +865,7 @@ fn open_source(open: State<'_, Open>, thread: String, url: String) -> Result<(),
         .map_err(fail)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn resident_add(
     open: State<'_, Open>,
     name: String,
@@ -880,7 +880,7 @@ fn resident_add(
     Ok(made)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn resident_action(
     open: State<'_, Open>,
     name: String,
@@ -898,7 +898,7 @@ fn resident_notes(open: State<'_, Open>, name: String) -> Result<serde_json::Val
     open.0.lock().unwrap().resident_notes(&name).map_err(fail)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn save_resident(
     open: State<'_, Open>,
     name: String,
@@ -924,7 +924,7 @@ fn notices(
         .map_err(fail)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn read_notices(open: State<'_, Open>, id: Option<i64>) -> Result<(), String> {
     open.0.lock().unwrap().read_notices(id).map_err(fail)
 }
@@ -934,7 +934,7 @@ fn keeper(open: State<'_, Open>) -> Result<serde_json::Value, String> {
     open.0.lock().unwrap().keeper().map_err(fail)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn keeper_login(open: State<'_, Open>, on: bool) -> Result<serde_json::Value, String> {
     open.0
         .lock()
@@ -948,7 +948,7 @@ fn notify_settings(open: State<'_, Open>) -> Result<serde_json::Value, String> {
     open.0.lock().unwrap().notify_settings().map_err(fail)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn save_section(
     open: State<'_, Open>,
     section: String,
@@ -961,7 +961,7 @@ fn save_section(
         .map_err(fail)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn notify_key(
     open: State<'_, Open>,
     action: String,
@@ -974,7 +974,7 @@ fn notify_key(
         .map_err(fail)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn phone_forget(open: State<'_, Open>, id: String) -> Result<bool, String> {
     open.0.lock().unwrap().phone_forget(&id).map_err(fail)
 }
@@ -1017,7 +1017,7 @@ fn work_notices(
     open.0.lock().unwrap().work_notices().map_err(fail)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn work_notice(
     open: State<'_, Open>,
     id: i64,
@@ -1025,7 +1025,7 @@ fn work_notice(
     open.0.lock().unwrap().work_notice(id).map_err(fail)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn see_work_notice(open: State<'_, Open>, id: i64) -> Result<(), String> {
     open.0.lock().unwrap().see_work_notice(id).map_err(fail)
 }
@@ -1041,7 +1041,7 @@ struct DesktopWorkNotificationView {
     japanese: bool,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn desktop_work_notifications(
     app: tauri::AppHandle,
     open: State<'_, Open>,
@@ -1077,7 +1077,7 @@ fn desktop_work_notifications(
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn touch_active(open: State<'_, Open>) -> Result<(), String> {
     open.0.lock().unwrap().touch_active().map_err(fail)
 }
@@ -1141,7 +1141,7 @@ fn tree_patch(
         .map_err(fail)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn tree_refresh(
     open: State<'_, Open>,
     thread: String,
@@ -1175,7 +1175,7 @@ fn tree_read(
         .map_err(fail)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn tree_write(
     open: State<'_, Open>,
     thread: String,
@@ -1190,7 +1190,7 @@ fn tree_write(
         .map_err(fail)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn tree_create(
     open: State<'_, Open>,
     thread: String,
@@ -1204,7 +1204,7 @@ fn tree_create(
         .map_err(fail)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn tree_rename(
     open: State<'_, Open>,
     thread: String,
@@ -1392,7 +1392,7 @@ fn tree_find(
         .map_err(fail)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn open_path(
     open: State<'_, Open>,
     thread: String,
@@ -1417,18 +1417,18 @@ fn locate_paths(
     Ok(orochi_desktop::files::locate_all(&cwd, &paths))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn reveal_path(path: String) -> Result<(), String> {
     orochi_desktop::files::reveal(&path).map_err(fail)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn open_web(url: String) -> Result<(), String> {
     orochi_desktop::view::open_web(&url).map_err(fail)
 }
 
 /// Comments left on a diff, sent as the next message.
-#[tauri::command]
+#[tauri::command(async)]
 fn comment(
     open: State<'_, Open>,
     thread: String,
@@ -1451,7 +1451,7 @@ fn org_roles(open: State<'_, Open>) -> Result<serde_json::Value, String> {
     open.0.lock().unwrap().org_roles().map_err(fail)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn save_org_role(
     open: State<'_, Open>,
     operation: String,
@@ -1465,7 +1465,7 @@ fn save_org_role(
         .map_err(fail)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn remove_org_role(open: State<'_, Open>, expected: orochi::org::Role) -> Result<(), String> {
     open.0
         .lock()
@@ -1474,7 +1474,7 @@ fn remove_org_role(open: State<'_, Open>, expected: orochi::org::Role) -> Result
         .map_err(fail)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn save_org_team(
     open: State<'_, Open>,
     enabled: bool,
@@ -1489,7 +1489,7 @@ fn save_org_team(
         .map_err(fail)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn save_settings(open: State<'_, Open>, settings: serde_json::Value) -> Result<(), String> {
     open.0
         .lock()
@@ -1596,7 +1596,7 @@ async fn places(open: State<'_, Open>) -> Result<Vec<orochi::places::Place>, Str
         .map_err(fail)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn set_place(
     open: State<'_, Open>,
     which: String,
@@ -1610,7 +1610,7 @@ fn set_place(
         .map_err(fail)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn set_roster(
     open: State<'_, Open>,
     agent: String,
@@ -1624,7 +1624,7 @@ fn set_roster(
         .map_err(fail)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn set_roster_note(
     open: State<'_, Open>,
     agent: String,
@@ -1700,7 +1700,7 @@ async fn register_agent(
     .map_err(fail)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn agent_catalog() -> Vec<orochi::harness::detect::CatalogEntry> {
     orochi::harness::detect::catalog()
 }
@@ -1746,13 +1746,13 @@ fn memory(open: State<'_, Open>) -> Result<Remembered, String> {
     open.0.lock().unwrap().memory().map_err(fail)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn save_memory(open: State<'_, Open>, text: String) -> Result<(), String> {
     open.0.lock().unwrap().save_memory(&text).map_err(fail)
 }
 
 /// Deletes every conversation. The window asks first; this does it.
-#[tauri::command]
+#[tauri::command(async)]
 fn forget_all(open: State<'_, Open>) -> Result<usize, String> {
     open.0.lock().unwrap().forget_all().map_err(fail)
 }
@@ -1810,7 +1810,7 @@ async fn stop_resource(open: State<'_, Open>, id: String) -> Result<(), String> 
     .map_err(fail)
 }
 /// `plenty`, `tight` or `short`: how long a page nobody looks at may stay loaded.
-#[tauri::command]
+#[tauri::command(async)]
 fn memory_room() -> orochi::resources::Room {
     orochi::resources::room()
 }
@@ -1825,7 +1825,7 @@ fn open_prompts(open: State<'_, Open>) -> Result<Vec<Prompt>, String> {
     open.0.lock().unwrap().open_prompts().map_err(fail)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn answer(open: State<'_, Open>, prompt: String, option: Option<String>) -> Result<bool, String> {
     open.0
         .lock()
@@ -1834,7 +1834,7 @@ fn answer(open: State<'_, Open>, prompt: String, option: Option<String>) -> Resu
         .map_err(fail)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn send(
     open: State<'_, Open>,
     thread: String,
@@ -1849,7 +1849,7 @@ fn send(
 }
 
 /// Bytes pasted into the composer (a screenshot), kept as a file the message can carry.
-#[tauri::command]
+#[tauri::command(async)]
 fn keep_upload(
     open: State<'_, Open>,
     thread: String,
@@ -1864,7 +1864,7 @@ fn keep_upload(
         .map_err(fail)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn set_level(open: State<'_, Open>, thread: String, level: String) -> Result<(), String> {
     open.0
         .lock()
@@ -1873,12 +1873,12 @@ fn set_level(open: State<'_, Open>, thread: String, level: String) -> Result<(),
         .map_err(fail)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn interrupt(open: State<'_, Open>, thread: String) -> Result<(), String> {
     open.0.lock().unwrap().interrupt(&thread).map_err(fail)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn cancel_wait(open: State<'_, Open>, thread: String, since: i64) -> Result<bool, String> {
     open.0
         .lock()
@@ -1887,7 +1887,7 @@ fn cancel_wait(open: State<'_, Open>, thread: String, since: i64) -> Result<bool
         .map_err(fail)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn seen(open: State<'_, Open>, thread: String, notifications: Option<bool>) -> Result<(), String> {
     open.0
         .lock()
@@ -2158,14 +2158,14 @@ fn badge(app: tauri::AppHandle, count: i64) -> Result<(), String> {
 }
 
 /// The installed vendors' own icons, read once per window.
-#[tauri::command]
+#[tauri::command(async)]
 fn agent_icons() -> std::collections::BTreeMap<String, String> {
     let scratch = std::env::temp_dir().join("orochi-desktop");
     let _ = std::fs::create_dir_all(&scratch);
     orochi_desktop::view::agent_icons(&scratch)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn set_route(open: State<'_, Open>, thread: String, route: Option<String>) -> Result<(), String> {
     open.0
         .lock()
@@ -2182,7 +2182,7 @@ fn search(
     open.0.lock().unwrap().search(&query).map_err(fail)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn stop_request(open: State<'_, Open>, thread: String, turn: String) -> Result<bool, String> {
     open.0
         .lock()
@@ -2191,7 +2191,7 @@ fn stop_request(open: State<'_, Open>, thread: String, turn: String) -> Result<b
         .map_err(fail)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn stop_seat(open: State<'_, Open>, thread: String, seat: Option<String>) -> Result<(), String> {
     open.0
         .lock()
@@ -2348,7 +2348,7 @@ struct Computers(Arc<orochi_desktop::peers::Peers>);
 
 const PEER_WINDOW: &str = "peer-";
 
-#[tauri::command]
+#[tauri::command(async)]
 fn peers(computers: State<'_, Computers>) -> Result<Vec<orochi_desktop::peers::PeerView>, String> {
     computers.0.list().map_err(fail)
 }

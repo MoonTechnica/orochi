@@ -553,6 +553,8 @@ pub enum ExecutionEvent {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stage {
     Reading,
+    /// Other agents hold the machine's memory (`resources::admit`).
+    Memory,
     Sandbox,
     Agents,
 }
@@ -560,6 +562,7 @@ impl Stage {
     pub fn key(self) -> &'static str {
         match self {
             Self::Reading => "reading",
+            Self::Memory => "memory",
             Self::Sandbox => "sandbox",
             Self::Agents => "agents",
         }

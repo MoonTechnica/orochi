@@ -36,6 +36,7 @@ pub mod pane;
 pub mod places;
 pub mod plugins;
 pub mod policy;
+pub mod prepared;
 #[cfg(unix)]
 pub mod process;
 pub mod profiles;

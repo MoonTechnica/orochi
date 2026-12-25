@@ -59,6 +59,15 @@ async fn serve(
         std::sync::atomic::Ordering::Relaxed,
     );
     let activity = share(Activity::open(data, config.activity.retention_days)?);
+    // Known before anything else here opens a store: one deleted in between is made anew at
+    // the same path, and a host that only looked for a file there stayed, serving nobody.
+    let opened = activity
+        .lock()
+        .expect("activity store")
+        .connection()
+        .path()
+        .filter(|path| !path.is_empty())
+        .and_then(|path| Some((PathBuf::from(path), same_file(Path::new(path)).ok()?)));
     {
         let home = {
             let db = activity.lock().expect("activity store");
@@ -185,6 +194,7 @@ async fn serve(
         Stay {
             idle: Duration::from_secs(config.activity.host_idle_secs),
             program: program.clone(),
+            opened,
         },
         project_launches,
     ));
@@ -257,6 +267,21 @@ fn instead_of(gone: &Path, main: &Path) -> Result<PathBuf> {
 struct Stay {
     idle: Duration,
     program: Option<Program>,
+    /// The store this host has open: where it is, and which file that was.
+    opened: Option<(PathBuf, (u64, u64))>,
+}
+
+/// What tells a file from another made later at its path.
+#[cfg(unix)]
+fn same_file(path: &Path) -> std::io::Result<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(path).map(|m| (m.dev(), m.ino()))
+}
+#[cfg(not(unix))]
+fn same_file(path: &Path) -> std::io::Result<(u64, u64)> {
+    let made = std::fs::metadata(path)?.created()?;
+    let since = made.duration_since(std::time::UNIX_EPOCH);
+    Ok((0, since.map_or(0, |d| d.as_millis() as u64)))
 }
 
 /// Types what the client wrote. A queued turn is a message; a control is the key or the
@@ -271,7 +296,11 @@ async fn feed(
     stay: Stay,
     project_launches: Option<(PathBuf, PathBuf)>,
 ) {
-    let Stay { idle, program } = stay;
+    let Stay {
+        idle,
+        program,
+        opened,
+    } = stay;
     let mut launches = tokio::task::JoinSet::new();
     let mut actions = tokio::task::JoinSet::new();
     let mut last = Instant::now();
@@ -377,12 +406,12 @@ async fn feed(
             looked = Instant::now();
             // The store was deleted, or its folder was: nothing said or done here is kept any
             // more and nobody can reach it, so it does not go on spending.
-            let gone = {
-                let db = activity.lock().expect("activity store");
-                db.connection().path().is_some_and(|path| {
-                    !path.is_empty() && matches!(Path::new(path).try_exists(), Ok(false))
-                })
-            };
+            let gone = opened
+                .as_ref()
+                .is_some_and(|(path, was)| match same_file(path) {
+                    Ok(now) => now != *was,
+                    Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+                });
             lost = if gone { lost + 1 } else { 0 };
             if lost >= 2 {
                 return;
@@ -679,6 +708,7 @@ mod tests {
                 Stay {
                     idle: Duration::from_secs(1),
                     program: None,
+                    opened: None,
                 },
                 None,
             ),

@@ -1037,6 +1037,12 @@ test("a message that has been sent says so, from the moment it is sent", async (
   assert.deepEqual(steps.map((s) => s.className.split(" ")[1]), ["done", "done", "done", "running", "pending"]);
   assert.match(steps[2].render(), /Preparing the sandbox[^]*20s/);
   assert.match(steps[3].render(), /Choosing the agent[^]*6s/);
+  // Held for memory: said only where it happens, and by a helper that has not begun.
+  const held = structuredClone(fresh);
+  held.items = [...fresh.items.slice(0, 2), stage(3, "stage", "memory", 20_000)];
+  const waits = await open({ thread: held, room: [] });
+  assert.match(waits.el("timeline").render(), /Waiting for free memory[^]*20s/);
+  assert.doesNotMatch((await card()).render(), /free memory/);
   fresh.items.push(stage(5, "route", "", 1000, { lane: 0, data: { agent: "claude", model: "opus" } }));
   steps = (await card()).querySelectorAll(".setup-step");
   assert.match(steps.at(-1).render(), /Starting the agent · claude/);
@@ -1422,7 +1428,21 @@ test("the work pane is one graph read downwards: a row per event, its words besi
   assert.ok(said.some((s) => /^trial #1docs\/api\.md|^trial #1.*overlap docs\/api\.md/.test(s)), `a trial says what it found: ${said}`);
   assert.ok(said.some((s) => /src\/api\.rs → your tree/.test(s)), `the end says what reached the tree: ${said}`);
   const opened = rows.find((row) => row.querySelectorAll(".k")[0].textContent === "backend");
-  assert.match(opened.querySelectorAll(".words")[0].attributes.get("title"), /\.orochi\/sessions\/k\/backend$/, "the worktree's place is in the row's title, relative to the project");
+  // Pointed at, a row says what the work was, beside it, and says nothing once it is left.
+  const card = el("work-card");
+  opened.getBoundingClientRect = () => ({ left: 600, right: 900, top: 100, bottom: 126 });
+  opened.dispatch("mouseenter");
+  assert.equal(card.hidden, false);
+  for (const part of [/Implement validation/, /claude · opus · high/, /src\/api\.rs/, /cargo test passed/, /applied/]) {
+    assert.match(card.render(), part);
+  }
+  opened.dispatch("mouseleave");
+  assert.equal(card.hidden, true);
+  const tried = rows.find((row) => row.querySelectorAll(".lane-trial").length && /overlap/.test(row.render()));
+  tried.getBoundingClientRect = opened.getBoundingClientRect;
+  tried.dispatch("mouseenter");
+  assert.match(card.render(), /Document the rules[\s\S]*docs\/api\.md/, "the trial's own worktree, and its files");
+  tried.dispatch("mouseleave");
   assert.equal(graph.querySelectorAll(".lane-branch").length, 2, "a branch leaves the person's column for each worktree");
   assert.equal(graph.querySelectorAll(".lane-apply").length, 1, "and one comes back where it was applied");
   assert.equal(graph.querySelectorAll(".lane-landed").length, 1, "landing on a node of the person's column, as a merge commit does");
@@ -1479,6 +1499,12 @@ test("every way a worktree can end has its own mark in the gutter", async () => 
   assert.equal(graph.querySelectorAll(".lane-end").length, 1, "a patch ends in a cross");
   assert.equal(graph.querySelectorAll(".lane-node").length, 0, "messages are not drawn: the graph is the branches only");
   assert.ok(graph.querySelectorAll(".lane-work.live").length >= 1, "a worktree still worked in is drawn live");
+  // Four at once take four columns; one opened after another ended takes the place it left.
+  const wide = (g) => Number(g.querySelectorAll(".gutter")[0].attributes.get("width"));
+  assert.equal(wide(graph), 18 * 5 + 10);
+  const later = { ...team, workspaces: [0, 1, 2, 3, 4, 5].map((n) => row(`w${n}`, "applied", at + n * 1000, at + n * 1000 + 500, { closed: { how: "applied", merged: ["a.rs"] } })), merges: [] };
+  const after = await open({ team: later });
+  assert.equal(wide(after.el("work").querySelectorAll(".work-graph")[0]), 18 * 2 + 10);
   const said = work.querySelectorAll(".work-row").map((r) => r.querySelectorAll(".words")[0].textContent);
   for (const name of ["backend", "docs", "cleanup", "spike"]) {
     assert.ok(said.some((s) => s.startsWith(name)), `${name} has its row: ${said}`);
@@ -9299,4 +9325,24 @@ test("phones and computers let in here are each listed on their own page", async
   box.dispatch("change");
   await settle();
   assert.deepEqual(calls.find(([name]) => name === "remote_set_findable")[1], { enabled: true });
+});
+
+test("two messages sent one after the other arrive in that order, in the conversation they were written in", async () => {
+  const took = [];
+  const { el } = await open({
+    send: async ({ thread, text }) => {
+      // The first is the slower: without waiting for it the second would pass it.
+      if (text === "first") await new Promise((done) => setTimeout(done, 80));
+      took.push([thread, text]);
+      return null;
+    },
+  });
+  const box = el("message");
+  for (const words of ["first", "second"]) {
+    box.value = words;
+    el("composer").dispatch("submit");
+  }
+  await new Promise((done) => setTimeout(done, 200));
+  assert.deepEqual(took.map(([, text]) => text), ["first", "second"]);
+  assert.equal(new Set(took.map(([thread]) => thread)).size, 1);
 });

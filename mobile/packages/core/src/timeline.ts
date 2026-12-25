@@ -138,6 +138,7 @@ export interface StartStep {
 const START_STEPS: [string, string][] = [
   ['open', 'Preparing the conversation'],
   ['reading', 'Reading the request'],
+  ['memory', 'Waiting for free memory'],
   ['sandbox', 'Preparing the sandbox'],
   ['agents', 'Choosing the agent'],
   ['start', 'Starting the agent'],
@@ -198,8 +199,8 @@ export function startSteps(thread: Thread, turn: string): StartStep[] {
         },
       ];
     }
-    // Most conversations have no sandbox, so it is listed only once it has begun.
-    return index > last && key !== 'sandbox' ? [{ key, label, state: 'pending' }] : [];
+    // Most conversations wait for neither of these, so each is listed only once it has begun.
+    return index > last && key !== 'sandbox' && key !== 'memory' ? [{ key, label, state: 'pending' }] : [];
   });
 }
 

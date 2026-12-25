@@ -34,12 +34,35 @@ included. Measured that day on a 64 GB Mac that had become unusable (24 of 25.6 
 | Browser tab of the person's, unseen | 60 min | 10 min | 1 min |
 | Looking models up (a whole agent session) | runs | waits | waits |
 | A further helper beside a running one | started | started | refused, with the reason |
+| Another agent | started | a helper waits, below a fifth free | waits |
 | App an agent opened | listed | listed | listed |
 
 The clock of something left starts at the last of: the agent's end, the end of the conversation's
 latest turn, and the last time it was seen in use. A turn that runs or waits stops the clock. A
 deleted conversation ends it at once. In use means a client is connected to a port it listens on;
 for a device, that a session drives it, someone watches it, or Simulator.app is open.
+
+## Starting another agent
+
+Every agent is a process of about 520 MB (Claude, measured), so what makes a machine unusable with
+many teams is their number, and it was not bounded. `resources::admit` stands before a turn starts
+its agents, wherever it runs, and holds only what is new: nothing that runs is ended for it.
+
+- Those that wait are in one line for the whole machine (`<data>/starting.json`, behind a file
+  lock): what the person asked for first, then helpers, each in the order it came.
+- What the person asked for starts while the machine is not `short`; a helper leaves a fifth of the
+  memory free. Swap alone holds nobody, since it stays used long after a shortage.
+- An agent let in counts as 600 MB for twenty seconds, before a reading shows it. Thirty started
+  at once would otherwise all find room.
+- Nobody waits for nothing: with no other agent up it starts at once, and a helper starts beside
+  one other, which may be the lead waiting for it.
+- Nobody waits for ever: after `resources.wait_secs` (600; a fifth of it for the person's; 0 never
+  waits) it starts anyway, at most one a minute.
+- A turn that takes up its own agent, kept from the message before, does not wait.
+
+The conversation says *Waiting for free memory* (the `memory` stage) and so does a helper in the
+lists of agents (`v_roster.doing`). Routing advisers, classifiers and account readings are not
+held: they are short. Not measured: a machine really filled by real agents.
 
 ## How a process is known to be an agent's
 
@@ -116,6 +139,6 @@ thing held with its conversation and when it ends, and stop it on request.
 
 ## Not covered
 
-How many builds run at once, the disk they write to, containers an agent starts, a remote machine's processes, Windows, an app opened by a script
+How many builds run at once and what they take (only the start of agents waits for memory), the disk they write to, containers an agent starts, a remote machine's processes, Windows, an app opened by a script
 outside the project whose command and output do not name it, and the memory of apps that are not
 Orochi's.

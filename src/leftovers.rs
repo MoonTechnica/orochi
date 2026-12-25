@@ -457,6 +457,7 @@ pub fn serve(args: &[OsString]) -> ExitCode {
     let mut config = ResourcesConfig {
         left_secs,
         tight_secs,
+        ..Default::default()
     };
     let Ok(lock) = std::fs::create_dir_all(dir(&data)).and_then(|()| {
         std::fs::OpenOptions::new()

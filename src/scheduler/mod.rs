@@ -881,6 +881,17 @@ async fn run_recorded(
         );
         (vec![], failures)
     } else {
+        let held = || {
+            if loud {
+                eprintln!("Waiting for free memory: other agents are using it.");
+            }
+            report(Progress::Stage(crate::acp::Stage::Memory));
+        };
+        tokio::select! {
+            biased;
+            _ = since.wait() => return Ok(130),
+            _ = crate::resources::admit(config, store.data_dir(), !options.background, held) => {}
+        }
         tokio::select! {
             biased;
             _ = since.wait() => return Ok(130),

@@ -195,6 +195,149 @@ pub fn room() -> Room {
     }
 }
 
+/// What an agent takes once it is up (measured: Claude 520 MB with its servers), counted from
+/// the moment it is let in, since a reading does not show it for some seconds.
+const AGENT: u64 = 600 << 20;
+const SETTLES: i64 = 20_000;
+/// One that waited as long as it may is let in, but never several together.
+const APART: i64 = 60_000;
+
+#[derive(Debug, Clone, PartialEq, Serialize, serde::Deserialize)]
+pub struct Waiting {
+    pub id: String,
+    /// Asked for by the person, not a helper: it goes first, and at less free memory.
+    pub person: bool,
+    pub since: i64,
+    /// Looked again. One that stopped looking was given up.
+    pub seen: i64,
+}
+
+/// Who was let in lately and who waits, over every conversation of the machine.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Gate {
+    pub started: Vec<i64>,
+    pub waiting: Vec<Waiting>,
+}
+
+impl Gate {
+    /// Whether `me` may start now, written down either way. `running` is how many agents are up:
+    /// only their end gives memory back that Orochi has a say in, so with none there is nothing
+    /// to wait for, and a helper does not wait for the one that waits for it.
+    pub fn enter(
+        &mut self,
+        me: &str,
+        person: bool,
+        limit: Duration,
+        machine: Machine,
+        running: usize,
+        now: i64,
+    ) -> bool {
+        self.started.retain(|at| (0..APART).contains(&(now - at)));
+        self.waiting
+            .retain(|w| w.id == me || (0..5_000).contains(&(now - w.seen)));
+        let since = match self.waiting.iter_mut().find(|w| w.id == me) {
+            Some(waiting) => {
+                waiting.seen = now;
+                waiting.since
+            }
+            None => {
+                self.waiting.push(Waiting {
+                    id: me.to_owned(),
+                    person,
+                    since: now,
+                    seen: now,
+                });
+                now
+            }
+        };
+        let first = self
+            .waiting
+            .iter()
+            .min_by_key(|w| (!w.person, w.since))
+            .is_some_and(|w| w.id == me);
+        let coming = self.started.iter().filter(|at| now - **at < SETTLES);
+        let taken = coming.count() as u64 * AGENT;
+        let after = Machine {
+            free_percent: machine
+                .free_percent
+                .saturating_sub((taken + AGENT) * 100 / machine.total.max(1)),
+            ..machine
+        };
+        // Swap stays used long after a shortage, so a helper is not held for it.
+        let room = match after.room() {
+            Room::Short => false,
+            _ => person || (after.pressure < 2 && after.free_percent >= 20),
+        };
+        let alone = running + taken.div_ceil(AGENT) as usize <= usize::from(!person);
+        let limit = if person { limit / 5 } else { limit };
+        let overdue = now - since >= limit.as_millis() as i64
+            && self.started.iter().all(|at| now - at >= APART);
+        let go = first && (machine.total == 0 || room || alone || overdue);
+        if go {
+            self.waiting.retain(|w| w.id != me);
+            self.started.push(now);
+        }
+        go
+    }
+}
+
+/// Holds the start of another agent while the machine has no memory for it. Nothing that runs
+/// is ended for it. `held` is called once, when the wait begins.
+pub async fn admit(config: &Config, data: &Path, person: bool, held: impl FnOnce()) {
+    let limit = Duration::from_secs(config.resources.wait_secs);
+    if limit.is_zero() {
+        return;
+    }
+    let me = uuid::Uuid::new_v4().to_string();
+    let mut held = Some(held);
+    // A gate that cannot be read or written holds nobody.
+    while matches!(look(data, &me, person, limit), Ok(false)) {
+        if let Some(held) = held.take() {
+            held();
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+}
+
+fn look(data: &Path, me: &str, person: bool, limit: Duration) -> Result<bool> {
+    use std::io::{Read, Seek, Write};
+    let machine = match std::env::var(ROOM).as_deref() {
+        Ok("plenty") => return Ok(true),
+        Ok("short") => Machine {
+            total: 64 << 30,
+            free_percent: 1,
+            pressure: 4,
+            ..Default::default()
+        },
+        _ => machine().unwrap_or_default(),
+    };
+    #[cfg(unix)]
+    let running = crate::process::leases(&data.join("processes"))
+        .iter()
+        .filter(|(_, lease)| lease.agent.is_some_and(crate::process::alive))
+        .count();
+    #[cfg(not(unix))]
+    let running = 0;
+    let mut file = std::fs::File::options()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(data.join("starting.json"))?;
+    // Held for this look alone, and let go of with the file.
+    file.lock()?;
+    let mut text = String::new();
+    file.read_to_string(&mut text)?;
+    let mut gate: Gate = serde_json::from_str(&text).unwrap_or_default();
+    let now = crate::activity::millis();
+    let go = gate.enter(me, person, limit, machine, running, now);
+    file.set_len(0)?;
+    file.rewind()?;
+    file.write_all(&serde_json::to_vec(&gate)?)?;
+    Ok(go)
+}
+
 /// How long to keep something started for speed alone.
 pub fn keep(plenty: Duration, tight: u64, short: u64) -> Duration {
     match room() {

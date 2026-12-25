@@ -415,6 +415,8 @@ struct Session<'a> {
     options: Options,
     view: View,
     /// The lead's agent, left running after its turn for the next one (`scheduler::warm`).
+    /// The store and the helpers as they were when the members were last listed.
+    named: ((i64, u64), usize),
     warm: Option<scheduler::warm::Parked>,
     /// Whether there is a terminal to ask a question at. Without one every stdin line is a
     /// message, so a prompt would eat the next one.
@@ -735,6 +737,7 @@ pub async fn run_with(
             ..Default::default()
         },
         options,
+        named: ((-1, 0), usize::MAX),
         warm: None,
         view: {
             let mut view = View::new(tty);
@@ -2106,7 +2109,16 @@ impl<'a> Session<'a> {
 
     /// Hands the input line the names `@` offers.
     fn sync_mentions(&mut self) {
-        self.view.term.mention_names = self.member_names();
+        // Asked ten times a second, and only what is written down can change the answer.
+        let helpers = self.background.helpers.len();
+        let moved = self
+            .recorded
+            .as_ref()
+            .is_none_or(|r| r.store().moved(&mut self.named.0));
+        if moved || self.named.1 != helpers {
+            self.named.1 = helpers;
+            self.view.term.mention_names = self.member_names();
+        }
     }
 
     /// A message that mentions a member and not the lead is a note to that member, written in
@@ -12439,7 +12451,10 @@ impl<'v> Screen<'v> {
                     self.result(MUTED, &text);
                 }
             }
-            Progress::Stage(_) => {}
+            Progress::Stage(crate::acp::Stage::Memory) => {
+                self.phase = "Waiting for free memory".into();
+            }
+            Progress::Stage(_) => self.phase = "Working".into(),
             Progress::Checking => self.phase = "Running checks".into(),
             // The console shows the agent's own mode on its status row and has no room for a
             // context gauge, a command list or a title it did not ask for; they are recorded

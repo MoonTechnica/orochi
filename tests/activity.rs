@@ -2825,7 +2825,7 @@ fn what_an_agent_is_doing_is_found_without_reading_every_item() {
     // A store made before the index gets it at its next open.
     rusqlite::Connection::open(dir.path().join("activity.sqlite3"))
         .unwrap()
-        .execute_batch("DROP INDEX items_attempt")
+        .execute_batch("DROP INDEX items_attempt; DROP INDEX items_parent")
         .unwrap();
     let db = Activity::open(dir.path(), 30).unwrap();
     for view in ["v_roster", "v_team", "v_members", "v_live_seats"] {
@@ -2857,4 +2857,36 @@ fn what_an_agent_is_doing_is_found_without_reading_every_item() {
         !plan.iter().any(|step| step.starts_with("SCAN i")),
         "{plan:#?}"
     );
+    // What runs under each call is looked up too, not read out of all its agent ever did.
+    let under: Vec<_> = plan.iter().filter(|s| s.starts_with("SEARCH c ")).collect();
+    assert!(
+        under.len() == 3 && under.iter().all(|s| s.contains("items_parent")),
+        "{plan:#?}"
+    );
+}
+
+/// The members of a conversation are read for every change of it, and once meant every message
+/// ever sent and every seat of the conversation, once per member.
+#[test]
+fn members_and_their_worktrees_are_found_without_reading_every_message_or_seat() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Activity::open(dir.path(), 30).unwrap();
+    for view in ["v_members", "v_team"] {
+        let plan: Vec<String> = db
+            .connection()
+            .prepare(&format!(
+                "EXPLAIN QUERY PLAN SELECT * FROM {view} WHERE thread_id='t'"
+            ))
+            .unwrap()
+            .query_map([], |r| r.get(3))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert!(
+            !plan.iter().any(|step| step == "SCAN m"
+                || step == "SCAN s"
+                || step.starts_with("MATERIALIZE")),
+            "{view}: {plan:#?}"
+        );
+    }
 }
