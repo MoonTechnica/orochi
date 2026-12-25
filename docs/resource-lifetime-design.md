@@ -69,6 +69,20 @@ An Android emulator is a child of the agent's own tool server and ends with it.
 - **The decision model** runs with `--ctx-size 32768 --parallel 4 --kv-unified`. Measured
   2026-12-24 on lev: 1.5 GB against 8.6 GB, and three by-hand checks (model and effort, scale,
   dispatch) printed the same answers in the same time.
+- **An updated server is replaced.** A decision server whose program file changed ends once it has
+  not been asked for 30 seconds, and the next question starts the new one. After the update to
+  0.1.62 the old one, 8.4 GB, was still being used.
+- **Agents give way.** An agent, everything it starts and the checks Orochi runs have a lower
+  priority (`nice` 10, `process::give_way`). Builds and tests of several agents take every core, and
+  at the same priority everything else waited. Measured with 36 busy processes on 18 cores, two runs
+  each, for a few milliseconds of another program's work: 95th percentile 33 to 44 ms at the same
+  priority, about 8 ms at the lower one, 7 ms with nothing running. With cores to spare they are as
+  fast as before. A development server an agent leaves, and a browser its tool was the first to
+  start, have it too, since a priority cannot be raised again without root.
+- **An agent holds one session.** Orochi opens one to read what an agent offers and another to work
+  in, and the first stayed open. Claude Code runs a process per session with every MCP server beside
+  it, so each agent was there twice. It is closed (`session/close`, where the agent takes it) once
+  the other is open: 1,076 MB with both, 520 MB with one, measured on the real adapter.
 - **The window reads what changed.** `Activity::thread_since` answers from a point of the `changes`
   feed with the rows that moved and how many there are now; a holder whose count differs reads the
   whole again. What the window never draws (a call's raw output, an agent's list of commands) is
@@ -83,6 +97,6 @@ thing held with its conversation and when it ends, and stop it on request.
 
 ## Not covered
 
-Containers an agent starts, a remote machine's processes, Windows, an app opened by a script
+How many builds run at once, the disk they write to, containers an agent starts, a remote machine's processes, Windows, an app opened by a script
 outside the project whose command and output do not name it, and the memory of apps that are not
 Orochi's.

@@ -451,6 +451,50 @@ fn recorded_session_can_be_resumed_and_is_repository_scoped() {
     assert!(!output.status.success());
 }
 
+/// Claude Code keeps a process and every MCP server for each session it has open.
+#[test]
+fn an_agent_is_left_with_the_one_session_it_works_in() {
+    let mut w = Workspace::new();
+    w.config.agents[0].env.extend([
+        ("MOCK_CLOSE".to_owned(), "1".to_owned()),
+        ("MOCK_LOAD_NEEDS_NEW".to_owned(), "1".to_owned()),
+    ]);
+    // A server of the person's is given to the working session, never to the one opened to look.
+    w.config.mcp.servers =
+        vec![toml::from_str("name = 'docs'\ncommand = 'python3'\nargs = ['-c', 'pass']").unwrap()];
+    success(&w.run(&["Implement endpoint"]));
+    let session = w.store().sessions(None).unwrap()[0].session_id.clone();
+    let fresh = w.log();
+    success(&w.run(&["--resume", &session, "Add validation"]));
+    let log = w.log();
+    for (part, last) in [
+        (fresh.as_str(), "session/new"),
+        (&log[fresh.len()..], "session/load"),
+    ] {
+        // Told by where it was closed: the working session is open first.
+        let calls = part
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .filter(|r| {
+                r["method"]
+                    .as_str()
+                    .is_some_and(|m| m.starts_with("session/"))
+            })
+            .collect::<Vec<_>>();
+        let closed = calls
+            .iter()
+            .filter(|r| r["method"] == "session/close")
+            .collect::<Vec<_>>();
+        assert_eq!(closed.len(), 1, "{part}");
+        assert_ne!(closed[0]["params"]["sessionId"], session.as_str());
+        let at = calls.iter().position(|r| r["method"] == "session/close");
+        assert_eq!(calls[at.unwrap() - 1]["method"], last);
+        assert!(calls.iter().any(
+            |r| r["method"] == "session/prompt" && r["params"]["sessionId"] == session.as_str()
+        ));
+    }
+}
+
 #[test]
 fn resuming_falls_back_when_the_adapter_requires_a_new_session_first() {
     let mut w = Workspace::new();

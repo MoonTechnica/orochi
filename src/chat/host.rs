@@ -14,6 +14,7 @@ use crate::{
     activity::{Activity, Shared, StopSeats, share},
     chat::{Options, term::Key},
     config::{Config, PermissionMode},
+    resources::Program,
     storage::Store,
     types::Overrides,
 };
@@ -256,30 +257,6 @@ fn instead_of(gone: &Path, main: &Path) -> Result<PathBuf> {
 struct Stay {
     idle: Duration,
     program: Option<Program>,
-}
-
-/// The program file this process was started from. An update puts another in its place, and
-/// a host that stays keeps the old behaviour; on macOS it also loses the app's permission to
-/// read the project's folder, so every agent it starts fails there (measured 2026-12-23).
-#[derive(Clone)]
-struct Program {
-    path: PathBuf,
-    built: (std::time::SystemTime, u64),
-}
-impl Program {
-    fn running() -> Option<Self> {
-        let path = std::env::current_exe().ok()?;
-        let built = Self::stamp(&path)?;
-        Some(Self { path, built })
-    }
-    fn stamp(path: &Path) -> Option<(std::time::SystemTime, u64)> {
-        let meta = std::fs::metadata(path).ok()?;
-        Some((meta.modified().ok()?, meta.len()))
-    }
-    /// A path with nothing at it is an update half way through.
-    fn replaced(&self) -> bool {
-        Self::stamp(&self.path).is_some_and(|now| now != self.built)
-    }
 }
 
 /// Types what the client wrote. A queued turn is a message; a control is the key or the

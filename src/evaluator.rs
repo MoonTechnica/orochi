@@ -171,7 +171,10 @@ pub async fn detailed_in(
             .stderr(Stdio::piped())
             .kill_on_drop(true);
         #[cfg(unix)]
-        command.process_group(0);
+        {
+            command.process_group(0);
+            crate::process::give_way(command.as_std_mut());
+        }
         let mut tail: VecDeque<String> = VecDeque::new();
         let (passed, exit_code, timed_out) = match command.spawn() {
             Ok(mut child) => {

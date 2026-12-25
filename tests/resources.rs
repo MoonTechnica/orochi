@@ -210,7 +210,7 @@ import subprocess, sys, time
 d = sys.argv[1]
 beside = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
 open(d + "/beside", "w").write(str(beside.pid))
-subprocess.run([sys.argv[2], sys.argv[3], d + "/lease.json", sys.executable, "-c",
+subprocess.run([sys.argv[2], sys.argv[3], d + "/group.json", sys.executable, "-c",
                 "import time; time.sleep(1.5)"])
 open(d + "/done", "w").write(str(beside.poll()))
 time.sleep(60)
@@ -353,4 +353,96 @@ fn a_deleted_conversation_ends_what_it_left_at_once() {
     let (dir, _keeper, id, _visitor) = kept("DELETE FROM threads WHERE id='$T';", true, 3600);
     assert!(until(20, || gone(id)));
     assert!(until(5, || !dir.path().join("left/one.json").exists()));
+}
+
+#[test]
+fn an_agent_and_what_it_starts_give_way_to_the_persons_programs() {
+    let dir = tempfile::tempdir().unwrap();
+    let said = dir.path().join("nice");
+    let code = format!(
+        "import subprocess, sys; subprocess.run([sys.executable, '-c', \
+         'import os; open({:?}, \"w\").write(str(os.nice(0)))'])",
+        said.display().to_string()
+    );
+    let status = Command::new(env!("CARGO_BIN_EXE_orochi"))
+        .arg(process::SUPERVISE_FLAG)
+        .arg(dir.path().join("give-way.json"))
+        .args(["python3", "-c", &code])
+        .process_group_of_its_own()
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let mine = unsafe { libc::getpriority(libc::PRIO_PROCESS, 0) };
+    let its: i32 = std::fs::read_to_string(said).unwrap().parse().unwrap();
+    assert_eq!(its, (mine + 10).min(19));
+}
+
+/// An update used to leave the old server, and all it held, up for as long as it was asked.
+#[test]
+fn a_decision_server_ends_once_its_program_is_replaced_and_nothing_asks() {
+    let dir = tempfile::tempdir().unwrap();
+    let program = dir.path().join("orochi");
+    std::fs::copy(env!("CARGO_BIN_EXE_orochi"), &program).unwrap();
+    let server = dir.path().join("server.py");
+    std::fs::write(
+        &server,
+        "#!/usr/bin/env python3\nimport time\ntime.sleep(60)\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&server, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let data = dir.path().join("models");
+    std::fs::create_dir(&data).unwrap();
+    let used = std::fs::File::create(data.join("used")).unwrap();
+    let ago = |secs| std::time::SystemTime::now() - Duration::from_secs(secs);
+    used.set_modified(ago(100)).unwrap();
+    let mut serving = Kill(
+        Command::new(&program)
+            .env("OROCHI_MEMORY_ROOM", "plenty")
+            .arg(orochi::decision::local::SERVE_FLAG)
+            .arg(&data)
+            .args(["1800", "lev", "1"])
+            .arg(&server)
+            .arg(dir.path().join("model.gguf"))
+            .process_group_of_its_own()
+            .spawn()
+            .unwrap(),
+    );
+    assert!(until(10, || data.join("server.json").exists()));
+    std::thread::sleep(Duration::from_secs(6));
+    assert!(serving.0.try_wait().unwrap().is_none(), "ended unreplaced");
+    used.set_modified(ago(0)).unwrap();
+    let next = dir.path().join("next");
+    std::fs::copy(env!("CARGO_BIN_EXE_orochi"), &next).unwrap();
+    // A copy keeps the time of what it was made from, which an update does not have.
+    std::fs::File::options()
+        .write(true)
+        .open(&next)
+        .unwrap()
+        .set_modified(ago(0))
+        .unwrap();
+    std::fs::rename(&next, &program).unwrap();
+    std::thread::sleep(Duration::from_secs(6));
+    assert!(serving.0.try_wait().unwrap().is_none(), "ended while asked");
+    used.set_modified(ago(100)).unwrap();
+    assert!(until(10, || serving.0.try_wait().unwrap().is_some()));
+    assert!(!data.join("server.json").exists());
+}
+
+#[tokio::test]
+async fn a_check_gives_way_to_the_persons_programs() {
+    let dir = tempfile::tempdir().unwrap();
+    let config: orochi::config::EvaluatorConfig = toml::from_str(
+        r#"
+[[checks]]
+name = "nice"
+command = "python3"
+args = ["-c", "import os; open('nice', 'w').write(str(os.nice(0)))"]
+"#,
+    )
+    .unwrap();
+    let results = orochi::evaluator::evaluate(&config, dir.path()).await;
+    assert!(results.iter().all(|r| r.passed), "{results:?}");
+    let mine = unsafe { libc::getpriority(libc::PRIO_PROCESS, 0) };
+    let its = std::fs::read_to_string(dir.path().join("nice")).unwrap();
+    assert_eq!(its.parse::<i32>().unwrap(), (mine + 10).min(19));
 }

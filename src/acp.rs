@@ -1086,6 +1086,8 @@ pub struct Client {
     mcp_limits: crate::router::mcp_intent::Restrictions,
     mcp_skipped: Vec<(String, String)>,
     pub config: AgentConfig,
+    /// Whether the agent takes `session/close`.
+    closes: bool,
     discovery_model: Option<String>,
     roster_only: bool,
     /// Roster exclusions are still shown, unlike models the adapter failed to select.
@@ -1869,6 +1871,7 @@ impl Client {
             session_meta,
             lease,
             keeps_left: false,
+            closes: false,
             browser: (!isolated).then(|| (read_only, root.to_path_buf())),
         };
         let initialize = InitializeRequest::new(ProtocolVersion::V1)
@@ -1933,6 +1936,7 @@ impl Client {
         let agent_capabilities = &advertised["agentCapabilities"];
         client.capabilities.load_session =
             agent_capabilities["loadSession"].as_bool().unwrap_or(false);
+        client.closes = agent_capabilities["sessionCapabilities"]["close"].is_object();
         let prompt = &agent_capabilities["promptCapabilities"];
         client.capabilities.image = prompt["image"].as_bool().unwrap_or(false);
         client.capabilities.embedded = prompt["embeddedContext"].as_bool().unwrap_or(false);
@@ -2278,7 +2282,29 @@ impl Client {
             crate::mailbox::announce_route(peer, agent, model);
         }
     }
+    /// Closes the session this one took the place of: the one opened to read what the agent
+    /// offers, which nothing is ever asked in. Claude Code runs a process per session with every
+    /// MCP server beside it, and each agent kept two of them (measured 2026-12-24: 1,076 MB with
+    /// both, 520 MB once one was closed, and closing takes no time).
+    async fn close_unused(&self, session: String) {
+        if !self.closes || session.is_empty() || session == self.capabilities.session_id {
+            return;
+        }
+        let limit = Duration::from_secs(2);
+        let _ = if self.config.acp_version.is_v1() {
+            let request = CloseSessionRequest::new(session);
+            tokio::time::timeout(limit, self.request(request))
+                .await
+                .map(|r| r.map(drop))
+        } else {
+            let request = protocol2::CloseSessionRequest::new(session);
+            tokio::time::timeout(limit, self.request(request))
+                .await
+                .map(|r| r.map(drop))
+        };
+    }
     pub async fn new_session(&mut self, root: &Path) -> Result<(), AgentError> {
+        let before = self.capabilities.session_id.clone();
         let (servers, builtin_mailbox) = self.coordination();
         self.observations
             .lock()
@@ -2305,6 +2331,7 @@ impl Client {
             .lock()
             .expect("observation mutex")
             .mailbox_calls = mailbox_calls(builtin_mailbox, self.codex_mailbox, &self.advertised);
+        self.close_unused(before).await;
         self.loaded = false;
         // Raw response retained by the SDK observer also preserves legacy model fields.
         self.discover().await
@@ -2345,7 +2372,8 @@ impl Client {
             observed.mailbox_calls =
                 mailbox_calls(builtin_mailbox, self.codex_mailbox, &self.advertised);
         }
-        self.capabilities.session_id = session.into();
+        let before = std::mem::replace(&mut self.capabilities.session_id, session.into());
+        self.close_unused(before).await;
         self.loaded = true;
         self.discover().await
     }

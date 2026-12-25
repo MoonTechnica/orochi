@@ -10,6 +10,31 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// The program file this process was started from. An update puts another in its place, and
+/// what stays keeps the old behaviour: on macOS a host also loses the app's permission to read
+/// the project's folder, so every agent it starts fails there (measured 2026-12-23), and a
+/// decision model went on holding the 8.6 GB its next version had stopped asking for.
+#[derive(Clone)]
+pub struct Program {
+    pub path: std::path::PathBuf,
+    built: (std::time::SystemTime, u64),
+}
+impl Program {
+    pub fn running() -> Option<Self> {
+        let path = std::env::current_exe().ok()?;
+        let built = Self::stamp(&path)?;
+        Some(Self { path, built })
+    }
+    fn stamp(path: &Path) -> Option<(std::time::SystemTime, u64)> {
+        let meta = std::fs::metadata(path).ok()?;
+        Some((meta.modified().ok()?, meta.len()))
+    }
+    /// A path with nothing at it is an update half way through.
+    pub fn replaced(&self) -> bool {
+        Self::stamp(&self.path).is_some_and(|now| now != self.built)
+    }
+}
+
 /// How much memory there is to spare. It shortens how long things nobody uses are kept, and
 /// never decides who may be ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]

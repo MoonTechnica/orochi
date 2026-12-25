@@ -1230,6 +1230,8 @@ for line in sys.stdin:
                 # ACP has no field for browsing, web access or image generation; an agent that
                 # can says so in `_meta`, the way Orochi's other extensions do.
                 capabilities["_meta"] = {"orochi.dev/capabilities": json.loads(os.environ["MOCK_ABILITIES"])}
+            if os.environ.get("MOCK_CLOSE"):
+                capabilities["sessionCapabilities"] = {"close": {}}
             if "MOCK_AUTH_STATUS" in os.environ:
                 capabilities["auth"] = {"status": json.loads(os.getenv("MOCK_AUTH_STATUS_CAP", "{}"))}
             answer = {"protocolVersion": 1, "agentCapabilities": capabilities,
@@ -1253,6 +1255,9 @@ for line in sys.stdin:
             if "MOCK_AFTER_AUTH" in os.environ:
                 os.environ["MOCK_AUTH_STATUS"] = os.environ["MOCK_AFTER_AUTH"]
             result(request, {})
+    elif method == "session/close":
+        assert os.environ.get("MOCK_CLOSE") and params["sessionId"] != session
+        result(request, {})
     elif method in ("session/new", "session/load"):
         if method == "session/new" and os.environ.get("MOCK_NEW_ERROR"):
             if barrier := os.environ.get("MOCK_NEW_BARRIER"):
@@ -1273,6 +1278,8 @@ for line in sys.stdin:
             continue
         if method == "session/new":
             opened_new_session = True
+            if os.environ.get("MOCK_CLOSE"):
+                session = "mock-" + uuid.uuid4().hex
         root = Path(params["cwd"])
         mcp_servers = params.get("mcpServers", [])
         if method == "session/load":

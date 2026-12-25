@@ -538,6 +538,7 @@ fn serve_inner(args: &[std::ffi::OsString]) -> Result<()> {
     let fresh = path.with_extension("json.new");
     std::fs::write(&fresh, serde_json::to_vec(&me)?)?;
     std::fs::rename(&fresh, &path)?;
+    let program = crate::resources::Program::running();
     let mine = |data: &Path| read_running(data).is_some_and(|r| r.pid == me.pid);
     loop {
         std::thread::sleep(Duration::from_secs(5));
@@ -549,7 +550,11 @@ fn serve_inner(args: &[std::ffi::OsString]) -> Result<()> {
             .ok()
             .and_then(|t| SystemTime::now().duration_since(t).ok())
             .unwrap_or(idle);
-        if since >= crate::resources::keep(idle, 120, 30) || !mine(&data) {
+        // A question may still be waiting for its answer, so an updated server's last use is
+        // let pass first.
+        let outdated =
+            since >= Duration::from_secs(30) && program.as_ref().is_some_and(|p| p.replaced());
+        if since >= crate::resources::keep(idle, 120, 30) || outdated || !mine(&data) {
             let _ = child.kill();
             let _ = child.wait();
             break;
