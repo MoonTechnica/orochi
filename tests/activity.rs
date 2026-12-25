@@ -3332,3 +3332,66 @@ fn a_reaction_is_kept_on_the_persons_message_and_reaches_a_reader_as_a_change() 
         );
     }
 }
+
+#[test]
+fn an_agent_reacts_to_a_teammates_post_in_its_own_conversation_and_to_no_other() {
+    use orochi::activity::reactions;
+    let dir = tempfile::tempdir().unwrap();
+    let activity = Activity::open(dir.path(), 30).unwrap();
+    let (thread, turn, project) = thread_with_a_turn(&activity);
+    let c = activity.connection();
+    c.execute_batch(&format!(
+        "INSERT INTO seats (id, turn_id, ordinal, role, lead, state, started_at, member)
+           VALUES ('s1', '{turn}', 1, 'reviewer', 0, 'working', 1, 'review');
+         INSERT INTO attempts (id, seat_id, n, agent, provider, model, started_at, peer_id)
+           VALUES ('a1', 's1', 1, 'claude', 'anthropic', 'opus', 1, 'peer-1');
+         INSERT INTO messages (project_id, thread_id, sender, sender_name, recipient, recipient_name, body, sent_at)
+           VALUES ('{project}', '{thread}', 'p0', 'lead', 'channel', 'channel', '@review the parser is ready', 5),
+                  ('{project}', NULL, 'p9', 'elsewhere', 'channel', 'channel', 'not yours', 6);"
+    ))
+    .unwrap();
+    let on = |post: i64| -> Option<String> {
+        c.query_row(
+            "SELECT reactions FROM v_room WHERE kind='message' AND seq=?1",
+            [post],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    let before: i64 = c
+        .query_row("SELECT max(id) FROM changes", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(
+        reactions::by_peer(c, "peer-1", "👍", Some(1)).unwrap(),
+        Some("review".to_owned())
+    );
+    reactions::by_peer(c, "peer-1", "👍", Some(1)).unwrap();
+    let kept: serde_json::Value = serde_json::from_str(&on(1).unwrap()).unwrap();
+    assert_eq!(kept.as_array().unwrap().len(), 1, "{kept}");
+    assert_eq!(kept[0]["emoji"], "👍");
+    assert_eq!(kept[0]["by"], "review");
+    let moved: i64 = c
+        .query_row(
+            "SELECT count(*) FROM changes WHERE id>?1 AND tbl='messages'",
+            [before],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(moved, 1, "a reader is told once, of the one change");
+
+    // A post that is not this conversation's, or none at all, takes nothing and is said so.
+    assert_eq!(
+        reactions::by_peer(c, "peer-1", "👍", Some(2)).unwrap(),
+        None
+    );
+    assert_eq!(
+        reactions::by_peer(c, "peer-1", "👍", Some(99)).unwrap(),
+        None
+    );
+    assert_eq!(on(2), None);
+    // Without a post it is the person's message, under the same name.
+    assert_eq!(
+        reactions::by_peer(c, "peer-1", "✅", None).unwrap(),
+        Some("review".to_owned())
+    );
+}

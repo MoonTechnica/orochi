@@ -1092,6 +1092,9 @@ pub struct Said {
     pub mentions: Vec<String>,
     /// A reply that was also sent to the channel.
     pub broadcast: bool,
+    /// What the team put on it: `{emoji, by, at}` each.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reactions: Vec<serde_json::Value>,
 }
 
 /// One message between agents, with where each end sits: the office draws it as a line from one
@@ -1881,7 +1884,7 @@ impl Client {
         let connection = self.activity.connection();
         let mut statement = connection.prepare(
             "SELECT seq, kind, who, whom, via, text, at, role, model, agent, provider,
-                    parent, member, mentions, broadcast FROM v_room
+                    parent, member, mentions, broadcast, reactions FROM v_room
              WHERE project_id = (SELECT project_id FROM threads WHERE id=?1)
                AND (thread_id IS NULL OR thread_id=?1)
              ORDER BY at, seq",
@@ -1909,6 +1912,10 @@ impl Client {
                     .and_then(|json| serde_json::from_str(&json).ok())
                     .unwrap_or_default(),
                 broadcast: r.get::<_, i64>(14)? != 0,
+                reactions: r
+                    .get::<_, Option<String>>(15)?
+                    .and_then(|json| serde_json::from_str(&json).ok())
+                    .unwrap_or_default(),
             })
         })?;
         rows.map(|row| Ok(row?)).collect()

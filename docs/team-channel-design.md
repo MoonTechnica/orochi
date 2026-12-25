@@ -468,7 +468,10 @@ message's item (`data.reactions`), so it reaches a client as a change to that it
   replaces Orochi's. This needs nothing of an agent.
 - An agent adds its own with the mailbox's `react` (one emoji, on the person's newest message
   in its conversation). Anything that reads as words is refused.
+- Between agents (the user's word the same day): `react` with `post` puts it on a teammate's
+  post of the same conversation (`messages.reactions`). Nothing is pushed to the author; it is
+  on the post when they next read the channel or the thread.
 - The window draws them under the message, one chip an emoji, with the names.
 
-**Not built.** The phone's screen, reactions on an agent's post or by the person, removing one.
+**Not built.** The phone's screen, reactions by the person, removing one.
 **Not measured.** Whether a real agent uses `react`; the real window.

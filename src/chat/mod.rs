@@ -7190,7 +7190,14 @@ impl Session<'_> {
             .flatten();
         let env = self.env();
         let mut descriptor = profile.clone();
-        let single_request = solo && message.origin != Some("persist")
+        // A turn Orochi began for work under way is staffed as that work is: a lead told that
+        // its helpers had finished was refused the next ones, and ended working alone
+        // (read from the user's store, 2026-12-26: "limit 1 ... single" in every such turn).
+        let carried = matches!(
+            message.origin,
+            Some("persist" | "background" | "merge" | "mail")
+        );
+        let single_request = solo && !carried
             || crate::router::profiler::solo_request(&message.text)
             || descriptor.seats == Some(1);
         if single_request {
@@ -7656,7 +7663,7 @@ impl Session<'_> {
                             Some(&descriptor),
                             live_beside,
                             lead_read_only,
-                            Decide { manager, asks, results, tty, headless: is_headless, lead: lead_name.clone(), by_person, said: said.clone(), request: &message.text, single: solo || staffing.reason == "single", unattended: routine_turn, lead_reads_project_mail, merge_pending: stop_finishes || pending_correction || queue.iter().any(merge_barrier) },
+                            Decide { manager, asks, results, tty, headless: is_headless, lead: lead_name.clone(), by_person, said: said.clone(), request: &message.text, single: !carried && (solo || staffing.reason == "single"), unattended: routine_turn, lead_reads_project_mail, merge_pending: stop_finishes || pending_correction || queue.iter().any(merge_barrier) },
                         );
                         if !started.is_empty() {
                             helpers.launched(started);
@@ -9007,6 +9014,13 @@ fn grant<'a>(
             refuse(
                 "worktrees are off for this conversation (/worktrees on), so do the work yourself",
             );
+            continue;
+        }
+        // The same assignment twice is two agents writing the same thing.
+        if !by_user && let Some(holder) = background.given_already(&request.title) {
+            refuse(&format!(
+                "{holder} is already doing this and has not finished; wait for its report or message it with @{holder}"
+            ));
             continue;
         }
         // A name the conversation has already had is that member asked again: its thread

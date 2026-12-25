@@ -880,6 +880,7 @@ impl<'a> Manager<'a> {
             mentions: vec![],
             broadcast: false,
             via: "user".to_owned(),
+            reactions: vec![],
         });
     }
     /// What another project's lead said, heard between turns like a helper's message: past
@@ -896,6 +897,7 @@ impl<'a> Manager<'a> {
             mentions: vec![],
             broadcast: false,
             via: "mailbox".to_owned(),
+            reactions: vec![],
         };
         if self.woke.get(&key).copied().unwrap_or(0) >= wakes {
             self.later.push(message);

@@ -1,4 +1,4 @@
-//! Reactions on the person's messages, as in a chat (the user's request 2026-12-26: after
+//! Reactions on the person's messages and on the team's posts, as in a chat (the user's request 2026-12-26: after
 //! sending there was a stretch with nothing to say the message had been taken). Kept in the
 //! message's own item (`data.reactions`), so every client that reads items has them and an
 //! update travels as the item's. Orochi marks a message seen itself; an agent adds its own with
@@ -80,7 +80,12 @@ pub fn add(connection: &Connection, item: i64, emoji: &str, by: &str) -> Result<
 /// An agent's reaction to the person's newest message in the conversation it works in, under
 /// the name the conversation knows it by. `Ok(None)` where it works in no recorded conversation
 /// or the person has said nothing there.
-pub fn by_peer(connection: &Connection, peer: &str, emoji: &str) -> Result<Option<String>> {
+pub fn by_peer(
+    connection: &Connection,
+    peer: &str,
+    emoji: &str,
+    post: Option<i64>,
+) -> Result<Option<String>> {
     if !valid(emoji) {
         bail!("a reaction is one emoji, such as 👀 👍 ✅ 🙏 🎉");
     }
@@ -97,6 +102,9 @@ pub fn by_peer(connection: &Connection, peer: &str, emoji: &str) -> Result<Optio
     else {
         return Ok(None);
     };
+    if let Some(post) = post {
+        return Ok(on_post(connection, &thread, post, emoji, &by)?.then_some(by));
+    }
     let Some(item) = connection
         .query_row(
             "SELECT i.id FROM items i JOIN turns t ON t.id=i.turn_id
@@ -111,6 +119,39 @@ pub fn by_peer(connection: &Connection, peer: &str, emoji: &str) -> Result<Optio
     };
     add(connection, item, emoji, &by)?;
     Ok(Some(by))
+}
+
+/// One reaction on a post of this conversation's room, never on another
+/// conversation's. `Ok(false)` where there is no such post.
+fn on_post(
+    connection: &Connection,
+    thread: &str,
+    post: i64,
+    emoji: &str,
+    by: &str,
+) -> Result<bool> {
+    let Some(kept) = connection
+        .query_row(
+            "SELECT reactions FROM messages WHERE id=?1 AND thread_id=?2",
+            params![post, thread],
+            |r| r.get::<_, Option<String>>(0),
+        )
+        .optional()?
+    else {
+        return Ok(false);
+    };
+    let mut all = kept
+        .and_then(|k| serde_json::from_str::<Vec<Value>>(&k).ok())
+        .unwrap_or_default();
+    if all.len() >= MOST || all.iter().any(|r| r["emoji"] == emoji && r["by"] == by) {
+        return Ok(true);
+    }
+    all.push(json!({"emoji": emoji, "by": by, "at": super::millis()}));
+    connection.execute(
+        "UPDATE messages SET reactions=?2 WHERE id=?1",
+        params![post, Value::Array(all).to_string()],
+    )?;
+    Ok(true)
 }
 
 impl super::Activity {

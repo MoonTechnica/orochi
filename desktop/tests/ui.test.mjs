@@ -9544,9 +9544,12 @@ test("what the team put on the person's message is drawn under it, one chip an e
     { emoji: "✅", by: "lead", at: 2000 },
     { emoji: "✅", by: "parser", at: 3000 },
   ] } }];
-  const { el } = await open({ thread });
+  // A teammate's post carries the team's own the same way.
+  const said = [{ ...(recorded.room?.[0] || {}), seq: 2, at: Date.now(), kind: "message", via: "mailbox", who: "parser", whom: "channel", member: null, mentions: ["channel"], text: "@channel the parser is merged", reactions: [{ emoji: "🎉", by: "lead", at: 4000 }] }];
+  const { el } = await open({ thread, room: said });
   const chips = el("timeline").querySelectorAll(".reaction").map((chip) => chip.textContent);
-  assert.equal(chips.length, 2);
+  assert.equal(chips.length, 3);
   assert.match(chips[0], /^👀Orochi$/);
   assert.match(chips[1], /^✅.+, .*parser/);
+  assert.match(chips[2], /^🎉/);
 });

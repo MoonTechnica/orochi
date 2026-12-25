@@ -1443,8 +1443,11 @@ impl Default for OrgConfig {
         Self {
             enabled: false,
             max_depth: 1,
-            max_members: 10,
-            max_reports: 9,
+            // The ceiling: how many may work at once is the accounts' and the machine's to
+            // bound (`staffing::account_limit`, `resources::admit`), not a number here. A
+            // lead with five was refused the rest of a plan it had divided (2026-12-26).
+            max_members: crate::router::roles::MAX_TEAM,
+            max_reports: crate::router::roles::MAX_TEAM,
             link_wakes: 3,
             cost_gate: true,
             roles: vec![],

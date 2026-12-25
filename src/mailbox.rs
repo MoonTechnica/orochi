@@ -31,12 +31,13 @@ const MAX_WAIT_SECS: u64 = 120;
 const NOBODY: &str = "-";
 /// Columns the channel adds to `messages`, in the conversation store (`activity::ADDED`) and in
 /// the room-only file alike.
-pub const MESSAGE_COLUMNS: [(&str, &str); 5] = [
+pub const MESSAGE_COLUMNS: [(&str, &str); 6] = [
     ("parent", "INTEGER"),
     ("member", "TEXT"),
     ("mentions", "TEXT"),
     ("broadcast", "INTEGER NOT NULL DEFAULT 0"),
     ("steering", "INTEGER NOT NULL DEFAULT 0"),
+    ("reactions", "TEXT"),
 ];
 
 /// The names `text` mentions with `@name`, each as `known` spells it, plus `you` and `channel`.
@@ -149,6 +150,9 @@ pub struct Message {
     pub broadcast: bool,
     #[serde(skip)]
     pub via: String,
+    /// What others put on it: `{emoji, by, at}` each.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub reactions: Vec<Value>,
 }
 
 pub struct Mailbox {
@@ -792,7 +796,7 @@ impl Mailbox {
 
     /// A peer's reaction to the person's newest message. `Ok(false)` where there is no
     /// conversation store, or the peer works in no recorded conversation.
-    fn react(&self, peer: &str, emoji: &str) -> Result<bool> {
+    fn react(&self, peer: &str, emoji: &str, post: Option<i64>) -> Result<bool> {
         if !crate::activity::reactions::valid(emoji) {
             bail!("a reaction is one emoji, such as 👀 👍 ✅ 🙏 🎉");
         }
@@ -800,7 +804,7 @@ impl Mailbox {
             Path::new(p).file_name().and_then(|n| n.to_str()) == Some("activity.sqlite3")
         });
         Ok(in_store
-            && crate::activity::reactions::by_peer(&self.connection, peer, emoji)?.is_some())
+            && crate::activity::reactions::by_peer(&self.connection, peer, emoji, post)?.is_some())
     }
 
     /// The conversation a peer is working in, when it is working in one.
@@ -1251,6 +1255,7 @@ impl Mailbox {
             mentions: mentions.to_vec(),
             broadcast,
             via: via.to_owned(),
+            reactions: vec![],
         })
     }
 
@@ -1554,8 +1559,7 @@ impl Mailbox {
         )
     }
 
-    const COLUMNS: &str =
-        "id, sender_name, recipient_name, body, sent_at, member, mentions, broadcast, via";
+    const COLUMNS: &str = "id, sender_name, recipient_name, body, sent_at, member, mentions, broadcast, via, reactions";
 
     fn message_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Message> {
         Ok(Message {
@@ -1571,6 +1575,10 @@ impl Mailbox {
                 .unwrap_or_default(),
             broadcast: r.get::<_, i64>(7)? != 0,
             via: r.get(8)?,
+            reactions: r
+                .get::<_, Option<String>>(9)?
+                .and_then(|json| serde_json::from_str(&json).ok())
+                .unwrap_or_default(),
         })
     }
 
@@ -2529,8 +2537,8 @@ fn tools(offer: Offer) -> Value {
          "inputSchema": {"type": "object", "properties": {"path": {"type": "string"}, "caption": {"type": "string", "maxLength": 300}}, "required": ["path"], "additionalProperties": false}},
         {"name": "show", "description": crate::surface::GUIDE,
          "inputSchema": crate::surface::schema()},
-        {"name": "react", "description": "Put an emoji on the person's latest message in this conversation, as a reaction in a chat app: 👀 looking into it, 👍 understood, ✅ done, 🙏 thanks, 🎉 it worked. Use it where a reply would only say that; it is shown under their message with your name. It replaces no answer the person is waiting for.",
-         "inputSchema": {"type": "object", "properties": {"emoji": {"type": "string", "maxLength": 32}}, "required": ["emoji"], "additionalProperties": false}},
+        {"name": "react", "description": "Put an emoji on a message, as a reaction in a chat app: 👀 looking into it, 👍 understood, ✅ done, 🙏 thanks, 🎉 it worked. Without `post` it goes on the person's latest message in this conversation; with the id of a post (as read_messages, read_channel and read_thread give it) on that teammate's post. Use it where a reply would only say that: it is shown under the message with your name, and the author sees it when they next read the channel. It replaces no answer anyone is waiting for.",
+         "inputSchema": {"type": "object", "properties": {"emoji": {"type": "string", "maxLength": 32}, "post": {"type": "integer", "description": "A teammate's post to react to, by its id."}}, "required": ["emoji"], "additionalProperties": false}},
     ]);
     if offer.project_read && !delegate {
         tools = json!([]);
@@ -2840,10 +2848,10 @@ fn call(
         }
         "react" => {
             let emoji = text("emoji")?.trim();
-            if mailbox.react(peer, emoji)? {
+            if mailbox.react(peer, emoji, arguments["post"].as_i64())? {
                 json!({"reacted": emoji})
             } else {
-                json!({"reacted": null, "note": "there is no message of the person's here to react to"})
+                json!({"reacted": null, "note": "there is nothing here to react to: no message of the person's, or no such post in this conversation"})
             }
         }
         "show" => {

@@ -4284,7 +4284,7 @@ function drawTimelineIn(host, thread, said) {
           `said\n${item.seq}`,
           {
             who, to, model: item.model, at: item.at, text: item.text, mine: item.via === "user",
-            agent: item.agent, provider: item.provider, mentions: item.mentions,
+            agent: item.agent, provider: item.provider, mentions: item.mentions, reactions: item.reactions,
           },
           voice === who && item.via !== "handoff",
         ),
@@ -8581,7 +8581,7 @@ function drawMemberIn(host, thread, { name, key, mine, m, said, team, stick }) {
     if (line.k === "said") {
       flush();
       const who = named(line);
-      body.append(keptPost(`said\n${line.seq}`, { who, at: line.at, text: line.text, mine: line.via === "user", agent: line.agent, provider: line.provider, model: line.model, mentions: line.mentions }, voice === who));
+      body.append(keptPost(`said\n${line.seq}`, { who, at: line.at, text: line.text, mine: line.via === "user", agent: line.agent, provider: line.provider, model: line.model, mentions: line.mentions, reactions: line.reactions }, voice === who));
       voice = who;
       continue;
     }
@@ -12497,8 +12497,8 @@ async function drawAgentRoles(host) {
     label.append(text("div", "where", t(caption)), input);
     return { label, input };
   };
-  const members = limitInput("max_members", "Concurrent sessions including the lead", 10);
-  const reports = limitInput("max_reports", "Direct reports per lead", 9);
+  const members = limitInput("max_members", "Concurrent sessions including the lead", 64);
+  const reports = limitInput("max_reports", "Direct reports per lead", 64);
   const saveTeam = document.createElement("button");
   saveTeam.type = "button";
   saveTeam.textContent = t("Save team settings");

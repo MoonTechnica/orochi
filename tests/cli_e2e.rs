@@ -2760,6 +2760,35 @@ fn helpers_that_finish_apart_report_back_in_one_turn_once_none_is_left() {
     assert!(completions.contains("REPORT spec") && completions.contains("REPORT explorer"));
 }
 
+/// A lead whose helpers have reported goes on dividing the work: the turn their reports come
+/// back in may start the next ones (it was refused as a single-agent turn, so every lead ended
+/// working alone), and the same assignment is never given to two agents at once.
+#[test]
+fn a_lead_told_its_helpers_finished_starts_the_next_and_not_the_same_assignment_twice() {
+    let mut w = Workspace::new();
+    w.config.mailbox.enabled = true;
+    let env = &mut w.config.agents[0].env;
+    env.insert("MOCK_BEHAVIOR".into(), "delegate".into());
+    env.insert("MOCK_HELPERS".into(), "spec:Research the API".into());
+    env.insert("MOCK_NEXT".into(), "player:Map the playback path".into());
+    env.insert("MOCK_HELPER_DELAYS".into(), "player:3".into());
+    w.config.scheduler.prompt_timeout_secs = 40;
+    w.config.scheduler.discovery_timeout_secs = 20;
+    let output = chat(&w, "Make the model selectable from the front end\n");
+    success(&output);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let next = std::fs::read_to_string(w.dir.path().join("repo/next.txt")).unwrap();
+    let next: serde_json::Value = serde_json::from_str(&next).unwrap();
+    assert_eq!(next[0]["started"], "player", "{next}\n{stderr}");
+    let refused = next[1]["refused"].as_str().unwrap_or_default();
+    assert!(
+        refused.contains("player is already doing this"),
+        "{next}\n{stderr}"
+    );
+    let completions = std::fs::read_to_string(w.dir.path().join("repo/completions.txt")).unwrap();
+    assert!(completions.contains("REPORT player"), "{completions}");
+}
+
 /// The pinned input and the transcript share one screen: only a terminal model can tell whether
 /// a turn flowed on or was drawn over the last one. Driven in a pty by `tests/test_chat_terminal.py`.
 #[test]

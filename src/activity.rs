@@ -4259,6 +4259,7 @@ const ADDED: &[(&str, &str, &str)] = &[
     ("messages", "mentions", "TEXT"),
     ("messages", "broadcast", "INTEGER NOT NULL DEFAULT 0"),
     ("messages", "steering", "INTEGER NOT NULL DEFAULT 0"),
+    ("messages", "reactions", "TEXT"),
     ("ui_state", "seen_mention", "INTEGER NOT NULL DEFAULT 0"),
     ("ui_state", "member_names", "TEXT NOT NULL DEFAULT '{}'"),
     ("ui_state", "seen_at", "INTEGER"),
@@ -4914,6 +4915,9 @@ CREATE TRIGGER IF NOT EXISTS ch_patches_i AFTER INSERT ON patches BEGIN
 CREATE TRIGGER IF NOT EXISTS ch_messages_i AFTER INSERT ON messages BEGIN
   INSERT INTO changes (tbl,row,thread_id,at)
     VALUES ('messages',new.id,new.thread_id,new.sent_at); END;
+CREATE TRIGGER IF NOT EXISTS ch_messages_r AFTER UPDATE OF reactions ON messages BEGIN
+  INSERT INTO changes (tbl,row,thread_id,at)
+    VALUES ('messages',new.id,new.thread_id,new.sent_at); END;
 CREATE TRIGGER IF NOT EXISTS ch_peers_i AFTER INSERT ON peers BEGIN
   INSERT INTO changes (tbl,row,thread_id,at) VALUES ('peers',new.id,NULL,new.started_at); END;
 CREATE TRIGGER IF NOT EXISTS ch_peers_u AFTER UPDATE ON peers BEGIN
@@ -5008,7 +5012,7 @@ CREATE VIEW v_room AS
 SELECT m.project_id, m.thread_id, m.id AS seq, 'message' AS kind,
        m.sender_name AS who, m.recipient_name AS whom, m.via, m.body AS text, m.sent_at AS at,
        a.agent, a.model, s.role, a.provider,
-       m.parent, m.member, m.mentions, m.broadcast
+       m.parent, m.member, m.mentions, m.broadcast, m.reactions
 FROM messages m
 LEFT JOIN peers pe ON pe.id=m.sender
 LEFT JOIN attempts a ON a.peer_id=pe.id
@@ -5017,7 +5021,7 @@ UNION ALL
 SELECT pe.project_id, NULL AS thread_id, e.id AS seq, e.kind,
        pe.name AS who, NULL AS whom, 'mailbox' AS via, e.text, e.at,
        a.agent, a.model, s.role, a.provider,
-       NULL, NULL, NULL, 0
+       NULL, NULL, NULL, 0, NULL
 FROM peer_events e
 JOIN peers pe ON pe.id=e.peer_id
 LEFT JOIN attempts a ON a.peer_id=pe.id

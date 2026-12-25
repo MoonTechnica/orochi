@@ -266,6 +266,21 @@ impl<'a> Background<'a> {
         self.helpers.len() + self.waiting.len()
     }
 
+    /// The running helper already given this very assignment, by its title.
+    pub fn given_already(&self, title: &str) -> Option<&str> {
+        let key = |text: &str| {
+            text.split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .to_lowercase()
+        };
+        let asked = key(title);
+        (!asked.is_empty())
+            .then(|| self.helpers.iter().find(|h| key(&h.title) == asked))
+            .flatten()
+            .map(|h| h.name.as_str())
+    }
+
     pub fn occupies_name(&self, name: &str) -> bool {
         self.helpers
             .iter()

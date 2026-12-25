@@ -715,6 +715,15 @@ def delegate(request):
     if any(marker in text for marker in ("Background agent `", "Merge trial of `", "Applied `", "Apply of `", "Message from `")):
         with open(root / "completions.txt", "a") as out:
             out.write(text + "\n=====\n")
+        # A lead that gives out the next part once the first ones have reported, and by
+        # mistake the same one twice.
+        if os.environ.get("MOCK_NEXT") and not (root / "next.txt").exists():
+            name, title = os.environ["MOCK_NEXT"].split(":", 1)
+            proc, tool = mailbox_tools()
+            answers = [tool("start_agent", name=n, title=title, task=f"Find out: {title}") for n in (name, name + "-again")]
+            (root / "next.txt").write_text(json.dumps(answers))
+            close_mailbox(proc)
+            return
         merging = os.environ.get("MOCK_MERGE")
         if merging and os.environ.get("MOCK_POLL"):
             merging = None
