@@ -510,3 +510,18 @@ fn a_burst_is_counted_before_the_machine_shows_it_and_the_person_goes_first() {
     assert!(gate.enter("late", false, LIMIT, mac(90), 9, now + 6_000));
     assert!(gate.waiting.is_empty());
 }
+
+/// A conversation made into JSON is such a buffer, and the window makes one at every read.
+#[test]
+fn a_large_buffer_that_grew_gives_its_memory_back_when_dropped() {
+    let held = || process::memory(std::process::id() as i32) >> 20;
+    let before = held();
+    for _ in 0..20 {
+        let mut buffer: Vec<u8> = Vec::new();
+        for byte in 0..8_000_000u32 {
+            buffer.push(byte as u8);
+        }
+        std::hint::black_box(&buffer);
+    }
+    assert!(held() < before + 40, "{} MB more", held() - before);
+}

@@ -1841,6 +1841,13 @@ async fn run_recorded(
         if parked.is_none() {
             clients[index].stop().await;
         }
+        if let Some(held) = clients[index].grown.take() {
+            report(Progress::Note(format!(
+                "{} held {} of memory, so it was ended with this turn; the next message starts it again in this session",
+                clients[index].config.id,
+                crate::resources::size(held)
+            )));
+        }
         if dispatched {
             invocation.after(&plan, &result, notify).await;
         }

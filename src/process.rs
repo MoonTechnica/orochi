@@ -580,6 +580,11 @@ pub fn under(lease: &Path) -> BTreeSet<Identity> {
     family(&snapshot(), &[agent.pid], None)
 }
 
+/// The agent a lease was written for.
+pub fn leases_agent(lease: &Path) -> Option<Identity> {
+    read(lease).and_then(|lease| lease.agent)
+}
+
 /// The leases of agents that run now, with their names.
 pub fn leases(dir: &Path) -> Vec<(String, Lease)> {
     std::fs::read_dir(dir)

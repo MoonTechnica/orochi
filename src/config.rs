@@ -1105,6 +1105,10 @@ pub struct ResourcesConfig {
     /// How long starting another agent waits for memory at most (`resources::admit`): a helper
     /// this long, what the person asked for a fifth of it. 0 never waits.
     pub wait_secs: u64,
+    /// An agent that holds more than this with what it started, in MB, is not kept for the
+    /// next message, and is told while it works and memory is short (`resources::Weight`).
+    /// Half of it while memory is tight. 0 never looks.
+    pub agent_mb: u64,
 }
 impl Default for ResourcesConfig {
     fn default() -> Self {
@@ -1112,6 +1116,7 @@ impl Default for ResourcesConfig {
             left_secs: 3600,
             tight_secs: 600,
             wait_secs: 600,
+            agent_mb: 3072,
         }
     }
 }
@@ -1946,6 +1951,10 @@ impl Config {
         ensure!(
             self.resources.wait_secs <= 86_400,
             "resources.wait_secs must be at most 86400"
+        );
+        ensure!(
+            self.resources.agent_mb <= 1 << 20,
+            "resources.agent_mb must be at most 1048576"
         );
         let mut probes = std::collections::BTreeSet::new();
         for probe in &self.quota.probes {

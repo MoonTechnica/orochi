@@ -1325,6 +1325,10 @@ p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(90)"], star
     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 open(sys.argv[1], "w").write(str(p.pid))
 """, str(root / "server.pid")])
+        if os.environ.get("MOCK_HOLDS"):
+            # Something the agent started and still uses while it works.
+            subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         if os.environ.get("MOCK_LEFT_RUNNING"):
             # A server the agent started with a tool and left running when its turn ended.
             send({"method": "session/update", "params": {"sessionId": session, "update": {

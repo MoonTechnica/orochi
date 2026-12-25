@@ -64,6 +64,37 @@ The conversation says *Waiting for free memory* (the `memory` stage) and so does
 lists of agents (`v_roster.doing`). Routing advisers, classifiers and account readings are not
 held: they are short. Not measured: a machine really filled by real agents.
 
+## An agent that grew
+
+The user's word (2026-12-25): an agent such as Codex comes to hold tens of gigabytes, and how well
+memory is given back decides whether Orochi can be used at all. An agent's memory is in three
+places, and each has its own way back (`resources::Weight`, the agent's own footprint and that of
+everything under its lease):
+
+| Where it is | What gives it back |
+|---|---|
+| The agent's own process (a leak, a long session) | Only its end. Between two messages it is not kept (`Client::rest`) once it and what it started hold `resources.agent_mb` (3072; half while memory is tight; 0 never looks): it ends with its turn, the conversation says so, and the next message loads the same session in a new process. Every round of work at the persistent level is a turn, so hours of work pass through this. |
+| What it started and still has (a server, a watcher, a build) | Only the agent knows what the work still needs. While memory is not plentiful and those hold the limit, it is told in the turn it is in, with names, pids and sizes, at most every fifteen minutes (`acp::Client::deliver`, agents that take a message into a running turn). |
+| What it left behind | As before: `<data>/left/`, by time. |
+
+During a turn the agent itself is never ended for its size: a tool call or an answer under way
+would be lost. Where it alone holds the limit while memory is short, the conversation says once
+that it is started again when the turn ends.
+
+Measured: a Claude with its servers holds 0.5 to 1.4 GB. **Not measured:** a real agent that
+grew, a real agent ending something on being told, what a restart costs a long Codex session.
+**Not built:** ending a grown agent in the middle of a turn that runs for hours, and limiting the
+MCP servers each agent starts (35 to 200 MB each, measured).
+
+## Orochi's own memory
+
+On macOS 27.2.1 a buffer of some megabytes that grew as it was written stayed in the process's
+footprint after it was dropped, as much again each time (forty of 30 MB: 1,149 MB): the system's
+`realloc` of a large block. A conversation made into JSON is such a buffer, in the window at every
+read. `returning.rs` is the allocator of every Orochi program there and moves such a block by hand
+(61 MB for the same forty, no slower); reading every conversation four times held 537 MB before
+and 177 MB after, no longer growing. SQLite's own allocations are not covered.
+
 ## How a process is known to be an agent's
 
 `process::supervise` follows the agent's process tree twice a second, which misses what leaves it

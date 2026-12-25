@@ -976,6 +976,7 @@ pub async fn execute(mut cli: Cli) -> Result<u8> {
     ensure!(root.is_dir(), "--cwd must be a directory");
     let mut config = Config::load(&paths.config)?;
     crate::plugins::apply(&mut config, &paths.data);
+    crate::resources::configure(&config);
     if cli.council {
         config.council.enabled = true;
         config.validate()?;

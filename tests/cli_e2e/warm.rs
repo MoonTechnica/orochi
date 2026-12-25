@@ -147,3 +147,57 @@ fn what_an_agent_leaves_running_goes_on_and_the_next_message_is_told_once() {
     success(&listed);
     assert!(String::from_utf8_lossy(&listed.stdout).contains("\"process\""));
 }
+
+/// An agent that leaked holds tens of gigabytes for as long as its conversation goes on, and
+/// only its end gives them back: its session is loaded by the next message's.
+#[test]
+fn an_agent_that_grew_is_ended_with_its_turn_and_the_conversation_goes_on() {
+    let mut w = Workspace::new();
+    w.config.resources.agent_mb = 1;
+    let output = chat(&w, "/solo rename a\n/solo rename b\n");
+    success(&output);
+    assert_eq!(count(&w, "session/prompt"), 2);
+    assert_eq!(count(&w, "initialize"), 2);
+    assert_eq!(count(&w, "session/load"), 1);
+    let said = String::from_utf8_lossy(&output.stderr).into_owned()
+        + &String::from_utf8_lossy(&output.stdout);
+    assert!(said.contains("of memory, so it was ended"), "{said}");
+}
+
+/// Only the agent knows which of what it started the work still needs, so it is the one told.
+#[test]
+fn a_working_agent_is_told_what_it_started_holds_only_while_memory_is_short() {
+    use std::io::Write;
+    for (room, told) in [("tight", 1), ("plenty", 0)] {
+        let mut w = Workspace::new();
+        w.config.resources.agent_mb = 1;
+        w.config.scheduler.prompt_timeout_secs = 30;
+        let env = &mut w.config.agents[0].env;
+        env.insert("MOCK_STEERING".into(), "14".into());
+        env.insert("MOCK_HOLDS".into(), "1".into());
+        let mut child = w
+            .command()
+            .arg("chat")
+            .env("OROCHI_MEMORY_ROOM", room)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(b"/solo rename a\n")
+            .unwrap();
+        success(&child.wait_with_output().unwrap());
+        let asked = w
+            .log()
+            .matches("what you started in this session holds")
+            .count();
+        assert_eq!(asked, told, "{room}");
+        if told == 1 {
+            assert!(w.log().contains("python"), "names what holds it");
+        }
+    }
+}

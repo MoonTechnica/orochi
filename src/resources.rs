@@ -338,6 +338,95 @@ fn look(data: &Path, me: &str, person: bool, limit: Duration) -> Result<bool> {
     Ok(go)
 }
 
+/// `resources.agent_mb` of the running process, as `cli::execute` read it.
+static AGENT_MB: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(3072);
+
+pub fn configure(config: &Config) {
+    AGENT_MB.store(
+        config.resources.agent_mb,
+        std::sync::atomic::Ordering::Relaxed,
+    );
+}
+
+/// How much an agent may hold, with what it started, before it counts as grown: measured, a
+/// Claude with its servers is 0.5 to 1.4 GB, and one that leaked held tens. None: never looked at.
+pub fn agent_limit() -> Option<u64> {
+    let limit = AGENT_MB.load(std::sync::atomic::Ordering::Relaxed) << 20;
+    match room() {
+        _ if limit == 0 => None,
+        Room::Plenty => Some(limit),
+        _ => Some(limit / 2),
+    }
+}
+
+/// What one agent holds: itself, and the largest of what it started.
+#[derive(Debug, Clone, Default)]
+pub struct Weight {
+    pub own: u64,
+    pub started: u64,
+    /// Name, pid and bytes, largest first, at most four.
+    pub largest: Vec<(String, i32, u64)>,
+}
+
+impl Weight {
+    #[cfg(unix)]
+    pub fn of(lease: &Path) -> Self {
+        let agent = crate::process::leases_agent(lease);
+        let mut weight = Self {
+            own: agent.map_or(0, |id| crate::process::memory(id.pid)),
+            ..Default::default()
+        };
+        let mut parts: Vec<_> = crate::process::under(lease)
+            .into_iter()
+            .map(|id| (id, crate::process::memory(id.pid)))
+            .collect();
+        weight.started = parts.iter().map(|(_, bytes)| bytes).sum();
+        parts.sort_by_key(|(_, bytes)| std::cmp::Reverse(*bytes));
+        weight.largest = parts
+            .into_iter()
+            .take(4)
+            .filter(|(_, bytes)| *bytes >= 1 << 20)
+            .map(|(id, bytes)| {
+                let name = crate::leftovers::name_of(&crate::process::arguments(id));
+                (name, id.pid, bytes)
+            })
+            .collect();
+        weight
+    }
+    #[cfg(not(unix))]
+    pub fn of(_: &Path) -> Self {
+        Self::default()
+    }
+
+    pub fn total(&self) -> u64 {
+        self.own + self.started
+    }
+
+    /// What the agent is told while it works, where what it started is what holds the memory:
+    /// only it knows which of them the work still needs.
+    pub fn ask(&self) -> String {
+        let parts: Vec<String> = self
+            .largest
+            .iter()
+            .map(|(name, pid, bytes)| format!("{name} (pid {pid}) {}", size(*bytes)))
+            .collect();
+        format!(
+            "Note from Orochi: this computer is short of memory, and what you started in this session holds {}: {}. End what the work no longer needs (a server, a watcher, a build left running) and keep what it still uses. Then carry on; say nothing about this unless you ended something.",
+            size(self.started),
+            parts.join(", ")
+        )
+    }
+}
+
+/// `1.4 GB`, `520 MB`.
+pub fn size(bytes: u64) -> String {
+    if bytes >= 1 << 30 {
+        format!("{:.1} GB", bytes as f64 / (1u64 << 30) as f64)
+    } else {
+        format!("{} MB", bytes >> 20)
+    }
+}
+
 /// How long to keep something started for speed alone.
 pub fn keep(plenty: Duration, tight: u64, short: u64) -> Duration {
     match room() {

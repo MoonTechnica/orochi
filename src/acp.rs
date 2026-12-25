@@ -1030,6 +1030,11 @@ fn steering_accepted(outcome: &str, priority: bool) -> bool {
 /// batches, while a single message arrives within a few seconds.
 const MAIL_LOOK: Duration = Duration::from_secs(3);
 const MAIL_EVERY: Duration = Duration::from_secs(20);
+/// How long into a turn what the agent holds is first looked at, how often after, and how
+/// long after it was told before it is told again.
+const WEIGH_FIRST: Duration = Duration::from_secs(10);
+const WEIGH_EVERY: Duration = Duration::from_secs(60);
+const WEIGH_AGAIN: Duration = Duration::from_secs(900);
 const STEER_TIMEOUT: Duration = Duration::from_secs(60);
 const STEER_TRIES: u32 = 4;
 const STEER_SETTLE: Duration = Duration::from_secs(5);
@@ -1132,6 +1137,8 @@ pub struct Client {
     /// What the agent detached goes on after it (`leftovers`): the conversation's own session,
     /// never a helper's, an adviser's or a run nobody comes back to.
     pub(crate) keeps_left: bool,
+    /// What it held when it was not left waiting for having grown (`rest`).
+    pub(crate) grown: Option<u64>,
     /// Where this session works, and whether it may only look: what the browser tools it is
     /// offered are told.
     browser: Option<(bool, std::path::PathBuf)>,
@@ -1874,6 +1881,7 @@ impl Client {
             session_meta,
             lease,
             keeps_left: false,
+            grown: None,
             closes: false,
             browser: (!isolated).then(|| (read_only, root.to_path_buf())),
         };
@@ -2944,14 +2952,18 @@ impl Client {
         let events = self.events.get();
         let offered = self.steering.clone();
         let peer = self.peer.as_ref().map(|peer| peer.id.clone());
+        let lease = self.lease.clone();
+        let name = self.config.id.clone();
         let delivery = async move {
-            if !supported {
+            if !supported && lease.is_none() {
                 return std::future::pending().await;
             }
             let mut mail_due = tokio::time::Instant::now() + MAIL_LOOK;
             let mut correction_due = tokio::time::Instant::now();
-            let mut person_open = true;
-            let mut mail_open = true;
+            let mut person_open = supported;
+            let mut mail_open = supported;
+            let mut weigh_due = tokio::time::Instant::now() + WEIGH_FIRST;
+            let (mut asked, mut said) = (None::<tokio::time::Instant>, false);
             loop {
                 let person = async {
                     match &offered {
@@ -3002,6 +3014,35 @@ impl Client {
                             ));
                         }
                         (None, Some(from.join(", ")), text, Some(last), false)
+                    }
+                    _ = tokio::time::sleep_until(weigh_due), if lease.is_some() => {
+                        weigh_due = tokio::time::Instant::now() + WEIGH_EVERY;
+                        let Some(limit) = crate::resources::agent_limit() else {
+                            continue;
+                        };
+                        if crate::resources::room() == crate::resources::Room::Plenty {
+                            continue;
+                        }
+                        let held = crate::resources::Weight::of(lease.as_deref().unwrap_or(Path::new("")));
+                        // What the agent itself holds only its end gives back, so the person
+                        // is told, once, that this is coming.
+                        if held.own >= limit && !said {
+                            said = true;
+                            if let Some(events) = &events {
+                                let _ = events.send(ExecutionEvent::Progress(Progress::Note(format!(
+                                    "{name} holds {} of memory; it is started again in this session when this turn ends",
+                                    crate::resources::size(held.own)
+                                ))));
+                            }
+                        }
+                        if !supported
+                            || held.started < limit
+                            || asked.is_some_and(|at| at.elapsed() < WEIGH_AGAIN)
+                        {
+                            continue;
+                        }
+                        asked = Some(tokio::time::Instant::now());
+                        (None, Some("orochi".to_owned()), held.ask(), None, false)
                     }
                     else => return std::future::pending().await,
                 };
@@ -3127,6 +3168,15 @@ impl Client {
                     _ => true,
                 };
                 drop(state);
+                // One that grew gives it back now: its session is loaded by the next message's.
+                let held = self.lease.as_deref().map(crate::resources::Weight::of);
+                if let (true, Some(held), Some(limit)) =
+                    (quiet, held, crate::resources::agent_limit())
+                    && held.total() >= limit
+                {
+                    self.grown = Some(held.total());
+                    return false;
+                }
                 if quiet {
                     self.events.set(None);
                     self.steering = None;

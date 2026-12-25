@@ -63,6 +63,8 @@ pub mod reclaim;
 pub mod research;
 pub mod resident;
 pub mod resources;
+#[cfg(target_os = "macos")]
+mod returning;
 pub mod roster;
 pub mod router;
 pub mod routines;
@@ -77,3 +79,7 @@ pub mod versions;
 
 pub mod workspaces;
 pub mod worktrees;
+
+#[cfg(target_os = "macos")]
+#[global_allocator]
+static ALLOCATOR: returning::Returning = returning::Returning;

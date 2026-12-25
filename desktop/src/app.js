@@ -32,6 +32,13 @@ function peerSaid(error) {
 }
 /// The conversations read last, with the point of the store's feed each was read at: the next
 /// read brings only the rows that changed since. A few are kept, since a long one is large.
+/// Drops the oldest of what a list kept for as long as the window is open.
+const capped = (kept, most) => {
+  for (const old of kept.keys()) {
+    if (kept.size <= most) break;
+    kept.delete(old);
+  }
+};
 const heldThreads = new Map();
 const HELD_THREADS = 3;
 async function readThread(id) {
@@ -3320,6 +3327,7 @@ function surface(item, live, localButton = null) {
   // A model the agent sent anew replaces what was entered into the one before it.
   if (!localButton && surfaceEntries.get(key)?.source !== source) {
     surfaceEntries.set(key, { source, data: structuredClone(shown.dataModel || {}) });
+    capped(surfaceEntries, 200);
   }
   const entry = localButton ? { data: {} } : surfaceEntries.get(key);
   const options = { locale: document.documentElement?.lang || undefined, t };
@@ -5740,6 +5748,7 @@ function askSpawn(root, found, worktree, pinned = false) {
         step(steps.length);
         el("spawn-steps").hidden = true;
         openedWith.set(id, steps.filter((s) => s.label !== "Opening the conversation"));
+        capped(openedWith, 50);
         await adoptIssue(id);
         const stored = lastPlaces();
         stored[root] = choice;
@@ -17534,6 +17543,7 @@ el("message").addEventListener("input", (event) => {
   const thread = state.thread;
   if (!thread || !event.target.value.trim() || event.target.value.trimStart().startsWith("/") || Date.now() - (warmed.get(thread) ?? 0) < 60_000) return;
   warmed.set(thread, Date.now());
+  capped(warmed, 50);
   invoke("ensure_host", { thread }).catch(() => {});
 });
 
