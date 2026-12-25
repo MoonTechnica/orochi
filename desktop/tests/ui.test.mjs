@@ -50,7 +50,7 @@ async function open(answers = {}, { prompt, pick, language, stored = {}, setup }
     "folder-picker", "folder", "folder-name", "folder-menu",
     "level-picker", "level", "level-name", "level-menu",
     "doc-tabs", "doc-menu", "doc-body", "stage", "pane-handle", "group-0", "group-1", "doc-tabs-2", "doc-body-2", "threads-ctl", "threads-menu", "mention-list", "split", "chat", "member-col", "member-head", "member-title", "member-close", "member-body", "member-form", "member-mentions", "member-reply", "member-row", "member-also", "member-also-box", "member-also-label", "member-send",
-    "tabs", "pane-team", "pane-work", "work", "pane-changes", "pane-plan", "pane-git",
+    "tabs", "pane-team", "pane-work", "work", "pane-changes", "pane-board", "pane-git",
     "roster", "room", "say-form", "say", "say-hint",
     "scopes", "files", "review-form", "review-list", "review-send",
     "notice", "settings-btn", "brand", "brand-mark", "brand-name",
@@ -1322,7 +1322,8 @@ test("a working team stays visible after a solo answer without presenting a repo
   for (const evidence of ["solo", "直近のチーム作業", "#12", "引き継ぎ済み", "incomplete",
     "model-b", "検査合格 2/2", "読み取り専用", "送信 1", "参加枠 4", "統合済み 1/2", "パッチに保管", "maps · engineer"]) assert.ok(roster.includes(evidence), evidence);
   assert.equal(roster.split("検証済み").length, 2);
-  assert.equal(calls.filter(([name]) => name === "team").length, calls.filter(([name]) => name === "board").length);
+  // The board is in the team's snapshot, so nothing more is asked for it.
+  assert.equal(calls.filter(([name]) => name === "board").length, 0);
 });
 
 test("the team pane matches live seats by ID and keeps handovers and unrecorded seats", async () => {
@@ -1352,19 +1353,6 @@ test("the team pane matches live seats by ID and keeps handovers and unrecorded 
   assert.match(rows[2].render(), /current status/);
   assert.match(rows[3].render(), /統合待ち/);
   assert.match(rows[4].render(), /other seat/);
-});
-
-test("the plan pane draws the waves a divided turn runs in", async () => {
-  const board = [
-    { id: "alpha", brief: "build alpha", paths: ["alpha"], after: [], wave: 0, state: "merged", strays: 0, seat: null },
-    { id: "beta", brief: "build beta", paths: ["beta"], after: [], wave: 0, state: "merged", strays: 0, seat: null },
-    { id: "gamma", brief: "build gamma", paths: ["gamma"], after: ["alpha"], wave: 1, state: "waiting", strays: null, seat: null },
-  ];
-  const { el } = await open({ board });
-  const drawn = el("pane-plan").render();
-  assert.match(drawn, /Wave 1/);
-  assert.match(drawn, /Wave 2/, "each wave is a heading of its own");
-  assert.match(drawn, /build gamma/);
 });
 
 test("the work pane is one graph read downwards: a row per event, its words beside it, the apply question on its row", async () => {
@@ -1410,12 +1398,7 @@ test("the work pane is one graph read downwards: a row per event, its words besi
   // The legend at the foot repeats every mark once; the graph is the rows above it.
   const graph = work.querySelectorAll(".work-graph")[0];
   const drawn = work.render();
-  assert.doesNotMatch(drawn, /1\. validate/, "the lead's plan is in the plan tab, not above the graph of worktrees");
-  // It is there, with the parts the work was divided into: the steps and the one it is on.
-  const plan = el("pane-plan").render();
-  assert.match(plan, /1\. validate/);
-  assert.match(plan, /2\. document/);
-  assert.match(plan, /merge both/, "and the step it is on");
+  assert.doesNotMatch(drawn, /1\. validate/, "the lead's plan is the board's, not above the graph of worktrees");
   assert.match(work.querySelectorAll(".work-legend")[0].render(), /working now/, "and a legend says what the marks mean");
   const rows = work.querySelectorAll(".work-row");
   const said = rows.map((row) => row.querySelectorAll(".words")[0].textContent);
@@ -3085,8 +3068,10 @@ test("each panel's inner edge drags to a width this window remembers, and never 
   // readable column: with the pane at 640, the sidebar gets 1400 - 640 - 360, under its cap.
   drag("sidebar-resizer", 360, 5);
   assert.equal(el("app").style["--left"], "180px");
+  // The pane may be as wide as the board's four lanes want, short of that column.
   drag("side-resizer", 900, 0);
-  assert.equal(el("app").style["--right"], "640px");
+  assert.equal(el("app").style["--right"], `${1400 - 180 - 360}px`);
+  drag("side-resizer", 540, 1400 - 640);
   drag("sidebar-resizer", 180, 1000);
   assert.equal(el("app").style["--left"], `${1400 - 640 - 360}px`);
   drag("sidebar-resizer", 400, 180);
@@ -4405,9 +4390,9 @@ test("the bar opens the thread as a column beside the body, and the side pane is
   const { el, calls } = await open(channel());
   const fixed = () => el("tabs").querySelectorAll("button").filter((b) => b.dataset.pane && !b.hidden).map((b) => b.dataset.pane);
   const side = () => el("side").render();
-  const panes = () => ["team", "work", "changes", "plan", "files"].map((p) => el(`pane-${p}`).hidden);
+  const panes = () => ["team", "work", "changes", "board", "files"].map((p) => el(`pane-${p}`).hidden);
   assert.equal(el("member-col").hidden, true, "no thread column until one is opened");
-  assert.deepEqual(fixed(), ["team", "work", "changes", "plan", "files"]);
+  assert.deepEqual(fixed(), ["team", "work", "changes", "board", "files"]);
   const before = { side: side(), panes: panes() };
   el("timeline").querySelectorAll(".thread-bar")[0].dispatch("click");
   await wait();
@@ -4417,7 +4402,7 @@ test("the bar opens the thread as a column beside the body, and the side pane is
   assert.ok(!el("side").contains(el("member-col")), "not inside the side pane");
   assert.match(el("member-title").render(), /implementer/, "headed by the member's name");
   assert.equal(el("tabs").hidden, false);
-  assert.deepEqual(fixed(), ["team", "work", "changes", "plan", "files"], "all five tabs, untouched");
+  assert.deepEqual(fixed(), ["team", "work", "changes", "board", "files"], "all five tabs, untouched");
   assert.equal(side(), before.side, "and what the side pane draws is the same");
   assert.deepEqual(panes(), before.panes, "with the same pane showing");
   el("tabs").querySelectorAll("button").find((b) => b.dataset.pane === "work").dispatch("click");
@@ -9345,4 +9330,223 @@ test("two messages sent one after the other arrive in that order, in the convers
   await new Promise((done) => setTimeout(done, 200));
   assert.deepEqual(took.map(([, text]) => text), ["first", "second"]);
   assert.equal(new Set(took.map(([thread]) => thread)).size, 1);
+});
+
+// The board: the team's snapshot as tickets in four lanes (docs/board-design.md).
+const ticket = (id, status, extra = {}) => ({ id, title: `do ${id}`, status, by: "lead", at: 0, live: false, asked: false, ...extra });
+const teamWith = (tickets, more = {}) => ({
+  plan: null, workspaces: [], merges: [], members: more.members || [],
+  board: { tickets, next_step: "", decisions: [], open_questions: [], ...more },
+});
+const showBoard = async (el) => {
+  el("tabs").querySelectorAll(".tab").find((tab) => tab.dataset.pane === "board").dispatch("click");
+  await settle();
+};
+const lanes = (el) => Object.fromEntries(el("pane-board").querySelectorAll(".lane").map((lane) =>
+  [lane.dataset.status, lane.querySelectorAll(".ticket").map((card) => card.dataset.id)]));
+const acts = (node) => (node.querySelectorAll(".ticket-acts")[0]?.querySelectorAll("button") || []);
+const card = (el, id) => el("pane-board").querySelectorAll(".ticket").find((node) => node.dataset.id === id);
+
+test("the board is the team's tickets in four lanes, drawn while it is looked at, and a ticket that says the same is the node it was", async () => {
+  const members = [{ name: "parser", agent: "claude", provider: "anthropic", model: "opus", state: "working", live: true, title: "Rewrite the parser" }];
+  const answers = { team: teamWith([
+    ticket("a", "done", { at: 10 }), ticket("b", "doing", { owner: "parser", live: true, doing: "reading lexer.rs", progress: [2, 5], at: Date.now() - 180000 }),
+    ticket("c", "todo"), ticket("d", "blocked", { note: "needs the signing key" }),
+  ], { members, next_step: "merge the parser", open_questions: ["Which key signs it?"], decisions: ["Keep the old lexer"] }) };
+  const { el, calls, tick } = await open(answers);
+  const tab = el("tabs").querySelectorAll(".tab").find((node) => node.dataset.pane === "board");
+  // Out of sight it costs a count on its tab and nothing else, and it never asks for itself.
+  assert.equal(tab.dataset.count, "1/4");
+  assert.equal(tab.dataset.blocked, "true");
+  assert.equal(el("pane-board").querySelectorAll(".ticket").length, 0);
+  await showBoard(el);
+  assert.deepEqual(lanes(el), { todo: ["c"], doing: ["b"], blocked: ["d"], done: ["a"] });
+  const drawn = el("pane-board").render();
+  for (const said of ["merge the parser", "1 / 4", "reading lexer.rs", "2/5", "needs the signing key", "Which key signs it?", "Keep the old lexer", "3m"]) {
+    assert.ok(drawn.includes(said), said);
+  }
+  assert.ok(card(el, "b").querySelectorAll(".face").length, "the member doing it is seen on it");
+  assert.equal(calls.filter(([name]) => name === "board").length, 0);
+
+  // The lead moves one: that ticket is drawn again in its new lane, the others are untouched.
+  const kept = { a: card(el, "a"), d: card(el, "d") };
+  answers.team = teamWith([
+    ticket("a", "done", { at: 10 }), ticket("b", "done", { owner: "parser", at: Date.now() }),
+    ticket("c", "doing", { at: Date.now() }), ticket("d", "blocked", { note: "needs the signing key" }),
+  ], { members });
+  answers.changed = [recorded.sidebar[0].threads[0].id];
+  await tick();
+  await settle();
+  assert.deepEqual(lanes(el), { todo: [], doing: ["c"], blocked: ["d"], done: ["b", "a"] }, "the newest finished first");
+  assert.equal(card(el, "a"), kept.a);
+  assert.equal(card(el, "d"), kept.d);
+  assert.equal(tab.dataset.count, "2/4");
+  // A member's ticket opens to the way into its thread.
+  card(el, "b").dispatch("click");
+  await settle();
+  const thread = acts(card(el, "b"))[0];
+  assert.equal(thread.textContent, "Open its thread");
+});
+
+test("a board with nothing on it says what will come, and many finished tickets fold", async () => {
+  const answers = {};
+  const { el, tick } = await open(answers, { language: "ja" });
+  await showBoard(el);
+  assert.match(el("pane-board").render(), /まだタスクはありません/);
+  assert.equal(el("pane-board").querySelectorAll(".board-cols")[0].hidden, true);
+  answers.team = teamWith(Array.from({ length: 7 }, (_, n) => ticket(`t${n}`, "done", { at: n })));
+  answers.changed = [recorded.sidebar[0].threads[0].id];
+  await tick();
+  await settle();
+  assert.deepEqual(lanes(el).done, ["t6", "t5", "t4", "t3"]);
+  const more = el("pane-board").querySelectorAll(".lane-more").find((b) => !b.hidden);
+  assert.equal(more.textContent, "すべて表示 (7)");
+  more.dispatch("click");
+  await settle();
+  assert.equal(lanes(el).done.length, 7);
+  assert.deepEqual(el("pane-board").querySelectorAll(".lane-head").map((n) => n.querySelectorAll(".label")[0].textContent), ["未着手", "進行中", "保留", "完了"]);
+});
+
+test("the person adds a task of their own, which waits to be asked for at rest and goes to the team at once while it works", async () => {
+  const thread = structuredClone(recorded.thread);
+  thread.thread.status = "done";
+  const answers = { thread, team: teamWith([]), task_add: 1 };
+  const { el, calls, tick } = await open(answers);
+  await showBoard(el);
+  el("pane-board").querySelectorAll(".board-add")[0].dispatch("click");
+  await settle();
+  const field = el("pane-board").querySelectorAll(".ticket-new")[0].querySelectorAll("textarea")[0];
+  const type = async (words, key = { key: "Enter" }) => {
+    field.value = words;
+    field.dispatch("keydown", key);
+    await settle();
+  };
+  // Enter that settles an input method's composition is not the person's Enter.
+  await type("回帰テストを", { key: "Enter", isComposing: true });
+  assert.equal(calls.filter(([name]) => name === "task_add").length, 0);
+  await type("  Add a regression test ");
+  assert.deepEqual(calls.find(([name]) => name === "task_add")[1], { thread: thread.thread.id, title: "Add a regression test" });
+  assert.equal(calls.filter(([name]) => name === "task_ask").length, 0, "at rest it is only put on the board");
+  assert.equal(field.value, "", "and the field is ready for the next one");
+
+  // The store has it: a ticket of the person's, not asked for yet, with what they can do with it.
+  answers.team = teamWith([ticket("t1", "todo", { by: "you", task: 1, title: "Add a regression test" })]);
+  answers.changed = [recorded.sidebar[0].threads[0].id];
+  await tick();
+  await settle();
+  assert.equal(el("pane-board").querySelectorAll(".ticket-new")[0].querySelectorAll("textarea")[0], field, "the same field, whatever was drawn under it");
+  assert.match(card(el, "t1").render(), /not asked yet/);
+  card(el, "t1").dispatch("click");
+  await settle();
+  assert.deepEqual(acts(card(el, "t1")).map((b) => b.textContent), ["Ask the team", "Move", "Edit", "Delete"]);
+  acts(card(el, "t1"))[0].dispatch("click");
+  await settle();
+  assert.deepEqual(calls.find(([name]) => name === "task_ask")[1],
+    { thread: thread.thread.id, n: 1, text: "Please take task #1 on the board: Add a regression test" });
+  assert.ok(calls.some(([name]) => name === "ensure_host"), "and an agent is there to take it");
+
+  // Moved from its menu: shown there at once, and the store is told.
+  rightClick(card(el, "t1"));
+  assert.deepEqual(menuLabels(el), ["To do", "Doing", "Blocked", "Done", "Ask the team", "Edit", "Delete"]);
+  menuItem(el, "to-done").dispatch("click");
+  await settle();
+  assert.deepEqual(lanes(el).done, ["t1"]);
+  assert.deepEqual(calls.find(([name]) => name === "task_set")[1], { thread: thread.thread.id, n: 1, status: "done" });
+  rightClick(card(el, "t1"));
+  menuItem(el, "delete").dispatch("click");
+  await settle();
+  assert.deepEqual(calls.find(([name]) => name === "task_delete")[1], { thread: thread.thread.id, n: 1 });
+
+  // While the team works, adding is asking.
+  const working = structuredClone(recorded.thread);
+  working.thread.status = "working";
+  const busy = await open({ thread: working, team: teamWith([]), task_add: 4 }, { language: "ja" });
+  await showBoard(busy.el);
+  busy.el("pane-board").querySelectorAll(".board-add")[0].dispatch("click");
+  await settle();
+  const typed = busy.el("pane-board").querySelectorAll(".ticket-new")[0].querySelectorAll("textarea")[0];
+  assert.match(busy.el("pane-board").render(), /そのままチームに渡します/);
+  typed.value = "ダークモード";
+  typed.dispatch("keydown", { key: "Enter" });
+  await settle();
+  assert.deepEqual(busy.calls.find(([name]) => name === "task_ask")[1],
+    { thread: working.thread.id, n: 4, text: "ボードのタスク #4 をお願いします：ダークモード" });
+});
+
+test("an agent's ticket is the agent's to move: it offers the person no way to", async () => {
+  const { el } = await open({ team: teamWith([ticket("s", "doing")]) });
+  await showBoard(el);
+  rightClick(card(el, "s"));
+  assert.equal(el("context-menu").hidden, true);
+  card(el, "s").dispatch("click");
+  await settle();
+  assert.equal(card(el, "s").querySelectorAll(".ticket-acts").length, 0);
+  assert.equal(card(el, "s").dataset.open, "true", "it only opens to be read whole");
+});
+
+test("under the lanes the board says who has what and what moved last, and a press on someone leaves only their tickets lit", async () => {
+  const members = [{ name: "parser", agent: "claude", provider: "anthropic", model: "opus", state: "working", live: true, title: "Rewrite the parser" }];
+  const now = Date.now();
+  const answers = { team: teamWith([
+    ticket("a", "done", { at: now - 600000 }),
+    ticket("b", "doing", { owner: "parser", live: true, doing: "reading lexer.rs", at: now - 120000 }),
+    ticket("c", "todo", { owner: "parser" }),
+    ticket("t1", "todo", { by: "you", task: 1 }),
+  ], { members }) };
+  const { el } = await open(answers);
+  await showBoard(el);
+  const pane = el("pane-board");
+  const people = pane.querySelectorAll(".board-person");
+  assert.deepEqual(people.map((row) => row.dataset.key), ["lead", "parser", "you"]);
+  const parser = people[1];
+  assert.equal(parser.querySelectorAll(".now")[0].textContent, "reading lexer.rs");
+  assert.equal(parser.querySelectorAll(".count")[0].textContent, "0/2");
+  // Newest first, and only what has moved.
+  assert.deepEqual(pane.querySelectorAll(".board-move").map((row) => row.dataset.id), ["b", "a"]);
+
+  parser.dispatch("click");
+  await settle();
+  assert.equal(card(el, "a").dataset.dim, "true");
+  assert.equal(card(el, "b").dataset.dim, undefined);
+  assert.equal(pane.querySelectorAll(".board-person")[1].dataset.on, "true");
+  pane.querySelectorAll(".board-person")[1].dispatch("click");
+  await settle();
+  assert.equal(card(el, "a").dataset.dim, undefined);
+
+  // A press on a move opens the ticket it names.
+  pane.querySelectorAll(".board-move")[1].dispatch("click");
+  await settle();
+  assert.equal(card(el, "a").dataset.open, "true");
+});
+
+test("a request is a ticket though no agent wrote a plan, and a ticket that fell behind says so", async () => {
+  const members = [{ name: "parser", agent: "claude", provider: "anthropic", model: "opus", state: "done", live: false, title: "Rewrite the parser" }];
+  const answers = { team: teamWith([
+    ticket("r:1", "doing", { by: "request", live: true }),
+    ticket("b", "doing", { owner: "parser", behind: "ended" }),
+    ticket("c", "doing", { behind: "idle" }),
+  ], { members }) };
+  const { el } = await open(answers);
+  await showBoard(el);
+  const chips = (id) => card(el, id).querySelectorAll(".chip").map((chip) => chip.textContent);
+  assert.deepEqual(chips("r:1"), ["request"]);
+  assert.deepEqual(chips("b"), ["owner finished, not updated"]);
+  assert.deepEqual(chips("c"), ["nobody is on it"]);
+  // A request is the person's to read, never theirs to drag: Orochi moves it.
+  assert.equal(card(el, "r:1").dataset.mine, undefined);
+});
+
+test("what the team put on the person's message is drawn under it, one chip an emoji", async () => {
+  const thread = structuredClone(recorded.thread);
+  const base = { ...recorded.thread.items[0], kind: "user_message", lane: null, turn: "t1" };
+  thread.items = [{ ...base, seq: 1, text: "how far along is it?", data: { reactions: [
+    { emoji: "👀", by: "orochi", at: 1000 },
+    { emoji: "✅", by: "lead", at: 2000 },
+    { emoji: "✅", by: "parser", at: 3000 },
+  ] } }];
+  const { el } = await open({ thread });
+  const chips = el("timeline").querySelectorAll(".reaction").map((chip) => chip.textContent);
+  assert.equal(chips.length, 2);
+  assert.match(chips[0], /^👀Orochi$/);
+  assert.match(chips[1], /^✅.+, .*parser/);
 });

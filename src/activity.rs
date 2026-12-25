@@ -12,8 +12,11 @@
 //! Every write names its columns, and additive changes do not move `user_version`, so an
 //! older Orochi sharing the data directory keeps working (`storage::minor_migrations` makes
 //! the same promise for telemetry).
+pub mod board;
 mod development;
 pub mod names;
+pub mod reactions;
+pub use board::{Board, Task, Ticket};
 pub use development::{DevelopmentTeam, TeamRoute};
 pub mod recorder;
 pub mod residents;
@@ -691,6 +694,8 @@ pub struct Team {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub development: Option<DevelopmentTeam>,
     pub plan: Option<serde_json::Value>,
+    /// Where the work stands, as tickets: the plan, the members, the person's own tasks.
+    pub board: Board,
     pub workspaces: Vec<WorkspaceRow>,
     pub merges: Vec<MergeRow>,
     /// Who is working, each with the lead above it: the organization as a tree to draw.
@@ -1100,6 +1105,8 @@ impl Activity {
              CREATE INDEX IF NOT EXISTS items_parent ON items(attempt_id, json_extract(data,'$.parent'))
                WHERE json_extract(data,'$.parent') IS NOT NULL;
              CREATE INDEX IF NOT EXISTS items_stage ON items(seat_id, id) WHERE kind='stage';
+             -- The board titles a request by the message that asked it, at every change.
+             CREATE INDEX IF NOT EXISTS items_said ON items(turn_id, id) WHERE kind='user_message';
              CREATE INDEX IF NOT EXISTS seats_member ON seats(member) WHERE member IS NOT NULL;",
         )?;
         repair_checked_seats(&connection)?;
@@ -2135,9 +2142,15 @@ impl Activity {
     /// The team of a thread: the plan the lead set, every worktree opened in it with its seat
     /// and latest trial, and every merge trial.
     pub fn team(&self, thread: &str) -> Result<Team> {
-        let plan = self
-            .management(thread)?
-            .and_then(|m| serde_json::from_str(&m).ok());
+        let management = self.management(thread)?;
+        let plan = management
+            .as_deref()
+            .and_then(|m| serde_json::from_str(m).ok());
+        let steps: Option<crate::chat::manager::Plan> = management
+            .as_deref()
+            .and_then(|m| serde_json::from_str(m).ok());
+        let members = self.members(thread)?;
+        let board = self.board(thread, steps.as_ref(), &members)?;
         let json = |text: Option<String>| text.and_then(|t| serde_json::from_str(&t).ok());
         let list = |text: Option<String>| -> Vec<String> {
             json(text)
@@ -2210,9 +2223,10 @@ impl Activity {
         Ok(Team {
             development: self.development_team(thread)?,
             plan,
+            board,
             workspaces,
             merges,
-            members: self.members(thread)?,
+            members,
         })
     }
 
@@ -4267,6 +4281,9 @@ const ADDED: &[(&str, &str, &str)] = &[
 /// the first time an open finds it missing.
 const ADDED_TABLES: &[(&str, &str)] = &[
     ("stop_requests", stop::SCHEMA),
+    // The tasks the person put on a conversation's board (`docs/board-design.md`): their
+    // words, so here only.
+    ("tasks", board::SCHEMA),
     (
         "media",
         r#"

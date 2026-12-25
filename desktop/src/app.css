@@ -151,7 +151,9 @@ button.primary { background: var(--brand); border-color: var(--brand); color: va
   touch-action: none;
 }
 #sidebar-resizer { right: -4px; }
-#side-resizer { left: -4px; }
+/* Most of this one lies inside the pane: the conversation's scroll bar is on the other side of
+   the line, and what was left to take hold of beside it was three pixels. */
+#side-resizer { left: -4px; width: 12px; }
 .resizer::after {
   content: "";
   position: absolute;
@@ -164,6 +166,7 @@ button.primary { background: var(--brand); border-color: var(--brand); color: va
 }
 .resizer:hover::after, .resizer:focus-visible::after, body.resizing .resizer.active::after {
   background: var(--brand);
+  box-shadow: 0 0 0 0.5px var(--brand);
 }
 .resizer:focus-visible { outline: none; }
 body.resizing { cursor: col-resize; user-select: none; -webkit-user-select: none; }
@@ -550,6 +553,12 @@ body.resizing { cursor: col-resize; user-select: none; -webkit-user-select: none
   grid-column: 2; white-space: pre-wrap; word-break: break-word; max-width: 80ch;
 }
 .post[data-mine="true"] .who .name { color: var(--brand); }
+.post .reactions { grid-column: 2; display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+.reaction {
+  display: inline-flex; align-items: center; gap: 5px; padding: 1px 8px 1px 6px;
+  border: 1px solid var(--line); border-radius: 999px; font-size: 12px; color: var(--muted);
+}
+.reaction .emoji { font-size: 13px; }
 /* Anything a voice produced sits under it, at the body's own indent. */
 .turn .work, .turn .aside, .turn .trouble, .turn .route, .turn .checks { margin-left: 32px; }
 
@@ -710,12 +719,6 @@ body.resizing { cursor: col-resize; user-select: none; -webkit-user-select: none
 #say-hint { font-size: 11px; margin: 4px 0 0; }
 
 /* Plan ------------------------------------------------------------------- */
-.wave { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .04em; margin: 8px 0 4px; }
-.part { border: 1px solid var(--line); border-radius: 6px; padding: 8px; margin-bottom: 6px; }
-.part .id { font-weight: 600; }
-.part[data-state="merged"] { border-color: var(--ok); }
-.part[data-state="failed"] { border-color: var(--danger); }
-.part .paths { color: var(--muted); font-size: 12px; }
 
 /* Changes ---------------------------------------------------------------- */
 #scopes { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 10px; }
@@ -2716,3 +2719,160 @@ button.branch-line:hover { background: var(--raised); color: var(--text); }
 
 /* A window nobody can see (`markUnseen`). */
 :root[data-unseen] *, :root[data-unseen] *::before, :root[data-unseen] *::after { animation-play-state: paused !important; }
+
+/* The board ---------------------------------------------------------------- */
+/* Four lanes of tickets. Stacked in a narrow pane, side by side once the pane is wide enough
+   for them; the palette is the window's own, so where a ticket stands is said by its lane and
+   its mark, and red is kept for what is stuck. */
+.tab[data-count]::after {
+  content: attr(data-count); margin-left: 6px; font-size: 11px; color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.tab[data-blocked="true"]::after { color: var(--danger); }
+/* A column as tall as the pane, so the lanes reach its foot once they stand side by side. */
+#pane-board { container-type: inline-size; display: flex; flex-direction: column; }
+#pane-board > * { flex: none; }
+.board-head {
+  position: sticky; top: calc(-1 * var(--gutter)); z-index: 2;
+  display: flex; align-items: center; gap: 8px;
+  margin: calc(-1 * var(--gutter)) calc(-1 * var(--gutter)) 12px; padding: 10px var(--gutter);
+  background: var(--panel); border-bottom: 1px solid var(--line);
+}
+.board-progress { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; }
+.board-progress[hidden] { display: block !important; visibility: hidden; }
+.board-bar, .ticket-progress .bar { height: 4px; border-radius: 2px; background: var(--line); overflow: hidden; }
+.board-bar { flex: 1; }
+.board-bar i, .ticket-progress .bar i {
+  display: block; height: 100%; width: var(--done, 0%); border-radius: 2px; background: var(--text);
+  transition: width .35s ease;
+}
+.board-count { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.board-add, .board-wide { display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px; font-size: 12px; }
+.board-add svg, .board-wide svg { width: 14px; height: 14px; }
+.board-wide { padding: 3px 6px; color: var(--muted); }
+.board-next {
+  display: flex; gap: 8px; align-items: baseline; margin-bottom: 12px; padding: 8px 10px;
+  border-radius: 8px; background: var(--raised); font-size: 12px; line-height: 1.5;
+}
+.board-next .label { flex: none; color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .04em; }
+.board-next .words { min-width: 0; overflow-wrap: anywhere; }
+.board-empty { padding: 28px 8px; text-align: center; color: var(--muted); font-size: 12px; line-height: 1.6; }
+.board-empty strong { display: block; margin-bottom: 4px; color: var(--text); font-size: 13px; font-weight: 600; }
+.board-empty p { margin: 0 auto; max-width: 30em; }
+
+.board-cols { display: flex; flex-direction: column; gap: 16px; }
+.lane { min-width: 0; border-radius: 10px; transition: background .12s, box-shadow .12s; }
+.lane-head {
+  display: flex; align-items: center; gap: 6px; padding: 0 2px 6px;
+  color: var(--muted); font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase;
+}
+.lane-head .glyph { display: inline-flex; }
+.lane-head .glyph svg { width: 12px; height: 12px; }
+.lane[data-status="blocked"]:not([data-empty="true"]) .lane-head .glyph { color: var(--danger); }
+.lane-head .count {
+  margin-left: auto; min-width: 18px; padding: 0 5px; border-radius: 9px; background: var(--raised);
+  text-align: center; font-variant-numeric: tabular-nums; font-weight: 400; letter-spacing: 0;
+}
+.lane-cards { display: flex; flex-direction: column; gap: 6px; }
+/* An empty lane in a narrow pane is its heading and nothing else. */
+.lane[data-empty="true"] .lane-head { padding-bottom: 0; opacity: .6; }
+.lane[data-over="true"] { background: var(--line-here); box-shadow: 0 0 0 1px var(--muted), 0 0 0 5px var(--line-here); }
+.lane-more { margin-top: 6px; width: 100%; padding: 4px; border-style: dashed; color: var(--muted); font-size: 12px; }
+@container (min-width: 640px) {
+  .board-cols { flex: 1 0 auto; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; align-items: stretch; }
+  .lane { display: flex; flex-direction: column; padding: 8px; background: var(--bg); }
+  .lane-cards { flex: 1; min-height: 36px; }
+  .board-foot { grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 20px; }
+  .lane[data-empty="true"] .lane-head { padding-bottom: 6px; }
+}
+
+.ticket {
+  position: relative; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px;
+  background: var(--raised); font-size: 13px; line-height: 1.45; cursor: default;
+  transition: border-color .12s;
+}
+.ticket:hover, .ticket[data-open="true"] { border-color: var(--muted); }
+.ticket:focus-visible { outline: 1px solid var(--text); outline-offset: 1px; }
+.ticket[data-mine="true"] { cursor: grab; -webkit-user-select: none; user-select: none; }
+.ticket[data-status="blocked"] { box-shadow: inset 2px 0 0 var(--danger); }
+.ticket[data-status="done"] .ticket-title { color: var(--muted); }
+.ticket[data-carried="true"] { opacity: .35; }
+.ticket.ghost {
+  position: fixed; z-index: 10001; margin: 0; pointer-events: none; cursor: grabbing;
+  border-color: var(--text); box-shadow: 0 10px 28px rgb(0 0 0 / .45);
+}
+body.carrying { cursor: grabbing; -webkit-user-select: none; user-select: none; }
+.ticket-title {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden;
+  overflow-wrap: anywhere; white-space: pre-wrap;
+}
+.ticket[data-open="true"] .ticket-title { display: block; }
+.ticket-doing, .ticket-note { margin-top: 4px; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.ticket-doing { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; font-style: italic; }
+.ticket[data-status="blocked"] .ticket-note { color: var(--danger); }
+.ticket-meta {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-top: 6px;
+  color: var(--muted); font-size: 11px; line-height: 16px;
+}
+.ticket-meta:empty { display: none; }
+.ticket-meta .who { display: inline-flex; align-items: center; gap: 4px; min-width: 0; }
+.ticket-meta .who .face { width: 14px; height: 14px; font-size: 9px; flex: none; }
+.ticket-meta .who .glyph { display: inline-flex; }
+.ticket-meta .who .glyph svg { width: 12px; height: 12px; fill: currentColor; stroke: none; }
+.ticket-meta .who .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ticket-meta .chip { padding: 0 5px; border: 1px solid var(--line); border-radius: 8px; white-space: nowrap; }
+.ticket-meta .chip.needs { border-color: var(--text); color: var(--text); }
+.ticket-meta .chip.quiet { border-style: dashed; }
+.ticket-progress { display: inline-flex; align-items: center; gap: 5px; font-variant-numeric: tabular-nums; }
+.ticket-progress .bar { width: 36px; }
+.ticket-meta .when { margin-left: auto; display: inline-flex; align-items: center; gap: 5px; font-variant-numeric: tabular-nums; }
+.ticket-meta .pulse { width: 6px; height: 6px; border-radius: 50%; background: var(--text); animation: ticket-pulse 1.6s ease-in-out infinite; }
+@keyframes ticket-pulse { 50% { opacity: .25; } }
+@media (prefers-reduced-motion: reduce) { .ticket-meta .pulse { animation: none; } .board-bar i, .ticket-progress .bar i { transition: none; } }
+.ticket-acts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
+.ticket-acts button { padding: 2px 8px; font-size: 12px; }
+.ticket-acts button.danger { margin-left: auto; border-color: transparent; color: var(--danger); }
+.ticket-new { padding: 8px 10px; border: 1px solid var(--muted); border-radius: 8px; background: var(--raised); }
+.ticket-new textarea, .ticket-edit {
+  display: block; width: 100%; box-sizing: border-box; padding: 0; border: 0; outline: 0; resize: none;
+  background: transparent; color: var(--text); font: inherit; font-size: 13px; line-height: 1.45;
+}
+.ticket-new .hint { margin-top: 6px; color: var(--muted); font-size: 11px; }
+.ticket .chip.behind {
+  border-style: dashed;
+  color: var(--muted);
+}
+.ticket[data-dim="true"] { opacity: .28; }
+.board-foot { display: grid; gap: 16px; margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--line); align-items: start; }
+.board-sec { min-width: 0; }
+.board-sec h4 { margin: 0 0 4px; color: var(--muted); font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; }
+.board-list { display: flex; flex-direction: column; margin: 0 -6px; }
+.board-person, .board-move {
+  display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; padding: 5px 6px;
+  border: 0; border-radius: 6px; background: transparent; color: var(--text);
+  font-size: 12px; line-height: 18px; text-align: left;
+}
+.board-person:hover, .board-move:hover { background: var(--raised); }
+.board-person[data-on="true"] { background: var(--raised); box-shadow: inset 0 0 0 1px var(--muted); }
+.board-person .face { width: 18px; height: 18px; font-size: 10px; flex: none; }
+.board-person .glyph, .board-move .glyph { display: inline-flex; flex: none; color: var(--muted); }
+.board-person .glyph svg { width: 16px; height: 16px; fill: currentColor; stroke: none; }
+.board-move .glyph svg { width: 12px; height: 12px; }
+.board-move[data-status="blocked"] .glyph { color: var(--danger); }
+.board-person .name { flex: none; max-width: 40%; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.board-person .now, .board-move .title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.board-person .now { color: var(--muted); }
+.board-person .now[data-stuck="true"] { color: var(--danger); }
+.board-move[data-status="done"] .title { color: var(--muted); }
+.board-person .tally { flex: none; display: inline-flex; gap: 1px; width: 44px; height: 4px; border-radius: 2px; overflow: hidden; }
+.board-person .tally i { min-width: 2px; background: var(--line); }
+.board-person .tally i[data-status="doing"] { background: var(--muted); }
+.board-person .tally i[data-status="blocked"] { background: var(--danger); }
+.board-person .tally i[data-status="done"] { background: var(--text); }
+.board-person .count, .board-move .when, .board-move .who { flex: none; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.board-move .who { max-width: 30%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.board-note { font-size: 12px; line-height: 1.5; }
+.board-note + .board-note { margin-top: 8px; }
+.board-note summary { cursor: pointer; color: var(--muted); font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; }
+.board-note ul { margin: 6px 0 0; padding-left: 18px; }
+.board-note li { margin: 2px 0; overflow-wrap: anywhere; }

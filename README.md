@@ -927,6 +927,8 @@ src/sandbox/gateway.py The VM's `*.localhost` HTTP gateway: `http://<port>-<proj
 src/storage.rs      SQLite telemetry, schema, repository lock
 src/activity.rs     The conversation store a desktop client reads: threads, turns, seats, items, patches, prompts, controls, the room, and the views over them
 src/activity/recorder.rs  Writes the one event stream down on its way to whoever asked for it
+src/activity/board.rs     The board: the lead's plan, the members' assignments and the person's own tasks as tickets
+src/activity/reactions.rs Reactions on the person's messages: Orochi's own mark that a message was taken, and an agent's `react`
 src/learning.rs     EWMA, Bandit, prediction calibration
 src/benchmark.rs    Time-series comparison of measured candidates, holdout coefficient search
 src/collaboration/  Steps of independent ACP sessions, team composition from the task, the order of the work (parts in waves, graph.rs), merging parallel implementations, messages, applying to the working tree

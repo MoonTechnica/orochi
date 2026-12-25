@@ -259,7 +259,8 @@ fn mcp_server_exposes_the_mailbox_tools_to_one_peer() {
             "read_channel",
             "read_thread",
             "share_file",
-            "show"
+            "show",
+            "react"
         ]
     );
     let (error, peers) = server.tool("list_peers", json!({}));
@@ -2314,6 +2315,26 @@ fn an_agent_can_hand_over_a_picture_but_not_a_file_elsewhere_or_of_another_kind(
         let (error, said) = server.tool("share_file", json!({"path": refused}));
         assert!(error, "{refused}");
         assert!(said.as_str().unwrap().contains(why), "{said}");
+    }
+}
+
+/// `react` puts one emoji on the person's message. Words are refused, and where there is no
+/// conversation to put it in the agent is told so rather than that it is there.
+#[test]
+fn a_reaction_is_one_emoji_and_is_said_to_be_there_only_where_it_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let mailbox = Mailbox::open(dir.path(), &MailboxConfig::default()).unwrap();
+    let alice = mailbox
+        .register("repo", "alice", dir.path(), None, me())
+        .unwrap();
+    let mut server = Server::start(dir.path(), &alice.id);
+    let (error, said) = server.tool("react", json!({"emoji": "👀"}));
+    assert!(!error, "{said}");
+    assert!(said["reacted"].is_null(), "{said}");
+    for words in ["on it", "✅ done"] {
+        let (error, said) = server.tool("react", json!({"emoji": words}));
+        assert!(error, "{words}");
+        assert!(said.as_str().unwrap().contains("one emoji"), "{said}");
     }
 }
 

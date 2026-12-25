@@ -1093,6 +1093,44 @@ fn board(open: State<'_, Open>, thread: String) -> Result<Vec<serde_json::Value>
 }
 
 #[tauri::command(async)]
+fn task_add(open: State<'_, Open>, thread: String, title: String) -> Result<i64, String> {
+    open.0
+        .lock()
+        .unwrap()
+        .task_add(&thread, &title)
+        .map_err(fail)
+}
+
+#[tauri::command(async)]
+fn task_set(
+    open: State<'_, Open>,
+    thread: String,
+    n: i64,
+    title: Option<String>,
+    status: Option<String>,
+) -> Result<(), String> {
+    open.0
+        .lock()
+        .unwrap()
+        .task_set(&thread, n, title.as_deref(), status.as_deref())
+        .map_err(fail)
+}
+
+#[tauri::command(async)]
+fn task_delete(open: State<'_, Open>, thread: String, n: i64) -> Result<(), String> {
+    open.0.lock().unwrap().task_delete(&thread, n).map_err(fail)
+}
+
+#[tauri::command(async)]
+fn task_ask(open: State<'_, Open>, thread: String, n: i64, text: String) -> Result<String, String> {
+    open.0
+        .lock()
+        .unwrap()
+        .task_ask(&thread, n, &text)
+        .map_err(fail)
+}
+
+#[tauri::command(async)]
 fn team(open: State<'_, Open>, thread: String) -> Result<orochi::activity::Team, String> {
     open.0.lock().unwrap().team(&thread).map_err(fail)
 }
@@ -2922,6 +2960,10 @@ fn main() {
             desktop_work_notifications,
             board,
             team,
+            task_add,
+            task_set,
+            task_delete,
+            task_ask,
             tree_files,
             git_overview,
             git_show,

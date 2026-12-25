@@ -2890,3 +2890,445 @@ fn members_and_their_worktrees_are_found_without_reading_every_message_or_seat()
         );
     }
 }
+
+/// A helper with an assignment, as `start_agent` records one.
+fn seat_a_member(
+    activity: &Activity,
+    turn: &str,
+    ordinal: usize,
+    name: &str,
+    title: &str,
+) -> String {
+    let seat = activity
+        .create_seat(turn, ordinal, "implementer", false, false, None, None)
+        .unwrap();
+    activity
+        .seat_details(&seat, Some(title), true, "lead")
+        .unwrap();
+    activity.seat_member(&seat, name, None).unwrap();
+    activity.seat_state(&seat, SeatState::Working).unwrap();
+    seat
+}
+
+#[test]
+fn the_board_is_the_plan_the_members_and_the_persons_tasks_and_whoever_moved_a_ticket_last_is_where_it_stands()
+ {
+    use orochi::chat::manager::Manager;
+    let dir = tempfile::tempdir().unwrap();
+    let activity = Activity::open(dir.path(), 30).unwrap();
+    let (thread, turn, _) = thread_with_a_turn(&activity);
+    let lead = activity
+        .create_seat(&turn, 0, "implementer", true, false, None, None)
+        .unwrap();
+    let attempt = activity
+        .create_attempt(&lead, &candidate("claude", "opus"), false, None)
+        .unwrap();
+    activity.seat_state(&lead, SeatState::Working).unwrap();
+    let ticket = |id: &str| {
+        activity
+            .team(&thread)
+            .unwrap()
+            .board
+            .tickets
+            .into_iter()
+            .find(|t| t.id == id)
+            .unwrap_or_else(|| panic!("no ticket {id}"))
+    };
+
+    // A lead that keeps no plan still keeps a checklist, and that is the board.
+    activity
+        .item(
+            &thread,
+            &turn,
+            Some(&attempt),
+            ItemKind::Plan,
+            None,
+            None,
+            "",
+            Some(r#"[{"status":"completed","content":"Read the test"},{"status":"in_progress","content":"Find the race"},{"status":"pending","content":"Fix it"}]"#),
+        )
+        .unwrap();
+    let board = activity.team(&thread).unwrap().board;
+    let stands: Vec<_> = board
+        .tickets
+        .iter()
+        .map(|t| (t.by.as_str(), t.title.as_str(), t.status.as_str(), t.live))
+        .collect();
+    assert_eq!(
+        stands,
+        [
+            ("agent", "Read the test", "done", false),
+            ("agent", "Find the race", "doing", true),
+            ("agent", "Fix it", "todo", false),
+        ]
+    );
+
+    // The person's tasks are numbered from one, and are theirs to reword, move and remove.
+    assert_eq!(
+        activity
+            .add_task(&thread, "  Add a regression test ")
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        activity.add_task(&thread, "Update the changelog").unwrap(),
+        2
+    );
+    assert!(activity.add_task(&thread, "  ").is_err());
+    assert!(
+        activity
+            .set_task(&thread, 2, None, Some("someday"))
+            .is_err()
+    );
+    activity
+        .set_task(&thread, 2, Some("Update CHANGELOG.md"), None)
+        .unwrap();
+    let mine = ticket("t2");
+    assert_eq!(
+        (
+            mine.by.as_str(),
+            mine.title.as_str(),
+            mine.status.as_str(),
+            mine.task,
+            mine.asked
+        ),
+        ("you", "Update CHANGELOG.md", "todo", Some(2), false)
+    );
+
+    // Asked for, a task is under way and the agent of the next turn is told of it once.
+    assert_eq!(activity.ask_task(&thread, 1).unwrap().status, "doing");
+    let told = activity.tell_tasks(&thread).unwrap().unwrap();
+    assert!(
+        told.contains("#1 Add a regression test") && !told.contains("#2"),
+        "{told}"
+    );
+    assert_eq!(activity.tell_tasks(&thread).unwrap(), None);
+
+    // The lead's plan replaces its checklist, names the person's task by its number and a
+    // member by name; the member's own assignment is then that step and no second ticket.
+    seat_a_member(&activity, &turn, 1, "parser", "Rewrite the parser");
+    let checker = seat_a_member(
+        &activity,
+        &turn,
+        2,
+        "check",
+        orochi::activity::board::LOOKING,
+    );
+    let _ = checker;
+    seat_a_member(&activity, &turn, 3, "docs", "Document the rules");
+    let mut manager = Manager::default();
+    let save = |manager: &mut Manager, plan: serde_json::Value| {
+        let plan = manager
+            .set_plan(&serde_json::json!({ "plan": plan, "next_step": "merge the parser" }))
+            .unwrap();
+        activity
+            .set_management(&thread, &serde_json::to_string(&plan).unwrap())
+            .unwrap();
+        plan
+    };
+    let first = save(
+        &mut manager,
+        serde_json::json!([
+            {"step": "Rewrite the parser", "status": "doing", "owner": "@parser"},
+            {"step": "Cover the race with a test", "status": "doing", "task": 1},
+            {"step": "Release", "status": "blocked", "note": "needs the signing key"},
+            "#2 changelog",
+        ]),
+    );
+    assert_eq!(first.task, [0, 1, 0, 2]);
+    let board = activity.team(&thread).unwrap().board;
+    let ids: Vec<_> = board.tickets.iter().map(|t| t.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        ["s:rewrite the parser", "t1", "s:release", "t2", "m:docs"]
+    );
+    assert_eq!(board.next_step, "merge the parser");
+    let step = ticket("s:rewrite the parser");
+    assert_eq!(
+        (step.owner.as_deref(), step.live, step.by.as_str()),
+        (Some("parser"), true, "lead")
+    );
+    assert_eq!(
+        ticket("s:release").note.as_deref(),
+        Some("needs the signing key")
+    );
+    // The person's words stay on their ticket, in the lead's column.
+    let mine = ticket("t1");
+    assert_eq!(
+        (mine.title.as_str(), mine.status.as_str(), mine.by.as_str()),
+        ("Add a regression test", "doing", "you")
+    );
+    let docs = ticket("m:docs");
+    assert_eq!(
+        (docs.status.as_str(), docs.live, docs.owner.as_deref()),
+        ("doing", true, Some("docs"))
+    );
+
+    // A step keeps the time it came to its status while the plan is written again, and the
+    // lead moving one moves the ticket.
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    let second = save(
+        &mut manager,
+        serde_json::json!([
+            {"step": "Rewrite the parser", "status": "doing", "owner": "parser"},
+            {"step": "Cover the race with a test", "status": "done", "task": 1},
+        ]),
+    );
+    assert_eq!(second.at[0], first.at[0]);
+    assert!(second.at[1] > first.at[1]);
+    assert_eq!(ticket("t1").status, "done");
+    // A task the lead's plan no longer names is still the person's, as they left it.
+    assert_eq!(ticket("t2").status, "todo");
+
+    // The person reopening it afterwards is the last word, until the lead moves it again.
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    activity.set_task(&thread, 1, None, Some("todo")).unwrap();
+    assert_eq!(ticket("t1").status, "todo");
+
+    // What the persistent level counts as open: the plan's steps, and a task asked for that
+    // no step is.
+    activity.ask_task(&thread, 2).unwrap();
+    let open = second.clone().with_tasks(&activity.tasks(&thread).unwrap());
+    assert_eq!(
+        open.open(),
+        [
+            "Rewrite the parser",
+            "Update CHANGELOG.md (the person's task #2 on the board)"
+        ]
+    );
+
+    // A member that ended is done, or stopped where it failed; a deleted task is gone.
+    let seat: String = activity
+        .connection()
+        .query_row("SELECT id FROM seats WHERE member='docs'", [], |r| r.get(0))
+        .unwrap();
+    activity.seat_state(&seat, SeatState::Failed).unwrap();
+    let docs = ticket("m:docs");
+    assert_eq!(
+        (docs.status.as_str(), docs.live, docs.note.as_deref()),
+        ("blocked", false, Some("failed"))
+    );
+    activity.delete_task(&thread, 2).unwrap();
+    assert!(
+        activity
+            .team(&thread)
+            .unwrap()
+            .board
+            .tickets
+            .iter()
+            .all(|t| t.id != "t2")
+    );
+}
+
+#[test]
+fn a_request_is_a_ticket_orochi_moves_itself_and_the_lead_is_told_where_its_board_fell_behind() {
+    use orochi::chat::manager::Manager;
+    let dir = tempfile::tempdir().unwrap();
+    let activity = Activity::open(dir.path(), 30).unwrap();
+    let (thread, turn, _) = thread_with_a_turn(&activity);
+    let stands = || -> Vec<(String, String, String, Option<String>)> {
+        activity
+            .team(&thread)
+            .unwrap()
+            .board
+            .tickets
+            .into_iter()
+            .map(|t| (t.by, t.title, t.status, t.behind))
+            .collect()
+    };
+    let request = |status: &str| {
+        vec![(
+            "request".to_owned(),
+            "Fix the flaky test".to_owned(),
+            status.to_owned(),
+            None,
+        )]
+    };
+
+    // An agent that keeps no plan and no checklist still leaves a board: the message waits,
+    // is under way while its turn runs, and is done when work came of it.
+    assert_eq!(stands(), request("todo"));
+    assert!(activity.claim_turn(&turn, "host").unwrap());
+    assert_eq!(stands(), request("doing"));
+    activity
+        .connection()
+        .execute(
+            "INSERT INTO items (thread_id, turn_id, kind, created_at, updated_at) VALUES (?1, ?2, 'note', 0, 0)",
+            [&thread, &turn],
+        )
+        .unwrap();
+    activity
+        .connection()
+        .execute(
+            "INSERT INTO patches (item_id, turn_id, path, change, added, removed, patch)
+             VALUES (last_insert_rowid(), ?1, 'a.rs', 'modify', 1, 1, '')",
+            [&turn],
+        )
+        .unwrap();
+    activity
+        .turn_state(&turn, orochi::activity::TurnState::Completed)
+        .unwrap();
+    assert_eq!(stands(), request("done"));
+    assert_eq!(activity.behind(&thread, true).unwrap(), None);
+
+    // A word that changed nothing is no ticket once it is over, and one that failed says so.
+    let thanks = activity
+        .queue_turn(&thread, "Thanks", &[], "auto", "terminal")
+        .unwrap();
+    activity.claim_turn(&thanks, "host").unwrap();
+    activity
+        .turn_state(&thanks, orochi::activity::TurnState::Completed)
+        .unwrap();
+    assert_eq!(stands(), request("done"));
+    let next = activity
+        .queue_turn(
+            &thread,
+            "Split the parser\nin two files",
+            &[],
+            "auto",
+            "terminal",
+        )
+        .unwrap();
+    activity.claim_turn(&next, "host").unwrap();
+    activity
+        .turn_state(&next, orochi::activity::TurnState::Failed)
+        .unwrap();
+    let all = stands();
+    assert_eq!(
+        (all[1].1.as_str(), all[1].2.as_str()),
+        ("Split the parser", "blocked")
+    );
+
+    // A step left under way with nobody at work, a helper that ended on a step still open,
+    // and a task asked for that the plan does not name: each is marked, and said to the lead.
+    let member = seat_a_member(&activity, &next, 1, "parser", "Rewrite the parser");
+    let plan = Manager::default()
+        .set_plan(&serde_json::json!({ "plan": [
+            {"step": "Rewrite the parser", "status": "doing"},
+            {"step": "Wire it in", "status": "doing"},
+        ]}))
+        .unwrap();
+    activity
+        .set_management(&thread, &serde_json::to_string(&plan).unwrap())
+        .unwrap();
+    activity.add_task(&thread, "Update the changelog").unwrap();
+    activity.ask_task(&thread, 1).unwrap();
+    // The step is the member's by its words alone, so there is one ticket for it.
+    assert_eq!(
+        activity
+            .behind(&thread, false)
+            .unwrap()
+            .map(|said| said.contains("#1")),
+        Some(true)
+    );
+    activity.seat_state(&member, SeatState::Done).unwrap();
+    let all = stands();
+    let of = |title: &str| all.iter().find(|t| t.1 == title).unwrap().3.as_deref();
+    assert_eq!(
+        all.iter().filter(|t| t.1 == "Rewrite the parser").count(),
+        1
+    );
+    assert_eq!(of("Rewrite the parser"), Some("ended"));
+    assert_eq!(of("Wire it in"), Some("idle"));
+    let saved = activity.behind(&thread, false).unwrap().unwrap();
+    assert!(
+        saved.contains("`parser` is no longer working")
+            && saved.contains("task #1")
+            && !saved.contains("Wire it in"),
+        "{saved}"
+    );
+    let starting = activity.behind(&thread, true).unwrap().unwrap();
+    assert!(
+        starting.contains("\"Wire it in\" was left as doing"),
+        "{starting}"
+    );
+}
+
+#[test]
+fn the_board_is_read_without_scanning_the_conversation() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Activity::open(dir.path(), 30).unwrap();
+    for sql in [
+        "SELECT data FROM items WHERE id=(SELECT max(i.id) FROM items i
+           JOIN attempts a ON a.id=i.attempt_id WHERE a.seat_id='s' AND i.kind='plan')",
+        "SELECT n FROM tasks WHERE thread_id='t' ORDER BY n",
+        "SELECT s.id FROM turns t JOIN seats s ON s.turn_id=t.id
+           WHERE t.thread_id='t' AND s.lead=1 ORDER BY t.ordinal DESC LIMIT 3",
+    ] {
+        let plan: Vec<String> = db
+            .connection()
+            .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+            .unwrap()
+            .query_map([], |r| r.get(3))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert!(
+            !plan.iter().any(|step| step.starts_with("SCAN")),
+            "{sql}: {plan:#?}"
+        );
+    }
+}
+
+#[test]
+fn a_reaction_is_kept_on_the_persons_message_and_reaches_a_reader_as_a_change() {
+    use orochi::activity::reactions::{self, OROCHI, SEEN};
+    let dir = tempfile::tempdir().unwrap();
+    let activity = Activity::open(dir.path(), 30).unwrap();
+    let (thread, turn, _) = thread_with_a_turn(&activity);
+    let cursor = activity
+        .thread_since(&thread, None)
+        .unwrap()
+        .unwrap()
+        .cursor;
+    let on_message = |update: &orochi::activity::Update| -> Vec<(String, String)> {
+        update
+            .thread
+            .items
+            .iter()
+            .filter(|i| i.kind == "user_message")
+            .flat_map(|i| i.data.as_ref()?["reactions"].as_array().cloned())
+            .flatten()
+            .map(|r| {
+                (
+                    r["emoji"].as_str().unwrap().to_owned(),
+                    r["by"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect()
+    };
+
+    // Orochi's own mark, once however often the host says it.
+    activity.seen(&turn, OROCHI);
+    activity.seen(&turn, OROCHI);
+    let update = activity
+        .thread_since(&thread, Some(cursor))
+        .unwrap()
+        .unwrap();
+    assert_eq!(update.base, Some(cursor), "it travels as what changed");
+    assert_eq!(on_message(&update), [(SEEN.to_owned(), OROCHI.to_owned())]);
+
+    // It gives way to the same mark from whoever took the message, and is not put back.
+    activity.seen(&turn, "parser");
+    activity.seen(&turn, OROCHI);
+    let item = reactions::said_in(activity.connection(), &turn)
+        .unwrap()
+        .unwrap();
+    assert!(reactions::add(activity.connection(), item, "✅", "lead").unwrap());
+    let whole = activity.thread_since(&thread, None).unwrap().unwrap();
+    assert_eq!(
+        on_message(&whole),
+        [
+            (SEEN.to_owned(), "parser".to_owned()),
+            ("✅".to_owned(), "lead".to_owned())
+        ]
+    );
+
+    // Words are not a reaction, whoever sends them.
+    for words in ["ok", "done ✅", "", "✅ ✅", "👍👍👍👍👍👍👍👍👍"] {
+        assert!(
+            reactions::add(activity.connection(), item, words, "lead").is_err(),
+            "{words}"
+        );
+    }
+}

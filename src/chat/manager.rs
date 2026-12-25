@@ -13,7 +13,7 @@ use crate::{
 use anyhow::{Context, Result, bail, ensure};
 use futures::{StreamExt, stream::FuturesUnordered};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use std::{
     collections::{BTreeMap, VecDeque},
     future::Future,
@@ -41,6 +41,27 @@ pub struct Plan {
     pub decisions: Vec<String>,
     pub open_questions: Vec<String>,
     pub next_step: String,
+    /// By position, as `status` is, and empty where nothing was said: the member a step was
+    /// given to, the number of the person's task on the board it is (0 for none), why it is
+    /// where it is, and when its status last changed (milliseconds). The board is drawn from
+    /// these (`activity::board`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub owner: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub task: Vec<i64>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub note: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub at: Vec<i64>,
+}
+
+/// A step that opens `#3` is the person's task 3 on the board.
+fn numbered(text: &str) -> Option<(i64, &str)> {
+    let rest = text.strip_prefix('#')?;
+    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+    let number = rest[..digits].parse().ok().filter(|n| *n > 0)?;
+    let rest = rest[digits..].trim_start_matches([':', '.', ')', '-', ' ']);
+    Some((number, rest))
 }
 
 /// The words a step's status may be given in, and what each is read as.
@@ -59,6 +80,24 @@ pub fn step_status(word: &str) -> Option<&'static str> {
 impl Plan {
     pub fn status_of(&self, index: usize) -> &str {
         self.status.get(index).map_or("todo", String::as_str)
+    }
+    pub fn owner_of(&self, index: usize) -> Option<&str> {
+        self.owner
+            .get(index)
+            .map(String::as_str)
+            .filter(|o| !o.is_empty())
+    }
+    pub fn task_of(&self, index: usize) -> Option<i64> {
+        self.task.get(index).copied().filter(|n| *n > 0)
+    }
+    pub fn note_of(&self, index: usize) -> Option<&str> {
+        self.note
+            .get(index)
+            .map(String::as_str)
+            .filter(|n| !n.is_empty())
+    }
+    pub fn at_of(&self, index: usize) -> i64 {
+        self.at.get(index).copied().unwrap_or(0)
     }
     /// Steps still to do: neither done nor blocked.
     pub fn open(&self) -> Vec<&str> {
@@ -85,7 +124,10 @@ impl Plan {
             .plan
             .iter()
             .enumerate()
-            .map(|(i, step)| format!("[{}] {step}", self.status_of(i)))
+            .map(|(i, step)| match self.task_of(i) {
+                Some(number) => format!("[{}] #{number} {step}", self.status_of(i)),
+                None => format!("[{}] {step}", self.status_of(i)),
+            })
             .collect();
         list(&mut out, "Plan:", &steps);
         list(&mut out, "Decisions:", &self.decisions);
@@ -192,7 +234,8 @@ impl<'a> Manager<'a> {
         // A step is a line, or `{"step", "status"}`, or a line opening with `[status]`.
         let mut steps = vec![];
         let mut status = vec![];
-        let mut take = |text: &str, said: Option<&str>| {
+        let (mut owner, mut task, mut note) = (vec![], vec![], vec![]);
+        let mut take = |text: &str, said: Option<&str>, fields: Option<&Map<String, Value>>| {
             let text = text.trim();
             let text = match text.strip_prefix(['-', '*']) {
                 Some(rest) if rest.trim_start().starts_with('[') => rest.trim_start(),
@@ -202,15 +245,38 @@ impl<'a> Manager<'a> {
                 Some((word, rest)) if step_status(word).is_some() => (Some(word), rest.trim()),
                 _ => (None, text),
             };
+            let (number, rest) = match numbered(rest) {
+                Some((number, rest)) if !rest.is_empty() => (number, rest),
+                _ => (0, rest),
+            };
             if rest.is_empty() {
                 return;
             }
+            let field = |name: &str| {
+                fields
+                    .and_then(|f| f.get(name))
+                    .and_then(Value::as_str)
+                    .map(|v| v.trim().trim_start_matches('@').to_owned())
+                    .unwrap_or_default()
+            };
             steps.push(rest.to_owned());
             status.push(
                 said.or(word)
                     .and_then(step_status)
                     .unwrap_or("todo")
                     .to_owned(),
+            );
+            owner.push(field("owner"));
+            note.push(field("note"));
+            task.push(
+                fields
+                    .and_then(|f| f.get("task"))
+                    .and_then(|v| {
+                        v.as_i64()
+                            .or_else(|| v.as_str()?.trim().trim_start_matches('#').parse().ok())
+                    })
+                    .filter(|n| *n > 0)
+                    .unwrap_or(number),
             );
         };
         match &arguments["plan"] {
@@ -224,10 +290,11 @@ impl<'a> Manager<'a> {
                                 .and_then(Value::as_str)
                                 .unwrap_or(""),
                             fields.get("status").and_then(Value::as_str),
+                            Some(fields),
                         ),
                         other => {
                             for line in lines(&Value::Array(vec![other.clone()])) {
-                                take(&line, None);
+                                take(&line, None, None);
                             }
                         }
                     }
@@ -235,10 +302,36 @@ impl<'a> Manager<'a> {
             }
             other => {
                 for line in lines(other) {
-                    take(&line, None);
+                    take(&line, None, None);
                 }
             }
         }
+        // A step keeps the time it came to its status while the lead writes the plan again.
+        let now = crate::activity::millis();
+        let at = steps
+            .iter()
+            .enumerate()
+            .map(|(index, step)| {
+                self.plan
+                    .as_ref()
+                    .and_then(|before| {
+                        let was = before.plan.iter().enumerate().position(|(i, old)| {
+                            old == step
+                                || (task[index] > 0 && before.task_of(i) == Some(task[index]))
+                        })?;
+                        (before.status_of(was) == status[index] && before.at_of(was) > 0)
+                            .then(|| before.at_of(was))
+                    })
+                    .unwrap_or(now)
+            })
+            .collect();
+        let said = |list: Vec<String>| {
+            if list.iter().all(String::is_empty) {
+                vec![]
+            } else {
+                list
+            }
+        };
         let plan = Plan {
             plan: steps,
             status,
@@ -249,6 +342,14 @@ impl<'a> Manager<'a> {
                 Value::Array(_) => lines(&arguments["next_step"]).join("; "),
                 _ => String::new(),
             },
+            owner: said(owner),
+            task: if task.iter().all(|n| *n == 0) {
+                vec![]
+            } else {
+                task
+            },
+            note: said(note),
+            at,
         };
         self.plan = Some(plan.clone());
         Ok(plan)

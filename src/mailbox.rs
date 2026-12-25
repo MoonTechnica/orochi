@@ -790,6 +790,19 @@ impl Mailbox {
         crate::activity::share_media(&self.connection, data, peer, path, caption)
     }
 
+    /// A peer's reaction to the person's newest message. `Ok(false)` where there is no
+    /// conversation store, or the peer works in no recorded conversation.
+    fn react(&self, peer: &str, emoji: &str) -> Result<bool> {
+        if !crate::activity::reactions::valid(emoji) {
+            bail!("a reaction is one emoji, such as 👀 👍 ✅ 🙏 🎉");
+        }
+        let in_store = self.connection.path().is_some_and(|p| {
+            Path::new(p).file_name().and_then(|n| n.to_str()) == Some("activity.sqlite3")
+        });
+        Ok(in_store
+            && crate::activity::reactions::by_peer(&self.connection, peer, emoji)?.is_some())
+    }
+
     /// The conversation a peer is working in, when it is working in one.
     fn thread_of(&self, peer: &str) -> Option<String> {
         self.connection
@@ -2451,12 +2464,12 @@ fn coordination_note(peer: &SessionPeer) -> String {
         }
     }
     if peer.manager {
-        note.push_str(" For work in several long stages, set_plan at the start and as a stage ends. Use stop_agent to stop a helper. finish_workspace merges immediately without checks. For a checked preview use merge_trial, review it, then apply_merge with user approval unless waived. Applying closes the worktree. Answer a helper wake and end the turn.");
+        note.push_str(" The user watches a board: alone, keep your todo list current; with helpers or stages, set_plan a step per piece with its owner, as each moves. Use stop_agent to stop a helper. finish_workspace merges immediately without checks. For a checked preview use merge_trial, review it, then apply_merge with user approval unless waived. Applying closes the worktree. Answer a helper wake and end the turn.");
     }
     if peer.manager || peer.team {
         note.push_str(" Use list_work for status, completed direct reports and their review IDs. Recheck against corrections before merging.");
     }
-    note.push_str(" Deliver media via share_file. Use show (A2UI v1.0) in chat for visual comparisons, choices and forms. Keep plain answers in prose. Do not build a page, launch a server or open another app or browser for this unless requested. Reuse running apps, servers and simulators. Close those you started once done, unless the user wants them.");
+    note.push_str(" Acknowledge the user with react (emoji). Deliver media via share_file. Use show (A2UI v1.0) in chat for visual comparisons, choices and forms. Keep plain answers in prose. Do not build a page, launch a server or open another app or browser for this unless requested. Reuse running apps, servers and simulators. Close those you started once done, unless the user wants them.");
     note
 }
 
@@ -2516,6 +2529,8 @@ fn tools(offer: Offer) -> Value {
          "inputSchema": {"type": "object", "properties": {"path": {"type": "string"}, "caption": {"type": "string", "maxLength": 300}}, "required": ["path"], "additionalProperties": false}},
         {"name": "show", "description": crate::surface::GUIDE,
          "inputSchema": crate::surface::schema()},
+        {"name": "react", "description": "Put an emoji on the person's latest message in this conversation, as a reaction in a chat app: 👀 looking into it, 👍 understood, ✅ done, 🙏 thanks, 🎉 it worked. Use it where a reply would only say that; it is shown under their message with your name. It replaces no answer the person is waiting for.",
+         "inputSchema": {"type": "object", "properties": {"emoji": {"type": "string", "maxLength": 32}}, "required": ["emoji"], "additionalProperties": false}},
     ]);
     if offer.project_read && !delegate {
         tools = json!([]);
@@ -2600,13 +2615,16 @@ fn tools(offer: Offer) -> Value {
     }
     if offer.manager {
         tools.as_array_mut().expect("tool list").extend([
-            json!({"name": "set_plan", "description": "Save your plan for this conversation: Orochi keeps it across your turns and shows it to the user. Overwrite it whenever it changes, marking each step's status as it moves.",
+            json!({"name": "set_plan", "description": "Save your plan for this conversation: Orochi keeps it across your turns and shows it to the user. Overwrite it whenever it changes, marking each step's status as it moves. The user sees it as a board of tickets that move as you do, and may put tasks of their own on it: the reply lists those, and a step that is one of them carries its number as task.",
                    "inputSchema": {"type": "object", "properties": {
                        "plan": {"type": "array", "description": "The steps, in order: each a line, or {step, status}.",
                                 "items": {"anyOf": [{"type": "string"},
                                     {"type": "object", "properties": {
                                         "step": {"type": "string"},
-                                        "status": {"type": "string", "enum": ["todo", "doing", "done", "blocked"]}},
+                                        "status": {"type": "string", "enum": ["todo", "doing", "done", "blocked"]},
+                                        "owner": {"type": "string", "description": "The helper doing it, by name."},
+                                        "task": {"type": "integer", "description": "The number of the user's task this step is."},
+                                        "note": {"type": "string", "description": "Why it is blocked, or what it waits for."}},
                                      "required": ["step"], "additionalProperties": false}]}},
                        "decisions": {"type": "array", "items": {"type": "string"}},
                        "open_questions": {"type": "array", "items": {"type": "string"}},
@@ -2819,6 +2837,14 @@ fn call(
                 }
             };
             json!({"shared": path, "caption": caption, "note": note})
+        }
+        "react" => {
+            let emoji = text("emoji")?.trim();
+            if mailbox.react(peer, emoji)? {
+                json!({"reacted": emoji})
+            } else {
+                json!({"reacted": null, "note": "there is no message of the person's here to react to"})
+            }
         }
         "show" => {
             let cwd = std::env::current_dir().unwrap_or_default();
@@ -3212,13 +3238,13 @@ mod tests {
         peer.delegate = true;
         peer.team = true;
         let sub = coordination_note(&peer);
-        assert!(sub.len() < 1950, "{}", sub.len());
+        assert!(sub.len() < 2000, "{}", sub.len());
         assert!(sub.contains("Do not end your turn after starting reports"));
         assert!(!sub.contains("apply_merge"));
         peer.team = false;
         peer.manager = true;
         let lead = coordination_note(&peer);
-        assert!(lead.len() < 2500, "{}", lead.len());
+        assert!(lead.len() < 2550, "{}", lead.len());
         assert!(lead.contains("apply_merge"));
         assert!(lead.contains("approval"));
         for note in [&sub, &lead] {

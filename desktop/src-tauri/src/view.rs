@@ -2469,6 +2469,33 @@ impl Client {
         rows.map(|row| Ok(row?)).collect()
     }
 
+    /// The person's own tasks on a conversation's board (`docs/board-design.md`). An agent's
+    /// ticket is the agent's to move; these are the person's.
+    pub fn task_add(&self, thread: &str, title: &str) -> Result<i64> {
+        self.activity.add_task(thread, title)
+    }
+
+    pub fn task_set(
+        &self,
+        thread: &str,
+        n: i64,
+        title: Option<&str>,
+        status: Option<&str>,
+    ) -> Result<()> {
+        self.activity.set_task(thread, n, title, status)
+    }
+
+    pub fn task_delete(&self, thread: &str, n: i64) -> Result<()> {
+        self.activity.delete_task(thread, n)
+    }
+
+    /// Hands a task to the team: it is the person's message, in their words (`text`), so it
+    /// reaches a turn under way as any message typed meanwhile does and starts one otherwise.
+    pub fn task_ask(&self, thread: &str, n: i64, text: &str) -> Result<String> {
+        self.activity.ask_task(thread, n)?;
+        self.send(thread, text)
+    }
+
     pub fn sidebar(&self, limit: usize, archived: bool) -> Result<Vec<ProjectRow>> {
         self.activity.sidebar(limit, archived)
     }

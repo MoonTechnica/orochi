@@ -92,6 +92,10 @@ const READS: &[&str] = &[
     "simulator_frame",
 ];
 const WRITES: &[&str] = &[
+    "task_add",
+    "task_set",
+    "task_delete",
+    "task_ask",
     "send",
     "keep_upload",
     "say",
@@ -1586,6 +1590,15 @@ fn call(
         "answer" => value(client.answer(&text(args, "prompt")?, maybe(args, "option").as_deref())),
         "interrupt" => value(client.interrupt(&thread()?)),
         "cancel_wait" => value(client.cancel_wait(&thread()?, number(args, "since")?)),
+        "task_add" => value(client.task_add(&thread()?, &text(args, "title")?)),
+        "task_set" => value(client.task_set(
+            &thread()?,
+            number(args, "n")?,
+            maybe(args, "title").as_deref(),
+            maybe(args, "status").as_deref(),
+        )),
+        "task_delete" => value(client.task_delete(&thread()?, number(args, "n")?)),
+        "task_ask" => value(client.task_ask(&thread()?, number(args, "n")?, &text(args, "text")?)),
         "set_level" => value(client.set_level(&thread()?, &text(args, "level")?)),
         "stop_request" => value(client.stop_request(&thread()?, &text(args, "turn")?)),
         "stop_seat" => value(client.stop_seat(&thread()?, maybe(args, "seat").as_deref())),

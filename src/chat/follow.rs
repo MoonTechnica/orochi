@@ -53,6 +53,61 @@ fn already(db: &Activity, thread: &str) -> Result<usize> {
     )? as usize)
 }
 
+/// What the checks that failed after a turn printed, or nothing where none did.
+pub(super) fn failed_checks(db: &Activity, turn: &str) -> Result<String> {
+    use rusqlite::OptionalExtension;
+    let checks = db
+        .connection()
+        .query_row(
+            "SELECT data FROM items WHERE turn_id=?1 AND kind='checks' ORDER BY id DESC LIMIT 1",
+            [turn],
+            |r| r.get::<_, Option<String>>(0),
+        )
+        .optional()?
+        .flatten()
+        .and_then(|data| serde_json::from_str::<Value>(&data).ok());
+    let mut failed = String::new();
+    for check in checks
+        .iter()
+        .flat_map(|c| c["checks"].as_array().into_iter().flatten())
+        .filter(|c| c["passed"] == false && c["unavailable"] != true)
+    {
+        let tail = check["tail"].as_str().unwrap_or_default();
+        failed.push_str(&format!(
+            "\nThe check `{}` failed. The end of its output:\n{}\n",
+            check["name"].as_str().unwrap_or("check"),
+            last(tail, 3_000)
+        ));
+    }
+    Ok(failed)
+}
+
+/// The checks that failed the last time they ran in this conversation, for a lead that has not
+/// been shown them: they run once its turn is over, and a host may have ended since. Nothing
+/// once a later turn has completed, which was told or changed nothing they could read.
+pub(super) fn unseen_checks(db: &Activity, thread: &str, now: &str) -> Result<Option<String>> {
+    use rusqlite::OptionalExtension;
+    let Some(turn) = db
+        .connection()
+        .query_row(
+            "SELECT i.turn_id FROM items i JOIN turns t ON t.id=i.turn_id
+             WHERE i.thread_id=?1 AND i.kind='checks' AND i.turn_id<>?2
+               AND NOT EXISTS (SELECT 1 FROM turns l WHERE l.thread_id=?1 AND l.id<>?2
+                 AND l.ordinal>t.ordinal AND l.state='completed')
+             ORDER BY i.id DESC LIMIT 1",
+            [thread, now],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()?
+    else {
+        return Ok(None);
+    };
+    let failed = failed_checks(db, &turn)?;
+    Ok((!failed.is_empty()).then(|| format!(
+        "The last time Orochi ran the project's checks in this conversation, after a turn of yours had ended, they failed. You were not shown the result:\n{failed}\nDo not report the work as passing while this fails: put it right if it belongs to what you are doing, otherwise tell the person that it fails."
+    )))
+}
+
 /// What Brain is shown: the person's request, the end of the last reply, what failed, the plan.
 fn record(db: &Activity, thread: &str, turn: &str) -> Result<String> {
     let one = |sql: &str, id: &str| -> Result<Option<String>> {
@@ -79,24 +134,7 @@ fn record(db: &Activity, thread: &str, turn: &str) -> Result<String> {
         turn,
     )?
     .unwrap_or_default();
-    let checks = one(
-        "SELECT data FROM items WHERE turn_id=?1 AND kind='checks' ORDER BY id DESC LIMIT 1",
-        turn,
-    )?
-    .and_then(|data| serde_json::from_str::<Value>(&data).ok());
-    let mut failed = String::new();
-    for check in checks
-        .iter()
-        .flat_map(|c| c["checks"].as_array().into_iter().flatten())
-        .filter(|c| c["passed"] == false && c["unavailable"] != true)
-    {
-        let tail = check["tail"].as_str().unwrap_or_default();
-        failed.push_str(&format!(
-            "\nThe check `{}` failed. The end of its output:\n{}\n",
-            check["name"].as_str().unwrap_or("check"),
-            last(tail, 3_000)
-        ));
-    }
+    let mut failed = failed_checks(db, turn)?;
     if let Some(error) = one(
         "SELECT COALESCE(a.error_kind || ': ' || a.error, a.error, a.error_kind) FROM attempts a
          JOIN seats s ON s.id=a.seat_id WHERE s.turn_id=?1 AND s.background=0

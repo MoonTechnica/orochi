@@ -103,7 +103,7 @@
       <button class="tab" data-pane="team" role="tab" aria-selected="true">Team</button>
       <button class="tab" data-pane="work" role="tab" aria-selected="false">Work</button>
       <button class="tab" data-pane="changes" role="tab" aria-selected="false">Changes</button>
-      <button class="tab" data-pane="plan" role="tab" aria-selected="false">Plan</button>
+      <button class="tab" data-pane="board" role="tab" aria-selected="false">Board</button>
       <button class="tab" data-pane="files" role="tab" aria-selected="false">Files</button>
       <button class="tab" data-pane="git" role="tab" aria-selected="false" hidden>Git</button>
     </div>
@@ -130,7 +130,7 @@
         <button type="submit" id="review-send">Send as a message</button>
       </form>
     </section>
-    <section id="pane-plan" class="pane" hidden></section>
+    <section id="pane-board" class="pane" hidden></section>
     <section id="pane-git" class="pane" hidden></section>
     <section id="pane-files" class="pane" hidden>
       <header id="files-head">
@@ -329,6 +329,7 @@
     <button type="button" class="primary" id="update-go">Update</button>
   </aside>
   <div id="context-menu" role="menu" hidden></div>
+  <div id="work-card" role="tooltip" hidden></div>
 </div>
 <script src="routines.js"></script>
 <script src="assistant.js"></script>

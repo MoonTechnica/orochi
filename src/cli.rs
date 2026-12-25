@@ -2106,6 +2106,21 @@ pub async fn execute(mut cli: Cli) -> Result<u8> {
                                 println!("next · {next}");
                             }
                         }
+                        // The board's other tickets: the plan's steps are the lines above.
+                        for ticket in team.board.tickets.iter().filter(|t| t.by != "lead") {
+                            println!(
+                                "board [{}] {}{}  {}{}",
+                                ticket.status,
+                                ticket.task.map(|n| format!("#{n} ")).unwrap_or_default(),
+                                ticket.title,
+                                ticket.by,
+                                ticket
+                                    .owner
+                                    .as_ref()
+                                    .map(|o| format!(" · {o}"))
+                                    .unwrap_or_default(),
+                            );
+                        }
                         if let Some(group) = &team.development {
                             for row in group.lines() {
                                 println!("{row}");

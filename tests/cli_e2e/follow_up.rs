@@ -326,3 +326,103 @@ fn a_message_waits_while_other_agents_hold_the_memory_and_then_runs() {
     assert_eq!(stages().last().map(String::as_str), Some("agents"));
     success(&w.run(&["threads", "interrupt", &thread]));
 }
+
+/// What the lead was woken with at the persistent level, oldest first.
+fn wakes(w: &Workspace) -> Vec<String> {
+    w.log()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|r| r["method"] == "session/prompt")
+        .filter_map(|r| r["params"]["prompt"][0]["text"].as_str().map(str::to_owned))
+        .filter(|text| text.contains("Orochi (persistent level)"))
+        .collect()
+}
+
+/// A lead never sees the checks run after its turn, so it called work done over a test that
+/// failed five times running (read from the user's store, 2026-12-25).
+#[test]
+fn a_check_that_failed_at_the_persistent_level_is_given_to_the_lead_though_it_said_done() {
+    let mut w = workspace(json!({"action": "done", "say": ""}), 2);
+    w.config.agents[0]
+        .env
+        .insert("MOCK_REPLY".into(), "STATUS: done".into());
+    let thread = thread_in(&w);
+    success(&w.run(&["threads", "level", &thread, "persistent"]));
+    success(&w.run(&["threads", "send", &thread, "Implement paging"]));
+    until("the lead was not woken for the failed check", || {
+        turns(&w).last().is_some_and(|t| t.1 == "completed")
+    });
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(
+        turns(&w),
+        [("person", "failed"), ("persist", "completed")].map(|(a, b)| (a.to_owned(), b.to_owned()))
+    );
+    let wakes = wakes(&w);
+    assert_eq!(wakes.len(), 1);
+    for part in [
+        "`tests` failed",
+        "left == right in paging",
+        "Implement paging",
+    ] {
+        assert!(wakes[0].contains(part), "{part}: {}", wakes[0]);
+    }
+    assert!(asked(&w).is_empty(), "the lead is told, Brain is not asked");
+}
+
+/// What the lead was given for each of the person's messages, oldest first.
+fn given(w: &Workspace) -> Vec<String> {
+    w.log()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|r| r["method"] == "session/prompt")
+        .filter_map(|r| r["params"]["prompt"][0]["text"].as_str().map(str::to_owned))
+        .filter(|text| !text.contains("You are Orochi Brain"))
+        .collect()
+}
+
+#[test]
+fn a_failed_check_nobody_went_on_with_opens_the_leads_next_turn_and_is_dropped_once_it_passes() {
+    let w = workspace(json!({"action": "ask", "say": "Choose a provider."}), 2);
+    let thread = thread_in(&w);
+    let ended = |n: usize| {
+        until("a turn did not end", || {
+            let turns = turns(&w);
+            turns.len() == n && turns.iter().all(|t| t.1 != "running" && t.1 != "queued")
+        })
+    };
+    success(&w.run(&["threads", "send", &thread, "Implement paging"]));
+    ended(1);
+    success(&w.run(&["threads", "send", &thread, "Go on"]));
+    ended(2);
+    success(&w.run(&["threads", "send", &thread, "And the footer"]));
+    ended(3);
+    assert_eq!(
+        turns(&w).iter().map(|t| t.1.as_str()).collect::<Vec<_>>(),
+        ["failed", "completed", "completed"]
+    );
+    let given = given(&w);
+    assert_eq!(given.len(), 3, "{given:?}");
+    assert!(!given[0].contains("You were not shown"), "{}", given[0]);
+    for part in [
+        "You were not shown",
+        "`tests` failed",
+        "left == right in paging",
+    ] {
+        assert!(given[1].contains(part), "{part}: {}", given[1]);
+    }
+    assert!(!given[2].contains("You were not shown"), "{}", given[2]);
+    // Each message was marked as taken, by the lead that took it.
+    let marks: Vec<String> = Activity::attach(&w.dir.path().join("data"), 30)
+        .unwrap()
+        .connection()
+        .prepare(
+            "SELECT json_extract(data,'$.reactions[0].emoji') || json_extract(data,'$.reactions[0].by')
+             FROM items WHERE kind='user_message' ORDER BY id",
+        )
+        .unwrap()
+        .query_map([], |r| r.get::<_, Option<String>>(0))
+        .unwrap()
+        .map(|r| r.unwrap().unwrap_or_default())
+        .collect();
+    assert_eq!(marks, ["👀lead", "👀lead", "👀lead"]);
+}

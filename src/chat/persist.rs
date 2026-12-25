@@ -16,10 +16,12 @@ const STALLS: usize = 2;
 const ROUNDS: usize = 200;
 /// How many rounds one session is resumed for before the work goes on in a new one.
 const FRESH_EVERY: usize = 5;
+/// Rounds in a row the lead is given checks that failed to put right.
+const MENDS: usize = 3;
 type Mark = (Option<String>, Option<String>);
 
 /// What the persistent level says to the lead at the start of a request it carries through.
-pub const BRIEF: &str = "Work level: persistent. The person wants this carried through to the end without stopping to check in, whatever kind of work it is. Break it into steps and keep them with set_plan, marking each step's status (todo, doing, done, blocked) as it moves; large parts that can go on alongside go out together in one start_team call. When a stage is finished, size the next one again and divide it if it is large enough. The plan is the record of where the work stands, for the person and for whoever takes it over: bring it up to date the moment a step starts or ends, never only at the end. Another agent looks over the work from time to time and may send you a message while you work; weigh it and change course where it is right. Orochi wakes you again while any step is still open, so end a turn whenever it suits, but do not call the work finished until everything asked is done. Mark a step blocked, with the reason, when it needs the person's decision or something you cannot get. When everything is done or blocked, end your reply with a last line `STATUS: done` or `STATUS: blocked`.";
+pub const BRIEF: &str = "Work level: persistent. The person wants this carried through to the end without stopping to check in, whatever kind of work it is. Break it into steps and keep them with set_plan, marking each step's status (todo, doing, done, blocked) as it moves and its owner where a helper has it; large parts that can go on alongside go out together in one start_team call. When a stage is finished, size the next one again and divide it if it is large enough. The plan is the record of where the work stands, for the person and for whoever takes it over: bring it up to date the moment a step starts or ends, never only at the end. Another agent looks over the work from time to time and may send you a message while you work; weigh it and change course where it is right. Orochi wakes you again while any step is still open, so end a turn whenever it suits, but do not call the work finished until everything asked is done. Mark a step blocked, with the reason, when it needs the person's decision or something you cannot get. When everything is done or blocked, end your reply with a last line `STATUS: done` or `STATUS: blocked`.";
 
 pub struct Persisting {
     started: Instant,
@@ -38,6 +40,10 @@ pub struct Persisting {
     said: Option<&'static str>,
     /// The last round ended in a failure rather than a reply.
     pub failed: bool,
+    /// What the checks printed when they failed after the last round. The lead's turn was
+    /// over by then, so it has not seen it.
+    pub checks: Option<String>,
+    mends: usize,
 }
 
 pub enum Round {
@@ -59,6 +65,8 @@ impl Persisting {
             prior: None,
             said: None,
             failed: false,
+            checks: None,
+            mends: 0,
         }
     }
 
@@ -80,13 +88,23 @@ impl Persisting {
     pub fn next(&mut self, plan: Option<&Plan>, tree: Option<String>, limit: Duration) -> Round {
         let planned = plan.filter(|p| !p.plan.is_empty());
         let open: Vec<&str> = planned.map(Plan::open).unwrap_or_default();
-        if let Some(said) = self.said {
+        // Checks that failed are open work whatever the plan and the reply say: the lead called
+        // work finished five times over a test that failed each time (2026-12-25).
+        let mend = self.checks.take();
+        if mend.is_none() {
+            self.mends = 0;
+        } else if self.mends >= MENDS {
+            return Round::Stop(format!(
+                "persistent level · the checks still fail after {MENDS} rounds given to them. Stopping."
+            ));
+        }
+        if let Some(said) = self.said.filter(|_| mend.is_none()) {
             return Round::Stop(match said {
                 "blocked" => "persistent level · the lead is blocked and says what it needs".into(),
                 _ => "persistent level · the lead reports everything done".into(),
             });
         }
-        if planned.is_some() && open.is_empty() {
+        if planned.is_some() && open.is_empty() && mend.is_none() {
             return Round::Stop(
                 "persistent level · every step of the plan is done or blocked".into(),
             );
@@ -120,7 +138,7 @@ impl Persisting {
         let repeated = self.prior.as_ref() == Some(&mark);
         // The first wake comes after the request's own turn, which is measured against the
         // state it began in, so a request that did something is never a stall.
-        self.stalls = if moved && !repeated && !self.failed {
+        self.stalls = if moved && !repeated && (!self.failed || mend.is_some()) {
             0
         } else {
             self.stalls + 1
@@ -136,14 +154,19 @@ impl Persisting {
         // A round that got nowhere is given one more in a session that has not talked itself
         // into a corner; a round an agent broke off in has its own way back.
         self.fresh = !broke && (self.stalls > 0 || self.rounds.is_multiple_of(FRESH_EVERY));
-        Round::Go(self.wake(planned, &open))
+        self.mends += usize::from(mend.is_some());
+        Round::Go(self.wake(planned, &open, mend.as_deref()))
     }
 
-    fn wake(&self, plan: Option<&Plan>, open: &[&str]) -> String {
+    fn wake(&self, plan: Option<&Plan>, open: &[&str], mend: Option<&str>) -> String {
         let mut text = String::from(
             "Orochi (persistent level): the work you were given is not finished yet, and nothing is waiting on the person.",
         );
+        if let Some(failed) = mend {
+            text.push_str(&format!("\n\nAfter your last turn Orochi ran the project's checks and they failed. You have not seen this, and your reply did not mention it.\n{failed}\nPut this right before anything else and run the check yourself until it passes; the work is not done while it fails. If it cannot be yours to fix, say why in your reply and keep it in the plan as a blocked step.",));
+        }
         match plan {
+            Some(_) if open.is_empty() => {}
             Some(_) => {
                 text.push_str("\n\nSteps still open:\n");
                 for (index, step) in open.iter().enumerate() {

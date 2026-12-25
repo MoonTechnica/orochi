@@ -6217,6 +6217,52 @@ fn a_level_that_keeps_working_is_chosen_only_for_the_persistent_level_and_never_
     );
 }
 
+/// Checks that failed are open work whatever the plan and the reply say, but not for ever.
+#[test]
+fn failed_checks_keep_a_finished_plan_open_for_three_rounds_and_no_more() {
+    use orochi::chat::manager::Manager;
+    use orochi::chat::persist::{Persisting, Round};
+    use std::time::Duration;
+    let dir = tempfile::tempdir().unwrap();
+    let task = profiler::profile("Build the importer", dir.path());
+    let hour = Duration::from_secs(3600);
+    let plan = Manager::default()
+        .set_plan(&serde_json::json!({"plan": [{"step": "write it", "status": "done"}]}))
+        .unwrap();
+    let mut run = Persisting::new("Build the importer", &task, dir.path());
+    for round in 1..=3 {
+        run.heard("All of it is finished.\nSTATUS: done");
+        run.failed = true;
+        run.checks = Some("The check `tests` failed. overflow in plan.rs".into());
+        match run.next(Some(&plan), Some(round.to_string()), hour) {
+            Round::Go(text) => {
+                assert!(text.contains("overflow in plan.rs"), "{text}");
+                assert!(!text.contains("Steps still open"), "{text}");
+            }
+            Round::Stop(reason) => panic!("round {round}: {reason}"),
+        }
+    }
+    run.failed = true;
+    run.checks = Some("The check `tests` failed.".into());
+    assert!(matches!(
+        run.next(Some(&plan), Some("4".into()), hour),
+        Round::Stop(reason) if reason.contains("checks still fail")
+    ));
+    // Once they pass, the lead's word ends it as before.
+    let mut run = Persisting::new("Build the importer", &task, dir.path());
+    run.failed = true;
+    run.checks = Some("The check `tests` failed.".into());
+    assert!(matches!(
+        run.next(Some(&plan), Some("1".into()), hour),
+        Round::Go(_)
+    ));
+    run.heard("STATUS: done");
+    assert!(matches!(
+        run.next(Some(&plan), Some("2".into()), hour),
+        Round::Stop(_)
+    ));
+}
+
 /// The persistent level wakes the lead while its plan has open steps, for any kind of work,
 /// and stops by itself: plan done, the lead's `STATUS: done`, two rounds that moved nothing,
 /// or the whole budget spent.

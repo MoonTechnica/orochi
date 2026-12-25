@@ -25,6 +25,12 @@ request and the check's output in it, and costs what a short question costs ther
 At the persistent level a request Orochi Brain hands to a conversation is carried on until its
 plan is done, as one you wrote yourself is.
 
+At the persistent level a failed check goes to the lead rather than to Brain. The checks run
+after the lead's turn has ended, so the lead does not see them: the next wake carries what the
+failed check printed, and the request is not ended by the lead's `STATUS: done` or by a finished
+plan while a check fails. After three such rounds in a row it stops and says the checks still
+fail. Automated tests only; not measured with a real agent.
+
 ## What follows the work
 
 The replacement gets the task, relevant conversation history, accepted changes to

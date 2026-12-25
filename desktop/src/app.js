@@ -480,7 +480,37 @@ const WORDS = {
     "Show the team": "チームを表示",
     "Show the work": "作業を表示",
     "Show changes": "変更を表示",
-    "Show the plan": "計画を表示",
+    "Show the board": "ボードを表示",
+    Board: "ボード",
+    "To do": "未着手",
+    Doing: "進行中",
+    Blocked: "保留",
+    "Show all": "すべて表示",
+    "Show fewer": "たたむ",
+    Task: "タスク",
+    "Add a task of your own": "自分のタスクを追加",
+    "Widen the board, or put it back": "ボードを広げる／戻す",
+    "Nothing on the board yet": "まだタスクはありません",
+    "What the agents plan and take on appears here as tickets, and moves as they work. You can add tasks of your own.": "エージェントが計画したこと・引き受けたことがチケットとして並び、作業に合わせて動きます。自分のタスクも追加できます。",
+    "Open questions": "未解決の質問",
+    "By owner": "担当別",
+    "Recent moves": "最近の動き",
+    "Show only this one's tickets": "この担当のチケットだけを目立たせる",
+    Decisions: "決定事項",
+    wave: "ウェーブ",
+    "Its own checklist": "担当者自身のチェックリスト",
+    "not asked yet": "未依頼",
+    "request": "依頼",
+    "owner finished, not updated": "担当は終了・未更新",
+    "nobody is on it": "止まっています",
+    "Its owner is no longer working and the lead has not moved this step. The lead is told at its next turn.": "担当はもう作業していませんが、リードがこのステップを動かしていません。次のターンでリードに伝えます。",
+    "It still says under way and nobody is at work. The lead is told at its next turn.": "進行中のままですが、いま誰も作業していません。次のターンでリードに伝えます。",
+    "Ask the team": "依頼する",
+    "Open its thread": "スレッドを開く",
+    "What needs doing?": "やってほしいことを書く…",
+    "Please take task #{n} on the board: {title}": "ボードのタスク #{n} をお願いします：{title}",
+    "Enter adds it and hands it to the team now": "Enter で追加し、そのままチームに渡します",
+    "Enter adds it · ask the team for it when you want it started": "Enter で追加 · 始めたいときに「依頼する」",
     "Show files": "ファイルを表示",
     "Stop the agent": "エージェントを止める",
     "Theme: follow the system": "テーマ: システムに合わせる",
@@ -4313,7 +4343,7 @@ function drawTimelineIn(host, thread, said) {
       const who = brainHandoff ? "Orochi Brain" : "you";
       turn.append(
         // A press of a surface's button is the person's message with the action under it.
-        keptPost(`asked\n${item.seq}`, { who, at: item.at, text: A2UI.spoken(item.text), mine: who === "you", files: sentFiles(item) }, false),
+        keptPost(`asked\n${item.seq}`, { who, at: item.at, text: A2UI.spoken(item.text), mine: who === "you", files: sentFiles(item), reactions: item.data?.reactions }, false),
       );
       voice = who;
       continue;
@@ -4912,9 +4942,26 @@ function post(voice, run) {
   chipped = new Set();
   if (files.length) body.append(sentRow(files));
   node.append(body);
+  if (voice.reactions?.length) node.append(reactionsRow(voice.reactions));
   if ((voice.mentions || []).includes("you")) node.dataset.mentionsYou = "true";
   if (voice.text) menuOn(node, () => messageMenu(voice), { selectable: true });
   return node;
+}
+
+/// What the team put on the person's message, as in a chat: one chip an emoji, with who.
+/// `orochi` is Orochi itself (the message was taken), `lead` the conversation's lead.
+function reactionsRow(reactions) {
+  const row = text("div", "reactions");
+  const named = (by) => by === "orochi" ? "Orochi" : by === "lead" && state.resident ? state.resident.name : memberLabel(by);
+  const grouped = new Map();
+  for (const one of reactions) grouped.set(one.emoji, [...(grouped.get(one.emoji) || []), one]);
+  for (const [emoji, all] of grouped) {
+    const chip = text("span", "reaction");
+    chip.append(text("span", "emoji", emoji), text("span", "by", all.map((one) => named(one.by)).join(", ")));
+    chip.title = all.map((one) => `${named(one.by)} · ${clock(one.at)}`).join("\n");
+    row.append(chip);
+  }
+  return row;
 }
 
 /// The files the person sent with a message, as media where the store keeps their bytes. A
@@ -7440,7 +7487,7 @@ function paletteCommands() {
     conversation && ["pane-team", "Show the team", "users", null, go("team")],
     conversation && ["pane-work", "Show the work", "git-branch", null, go("work")],
     inThread && ["pane-changes", "Show changes", "pencil", null, go("changes")],
-    conversation && ["pane-plan", "Show the plan", "check", null, go("plan")],
+    conversation && ["pane-board", "Show the board", "columns", null, go("board")],
     inThread && ["pane-files", "Show files", "folder", null, go("files")],
     conversation && !el("interrupt").hidden && ["stop", "Stop the agent", "pause", "Esc", () => press(el("interrupt"))],
     ["theme-system", "Theme: follow the system", "circle", null, () => setTheme("system")],
@@ -9322,41 +9369,649 @@ function workRows(host, thread, team) {
   host.append(legend);
 }
 
-// The work graph of a turn, when it has one.
-async function drawPlan(thread, team) {
-  // Read before anything is drawn: emptied first, the pane stood blank for as long as it took.
-  const parts = await call("board", { thread: thread.thread.id });
-  if (state.view !== thread) return;
-  const host = text("div");
-  planRows(host, team, parts);
-  settleRows(el("pane-plan"), host);
+// The board -------------------------------------------------------------------
+// Where the work stands, as tickets in four columns (docs/board-design.md). The core says what
+// the tickets are (`team.board`) in the snapshot the other panes already read, so the board
+// asks for nothing of its own and is drawn only while it is looked at. A ticket's node is kept
+// while the ticket says the same, and one that changed place is seen going there.
+const LANES = [
+  ["todo", "To do", "circle"],
+  ["doing", "Doing", "circle-dot"],
+  ["blocked", "Blocked", "alert"],
+  ["done", "Done", "check"],
+];
+/// Finished tickets shown before the rest are asked for: what is done matters least.
+const DONE_SHOWN = 4;
+/// The pane's width from which the lanes stand side by side (`@container` in app.css).
+const BOARD_WIDE = 640;
+const board = {
+  thread: null, drawn: null, data: null, working: false, sign: "", stale: false,
+  cards: new Map(), frame: null, open: new Set(), allDone: false, adding: false, editing: null,
+  sending: false, dragged: 0, narrow: null, only: null,
+};
+const boardShown = () => !el("pane-board").hidden;
+const boardTab = () => [...document.querySelectorAll(".tab")].find((tab) => tab.dataset.pane === "board");
+
+/// What the conversation's board is now. Drawn at once when the pane is in sight; otherwise
+/// only the tab's count moves and the drawing waits for the pane to be shown.
+function drawBoard(thread, team) {
+  const data = team.board || { tickets: [] };
+  if (board.thread !== thread.thread.id) {
+    Object.assign(board, { thread: thread.thread.id, open: new Set(), allDone: false, adding: false, editing: null, only: null });
+  }
+  board.data = data;
+  board.working = thread.thread.status === "working";
+  const tab = boardTab();
+  if (tab) {
+    const done = data.tickets.filter((x) => x.status === "done").length;
+    if (data.tickets.length) tab.dataset.count = `${done}/${data.tickets.length}`;
+    else delete tab.dataset.count;
+    tab.dataset.blocked = String(data.tickets.some((x) => x.status === "blocked"));
+  }
+  if (boardShown()) paintBoard();
+  else board.stale = true;
 }
-function planRows(host, team, parts) {
-  // The lead's own plan, as it saved it: the steps it means to take and the one it is on. It is
-  // here, with the parts the work was divided into, and not in the pane of worktrees and merges.
-  const steps = team.plan?.plan || [];
-  if (steps.length) {
-    const plan = text("div", "work-plan");
-    for (const [index, step] of steps.entries()) plan.append(text("span", null, `${index + 1}. ${step}`));
-    if (team.plan.next_step) plan.append(text("span", "next", `${t("next")} · ${team.plan.next_step}`));
-    host.append(plan);
+
+/// The owner of a ticket as the channel knows it: a face and the name the person calls it.
+const ticketOwner = (x) => (x.owner ? (state.members || []).find((m) => lowered(m.name) === lowered(x.owner)) : null);
+/// Whose a ticket is, for counting by person: a member, the person, or the lead. A part of a
+/// divided turn is nobody's until a member has it.
+const ticketHolder = (x) => (x.owner ? lowered(x.owner) : x.by === "you" ? "you" : x.by === "part" ? "" : "lead");
+
+function paintBoard() {
+  const { data } = board;
+  if (!data) return;
+  board.stale = false;
+  // "12m" on a ticket under way is said again as the minutes pass, when something is drawn anyway.
+  const minute = data.tickets.some((x) => x.status === "doing" && x.at) ? Math.floor(Date.now() / 60000) : 0;
+  const faces = data.tickets.map((x) => {
+    const member = ticketOwner(x);
+    return member ? [member.agent, member.provider, member.model, memberLabel(x.owner)] : null;
+  });
+  const sign = JSON.stringify([board.thread, data, faces, board.working, [...board.open], board.allDone,
+    board.adding, board.editing, board.only, minute]);
+  if (sign === board.sign) return;
+  board.sign = sign;
+  // A conversation just opened is shown as it stands; only what changes afterwards moves.
+  const before = board.drawn === board.thread ? ticketPlaces() : null;
+  if (board.drawn !== board.thread) board.cards = new Map();
+  board.drawn = board.thread;
+  const frame = boardFrame();
+  const all = data.tickets.length;
+  const done = data.tickets.filter((x) => x.status === "done").length;
+  frame.progress.hidden = !all;
+  frame.bar.style.setProperty("--done", `${all ? Math.round((done / all) * 100) : 0}%`);
+  setText(frame.count, all ? `${done} / ${all}` : "");
+  frame.next.hidden = !data.next_step;
+  setText(frame.next.words, data.next_step || "");
+  frame.empty.hidden = Boolean(all) || board.adding;
+  frame.cols.hidden = !all && !board.adding;
+
+  const kept = new Map();
+  for (const [status, , ] of LANES) {
+    const lane = frame.lanes[status];
+    let tickets = data.tickets.filter((x) => x.status === status);
+    // What was finished last is on top, and what is under way longest.
+    if (status === "done") tickets = [...tickets].sort((a, b) => (b.at || 0) - (a.at || 0));
+    setText(lane.count, String(tickets.length));
+    lane.node.dataset.empty = String(!tickets.length);
+    const hidden = status === "done" && !board.allDone ? Math.max(0, tickets.length - DONE_SHOWN) : 0;
+    if (hidden) tickets = tickets.slice(0, DONE_SHOWN);
+    lane.more.hidden = !hidden && !(status === "done" && board.allDone && tickets.length > DONE_SHOWN);
+    setText(lane.more, hidden ? `${t("Show all")} (${hidden + DONE_SHOWN})` : t("Show fewer"));
+    const nodes = tickets.map((x) => {
+      const own = JSON.stringify([x, faces[data.tickets.indexOf(x)], board.open.has(x.id), board.editing === x.id, minute]);
+      const had = board.cards.get(x.id);
+      // One being reworded is left alone whatever arrives: the words typed are in it.
+      const card = had && (had.sign === own || (board.editing === x.id && had.editing)) ? had
+        : { sign: own, node: ticketNode(x), editing: board.editing === x.id };
+      kept.set(x.id, card);
+      return card.node;
+    });
+    if (status === "todo" && board.adding) nodes.unshift(boardComposer());
+    arrange(lane.cards, nodes);
   }
-  if (!parts || !parts.length) {
-    if (!steps.length) host.append(text("p", "empty", t("This conversation was not divided into parts.")));
-    return;
+  board.cards = kept;
+  boardPeople(frame, data);
+  boardMoves(frame, data);
+  for (const [id, card] of kept) {
+    const x = data.tickets.find((y) => y.id === id);
+    if (board.only && x && ticketHolder(x) !== board.only) card.node.dataset.dim = "true";
+    else delete card.node.dataset.dim;
   }
-  let wave = null;
-  for (const part of parts) {
-    if (part.wave !== wave) {
-      wave = part.wave;
-      host.append(text("div", "wave", wave === null ? "Ungated" : `Wave ${wave + 1}`));
+  boardNotes(frame, data);
+  frame.foot.hidden = frame.people.hidden && frame.moves.hidden && frame.notes.hidden;
+  if (before) moveTickets(before);
+  if (board.adding) {
+    const composer = boardComposer();
+    setText(composer.hint, board.working
+      ? t("Enter adds it and hands it to the team now")
+      : t("Enter adds it · ask the team for it when you want it started"));
+  }
+}
+
+/// The pane's own nodes, made once: what is in them changes, they do not.
+function boardFrame() {
+  const host = el("pane-board");
+  if (board.frame && board.frame.head.parentNode === host) return board.frame;
+  const head = text("div", "board-head");
+  const progress = text("div", "board-progress");
+  const bar = text("div", "board-bar");
+  bar.append(text("i"));
+  const count = text("span", "board-count");
+  progress.append(bar, count);
+  const add = text("button", "board-add");
+  add.type = "button";
+  add.append(drawn("plus"), text("span", null, t("Task")));
+  add.title = t("Add a task of your own");
+  add.addEventListener("click", () => {
+    board.adding = !board.adding;
+    paintBoard();
+    if (board.adding) boardComposer().field.focus?.();
+  });
+  const wide = text("button", "board-wide");
+  wide.type = "button";
+  wide.append(drawn("columns"));
+  wide.title = t("Widen the board, or put it back");
+  wide.setAttribute("aria-label", wide.title);
+  wide.addEventListener("click", () => {
+    if (widthOf("right") >= BOARD_WIDE) return setWidth("right", board.narrow);
+    board.narrow = widths.right;
+    // Room for the four lanes, and the conversation keeps more than its narrowest column.
+    const room = (window.innerWidth || 1440) - widthOf("left") - 520;
+    setWidth("right", Math.max(BOARD_WIDE + 40, Math.min(880, room)));
+  });
+  head.append(progress, add, wide);
+
+  const next = text("div", "board-next");
+  next.append(text("span", "label", t("next")));
+  next.words = text("span", "words");
+  next.append(next.words);
+
+  const empty = text("div", "board-empty");
+  empty.append(
+    text("strong", null, t("Nothing on the board yet")),
+    text("p", null, t("What the agents plan and take on appears here as tickets, and moves as they work. You can add tasks of your own.")),
+  );
+
+  const cols = text("div", "board-cols");
+  const lanes = {};
+  for (const [status, label, glyph] of LANES) {
+    const node = text("section", "lane");
+    node.dataset.status = status;
+    const laneHead = text("header", "lane-head");
+    const count_ = text("span", "count", "0");
+    laneHead.append(drawn(glyph, "glyph"), text("span", "label", t(label)), count_);
+    const cards = text("div", "lane-cards");
+    const more = text("button", "lane-more");
+    more.type = "button";
+    more.hidden = true;
+    more.addEventListener("click", () => {
+      board.allDone = !board.allDone;
+      paintBoard();
+    });
+    node.append(laneHead, cards, more);
+    cols.append(node);
+    lanes[status] = { node, cards, count: count_, more };
+  }
+  // Under the lanes: who has what, what moved last, and what the lead left open.
+  const section = (klass, label) => {
+    const node = text("section", `board-sec ${klass}`);
+    node.list = text("div", "board-list");
+    node.append(text("h4", null, t(label)), node.list);
+    node.hidden = true;
+    return node;
+  };
+  const people = section("board-people", "By owner");
+  const moves = section("board-moves", "Recent moves");
+  const notes = text("div", "board-notes");
+  const foot = text("div", "board-foot");
+  foot.append(people, moves, notes);
+  board.frame = { head, progress, bar, count, next, empty, cols, lanes, foot, people, moves, notes, lists: {} };
+  arrange(host, [head, next, empty, cols, foot]);
+  return board.frame;
+}
+
+/// Who has how much and what each is on now. A press leaves only that one's tickets lit.
+function boardPeople(frame, data) {
+  const held = new Map();
+  for (const x of data.tickets) {
+    const key = ticketHolder(x);
+    if (!key) continue;
+    if (!held.has(key)) held.set(key, { key, tickets: [], owner: x.owner });
+    held.get(key).tickets.push(x);
+  }
+  if (board.only && !held.has(board.only)) board.only = null;
+  // One holder is the whole board over again.
+  frame.people.hidden = held.size < 2;
+  if (frame.people.hidden) return;
+  const lead = state.view ? leadOf(state.view) : {};
+  const rows = [...held.values()].map((row) => {
+    const member = row.owner ? memberOf(row.owner) : null;
+    const who = row.key === "lead" ? lead : member;
+    const count = (status) => row.tickets.filter((x) => x.status === status).length;
+    const now = row.tickets.find((x) => x.live && x.doing) || row.tickets.find((x) => x.status === "doing")
+      || row.tickets.find((x) => x.status === "blocked");
+    return {
+      key: row.key,
+      face: who ? [who.agent, who.provider, who.model] : null,
+      name: row.key === "you" ? t("you") : row.key === "lead" ? t("lead") : member ? memberLabel(row.owner) : row.owner,
+      now: now ? (now.live && now.doing) || now.title : "",
+      stuck: Boolean(now && now.status === "blocked"),
+      tally: LANES.map(([status]) => count(status)),
+      on: board.only === row.key,
+    };
+  });
+  const said = JSON.stringify(rows);
+  if (frame.people.said === said) return;
+  frame.people.said = said;
+  arrange(frame.people.list, rows.map((row) => {
+    const node = text("button", "board-person");
+    node.type = "button";
+    node.dataset.key = row.key;
+    node.dataset.on = String(row.on);
+    node.setAttribute("aria-pressed", String(row.on));
+    node.title = t("Show only this one's tickets");
+    if (row.face) node.append(face(...row.face));
+    else node.append(drawn("you", "glyph"));
+    node.append(text("span", "name", row.name));
+    const now = text("span", "now", row.now);
+    if (row.stuck) now.dataset.stuck = "true";
+    node.append(now);
+    const all = row.tally.reduce((a, b) => a + b, 0);
+    const tally = text("span", "tally");
+    LANES.forEach(([status], index) => {
+      if (!row.tally[index]) return;
+      const part = text("i");
+      part.dataset.status = status;
+      part.style.flexGrow = String(row.tally[index]);
+      tally.append(part);
+    });
+    node.append(tally, text("span", "count", `${row.tally[3]}/${all}`));
+    node.addEventListener("click", () => {
+      board.only = board.only === row.key ? null : row.key;
+      paintBoard();
+    });
+    return node;
+  }));
+}
+
+/// The tickets that moved last, newest first: what happened while nobody was looking.
+const MOVES_SHOWN = 6;
+function boardMoves(frame, data) {
+  const moved = data.tickets.filter((x) => x.at).sort((a, b) => b.at - a.at).slice(0, MOVES_SHOWN);
+  frame.moves.hidden = moved.length < 2;
+  if (frame.moves.hidden) return;
+  const rows = moved.map((x) => [x.id, x.status, x.title, since(x.at), x.owner ? memberLabel(x.owner) : ""]);
+  const said = JSON.stringify(rows);
+  if (frame.moves.said === said) return;
+  frame.moves.said = said;
+  arrange(frame.moves.list, rows.map(([id, status, title, when, who]) => {
+    const node = text("button", "board-move");
+    node.type = "button";
+    node.dataset.id = id;
+    node.dataset.status = status;
+    const [, label, glyph] = LANES.find(([key]) => key === status) || LANES[0];
+    node.title = t(label);
+    node.append(drawn(glyph, "glyph"), text("span", "title", title));
+    if (who) node.append(text("span", "who", who));
+    node.append(text("span", "when", when));
+    node.addEventListener("click", () => {
+      board.open.add(id);
+      if (status === "done") board.allDone = true;
+      paintBoard();
+      board.cards.get(id)?.node.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
+    });
+    return node;
+  }));
+}
+
+/// What the lead left open and what it settled: read as often as the tickets are.
+function boardNotes(frame, data) {
+  const sections = [];
+  for (const [key, label, lines, open] of [
+    ["questions", "Open questions", data.open_questions || [], true],
+    ["decisions", "Decisions", data.decisions || [], false],
+  ]) {
+    if (!lines.length) continue;
+    let section = frame.lists[key];
+    if (!section) {
+      section = document.createElement("details");
+      section.className = "board-note";
+      section.dataset.kind = key;
+      section.open = open;
+      section.head = text("summary");
+      section.list = text("ul");
+      section.append(section.head, section.list);
+      frame.lists[key] = section;
     }
-    const node = text("div", "part");
-    node.dataset.state = part.state;
-    node.append(text("span", "id", part.id));
-    node.append(text("div", null, part.brief));
-    if (part.paths?.length) node.append(text("div", "paths", part.paths.join(", ")));
-    host.append(node);
+    setText(section.head, `${t(label)} · ${lines.length}`);
+    const said = lines.join("\n");
+    if (section.said !== said) {
+      section.said = said;
+      arrange(section.list, lines.map((line) => text("li", null, line)));
+    }
+    sections.push(section);
+  }
+  arrange(frame.notes, sections);
+  frame.notes.hidden = !sections.length;
+}
+
+function ticketNode(x) {
+  const mine = x.by === "you";
+  const open = board.open.has(x.id);
+  const node = text("article", "ticket");
+  node.dataset.id = x.id;
+  node.dataset.by = x.by;
+  node.dataset.status = x.status;
+  if (x.live) node.dataset.live = "true";
+  if (open) node.dataset.open = "true";
+  if (mine) node.dataset.mine = "true";
+  node.tabIndex = 0;
+  if (board.editing === x.id) node.append(ticketEditor(x));
+  else node.append(text("div", "ticket-title", x.title));
+  if (x.live && x.doing) node.append(text("div", "ticket-doing", x.doing));
+  if (x.note && x.by !== "part") node.append(text("div", "ticket-note", t(x.note)));
+
+  const meta = text("div", "ticket-meta");
+  const member = ticketOwner(x);
+  if (member || x.owner) {
+    const who = text("span", "who");
+    if (member) who.append(face(member.agent, member.provider, member.model));
+    who.append(text("span", "name", member ? memberLabel(x.owner) : x.owner));
+    meta.append(who);
+  } else if (mine) {
+    const who = text("span", "who");
+    who.append(drawn("you", "glyph"), text("span", "name", t("you")));
+    meta.append(who);
+  }
+  if (x.task) meta.append(text("span", "chip", `#${x.task}`));
+  if (x.by === "part") meta.append(text("span", "chip", x.wave === null || x.wave === undefined ? x.note : `${x.note} · ${t("wave")} ${x.wave + 1}`));
+  if (x.progress) {
+    const [done, total] = x.progress;
+    const progress = text("span", "ticket-progress");
+    const bar = text("span", "bar");
+    bar.style.setProperty("--done", `${total ? Math.round((done / total) * 100) : 0}%`);
+    bar.append(text("i"));
+    progress.append(bar, text("span", null, `${done}/${total}`));
+    progress.title = t("Its own checklist");
+    meta.append(progress);
+  }
+  if (x.needs === "asking" || x.needs === "mention") meta.append(text("span", "chip needs", t("waiting for you")));
+  if (mine && !x.asked && x.status === "todo") meta.append(text("span", "chip quiet", t("not asked yet")));
+  if (x.by === "request") meta.append(text("span", "chip quiet", t("request")));
+  if (x.behind) {
+    const ended = x.behind === "ended";
+    const chip = text("span", "chip behind", t(ended ? "owner finished, not updated" : "nobody is on it"));
+    chip.title = t(ended ? "Its owner is no longer working and the lead has not moved this step. The lead is told at its next turn." : "It still says under way and nobody is at work. The lead is told at its next turn.");
+    meta.append(chip);
+  }
+  if (x.at && x.status !== "todo") {
+    const when = text("span", "when");
+    if (x.live) when.append(text("span", "pulse"));
+    when.append(text("span", null, since(x.at)));
+    meta.append(when);
+  }
+  node.append(meta);
+
+  if (open && board.editing !== x.id) {
+    const acts = text("div", "ticket-acts");
+    const act = (label, run, klass) => {
+      const button = text("button", klass || null, t(label));
+      button.type = "button";
+      button.addEventListener("click", (event) => {
+        event.stopPropagation?.();
+        run(event);
+      });
+      acts.append(button);
+    };
+    if (mine) {
+      if (x.status === "todo" || !x.asked) act("Ask the team", () => askTask(x), "primary");
+      act("Move", (event) => openMenu(event, ticketMenu(x).slice(0, LANES.length + 1)));
+      act("Edit", () => editTask(x));
+      act("Delete", () => removeTask(x), "danger");
+    } else if (member) {
+      act("Open its thread", () => showMember(member.name));
+    }
+    if (acts.childNodes.length) node.append(acts);
+  }
+
+  const toggle = () => {
+    if (board.editing === x.id) return;
+    if (board.open.has(x.id)) board.open.delete(x.id);
+    else board.open.add(x.id);
+    paintBoard();
+  };
+  node.addEventListener("click", () => {
+    // Letting go of a ticket that was carried is not a press, and neither is selecting its words.
+    if (Date.now() - board.dragged < 400 || selecting()) return;
+    toggle();
+  });
+  node.addEventListener("keydown", (event) => {
+    if (event.target !== node || (event.key !== "Enter" && event.key !== " ")) return;
+    event.preventDefault?.();
+    toggle();
+  });
+  if (mine) {
+    menuOn(node, () => ticketMenu(x));
+    node.addEventListener("pointerdown", (event) => carryTicket(node, x, event));
+  } else if (member) {
+    menuOn(node, () => [{ key: "thread", label: "Open its thread", icon: "message", run: () => showMember(member.name) }], { selectable: true });
+  }
+  return node;
+}
+
+/// What the person can do with a task of their own: where it stands first, then the rest.
+function ticketMenu(x) {
+  return [
+    { head: `#${x.task} ${x.title.length > 48 ? `${x.title.slice(0, 48)}…` : x.title}` },
+    ...LANES.map(([status, label, glyph]) => ({
+      key: `to-${status}`, label, icon: glyph, on: x.status === status, run: () => moveTask(x, status),
+    })),
+    "sep",
+    { key: "ask", label: "Ask the team", icon: "message", run: () => askTask(x) },
+    { key: "edit", label: "Edit", icon: "pencil", run: () => editTask(x) },
+    { key: "delete", label: "Delete", icon: "trash", danger: true, run: () => removeTask(x) },
+  ];
+}
+
+/// The task in the person's words, typed over where it stands, as a name is in the sidebar.
+function ticketEditor(x) {
+  const field = document.createElement("textarea");
+  field.className = "ticket-edit";
+  field.rows = 2;
+  field.value = x.title;
+  field.setAttribute("aria-label", t("Edit"));
+  let done = false;
+  const finish = async (keep) => {
+    if (done) return;
+    done = true;
+    board.editing = null;
+    const title = field.value.trim();
+    if (keep && title && title !== x.title) {
+      x.title = title;
+      await did("task_set", { thread: board.thread, n: x.task, title });
+    }
+    paintBoard();
+    if (keep) refresh(false);
+  };
+  field.addEventListener("click", (event) => event.stopPropagation?.());
+  field.addEventListener("pointerdown", (event) => event.stopPropagation?.());
+  field.addEventListener("keydown", (event) => {
+    event.stopPropagation?.();
+    // Enter that only settles what an input method is composing is not the person's Enter.
+    if (event.isComposing || event.keyCode === 229) return;
+    if (event.key === "Enter" && !event.shiftKey) {
+      event.preventDefault?.();
+      finish(true);
+    } else if (event.key === "Escape") {
+      event.preventDefault?.();
+      finish(false);
+    }
+  });
+  field.addEventListener("blur", () => finish(true));
+  return field;
+}
+function editTask(x) {
+  board.editing = x.id;
+  board.open.add(x.id);
+  paintBoard();
+  const field = board.cards.get(x.id)?.node.querySelectorAll(".ticket-edit")[0];
+  field?.focus?.();
+  field?.select?.();
+}
+
+/// Where the person's new task is typed: one node for as long as the window is open, so a
+/// redraw under it takes neither the words nor the caret.
+function boardComposer() {
+  if (board.composer) return board.composer;
+  const form = text("div", "ticket-new");
+  const field = document.createElement("textarea");
+  field.rows = 2;
+  field.placeholder = t("What needs doing?");
+  field.setAttribute("aria-label", t("Add a task of your own"));
+  const hint = text("div", "hint");
+  form.append(field, hint);
+  field.addEventListener("keydown", (event) => {
+    if (event.isComposing || event.keyCode === 229) return;
+    if (event.key === "Enter" && !event.shiftKey) {
+      event.preventDefault?.();
+      addTask();
+    } else if (event.key === "Escape") {
+      event.preventDefault?.();
+      board.adding = false;
+      paintBoard();
+    }
+  });
+  board.composer = Object.assign(form, { field, hint });
+  return form;
+}
+
+/// The words a task is handed over in: the person's message, so it is said in their language.
+const askWords = (x) => t("Please take task #{n} on the board: {title}").replace("{n}", x.task).replace("{title}", x.title);
+
+async function addTask() {
+  const field = boardComposer().field;
+  const title = field.value.trim();
+  const thread = board.thread;
+  if (!title || board.sending || !thread) return;
+  board.sending = true;
+  field.value = "";
+  try {
+    const n = await invoke("task_add", { thread, title });
+    // While the team is at work a new task is theirs at once; at rest it waits to be asked for.
+    if (board.working) await handOver(thread, { task: n, title });
+  } catch (error) {
+    report(String(error));
+    if (!field.value) field.value = title;
+  }
+  board.sending = false;
+  await refresh(false);
+}
+async function handOver(thread, x) {
+  await invoke("task_ask", { thread, n: x.task, text: askWords(x) });
+  await call("ensure_host", { thread });
+}
+async function askTask(x) {
+  const thread = board.thread;
+  board.open.delete(x.id);
+  try {
+    await handOver(thread, x);
+  } catch (error) {
+    report(String(error));
+  }
+  await refresh(true);
+}
+/// Shown where it was put at once; the store says the same a moment later.
+async function moveTask(x, status) {
+  if (x.status === status) return;
+  x.status = status;
+  x.at = Date.now();
+  paintBoard();
+  await did("task_set", { thread: board.thread, n: x.task, status });
+  refresh(false);
+}
+async function removeTask(x) {
+  const thread = board.thread;
+  board.data.tickets = board.data.tickets.filter((other) => other !== x);
+  board.open.delete(x.id);
+  paintBoard();
+  await did("task_delete", { thread, n: x.task });
+  refresh(false);
+}
+
+/// A task of the person's own is carried to another lane. Followed on the window, as an edge is
+/// (`dragEdge`), and begun only once the pointer has really moved, so a press stays a press.
+function carryTicket(node, x, event) {
+  if (event.button !== 0 || board.editing === x.id || event.target?.closest?.("button, textarea, input")) return;
+  const from = { x: event.clientX, y: event.clientY };
+  let ghost = null;
+  let over = null;
+  const move = (moved) => {
+    if (!ghost) {
+      if (Math.hypot(moved.clientX - from.x, moved.clientY - from.y) < 6) return;
+      const rect = node.getBoundingClientRect();
+      ghost = node.cloneNode(true);
+      ghost.classList.add("ghost");
+      Object.assign(ghost.style, { left: `${rect.left}px`, top: `${rect.top}px`, width: `${rect.width}px` });
+      document.body.append(ghost);
+      document.body.classList.add("carrying");
+      node.dataset.carried = "true";
+    }
+    ghost.style.transform = `translate(${moved.clientX - from.x}px, ${moved.clientY - from.y}px) rotate(1.5deg)`;
+    const lane = document.elementFromPoint?.(moved.clientX, moved.clientY)?.closest?.(".lane") || null;
+    if (lane !== over) {
+      if (over) delete over.dataset.over;
+      over = lane;
+      if (over) over.dataset.over = "true";
+    }
+  };
+  const end = () => {
+    for (const [type, fn] of listeners) window.removeEventListener(type, fn, true);
+    if (!ghost) return;
+    ghost.remove();
+    document.body.classList.remove("carrying");
+    delete node.dataset.carried;
+    board.dragged = Date.now();
+    const to = over?.dataset.status;
+    if (over) delete over.dataset.over;
+    if (to) moveTask(x, to);
+  };
+  const listeners = [["pointermove", move], ["pointerup", end], ["pointercancel", end], ["blur", end]];
+  for (const [type, fn] of listeners) window.addEventListener(type, fn, true);
+}
+
+/// Where each ticket is on the screen, to tell afterwards which of them moved.
+function ticketPlaces() {
+  const places = new Map();
+  for (const [id, card] of board.cards) {
+    const rect = card.node.getBoundingClientRect?.();
+    if (rect && (rect.width || rect.height)) places.set(id, rect);
+  }
+  return places;
+}
+/// A ticket that changed place goes there from where it was, and a new one comes in.
+function moveTickets(before) {
+  if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
+  for (const [id, card] of board.cards) {
+    const node = card.node;
+    if (!node.animate || !node.getBoundingClientRect) return;
+    const was = before.get(id);
+    if (!was) {
+      node.animate([{ opacity: 0, transform: "translateY(6px)" }, { opacity: 1, transform: "none" }],
+        { duration: 180, easing: "ease-out" });
+      continue;
+    }
+    const now = node.getBoundingClientRect();
+    const [dx, dy] = [was.left - now.left, was.top - now.top];
+    if (Math.abs(dx) < 1 && Math.abs(dy) < 1) continue;
+    node.animate([{ transform: `translate(${dx}px, ${dy}px)` }, { transform: "none" }],
+      { duration: 280, easing: "cubic-bezier(.2, .8, .2, 1)" });
+    // Across lanes it is news, and is marked as it lands.
+    if (Math.abs(dx) > 8 || Math.abs(dy) > 40) {
+      node.animate([{ boxShadow: "0 0 0 1px var(--text)" }, { boxShadow: "0 0 0 1px transparent" }],
+        { duration: 900, easing: "ease-out" });
+    }
   }
 }
 
@@ -12195,6 +12850,7 @@ function showPane(pane, { draw = true } = {}) {
   // The tree is read when it is looked at, not while it is out of sight.
   if (pane === "files" && draw) drawFiles(true);
   if (pane === "git" && draw) drawGit();
+  if (pane === "board" && board.stale) paintBoard();
 }
 for (const tab of document.querySelectorAll(".tab")) {
   tab.addEventListener("click", () => showPane(tab.dataset.pane));
@@ -12821,7 +13477,8 @@ function dragEdge(handle, event, onMove, onEnd) {
 // the conversation below a readable column, whichever one is dragged.
 const WIDTHS = {
   left: { handle: "sidebar-resizer", initial: 260, min: 180, max: 480 },
-  right: { handle: "side-resizer", initial: 320, min: 240, max: 640 },
+  // Wide enough for the board's four lanes side by side; the conversation's column still bounds it.
+  right: { handle: "side-resizer", initial: 320, min: 240, max: 1100 },
   // The thread column takes its width from the body alone; the panels keep theirs.
   thread: { handle: "member-resizer", initial: 380, min: 280, max: Infinity },
 };
@@ -17301,7 +17958,7 @@ async function refresh(full) {
   drawWork(thread, team);
   drawChanges(thread);
   drawRoom(thread);
-  drawPlan(thread, team);
+  drawBoard(thread, team);
   // The tree is read again when a turn in this thread ends, the moment it may have moved; a
   // streaming reply re-reads the conversation many times a second and must not re-read it.
   if (state.tree.thread !== thread.thread.id) state.tree = freshTree(thread.thread.id);
@@ -17460,7 +18117,7 @@ const SLASH = [
   ["file", "Find a file", () => openQuickOpen()],
   ["files", "Show files", () => showPane("files")],
   ["changes", "Show changes", () => showPane("changes")],
-  ["plan", "Show the plan", () => showPane("plan")],
+  ["board", "Show the board", () => showPane("board")],
   ["team", "Show the team", () => showPane("team")],
   ["work", "Show the work", () => showPane("work")],
   ["split", "Split or join the view", () => toggleSplit()],

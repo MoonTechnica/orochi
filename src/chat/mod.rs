@@ -2400,6 +2400,9 @@ impl<'a> Session<'a> {
         {
             tracing::warn!(%error, "could not close a turn handed to a member");
         }
+        if let Some(turn) = &message.queued {
+            recorded.store().seen(turn, member);
+        }
         self.view.note(&format!("for {member}"));
         self.continue_mentioned();
         true
@@ -3843,6 +3846,16 @@ impl Session<'_> {
         // answers, the one whose work it goes on with, a new one for a piece of work of its own,
         // and the lead for the rest and for anything unsure. `Some(None)` is a new member.
         let mut given: Option<Option<String>> = None;
+        // Who takes it is decided next and may take seconds with nothing to show for them.
+        let seen = |session: &Self, by: &str| {
+            if let (Some(recorded), Some(turn)) = (&session.recorded, &message.queued)
+                && message.origin.is_none()
+                && !message.from_helpers
+            {
+                recorded.store().seen(turn, by);
+            }
+        };
+        seen(self, crate::activity::reactions::OROCHI);
         if !message.from_helpers && message.origin.is_none() {
             match self.taker(&message.text).await {
                 Ok(Dispatch::Lead) => {}
@@ -3941,6 +3954,11 @@ impl Session<'_> {
                 .as_deref()
                 .or(routine_instruction.as_deref())
                 .unwrap_or(&message.text);
+            match &given {
+                Some(Some(member)) => seen(self, member),
+                Some(None) => {}
+                None => seen(self, "lead"),
+            }
             // The row is the client's own: a terminal's message has none yet, and shows this
             // wait on its status line.
             if let (Some(recorded), Some(turn)) = (&self.recorded, &message.queued)
@@ -4395,6 +4413,11 @@ impl Session<'_> {
             _ => {
                 if let Some(persisting) = self.persisting.as_mut() {
                     persisting.failed = true;
+                    persisting.checks = failed
+                        .as_deref()
+                        .zip(self.recorded.as_ref())
+                        .and_then(|(turn, r)| follow::failed_checks(&r.store(), turn).ok())
+                        .filter(|text| !text.is_empty());
                 } else if !external
                     && !self.reporting_previous
                     && !turn.user_followup_pending
@@ -4570,7 +4593,18 @@ impl Session<'_> {
             return None;
         }
         let persisting = self.persisting.as_mut()?;
-        let plan = self.manager.plan.clone();
+        // A task the person asked for is open work, whether or not the plan names it yet.
+        let tasks = self
+            .recorded
+            .as_ref()
+            .and_then(|r| Some(r.store().tasks(r.thread.as_ref()?).unwrap_or_default()))
+            .unwrap_or_default();
+        let plan = match self.manager.plan.clone() {
+            Some(plan) => Some(plan.with_tasks(&tasks)),
+            None => {
+                Some(manager::Plan::default().with_tasks(&tasks)).filter(|p| !p.plan.is_empty())
+            }
+        };
         let tree = crate::context::progress_fingerprint(self.root);
         let limit = Duration::from_secs(self.config.scheduler.persist_total_secs);
         let decision = persisting.next(plan.as_ref(), tree, limit);
@@ -6905,6 +6939,37 @@ impl Session<'_> {
                     "Saved work may be stale. Reconcile the plan with the current request and checkout before acting.\n{block}\n\n{task}"
                 );
             }
+        }
+        // Asked on a line of its own: the store is one connection behind a lock, and the
+        // condition below holds it for as long as its body runs.
+        let behind = match &self.recorded {
+            Some(recorded) if own_session => recorded
+                .thread
+                .as_ref()
+                .and_then(|thread| recorded.store().behind(thread, true).ok().flatten()),
+            _ => None,
+        };
+        let asked = match &self.recorded {
+            Some(recorded) if own_session => recorded
+                .thread
+                .as_ref()
+                .and_then(|thread| recorded.store().tell_tasks(thread).ok().flatten()),
+            _ => None,
+        };
+        let unseen = match &self.recorded {
+            Some(recorded) if own_session && !task.contains("The check `") => recorded
+                .thread
+                .as_deref()
+                .zip(recorded.turn.as_deref())
+                .and_then(|(thread, turn)| {
+                    follow::unseen_checks(&recorded.store(), thread, turn)
+                        .ok()
+                        .flatten()
+                }),
+            _ => None,
+        };
+        for said in [asked, behind, unseen].into_iter().flatten() {
+            task = format!("{said}\n\n{task}");
         }
         if own_session
             && let Some(recorded) = &self.recorded
@@ -9824,7 +9889,34 @@ fn decide_request<'a>(
                 {
                     let _ = recorded.store().set_management(thread, &json);
                 }
-                answer(json!({"saved": true}));
+                // The person's own tasks, so the plan can name them by number.
+                let tasks = match (recorded, &thread) {
+                    (Some(recorded), Some(thread)) => {
+                        recorded.store().tasks(thread).unwrap_or_default()
+                    }
+                    _ => vec![],
+                };
+                let behind = match (recorded, &thread) {
+                    (Some(recorded), Some(thread)) => {
+                        recorded.store().behind(thread, false).ok().flatten()
+                    }
+                    _ => None,
+                };
+                let mut saved = json!({"saved": true});
+                if !tasks.is_empty() {
+                    saved["tasks_of_the_user"] = tasks
+                        .iter()
+                        .map(|t| {
+                            json!({
+                                "task": t.n, "title": t.title, "status": t.status, "asked": t.asked,
+                            })
+                        })
+                        .collect();
+                }
+                if let Some(behind) = behind {
+                    saved["board"] = behind.into();
+                }
+                answer(saved);
             }
             Err(error) => refuse(&format!("{error:#}")),
         },
@@ -10662,7 +10754,7 @@ fn look_over<'a>(
     ));
     let taken = crate::mailbox::our_names();
     let name = background.free_name("check", &|n| taken.contains(n));
-    let title = "Look over the work while it goes on".to_owned();
+    let title = crate::activity::board::LOOKING.to_owned();
     let seat = helper_seat(
         recorded,
         100 + background.len(),

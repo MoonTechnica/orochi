@@ -915,7 +915,96 @@
         "conflicts": [],
         "error": null
       }
-    ]
+    ],
+    "board": {
+      "tickets": [
+        {
+          "id": "s:reproduce the flaky placement",
+          "title": "Reproduce the flaky placement under load",
+          "status": "done",
+          "by": "lead",
+          "at": 1789892233000,
+          "live": false,
+          "asked": false
+        },
+        {
+          "id": "s:replace the sleep with order::place",
+          "title": "Replace the sleep with Order::place and take the seat only once it has joined",
+          "status": "doing",
+          "by": "lead",
+          "owner": "implementer",
+          "at": 1789894993000,
+          "live": true,
+          "asked": false,
+          "progress": [
+            3,
+            5
+          ],
+          "doing": "Editing tests/mailbox.rs"
+        },
+        {
+          "id": "m:reviewer",
+          "title": "Review the placement change for races the test cannot see",
+          "status": "doing",
+          "by": "member",
+          "owner": "reviewer",
+          "at": 1789895533000,
+          "live": true,
+          "asked": false,
+          "needs": "asking",
+          "progress": [
+            1,
+            4
+          ]
+        },
+        {
+          "id": "t1",
+          "title": "Add a regression test that seats three agents at once",
+          "status": "doing",
+          "by": "you",
+          "task": 1,
+          "at": 1789895713000,
+          "live": false,
+          "asked": true
+        },
+        {
+          "id": "t2",
+          "title": "Mention the fix in CHANGELOG.md",
+          "status": "todo",
+          "by": "you",
+          "task": 2,
+          "at": 1789895773000,
+          "live": false,
+          "asked": false
+        },
+        {
+          "id": "s:run the whole suite on linux",
+          "title": "Run the whole suite on Linux",
+          "status": "todo",
+          "by": "lead",
+          "at": 0,
+          "live": false,
+          "asked": false
+        },
+        {
+          "id": "s:release",
+          "title": "Tag the release",
+          "status": "blocked",
+          "by": "lead",
+          "note": "needs the signing key",
+          "at": 1789894033000,
+          "live": false,
+          "asked": false
+        }
+      ],
+      "next_step": "Merge the implementer's worktree once the reviewer has answered.",
+      "decisions": [
+        "Keep the public shape of Order; only the seat's timing changes."
+      ],
+      "open_questions": [
+        "Should the 50 ms sleep stay as a fallback on Windows?"
+      ]
+    }
   },
   "placement": {
     "ask": false,

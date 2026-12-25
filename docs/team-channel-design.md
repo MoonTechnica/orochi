@@ -452,3 +452,23 @@ been run against a real agent CLI.
   notifies once (window, dock badge, pane `waiting`), marks its member's bar (`needs = asking`)
   and sits in the body where the answer is given; a second post for the same question would be
   the double notification D5 set out to avoid.
+
+## 13. Reactions (2026-12-26)
+
+Read from a real conversation: a message sent at 00:58:35 was given to a member nine seconds
+later (the time the decision model took to say who takes it), the message's own turn was closed
+empty, the member's work was recorded under the earlier turn it continued, and the answer came
+at 00:59:30. For most of that minute nothing under the message said it had been taken.
+
+**Built.** A reaction is an emoji on the person's message with who put it there, kept in the
+message's item (`data.reactions`), so it reaches a client as a change to that item.
+
+- Orochi marks a message with 👀 itself the moment its host takes it, before it is decided who
+  answers. The same mark from whoever then takes it (the lead, or the member it was handed to)
+  replaces Orochi's. This needs nothing of an agent.
+- An agent adds its own with the mailbox's `react` (one emoji, on the person's newest message
+  in its conversation). Anything that reads as words is refused.
+- The window draws them under the message, one chip an emoji, with the names.
+
+**Not built.** The phone's screen, reactions on an agent's post or by the person, removing one.
+**Not measured.** Whether a real agent uses `react`; the real window.
