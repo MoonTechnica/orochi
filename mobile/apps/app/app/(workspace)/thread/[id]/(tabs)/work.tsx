@@ -8,12 +8,16 @@ import type { BoardPart, Team } from '@orochi/protocol';
 import { usePrefs } from '../../../../../src/state/prefs';
 import { useSession } from '../../../../../src/state/session';
 import { useData } from '../../../../../src/state/data';
-import { Empty, Header, useWide } from '../../../../../src/ui/Screen';
+import { Header, useWide } from '../../../../../src/ui/Screen';
 import { ErrorState } from '../../../../../src/ui/Feedback';
 import { SkeletonCards } from '../../../../../src/ui/Skeleton';
 import { useRefresh } from '../../../../../src/ui/useOverviewRefresh';
+import { Board } from '../../../../../src/ui/Board';
 
-/** The team: helpers' worktrees, trials and the plan. Approvals show up as prompts. */
+/**
+ * The work of a conversation: its board first (what everyone is to do and how far it is), then
+ * the helpers' worktrees and trials. Approvals show up as prompts.
+ */
 export default function Work() {
   const id = useConversationId();
   const { api } = useSession();
@@ -75,12 +79,8 @@ export default function Work() {
       {children}
     </View>
   );
-  const empty =
-    !team ||
-    (!team.development?.routes.length &&
-      team.workspaces.length === 0 &&
-      team.merges.length === 0 &&
-      board.length === 0);
+  // A desktop older than the board sends none: the parts of the last divided turn stand in.
+  const parts = team?.board ? [] : board;
   return (
     <View style={{ flex: 1, backgroundColor: colors.bg }}>
       <Header title={t('Work')} />
@@ -89,13 +89,8 @@ export default function Work() {
       <ScrollView
         contentContainerStyle={{ paddingBottom: 40, ...wide }}
         refreshControl={team ? refreshControl : undefined}
+        keyboardShouldPersistTaps="handled"
       >
-        {team && empty && asks.length === 0 ? (
-          <Empty
-            icon="people-outline"
-            text={t('No helpers yet. When the lead starts some, their work shows here.')}
-          />
-        ) : null}
         {asks.length > 0 ? (
           <>
             {head(t('Waiting on you'))}
@@ -115,6 +110,18 @@ export default function Work() {
               ),
             )}
           </>
+        ) : null}
+        {team?.board ? (
+          <Board
+            thread={id}
+            board={team.board}
+            members={team.members}
+            working={conversation?.status === 'working'}
+            onChanged={load}
+            onMember={(name) =>
+              router.push({ pathname: '/thread/[id]/member/[name]', params: { id, name } })
+            }
+          />
         ) : null}
         {team?.development?.routes.length
           ? head(`${t('Latest team turn')} #${team.development.ordinal}`)
@@ -185,8 +192,8 @@ export default function Work() {
             </>,
           ),
         )}
-        {board.length > 0 ? head(t('Plan')) : null}
-        {board.map((b) =>
+        {parts.length > 0 ? head(t('Plan')) : null}
+        {parts.map((b) =>
           card(
             b.id,
             <>

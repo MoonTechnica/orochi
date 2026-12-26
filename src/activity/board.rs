@@ -112,6 +112,26 @@ pub struct Board {
     pub open_questions: Vec<String>,
 }
 
+/// How far back a conversation at rest is still on the board of all of them.
+pub const BOARDS_DAYS: i64 = 14;
+/// How many conversations that board reads, the ones touched last first.
+pub const BOARDS_MAX: usize = 40;
+
+/// One conversation on the board of every conversation of this computer: what is still open in
+/// it, and how much of it is done.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct ThreadBoard {
+    pub thread: String,
+    pub title: String,
+    pub project: String,
+    pub status: String,
+    pub updated_at: i64,
+    pub done: usize,
+    pub total: usize,
+    /// The tickets not done, in the board's own order.
+    pub tickets: Vec<Ticket>,
+}
+
 /// A title as it is compared: case, spacing and closing punctuation aside.
 fn key(title: &str) -> String {
     title
@@ -494,6 +514,64 @@ impl Activity {
                 )
             })
             .filter(|list| !list.0.is_empty()))
+    }
+
+    /// What is open in every conversation here: the board a phone shows for a computer, and
+    /// for all of them. Only conversations under way or touched within `BOARDS_DAYS`, at most
+    /// `BOARDS_MAX`, and only those with something open or at work, so a client that asks at
+    /// rest reads a handful of boards and not every conversation ever held.
+    pub fn boards(&self) -> Result<Vec<ThreadBoard>> {
+        let since = super::millis() - BOARDS_DAYS * 24 * 60 * 60 * 1000;
+        let mut threads: Vec<(String, super::ThreadRow)> = self
+            .sidebar(usize::MAX, false)?
+            .into_iter()
+            .flat_map(|project| {
+                let name = project.name;
+                project
+                    .threads
+                    .into_iter()
+                    .map(move |thread| (name.clone(), thread))
+            })
+            .filter(|(_, thread)| {
+                !thread.archived
+                    && (thread.updated_at >= since
+                        || matches!(
+                            thread.status,
+                            "working" | "needs_you" | "queued" | "background" | "held"
+                        ))
+            })
+            .collect();
+        threads.sort_by_key(|b| std::cmp::Reverse(b.1.updated_at));
+        threads.truncate(BOARDS_MAX);
+        let mut boards = vec![];
+        for (project, thread) in threads {
+            let plan: Option<Plan> = self
+                .management(&thread.id)?
+                .as_deref()
+                .and_then(|m| serde_json::from_str(m).ok());
+            let members = self.members(&thread.id)?;
+            let board = self.board(&thread.id, plan.as_ref(), &members)?;
+            let total = board.tickets.len();
+            let tickets: Vec<Ticket> = board
+                .tickets
+                .into_iter()
+                .filter(|ticket| ticket.status != "done")
+                .collect();
+            if tickets.is_empty() {
+                continue;
+            }
+            boards.push(ThreadBoard {
+                thread: thread.id,
+                title: thread.title,
+                project,
+                status: thread.status.to_owned(),
+                updated_at: thread.updated_at,
+                done: total - tickets.len(),
+                total,
+                tickets,
+            });
+        }
+        Ok(boards)
     }
 
     /// The board of a thread, from the lead's plan as it saved it and the members as the

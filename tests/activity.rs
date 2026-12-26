@@ -3395,3 +3395,40 @@ fn an_agent_reacts_to_a_teammates_post_in_its_own_conversation_and_to_no_other()
         Some("review".to_owned())
     );
 }
+
+#[test]
+fn the_board_of_a_whole_computer_is_what_is_still_open_in_each_conversation_and_no_finished_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let activity = Activity::open(dir.path(), 30).unwrap();
+    let (open, _, _) = thread_with_a_turn(&activity);
+    let (finished, _, _) = thread_with_a_turn(&activity);
+    let (untouched, _, _) = thread_with_a_turn(&activity);
+    let first = activity.add_task(&open, "Write the guide").unwrap();
+    let second = activity.add_task(&open, "Record the demo").unwrap();
+    activity
+        .set_task(&open, second, None, Some("done"))
+        .unwrap();
+    let only = activity.add_task(&finished, "Ship it").unwrap();
+    activity
+        .set_task(&finished, only, None, Some("done"))
+        .unwrap();
+
+    let boards = activity.boards().unwrap();
+    let of = |thread: &str| boards.iter().find(|b| b.thread == thread);
+    let board = of(&open).expect("a conversation with an open task is on the board");
+    assert_eq!((board.done, board.total), (1, board.total));
+    assert!(board.total >= 2);
+    assert!(
+        board
+            .tickets
+            .iter()
+            .any(|t| t.task == Some(first) && t.status == "todo")
+    );
+    assert!(board.tickets.iter().all(|t| t.status != "done"));
+    for thread in [&finished, &untouched] {
+        assert!(
+            of(thread).is_none_or(|b| b.tickets.iter().all(|t| t.task.is_none())),
+            "a conversation with nothing of the person's open shows none of their tasks"
+        );
+    }
+}

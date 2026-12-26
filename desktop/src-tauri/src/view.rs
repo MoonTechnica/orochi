@@ -2452,6 +2452,11 @@ impl Client {
         self.send(thread, &text)
     }
 
+    /// What is open in every conversation of this computer (`Activity::boards`).
+    pub fn boards(&self) -> Result<Vec<orochi::activity::board::ThreadBoard>> {
+        self.activity.boards()
+    }
+
     /// The work graph of a turn, when it has one.
     pub fn board(&self, thread: &str) -> Result<Vec<serde_json::Value>> {
         let connection = self.activity.connection();

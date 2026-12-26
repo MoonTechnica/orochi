@@ -29,6 +29,36 @@ const ja: Record<string, string> = {
   Keeper: 'キーパー',
   started: '開始済み',
   'not run yet': '未実行',
+  // the board (the window's words)
+  'To do': '未着手',
+  Doing: '進行中',
+  Blocked: '保留',
+  Next: '次',
+  Edit: '編集',
+  Decisions: '決定事項',
+  'Open questions': '未解決の質問',
+  'waiting for you': 'あなたの判断待ち',
+  'not asked yet': '未依頼',
+  '{n} conversations with work open': '作業が残っている会話 {n} 件',
+  'Open the conversation': '会話を開く',
+  'Nothing is open in any conversation.': '残っている作業はありません。',
+  'No board from: {names}. The desktop may be offline, or need an update.':
+    '{names} のボードを読めません。デスクトップがオフラインか、更新が必要です。',
+  request: '依頼',
+  'owner finished, not updated': '担当は終了・未更新',
+  'nobody is on it': '止まっています',
+  'Ask the team': '依頼する',
+  'Open its thread': 'スレッドを開く',
+  'Move, edit or delete': '移動・編集・削除',
+  'What needs doing?': 'やってほしいことを書く…',
+  'Add a task of your own': '自分のタスクを追加',
+  'Please take task #{n} on the board: {title}': 'ボードのタスク #{n} をお願いします：{title}',
+  'The team is at work: a task you add goes to them now.':
+    'チームが作業中です。追加したタスクはそのままチームに渡ります。',
+  'A task you add waits here until you ask the team for it.':
+    '追加したタスクは、依頼するまでここで待ちます。',
+  'What the agents plan and take on appears here as tickets, and moves as they work. You can add tasks of your own.':
+    'エージェントが計画したこと・引き受けたことがチケットとして並び、作業に合わせて動きます。自分のタスクも追加できます。',
   // tabs and screens
   Conversations: '会話',
   Activity: '稼働状況',

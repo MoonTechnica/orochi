@@ -713,6 +713,60 @@ const rpc = {
       })),
   mentions: () => mentions,
   team: () => channel.team,
+  // What is open in every conversation: the one team this mock keeps, under each of the first
+  // two conversations, as a desktop with several at work would answer.
+  boards: () =>
+    projects
+      .flatMap((p) => p.threads.map((th) => ({ p, th })))
+      .slice(0, 2)
+      .map(({ p, th }, i) => {
+        const all = channel.team.board.tickets;
+        const tickets = all.filter((x) => x.status !== 'done').filter((_, n) => i === 0 || n % 2);
+        return {
+          thread: th.id,
+          title: th.title,
+          project: p.name,
+          status: th.status,
+          updated_at: th.updated_at,
+          done: all.length - tickets.length - (i ? 2 : 0),
+          total: all.length - (i ? 2 : 0),
+          tickets,
+        };
+      }),
+  // The person's own tasks on the board, kept as the desktop keeps them: only they move.
+  task_add: ({ title }) => {
+    const tickets = channel.team.board.tickets;
+    const n = Math.max(0, ...tickets.map((x) => x.task ?? 0)) + 1;
+    tickets.push({
+      id: `t${n}`,
+      title,
+      status: 'todo',
+      by: 'you',
+      task: n,
+      at: 0,
+      live: false,
+      asked: false,
+    });
+    return n;
+  },
+  task_set: ({ n, title, status }) => {
+    const x = channel.team.board.tickets.find((x) => x.by === 'you' && x.task === n);
+    if (!x) throw new Error(`no task #${n}`);
+    if (title) x.title = title;
+    if (status) Object.assign(x, { status, at: Date.now() });
+    return null;
+  },
+  task_delete: ({ n }) => {
+    const tickets = channel.team.board.tickets;
+    const at = tickets.findIndex((x) => x.by === 'you' && x.task === n);
+    if (at >= 0) tickets.splice(at, 1);
+    return null;
+  },
+  task_ask: ({ n }) => {
+    const x = channel.team.board.tickets.find((x) => x.by === 'you' && x.task === n);
+    if (x) Object.assign(x, { asked: true, status: 'doing', live: true, at: Date.now() });
+    return 'turn-asked';
+  },
   board: () => [],
   open_prompts: () => prompts,
   live_seats: () =>

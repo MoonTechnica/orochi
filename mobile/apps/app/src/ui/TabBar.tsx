@@ -12,9 +12,11 @@ import { scaleCap } from './theme';
 const icons: Record<string, IconName> = {
   index: 'home-outline',
   'all-conversations': 'chatbubbles-outline',
+  'all-work': 'checkbox-outline',
   'all-activity': 'pulse-outline',
   'all-usage': 'speedometer-outline',
   conversations: 'chatbubbles-outline',
+  work: 'checkbox-outline',
   activity: 'pulse-outline',
 };
 

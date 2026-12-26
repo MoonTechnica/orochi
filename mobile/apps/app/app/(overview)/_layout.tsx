@@ -18,6 +18,7 @@ export default function OverviewTabs() {
     >
       <Tabs.Screen name="index" options={{ title: t('Home'), tabBarBadge: home.needs.length }} />
       <Tabs.Screen name="all-conversations" options={{ title: t('Chats') }} />
+      <Tabs.Screen name="all-work" options={{ title: t('Work') }} />
       <Tabs.Screen name="all-activity" options={{ title: t('Activity') }} />
       <Tabs.Screen name="all-usage" options={{ title: t('Usage') }} />
     </Tabs>

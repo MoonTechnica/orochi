@@ -85,6 +85,7 @@ export default function WorkspaceSections() {
         <WorkspaceScreens.Provider value={false}>
           <Tabs tabBar={(props) => <TabBar {...props} />} screenOptions={{ headerShown: false }}>
             <Tabs.Screen name="conversations" options={{ title: t('Chats') }} />
+            <Tabs.Screen name="work" options={{ title: t('Work') }} />
             <Tabs.Screen
               name="assistant"
               options={{ title: 'Orochi Brain', tabBarBadge: brainNotices }}

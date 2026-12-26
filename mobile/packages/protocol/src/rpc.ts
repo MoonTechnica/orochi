@@ -19,6 +19,7 @@ import type {
   SearchHit,
   Talk,
   Team,
+  ThreadBoard,
   Thread,
   FileText,
   TreeEntry,
@@ -50,6 +51,8 @@ export const api = (c: RemoteClient) => ({
     c.rpc<null>('rename_member', { thread, member, name }),
   mentions: () => c.rpc<Mention[]>('mentions'),
   team: (thread: string) => c.rpc<Team>('team', { thread }),
+  /** What is open in every conversation of the desktop. One older than this answers an error. */
+  boards: () => c.rpc<ThreadBoard[]>('boards'),
   openPrompts: () => c.rpc<Prompt[]>('open_prompts'),
   liveSeats: () => c.rpc<LiveSeat[]>('live_seats'),
   liveTasks: () => c.rpc<LiveTask[]>('live_tasks'),
@@ -87,6 +90,17 @@ export const api = (c: RemoteClient) => ({
   gitOverview: (thread: string) => c.rpc<GitOverview>('git_overview', { thread }),
   gitShow: (thread: string, hash: string) => c.rpc<string>('git_show', { thread, hash }),
   board: (thread: string) => c.rpc<BoardPart[]>('board', { thread }),
+  /** The person's own tasks on the board; an agent's ticket is the agent's to move. */
+  taskAdd: (thread: string, title: string) => c.rpc<number>('task_add', { thread, title }),
+  taskSet: (thread: string, n: number, change: { title?: string; status?: string }) =>
+    c.rpc<null>('task_set', { thread, n, ...change }),
+  taskDelete: (thread: string, n: number) => c.rpc<null>('task_delete', { thread, n }),
+  /** Hands a task to the team as the person's message, and starts a host for it. */
+  taskAsk: async (thread: string, n: number, text: string) => {
+    const turn = await c.rpc<string>('task_ask', { thread, n, text });
+    await c.rpc<boolean>('ensure_host', { thread }).catch(() => {});
+    return turn;
+  },
   comment: (thread: string, comments: [string, number, string][]) =>
     c.rpc<string>('comment', { thread, comments }),
   /** `files` are paths `keepUpload` returned for this conversation; nothing else is accepted. */

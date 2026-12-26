@@ -55,6 +55,8 @@ const READS: &[&str] = &[
     "mentions",
     "team",
     "board",
+    // Every conversation's open tickets at once, for a phone's board of a whole computer.
+    "boards",
     "open_prompts",
     "live_seats",
     "live_tasks",
@@ -1483,6 +1485,7 @@ fn call(
         "mentions" => value(client.mentions()),
         "team" => value(client.team(&thread()?)),
         "board" => value(client.board(&thread()?)),
+        "boards" => value(client.boards()),
         "open_prompts" => value(client.open_prompts()),
         "live_seats" => value(client.live_seats()),
         "live_tasks" => value(client.live_tasks()),

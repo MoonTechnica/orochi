@@ -143,6 +143,7 @@ describe('one meaning for red', () => {
     'src/ui/NewThread.tsx',
     'src/ui/Sheet.tsx',
     // A failed step, and what an agent's interface marks as a failure (`danger`).
+    'src/ui/Board.tsx',
     'src/ui/Surface.tsx',
     'src/ui/home/Needs.tsx',
     'src/ui/office/SeatSheet.tsx',

@@ -408,9 +408,57 @@ export interface Team {
     routes: DevelopmentRoute[];
   };
   plan: unknown;
+  /** Where the work stands, as tickets. Absent from a desktop older than the board. */
+  board?: Board;
   workspaces: WorkspaceRow[];
   merges: MergeRow[];
   members?: Member[];
+}
+
+/** One thing somebody is to do (`activity::board::Ticket`). */
+export interface Ticket {
+  /** The same for the same ticket at every reading. */
+  id: string;
+  title: string;
+  /** `todo`, `doing`, `done` or `blocked`. */
+  status: string;
+  /** `lead`, `you`, `member`, `agent`, `part` or `request`. */
+  by: string;
+  owner?: string;
+  /** The person's task number, where it is one. */
+  task?: number;
+  note?: string;
+  /** When it came to its status, in milliseconds; 0 where nobody said. */
+  at: number;
+  live: boolean;
+  asked: boolean;
+  /** The owner's own checklist: entries done, and entries in all. */
+  progress?: [number, number];
+  doing?: string;
+  needs?: string;
+  wave?: number;
+  /** `ended` or `idle`: what Orochi knows that the ticket does not say. */
+  behind?: string;
+}
+
+/** One conversation on the board of a whole computer: what is open in it, and how much is done. */
+export interface ThreadBoard {
+  thread: string;
+  title: string;
+  project: string;
+  status: string;
+  updated_at: number;
+  done: number;
+  total: number;
+  /** The tickets not done. */
+  tickets: Ticket[];
+}
+
+export interface Board {
+  tickets: Ticket[];
+  next_step: string;
+  decisions: string[];
+  open_questions: string[];
 }
 
 /** A file read through the bounded, traversal-checked reader (files.rs `FileText`). */

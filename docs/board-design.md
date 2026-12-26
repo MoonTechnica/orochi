@@ -199,9 +199,44 @@ the pane.
 
 **Not built:**
 
-- The phone's screen for the board (the data reaches it).
+- On the phone: moving a ticket by dragging (a sheet lists the lanes), who holds what and what
+  moved last, and the count on the tab.
 - Ordering tickets within a lane by hand, due dates, labels, assigning a task to a member from
   the board.
 - The person moving an agent's ticket (§1, R7), or commenting on one.
 - A one-shot `orochi "…"` and `collaborate` record no person's tasks; their plan steps, members
   and parts are on the board as for any conversation.
+
+## The phone (2026-12-26)
+
+The conversation's **Work** tab opens with the board (`mobile/apps/app/src/ui/Board.tsx`, logic
+in `mobile/packages/core/src/board.ts`), read from the same `team` answer the tab already asked
+for, so it costs no request of its own. The lanes stand **side by side in the window's order and
+are swiped across** (the user's word the same day: one under another, a board was a list), each a
+little narrower than the screen so the next shows at the edge, with the four lanes and their
+counts as tabs above that follow the swipe and jump to a lane when pressed. It **opens on Doing**,
+else on Blocked: a phone is looked at to learn what is under way and what is stuck. A ticket carries what
+the window's does (owner, what it is on, its own checklist, the marks, how long). The person adds
+a task in the field above the lanes, and a press on a task of their own lists asking the team,
+the lanes, editing and deleting; a press on a member's ticket opens its thread. A desktop older
+than the board sends none, and the tab shows what it showed before.
+
+**One board for a computer, and one for all of them** (the user's design 2026-12-26: across
+computers on the phone's home, one computer's on its own screen). `Activity::boards` answers what
+is still open in every conversation of a computer in one request (`boards` on the phone's server):
+conversations under way or touched within `BOARDS_DAYS` (14), the `BOARDS_MAX` (40) touched last,
+only those with a ticket not done, each with its `done`/`total`. The phone's home has a **Work**
+tab (`all-work.tsx`) that asks every paired desktop, and a desktop's own screen has one
+(`(sections)/work.tsx`) that asks that desktop; both draw `BoardAcross`: the lanes without Done
+(what is finished is counted, not listed), each ticket under its conversation's name (and the
+computer's, where there are several), what waits on the person first, and a press opens the
+conversation. It is read while the tab is in sight: every 20 s, and on one computer's screen also
+0.6 s after anything changed there. At rest it costs a desktop one read of up to 40 boards each
+time; nothing reads it while no phone shows the tab. A desktop older than this answers an error
+and is named under the board as needing an update.
+
+Checked: the logic's tests, the app's type check, and the web build at a phone's width against
+`tools/mock-server.mjs` (which now keeps tasks): adding, the sheet, asking, the lane it opens
+on, a lane tab's press and the tabs following a scroll, both boards of many conversations and a
+press on a ticket there opening its conversation. **Not checked:** a
+real phone, a real desktop.
