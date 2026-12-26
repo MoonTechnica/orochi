@@ -452,9 +452,13 @@ export function buildTimeline(input: TimelineInput): Entry[] {
         voice = null;
         continue;
       }
-      const who = ['project_launch', 'brain_dispatch', 'brain_team', 'brain_follow_up'].includes(
-        origin ?? '',
-      )
+      const who = [
+        'project_launch',
+        'brain_dispatch',
+        'brain_team',
+        'brain_follow_up',
+        'brain_answer',
+      ].includes(origin ?? '')
         ? 'Orochi Brain'
         : 'you';
       post(

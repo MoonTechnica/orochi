@@ -31,6 +31,31 @@ failed check printed, and the request is not ended by the lead's `STATUS: done` 
 plan while a check fails. After three such rounds in a row it stops and says the checks still
 fail. Automated tests only; not measured with a real agent.
 
+## When an agent stops to ask
+
+Work does not stand still because you are away. In a conversation of the desktop app, at any
+level but light:
+
+| What happened | What Orochi does | What you can do |
+|---|---|---|
+| A reply ends in a question to you, or the lead reports `STATUS: blocked` | Waits `scheduler.answer_secs` (300) for you, not at all at the persistent level. Then Orochi Brain reads your request, what you have said since, what is remembered of you and the reply, decides what can be undone (a design, a name, an order of work) and the work goes on. | Answer first, or say afterwards what you want instead: the decision stands in the conversation as Orochi Brain's message. |
+| An agent asks a question with answers to pick from | Orochi Brain picks one after the same wait, a minute at most at the persistent level, and notes which and why. | Pick one yourself first. |
+| Only you can do it: a payment, a sign-in, publishing or sending something outside, deleting what cannot be got back, or something you said you would decide | Mentions you with what is needed, and goes on with everything that does not depend on it. | Do it and say so. At the persistent level your answer goes on with the same request. |
+| All that is left is to wait for something | The lead ends its reply with `STATUS: wait 40m` or `STATUS: wait 22:20` (a day at most) and Orochi wakes it then. The wait is kept in the store: after an update or a restart the keeper starts the conversation again, where routines are enabled. | Stop the conversation, or say something: that takes its place. |
+
+Orochi Brain decides at most `scheduler.answers` times (20; 0 turns all of this off) between two
+messages of yours. A lead that is blocked again just as it was when it was last answered is left
+to you. Where no agent can be asked, Brain is asked again after 1, 5, 15, 30 and 60 minutes.
+
+A tool call that needs approval is never answered this way: that is the approval mode's. That
+Brain leaves payments and publishing to you rests on its instruction and on what the agents are
+told, not on a lock; what an agent may run is still what the approval mode allows. Nothing is
+decided in a discussion, by a routine, in a terminal conversation or in an editor's session.
+
+Automated tests cover the mechanism. The judgement was tried on six invented situations with
+Claude Haiku (2026-12-26): all six as intended, after two corrections of the instruction. It is
+not measured in real work.
+
 ## What follows the work
 
 The replacement gets the task, relevant conversation history, accepted changes to

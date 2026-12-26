@@ -10,6 +10,8 @@ use std::{
     time::Duration,
 };
 
+#[path = "cli_e2e/away.rs"]
+mod away;
 #[path = "cli_e2e/charge.rs"]
 mod charge;
 #[path = "cli_e2e/dispatch.rs"]
@@ -5542,8 +5544,9 @@ fn a_member_that_has_finished_is_continued_when_the_person_mentions_it_by_name()
         &thread,
         "@spec also check the error codes",
     ]));
+    // There is a moment between the file and what is written in it.
     until("the member was not continued by its name", || {
-        repo.join("helper-spec.txt").exists()
+        std::fs::read_to_string(repo.join("helper-spec.txt")).is_ok_and(|said| !said.is_empty())
     });
     let said = std::fs::read_to_string(repo.join("helper-spec.txt")).unwrap();
     assert!(

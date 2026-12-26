@@ -4339,7 +4339,7 @@ function drawTimelineIn(host, thread, said) {
         voice = null;
         continue;
       }
-      const brainHandoff = ["project_launch", "brain_dispatch", "brain_team", "brain_follow_up"].includes(origin);
+      const brainHandoff = ["project_launch", "brain_dispatch", "brain_team", "brain_follow_up", "brain_answer"].includes(origin);
       const who = brainHandoff ? "Orochi Brain" : "you";
       turn.append(
         // A press of a surface's button is the person's message with the action under it.
@@ -8428,7 +8428,7 @@ function reportsOf(thread) {
 
 /// A reply without its closing `STATUS: done`, which is for Orochi and not for the person.
 function withoutStatus(words) {
-  return words.replace(/(^|\n)\s*[`*_]*STATUS:[`*_]*\s*(done|completed?|finished|blocked)[`*_.]*\s*$/i, "");
+  return words.replace(/(^|\n)\s*[`*_]*STATUS:[`*_]*\s*(done|completed?|finished|blocked|wait(ing)?\b[^\n]*)[`*_.]*\s*$/i, "");
 }
 
 /// A report short enough for the channel, cut between paragraphs; the whole is in the thread.

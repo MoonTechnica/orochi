@@ -6240,6 +6240,7 @@ fn failed_checks_keep_a_finished_plan_open_for_three_rounds_and_no_more() {
                 assert!(!text.contains("Steps still open"), "{text}");
             }
             Round::Stop(reason) => panic!("round {round}: {reason}"),
+            Round::Blocked | Round::Wait(_) => panic!("round {round}: nothing asked"),
         }
     }
     run.failed = true;
@@ -6348,13 +6349,13 @@ fn the_persistent_level_carries_a_request_on_until_its_plan_is_done_and_stops_by
     };
     assert!(why.contains("changed neither"), "{why}");
 
-    // Everything done or blocked ends it.
+    // Nothing left but what is blocked needs a decision, not another round.
     let mut finished = moved.clone();
     finished.status[3] = "blocked".into();
     let mut persisting = Persisting::new(request, &task, dir.path());
     assert!(matches!(
         persisting.next(Some(&finished), None, hour),
-        Round::Stop(_)
+        Round::Blocked
     ));
 
     // The lead's own word ends it, whatever the plan says.

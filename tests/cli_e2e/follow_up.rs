@@ -1,6 +1,6 @@
 //! A turn that ended without finishing is gone on with, or handed to the person, on Orochi
 //! Brain's word, and a request Brain gave is carried through like the person's own (2026-12-25).
-use super::{Workspace, committed_repository, fixture, notes, success, thread_in, until};
+use super::{Workspace, committed_repository, fixture, success, thread_in, until};
 use orochi::{activity::Activity, config::CheckCommand};
 use serde_json::json;
 use std::time::Duration;
@@ -97,9 +97,12 @@ fn what_only_the_person_can_settle_is_said_and_waits_for_them() {
     let thread = thread_in(&w);
     success(&w.run(&["threads", "send", &thread, "Implement paging"]));
     until("nobody was told", || {
-        notes(&w)
+        Activity::attach(&w.dir.path().join("data"), 30)
+            .unwrap()
+            .mentions(None)
+            .unwrap()
             .iter()
-            .any(|n| n.contains("Choose a payment provider."))
+            .any(|m| m.text.contains("Choose a payment provider."))
     });
     std::thread::sleep(Duration::from_secs(2));
     assert_eq!(turns(&w), [("person".to_owned(), "failed".to_owned())]);

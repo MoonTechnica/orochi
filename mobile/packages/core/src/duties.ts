@@ -108,7 +108,7 @@ export function reportsOf(thread: Pick<Thread, 'seats' | 'items'>): Set<number> 
 /** A reply without its closing `STATUS: done`, which is for Orochi and not for the person. */
 export function withoutStatus(words: string): string {
   return words.replace(
-    /(^|\n)\s*[`*_]*STATUS:[`*_]*\s*(done|completed?|finished|blocked)[`*_.]*\s*$/i,
+    /(^|\n)\s*[`*_]*STATUS:[`*_]*\s*(done|completed?|finished|blocked|wait(ing)?\b[^\n]*)[`*_.]*\s*$/i,
     '',
   );
 }

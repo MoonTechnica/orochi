@@ -21,7 +21,7 @@ const MENDS: usize = 3;
 type Mark = (Option<String>, Option<String>);
 
 /// What the persistent level says to the lead at the start of a request it carries through.
-pub const BRIEF: &str = "Work level: persistent. The person wants this carried through to the end without stopping to check in, whatever kind of work it is. Break it into steps and keep them with set_plan, marking each step's status (todo, doing, done, blocked) as it moves and its owner where a helper has it; large parts that can go on alongside go out together in one start_team call. When a stage is finished, size the next one again and divide it if it is large enough. The plan is the record of where the work stands, for the person and for whoever takes it over: bring it up to date the moment a step starts or ends, never only at the end. Another agent looks over the work from time to time and may send you a message while you work; weigh it and change course where it is right. Orochi wakes you again while any step is still open, so end a turn whenever it suits, but do not call the work finished until everything asked is done. Mark a step blocked, with the reason, when it needs the person's decision or something you cannot get. When everything is done or blocked, end your reply with a last line `STATUS: done` or `STATUS: blocked`.";
+pub const BRIEF: &str = "Work level: persistent. The person wants this carried through to the end without stopping to check in, whatever kind of work it is. Break it into steps and keep them with set_plan, marking each step's status (todo, doing, done, blocked) as it moves and its owner where a helper has it; large parts that can go on alongside go out together in one start_team call. When a stage is finished, size the next one again and divide it if it is large enough. The plan is the record of where the work stands, for the person and for whoever takes it over: bring it up to date the moment a step starts or ends, never only at the end. Another agent looks over the work from time to time and may send you a message while you work; weigh it and change course where it is right. Orochi wakes you again while any step is still open, so end a turn whenever it suits, but do not call the work finished until everything asked is done. Decide what can be undone yourself, designs and drafts included, and say what you decided; never stop for an approval of it. Only a payment, a sign-in, publishing or sending something outside, and deleting what cannot be got back are the person's: mark such a step blocked, with what you need, and go on with every step that does not depend on it. Where all that is left is to wait for something to finish, end your reply with a last line `STATUS: wait 40m` or `STATUS: wait 22:20` and Orochi wakes you then: never ask the person to come back and say so. When everything is done or blocked, end your reply with a last line `STATUS: done` or `STATUS: blocked`.";
 
 pub struct Persisting {
     started: Instant,
@@ -36,8 +36,12 @@ pub struct Persisting {
     mark: Mark,
     /// One more state is enough to recognize a two-state loop.
     prior: Option<Mark>,
-    /// What the lead's last reply ended saying: `done`, `blocked`, or nothing.
-    said: Option<&'static str>,
+    /// What the lead's last reply ended saying.
+    said: Option<Status>,
+    /// The time it was waiting for has just come.
+    waited: bool,
+    /// The plan and the tree when the lead last said it was blocked and was answered.
+    answered: Option<Mark>,
     /// The last round ended in a failure rather than a reply.
     pub failed: bool,
     /// What the checks printed when they failed after the last round. The lead's turn was
@@ -46,8 +50,20 @@ pub struct Persisting {
     mends: usize,
 }
 
+/// What a reply says of the work on its last line.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Status {
+    Done,
+    Blocked,
+    /// Nothing to do before this moment (unix seconds).
+    Wait(i64),
+}
+
 pub enum Round {
     Go(String),
+    /// Every way on needs a decision.
+    Blocked,
+    Wait(i64),
     Stop(String),
 }
 
@@ -64,6 +80,8 @@ impl Persisting {
             mark: (None, crate::context::progress_fingerprint(root)),
             prior: None,
             said: None,
+            waited: false,
+            answered: None,
             failed: false,
             checks: None,
             mends: 0,
@@ -77,6 +95,14 @@ impl Persisting {
     /// Retain accepted corrections in the request used by wakes and monitoring.
     pub fn steered(&mut self, text: &str) {
         super::append_correction(&mut self.corrections, text);
+    }
+
+    /// Taken up again after `idle` of waiting, which is no part of the time it may work.
+    /// `waited` is for something of its own, so that nothing changed says nothing.
+    pub fn resumed(&mut self, idle: Duration, waited: bool) {
+        self.said = None;
+        self.started += idle;
+        self.waited = waited;
     }
 
     /// The lead's reply to the last round.
@@ -99,12 +125,21 @@ impl Persisting {
             ));
         }
         if let Some(said) = self.said.filter(|_| mend.is_none()) {
-            return Round::Stop(match said {
-                "blocked" => "persistent level · the lead is blocked and says what it needs".into(),
-                _ => "persistent level · the lead reports everything done".into(),
-            });
+            match said {
+                Status::Done => {
+                    return Round::Stop(
+                        "persistent level · the lead reports everything done".into(),
+                    );
+                }
+                Status::Blocked => return self.blocked(planned, tree),
+                Status::Wait(until) if until > crate::types::now() => return Round::Wait(until),
+                Status::Wait(_) => {}
+            }
         }
         if planned.is_some() && open.is_empty() && mend.is_none() {
+            if planned.is_some_and(|p| p.status.iter().any(|s| s == "blocked")) {
+                return self.blocked(planned, tree);
+            }
             return Round::Stop(
                 "persistent level · every step of the plan is done or blocked".into(),
             );
@@ -138,7 +173,10 @@ impl Persisting {
         let repeated = self.prior.as_ref() == Some(&mark);
         // The first wake comes after the request's own turn, which is measured against the
         // state it began in, so a request that did something is never a stall.
-        self.stalls = if moved && !repeated && (!self.failed || mend.is_some()) {
+        let waited = std::mem::take(&mut self.waited);
+        self.stalls = if waited {
+            self.stalls
+        } else if moved && !repeated && (!self.failed || mend.is_some()) {
             0
         } else {
             self.stalls + 1
@@ -153,9 +191,26 @@ impl Persisting {
         self.rounds += 1;
         // A round that got nowhere is given one more in a session that has not talked itself
         // into a corner; a round an agent broke off in has its own way back.
-        self.fresh = !broke && (self.stalls > 0 || self.rounds.is_multiple_of(FRESH_EVERY));
+        self.fresh =
+            !broke && !waited && (self.stalls > 0 || self.rounds.is_multiple_of(FRESH_EVERY));
         self.mends += usize::from(mend.is_some());
-        Round::Go(self.wake(planned, &open, mend.as_deref()))
+        let mut text = self.wake(planned, &open, mend.as_deref());
+        if waited {
+            text.insert_str(0, "The time you were waiting for has come: see first how what you waited for ended.\n\n");
+        }
+        Round::Go(text)
+    }
+
+    /// Blocked again just as it was when it was last answered: an answer does not help it.
+    fn blocked(&mut self, planned: Option<&Plan>, tree: Option<String>) -> Round {
+        let mark = (planned.and_then(|p| serde_json::to_string(p).ok()), tree);
+        if self.answered.as_ref() == Some(&mark) {
+            return Round::Stop(
+                "persistent level · still blocked after it was answered; the lead says what it needs".into(),
+            );
+        }
+        self.answered = Some(mark);
+        Round::Blocked
     }
 
     fn wake(&self, plan: Option<&Plan>, open: &[&str], mend: Option<&str>) -> String {
@@ -197,7 +252,7 @@ pub fn spoken(reply: &str) -> &str {
 }
 
 /// `STATUS: done` / `STATUS: blocked` on the reply's last line.
-fn status_line(reply: &str) -> Option<&'static str> {
+pub fn status_line(reply: &str) -> Option<Status> {
     let last = reply.lines().rev().find(|l| !l.trim().is_empty())?;
     let word = last
         .trim()
@@ -208,10 +263,50 @@ fn status_line(reply: &str) -> Option<&'static str> {
         .trim_matches(|c: char| c == '`' || c == '*' || c == '.')
         .to_ascii_lowercase();
     match word.as_str() {
-        "done" | "complete" | "completed" | "finished" => Some("done"),
-        "blocked" => Some("blocked"),
-        _ => None,
+        "done" | "complete" | "completed" | "finished" => Some(Status::Done),
+        "blocked" => Some(Status::Blocked),
+        _ => {
+            let when = word
+                .strip_prefix("waiting")
+                .or_else(|| word.strip_prefix("wait"))?;
+            moment(when, crate::types::now(), crate::routines::Zone::Local).map(Status::Wait)
+        }
     }
+}
+
+/// The longest a reply may put the work off.
+const LONGEST: i64 = 24 * 3600;
+
+/// `40m`, `2h`, `90 minutes`, `until 22:20`: the moment meant, at most a day away.
+fn moment(text: &str, now: i64, zone: crate::routines::Zone) -> Option<i64> {
+    let text = text.trim();
+    let text = ["until", "for"]
+        .iter()
+        .find_map(|word| text.strip_prefix(word))
+        .unwrap_or(text)
+        .trim();
+    if let Some((hour, minute)) = text.split_once(':') {
+        let (hour, minute) = (
+            hour.trim().parse::<u32>().ok()?,
+            minute.trim().parse().ok()?,
+        );
+        if hour > 23 || minute > 59 {
+            return None;
+        }
+        let today = zone.parts(now);
+        let at = zone.at(today.year, today.month, today.day, hour, minute)?;
+        // A clock already past is tomorrow's, but one only just past was reached meanwhile.
+        return Some(if at + 600 < now { at + 86_400 } else { at });
+    }
+    let digits = text.len() - text.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    let amount = text[..digits].parse::<i64>().ok()?;
+    let unit = match text[digits..].trim() {
+        "s" | "sec" | "secs" | "second" | "seconds" => 1,
+        "m" | "min" | "mins" | "minute" | "minutes" => 60,
+        "h" | "hr" | "hrs" | "hour" | "hours" => 3600,
+        _ => return None,
+    };
+    Some(now + amount.checked_mul(unit)?.min(LONGEST))
 }
 
 fn hours(limit: Duration) -> String {
@@ -239,6 +334,61 @@ mod tests {
             &TaskDescriptor::synthetic("implementation", Complexity::Simple),
             root,
         )
+    }
+
+    #[test]
+    fn a_reply_says_when_to_wake_it() {
+        let zone = crate::routines::Zone::Utc;
+        let now = 1_798_276_800; // 2026-12-26 08:00 UTC... only the distance is read
+        for (text, secs) in [
+            ("40m", 2_400),
+            ("2 hours", 7_200),
+            ("for 90 min", 5_400),
+            ("900h", LONGEST),
+        ] {
+            assert_eq!(moment(text, now, zone), Some(now + secs), "{text}");
+        }
+        let clock = |at: i64| {
+            let p = zone.parts(at);
+            format!("until {:02}:{:02}", p.hour, p.minute)
+        };
+        assert_eq!(moment(&clock(now + 3_600), now, zone), Some(now + 3_600));
+        assert_eq!(moment(&clock(now - 3_600), now, zone), Some(now + 82_800));
+        assert_eq!(moment(&clock(now - 60), now, zone), Some(now - 60));
+        for text in ["", "a while", "25:00", "40", "40 days"] {
+            assert_eq!(moment(text, now, zone), None, "{text}");
+        }
+        let reply = "The recording runs.\n\n`STATUS: wait 40m`";
+        assert!(matches!(status_line(reply), Some(Status::Wait(_))));
+        assert_eq!(spoken(reply), "The recording runs.");
+    }
+
+    #[test]
+    fn a_lead_blocked_again_just_as_it_was_answered_is_left() {
+        let root = tempfile::tempdir().unwrap();
+        let mut run = request("update app", root.path());
+        let mut plan = Plan {
+            plan: vec!["Draw it".into(), "Build it".into()],
+            status: vec!["done".into(), "blocked".into()],
+            ..Plan::default()
+        };
+        let tree = || Some("A".to_owned());
+        assert!(matches!(
+            run.next(Some(&plan), tree(), LIMIT),
+            Round::Blocked
+        ));
+        run.resumed(Duration::ZERO, false);
+        assert!(matches!(
+            run.next(Some(&plan), tree(), LIMIT),
+            Round::Stop(reason) if reason.contains("still blocked")
+        ));
+        plan.plan.push("Test it".into());
+        plan.status.push("todo".into());
+        run.heard("STATUS: blocked");
+        assert!(matches!(
+            run.next(Some(&plan), tree(), LIMIT),
+            Round::Blocked
+        ));
     }
 
     #[test]
@@ -282,6 +432,7 @@ mod tests {
             let text = match run.next(None, Some(n.to_string()), LIMIT) {
                 Round::Go(text) => text,
                 Round::Stop(reason) => panic!("{reason}"),
+                Round::Blocked | Round::Wait(_) => panic!("nothing asked"),
             };
             assert_eq!(run.fresh, text.contains("empty conversation"));
             run.fresh

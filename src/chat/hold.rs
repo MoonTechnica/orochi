@@ -75,6 +75,7 @@ impl Drop for Session<'_> {
     fn drop(&mut self) {
         if !self.headless {
             self.withdraw_held();
+            self.take_follow();
         }
         self.take_held();
     }

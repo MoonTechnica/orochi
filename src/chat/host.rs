@@ -652,6 +652,7 @@ pub(super) fn origin(source: Option<&str>) -> Option<&'static str> {
         "brain_dispatch",
         "brain_team",
         super::follow::ORIGIN,
+        super::follow::ANSWER,
         "greeting",
     ]
     .into_iter()

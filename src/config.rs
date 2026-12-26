@@ -910,6 +910,13 @@ pub struct SchedulerConfig {
     /// How often in a row Orochi Brain may go on with a conversation's work by itself after a
     /// turn failed, before it waits for the person (`chat/follow.rs`). 0 leaves it to them.
     pub follow_ups: u32,
+    /// How often, since the person last said something, Orochi Brain may decide in their place
+    /// what an agent stopped to ask, or have the work taken up again at a time it named. What
+    /// only the person can do is still left to them. 0 leaves every question to them.
+    pub answers: u32,
+    /// How long such a question waits for the person first. At the persistent level, where they
+    /// asked not to be asked, at most a minute.
+    pub answer_secs: u64,
     pub cache_ttl_secs: i64,
     pub permission: PermissionMode,
     /// Let several Orochi runs share one working directory (shared instead of exclusive lock).
@@ -950,6 +957,8 @@ impl Default for SchedulerConfig {
             prompt_timeout_secs: 1800,
             retry_wait_secs: 5,
             follow_ups: 2,
+            answers: 20,
+            answer_secs: 300,
             cache_ttl_secs: 1800,
             permission: PermissionMode::Ask,
             shared_workspace: false,
@@ -1796,6 +1805,8 @@ impl Config {
             "retry_wait_secs must be at most 600"
         );
         ensure!(s.follow_ups <= 10, "follow_ups must be at most 10");
+        ensure!(s.answers <= 200, "answers must be at most 200");
+        ensure!(s.answer_secs <= 86_400, "answer_secs must be at most 86400");
         ensure!(
             s.persist_idle_secs >= 60 && s.persist_total_secs >= s.persist_idle_secs,
             "persist_idle_secs must be at least 60, and persist_total_secs at least that"

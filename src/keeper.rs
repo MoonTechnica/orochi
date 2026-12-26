@@ -138,7 +138,11 @@ pub fn ensure_with(
     }
     let activity = Activity::open(data, config.activity.retention_days)?;
     crate::brain::checks::provision(&activity, now())?;
-    if (activity.active_routines()? == 0 && activity.awaiting()? == 0) || status(data)?.is_some() {
+    if (activity.active_routines()? == 0
+        && activity.awaiting()? == 0
+        && activity.resuming()?.is_empty())
+        || status(data)?.is_some()
+    {
         return Ok(false);
     }
     let dir = dir(data);
@@ -224,6 +228,9 @@ async fn run(config_path: &Path, data: &Path, clock: Clock) -> Result<()> {
     let activity = Activity::open(data, config.activity.retention_days)?;
     let zone = Zone::Local;
     crate::brain::checks::provision(&activity, clock.now())?;
+    // Started once for each time a conversation is to go on at: a host that could not is not
+    // started over and over.
+    let mut started_for = std::collections::HashMap::new();
     loop {
         let at = clock.now();
         // A deleted or replaced data directory no longer owns this keeper. In
@@ -258,6 +265,14 @@ async fn run(config_path: &Path, data: &Path, clock: Clock) -> Result<()> {
                 eprintln!("a routine could not be run: {}: {error:#}", routine.name);
             }
         }
+        let resuming = activity.resuming()?;
+        for (thread, due) in resuming.iter().filter(|(_, due)| *due <= at) {
+            if started_for.insert(thread.clone(), *due) != Some(*due)
+                && let Err(error) = start_host(&activity, config_path, data, thread).await
+            {
+                eprintln!("work that was waiting could not go on: {error:#}");
+            }
+        }
         if let Err(error) = settle(&activity, &config, at).await {
             eprintln!("could not settle the finished routines: {error:#}");
         }
@@ -266,12 +281,21 @@ async fn run(config_path: &Path, data: &Path, clock: Clock) -> Result<()> {
         // user is told of), or a notice has not been sent.
         if activity.active_routines()? == 0
             && activity.awaiting()? == 0
+            && resuming
+                .iter()
+                .all(|row| started_for.get(&row.0) == Some(&row.1))
             && activity.pending_notices()?.is_empty()
             && activity.held_notices()?.is_empty()
         {
             return Ok(());
         }
-        tokio::time::sleep(clock.tick(activity.next_routine_at()?, at)).await;
+        let next = resuming
+            .iter()
+            .map(|(_, due)| *due)
+            .filter(|due| *due > at)
+            .chain(activity.next_routine_at()?)
+            .min();
+        tokio::time::sleep(clock.tick(next, at)).await;
     }
 }
 

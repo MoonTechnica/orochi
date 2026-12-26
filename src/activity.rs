@@ -2279,6 +2279,90 @@ impl Activity {
             .collect())
     }
 
+    pub(crate) fn save_follow(&self, thread: &str, due: i64, data: &str) -> Result<()> {
+        self.connection.run(
+            "INSERT INTO follows (thread_id, due, data) VALUES (?1, ?2, ?3)
+             ON CONFLICT(thread_id) DO UPDATE SET due=excluded.due, data=excluded.data",
+            params![thread, due, data],
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn follow(&self, thread: &str) -> Result<Option<(i64, String)>> {
+        Ok(self
+            .connection
+            .one(
+                "SELECT due, data FROM follows WHERE thread_id=?1",
+                [thread],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?)
+    }
+
+    pub(crate) fn drop_follow(&self, thread: &str) -> Result<()> {
+        self.connection
+            .run("DELETE FROM follows WHERE thread_id=?1", [thread])?;
+        Ok(())
+    }
+
+    /// The conversations whose work is to be taken up again by themselves, with when: what the
+    /// keeper starts a host for where none is left.
+    pub(crate) fn resuming(&self) -> Result<Vec<(String, i64)>> {
+        Ok(self
+            .connection
+            .prepare_cached(
+                "SELECT thread_id, due FROM follows UNION ALL
+                 SELECT h.thread_id, h.wake FROM holds h JOIN threads t ON t.id=h.thread_id
+                 WHERE t.origin='desktop'",
+            )?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Whether a turn of `thread` is still to run or running.
+    pub(crate) fn unfinished(&self, thread: &str) -> Result<bool> {
+        Ok(self.connection.one(
+            "SELECT EXISTS(SELECT 1 FROM turns WHERE thread_id=?1 AND state IN ('queued','running'))",
+            [thread],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// Something Orochi Brain needs of the person, in the conversation's channel, where it
+    /// counts as a mention of them until they have read it.
+    pub(crate) fn brain_asks(&self, thread: &str, text: &str) -> Result<()> {
+        self.connection.run(
+            "INSERT INTO messages (project_id, thread_id, sender, sender_name, recipient,
+                recipient_name, via, body, sent_at, mentions, broadcast)
+             SELECT project_id, id, 'orochi', 'Orochi Brain', '', 'you', 'mailbox', ?2, ?3,
+                '[\"you\"]', 0 FROM threads WHERE id=?1",
+            params![thread, format!("@you {text}"), crate::types::now()],
+        )?;
+        Ok(())
+    }
+
+    /// The agents' own questions still open in `thread` for at least `secs`: (prompt, turn,
+    /// request). Never a tool call to approve, and never one of a routine's.
+    pub(crate) fn unanswered(
+        &self,
+        thread: &str,
+        secs: i64,
+    ) -> Result<Vec<(String, String, String)>> {
+        Ok(self
+            .connection
+            .prepare_cached(
+                "SELECT p.id, p.turn_id, p.request FROM prompts p JOIN turns t ON t.id=p.turn_id
+                 WHERE p.thread_id=?1 AND p.answer IS NULL AND p.kind='permission'
+                   AND p.attempt_id IS NOT NULL AND p.expires_at IS NULL AND p.created_at<=?2
+                   AND t.origin IS NOT 'routine' AND t.source<>'acp'
+                   AND json_extract(p.request,'$.orochi.question')=1",
+            )?
+            .query_map(params![thread, millis() - secs * 1000], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Holds a request for `thread` until `wake` (unix seconds), replacing any hold it had.
     pub fn set_hold(&self, thread: &str, wake: i64, request: &str) -> Result<()> {
         self.save_hold(thread, wake, request).map(|_| ())
@@ -4867,6 +4951,12 @@ CREATE TABLE IF NOT EXISTS holds (
   wake INTEGER NOT NULL,
   request TEXT NOT NULL,
   created_at INTEGER NOT NULL);
+-- Work that stopped and is taken up again at `due` (unix seconds) without the person
+-- (`chat/follow.rs`): kept so that a host that ended meanwhile does not lose it.
+CREATE TABLE IF NOT EXISTS follows (
+  thread_id TEXT PRIMARY KEY REFERENCES threads(id) ON DELETE CASCADE,
+  due INTEGER NOT NULL,
+  data TEXT NOT NULL);
 -- The telemetry runs of attempts that were deleted, however they were (by hand, with their
 -- project, by retention): telemetry names no thread, so this is the only way it can be told
 -- which of its records belonged to a conversation that is gone. `reclaim` drains it.

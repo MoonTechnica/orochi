@@ -613,7 +613,7 @@ async fn ask(
 /// one agent's worth, however many are left to try.
 /// Consultations whose answer decides for the person, answered only by a model that may
 /// (`adviser::Selection::judge`).
-const JUDGING: [&str; 4] = ["pace", "level", "extension", "follow_up"];
+const JUDGING: [&str; 5] = ["pace", "level", "extension", "follow_up", "answer"];
 
 pub async fn consult_as(
     config: &Config,

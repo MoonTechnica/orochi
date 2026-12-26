@@ -6,6 +6,7 @@
 //! scrolls above them, messages typed during a turn queue up, tool rows are marked ✓/✗ in
 //! place, Esc interrupts, and Shift-Tab cycles the approval mode the running agent actually
 //! supports. Keys, the queue and questions behave as Claude Code documents them.
+mod answer;
 mod background;
 mod banner;
 mod follow;
@@ -501,6 +502,12 @@ struct Session<'a> {
     follow: Option<follow::Follow>,
     /// How often it has gone on by itself since the person last said something.
     followed: usize,
+    /// How often it has decided something in their place since then.
+    answered: usize,
+    answering: answer::Answering,
+    /// A persistent request that waits for what only the person can do: their next message
+    /// goes on with it.
+    parked: Option<Persisting>,
     /// The next wake opens a session of its own instead of resuming the long one.
     fresh_start: bool,
     /// What the current request started from, until its change is measured for a review.
@@ -785,6 +792,9 @@ pub async fn run_with(
         persisting: None,
         follow: None,
         followed: 0,
+        answered: 0,
+        answering: answer::Answering::default(),
+        parked: None,
         fresh_start: false,
         baseline: None,
         corrections: String::new(),
@@ -882,12 +892,15 @@ impl<'a> Session<'a> {
                     self.stop_current_request();
                 }
                 CARRYING.store(
-                    self.persisting.is_some() || self.follow.is_some() || !self.results.is_empty(),
+                    self.persisting.is_some()
+                        || self.follow.as_ref().is_some_and(|f| !f.kept(&self.config))
+                        || !self.results.is_empty(),
                     std::sync::atomic::Ordering::SeqCst,
                 );
                 if self.waiting.is_none() && !self.team_working() {
                     self.settle_level();
                 }
+                self.answer_questions();
                 if let Some(recorded) = &mut self.recorded
                     && let (Some(thread), Some(previous)) =
                         (&recorded.thread, &recorded.reserved_wake)
@@ -1197,6 +1210,11 @@ impl<'a> Session<'a> {
                         if self.cancel_held() {
                             continue;
                         }
+                        if self.take_follow().is_some() {
+                            self.view
+                                .note("stopped · Orochi will not go on with this by itself");
+                            continue;
+                        }
                         if self.team_working() && !self.background.paused() {
                             self.stop_current_request();
                             continue;
@@ -1388,6 +1406,8 @@ impl<'a> Session<'a> {
                 self.asks.clear();
                 self.manager.reset();
                 self.persisting = None;
+                self.take_follow();
+                self.parked = None;
                 self.corrections.clear();
                 self.background.suspended.clear();
                 self.background.merge_revisions.clear();
@@ -2635,6 +2655,8 @@ impl<'a> Session<'a> {
         if let Ok(trials) = store.merges(thread) {
             self.manager.trials = trials;
         }
+        drop(store);
+        self.restore_follow(thread);
     }
 
     /// Deliver one request's results with its own history and interruption scope.
@@ -3757,7 +3779,10 @@ pub fn carrying() -> bool {
 /// one Orochi Brain gave the conversation. Brain's were left out until 2026-12-25: hours of work
 /// it had handed over at the persistent level ended with one turn, and nobody carried it on.
 fn is_request(origin: Option<&str>) -> bool {
-    matches!(origin, None | Some("project_launch") | Some(follow::ORIGIN)) || from_brain(origin)
+    matches!(
+        origin,
+        None | Some("project_launch" | follow::ORIGIN | follow::ANSWER)
+    ) || from_brain(origin)
 }
 
 fn from_brain(origin: Option<&str>) -> bool {
@@ -3783,10 +3808,18 @@ impl Session<'_> {
         let written = message.text.clone();
         let mut resumed_request = None;
         // Whatever comes next takes the place of what Brain was going to say.
-        let followed = self
-            .follow
-            .take()
-            .filter(|_| message.origin == Some(follow::ORIGIN));
+        // A routine of the same conversation comes between and leaves it as it is.
+        let mut followed = match message.origin {
+            Some("routine") => None,
+            _ => self.take_follow(),
+        };
+        // What a helper or a merge brings back belongs to the request that was waiting.
+        if message.from_helpers
+            && self.persisting.is_none()
+            && let Some(follow) = followed.take()
+        {
+            self.persisting = follow.resume();
+        }
         // Settings edited in the window take effect for the next turn, without restarting
         // a conversation or changing the rules of helpers already running.
         // So do the MCP servers, skills and plugins every agent is given, whether the window
@@ -3918,6 +3951,8 @@ impl Session<'_> {
         let person = !message.from_helpers && message.origin.is_none();
         if person {
             self.followed = 0;
+            self.answered = 0;
+            self.answering.heard();
         }
         let stopped = person && self.background.paused();
         let addressed = if message.from_helpers || message.origin.is_some() {
@@ -4075,13 +4110,31 @@ impl Session<'_> {
             self.set_level(Level::Persistent);
             self.carried = true;
         }
+        // What the person says to a request that waited goes on with that request.
+        let waited = (own && message.steps == Steps::Auto)
+            .then(|| {
+                followed
+                    .take()
+                    .and_then(follow::Follow::resume)
+                    .or_else(|| self.parked.take())
+            })
+            .flatten();
+        if person {
+            self.parked = None;
+        }
+        if waited.is_some() && self.level == Level::Standard {
+            self.set_level(Level::Persistent);
+            self.carried = true;
+        }
         if self.carried {
             self.carried_last = true;
         }
         // Said while the work Orochi carries on is still open: added to it, not in its place.
-        let carries_on = message.origin == Some(follow::ORIGIN);
+        let carries_on = matches!(message.origin, Some(follow::ORIGIN | follow::ANSWER));
         let carrying = if carries_on {
-            followed.and_then(|follow| follow.open)
+            followed.and_then(follow::Follow::resume)
+        } else if waited.is_some() {
+            waited
         } else {
             (own && self.carried)
                 .then(|| self.persisting.take())
@@ -4178,7 +4231,12 @@ impl Session<'_> {
                 }
                 match carrying {
                     Some(mut open) => {
-                        open.steered(&message.text);
+                        open.steered(&match carries_on {
+                            true => {
+                                format!("(Orochi Brain, in the person's place) {}", message.text)
+                            }
+                            false => message.text.clone(),
+                        });
                         open
                     }
                     None => Persisting::new(&message.text, &descriptor, self.root),
@@ -4406,10 +4464,26 @@ impl Session<'_> {
         }
         // A failed evaluation counts as a round that moved nothing.
         match &result {
-            Ok(130) if self.persisting.take().is_some() => self
-                .view
-                .note("stopped · the persistent level will not carry this request on"),
-            Ok(0) => {}
+            // Stopped is never failed, whatever the turn had come to: nothing goes on with it.
+            Ok(130) => {
+                if self.persisting.take().is_some() {
+                    self.view
+                        .note("stopped · the persistent level will not carry this request on");
+                }
+            }
+            Ok(0) => {
+                if self.persisting.is_none()
+                    && !external
+                    && !routine
+                    && !self.reporting_previous
+                    && !turn.user_followup_pending
+                    && !turn.pause_reports
+                    && self.waiting.is_none()
+                {
+                    let talk = matches!(task.task_type.as_str(), "discussion" | "planning");
+                    self.plan_answer(failed, talk);
+                }
+            }
             _ => {
                 if let Some(persisting) = self.persisting.as_mut() {
                     persisting.failed = true;
@@ -4460,7 +4534,8 @@ impl Session<'_> {
     }
 
     fn stop_current_request(&mut self) {
-        self.follow = None;
+        self.take_follow();
+        self.parked = None;
         if !self.team_working() && self.waiting.is_none() && self.persisting.is_none() {
             self.interrupt = crate::interrupt::mark();
             return;
@@ -4523,10 +4598,28 @@ impl Session<'_> {
         self.refresh_status(None);
     }
 
+    /// Between turns the questions are the helpers'.
+    fn answer_questions(&mut self) {
+        if self.headless
+            && !self.background.is_empty()
+            && let Some(recorded) = &self.recorded
+            && let Some(thread) = &recorded.thread
+        {
+            self.answering.look(
+                &self.config,
+                self.level,
+                &recorded.activity,
+                thread,
+                (self.root, self.data),
+            );
+        }
+    }
+
     /// A level Orochi raised itself ends with the work it was raised for. Left in the thread, a
     /// host started later would take it for the person's choice.
     fn settle_level(&mut self) {
-        if self.carried && self.persisting.is_none() {
+        let goes_on = self.follow.as_ref().is_some_and(|f| f.open.is_some());
+        if self.carried && self.persisting.is_none() && !goes_on {
             self.carried = false;
             if self.level == Level::Persistent {
                 self.record_level(Level::Standard);
@@ -4608,7 +4701,26 @@ impl Session<'_> {
         let tree = crate::context::progress_fingerprint(self.root);
         let limit = Duration::from_secs(self.config.scheduler.persist_total_secs);
         let decision = persisting.next(plan.as_ref(), tree, limit);
+        let decision = match decision {
+            Round::Blocked | Round::Wait(_) => {
+                let until = match decision {
+                    Round::Wait(until) => Some(until),
+                    _ => None,
+                };
+                let open = self.persisting.take()?;
+                let line = match until {
+                    _ if self.plan_persisting(open, until) => return None,
+                    Some(_) => {
+                        "persistent level · the lead waits for something to finish; say when to go on"
+                    }
+                    None => "persistent level · the lead is blocked and says what it needs",
+                };
+                Round::Stop(line.into())
+            }
+            decided => decided,
+        };
         let text = match decision {
+            Round::Blocked | Round::Wait(_) => return None,
             Round::Stop(reason) => {
                 self.persisting = None;
                 self.view.note(&reason);
@@ -4617,6 +4729,7 @@ impl Session<'_> {
             }
             Round::Go(text) => text,
         };
+        let persisting = self.persisting.as_ref()?;
         let round = persisting.rounds;
         self.fresh_start = persisting.fresh;
         self.helper_descriptor = Some(persisting.descriptor.clone());
@@ -4704,8 +4817,8 @@ impl Session<'_> {
                 if message.origin == Some("routine") {
                     recorded.store().continue_firing(&thread, &turn)?;
                 }
-            } else if message.origin == Some(follow::ORIGIN) {
-                recorded.store().turn_origin(&turn, follow::ORIGIN)?;
+            } else if let Some(origin @ (follow::ORIGIN | follow::ANSWER)) = message.origin {
+                recorded.store().turn_origin(&turn, origin)?;
             }
             recorded.turn = Some(turn);
             Ok(())
@@ -7048,6 +7161,17 @@ impl Session<'_> {
         let persist = self.level == Level::Persistent && own_session && !guest;
         if persist && is_request(message.origin) && !message.from_helpers {
             task = format!("{}\n\n{task}", persist::BRIEF);
+        } else if own_session
+            && !guest
+            && !persist
+            && !routine
+            && phase.is_none()
+            && self.may_answer()
+        {
+            task = format!("{}\n\n{task}", follow::ENDING);
+        }
+        if own_session && matches!(message.origin, Some(follow::ORIGIN | follow::ANSWER)) {
+            task = format!("{}\n\n{task}", follow::ON_BEHALF);
         }
         task = format!("{LANGUAGE}\n\n{task}");
         if staffing.writers > 0 && !beside.is_empty() {
@@ -7281,6 +7405,8 @@ impl Session<'_> {
         let announced = &mut self.announced;
         let recorded = self.recorded.as_ref();
         let approval = &mut self.approval;
+        let answering = &mut self.answering;
+        let level = self.level;
         let queue = &mut self.queue;
         let keyboard = &mut self.keyboard;
         let feed = &mut self.feed;
@@ -7640,6 +7766,13 @@ impl Session<'_> {
                     }
                     _ = ticker.tick(), if !signalled && (screen.view.term.tty || recorded.is_some()) => {
                         check_stop = true;
+                        if is_headless
+                            && !routine_turn
+                            && let Some(recorded) = recorded
+                            && let Some(thread) = &recorded.thread
+                        {
+                            answering.look(&env.config, level, &recorded.activity, thread, (env.root, env.data));
+                        }
                         if screen.view.term.tty {
                             screen.tick();
                             screen.set_status(&approval.label(), queue.len());

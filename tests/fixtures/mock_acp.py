@@ -941,6 +941,13 @@ def tool_updates():
 
 
 def finish(request):
+    if replies := os.environ.get("MOCK_REPLIES"):
+        # One for each turn, the last for every one after it; counted across processes.
+        count = Path(os.environ["MOCK_REPLIES_AT"])
+        n = int(count.read_text()) if count.exists() else 0
+        count.write_text(str(n + 1))
+        replies = json.loads(replies)
+        os.environ["MOCK_REPLY"] = replies[min(n, len(replies) - 1)]
     # A console turn outside a collaboration (a design step, a follow-up) has no role.
     if behavior == "session_collaboration" and re.search(r'Role: (\w+)\.', request["params"]["prompt"][0]["text"]):
         prompt = request["params"]["prompt"][0]["text"]

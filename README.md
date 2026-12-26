@@ -583,6 +583,8 @@ required_success = 0.7
 routing_confidence = 0.8
 max_attempts = 3
 follow_ups = 2               # how often in a row Orochi Brain goes on with a conversation whose turn failed; 0 = never
+answers = 20                 # how often, since your last message, Orochi Brain may decide what an agent stopped to ask you; 0 = never
+answer_secs = 300            # how long such a question waits for you first (at most 60 at the persistent level)
 discovery_timeout_secs = 30
 prompt_timeout_secs = 1800   # how long an agent may say and do nothing before its turn is stopped; a turn still at work is not cut off
 permission = "ask"
