@@ -25,6 +25,7 @@ import { usePrefs } from '../state/prefs';
  */
 export function ZoomableImage({
   url,
+  small,
   width,
   height,
   onZoomChange,
@@ -32,6 +33,8 @@ export function ZoomableImage({
   onError,
 }: {
   url: string;
+  /** A small copy already on the phone, shown until the picture itself has come. */
+  small?: string;
   width: number;
   height: number;
   onZoomChange?: (zoomed: boolean) => void;
@@ -223,6 +226,8 @@ export function ZoomableImage({
       >
         <Image
           source={{ uri: url }}
+          placeholder={small ? { uri: small } : undefined}
+          placeholderContentFit="contain"
           style={{ width, height }}
           contentFit="contain"
           onError={onError}

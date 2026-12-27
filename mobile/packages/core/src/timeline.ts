@@ -1,3 +1,4 @@
+import { leadNow } from './people';
 import type {
   ItemRow,
   LiveSeat,
@@ -200,7 +201,9 @@ export function startSteps(thread: Thread, turn: string): StartStep[] {
       ];
     }
     // Most conversations wait for neither of these, so each is listed only once it has begun.
-    return index > last && key !== 'sandbox' && key !== 'memory' ? [{ key, label, state: 'pending' }] : [];
+    return index > last && key !== 'sandbox' && key !== 'memory'
+      ? [{ key, label, state: 'pending' }]
+      : [];
   });
 }
 
@@ -730,7 +733,7 @@ export function buildMemberThread(input: TimelineInput & { name: string }): {
   const messages = said.filter((l) => l.kind === 'message');
   const handoffs = messages.filter((l) => l.via === 'handoff' && mine(l));
   const m = members.find((x) => lowered(x.name) === key);
-  const lead = (thread.thread.agents || []).find((a) => a.lead);
+  const lead = leadNow(thread.thread.agents);
   const asVoice = (l: Said, extra: Partial<Voice> = {}): Voice => ({
     who: named(l),
     to: null,

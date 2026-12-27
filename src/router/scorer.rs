@@ -781,9 +781,19 @@ pub(crate) fn for_execution(
     if difficulty != Complexity::Simple && candidates.iter().any(unused) {
         candidates.retain(|c| c.spoken_for || unused(c));
     }
+    // A level that keeps working comes before the rest whatever else was spoken for: a
+    // conversation under way pins its agent, which speaks for every candidate alike, and the
+    // persistent level then went to the cheapest model at `medium` (read from the user's store
+    // 2026-12-27: a lead on it ended five turns in a row having done nothing).
+    let persists = |c: &ExecutionCandidate| {
+        c.reasoning_level
+            .as_deref()
+            .is_some_and(crate::effort::persists)
+    };
     candidates.sort_by(|a, b| {
-        b.spoken_for
-            .cmp(&a.spoken_for)
+        persists(b)
+            .cmp(&persists(a))
+            .then_with(|| b.spoken_for.cmp(&a.spoken_for))
             .then_with(|| a.expected_cost.total_cmp(&b.expected_cost))
             .then_with(|| a.id.cmp(&b.id))
     });

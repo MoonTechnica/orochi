@@ -33,17 +33,29 @@ CREATE TRIGGER IF NOT EXISTS ch_tasks_d AFTER DELETE ON tasks BEGIN
 pub const TASK_CHARS: usize = 2_000;
 /// The person's tasks one conversation holds: a board, not a tracker.
 pub const TASKS: usize = 200;
+/// Work the lead gave out while every member of the team was busy: it waits here, a ticket
+/// nobody holds yet, until one of them is free. `host` is the console that holds the request.
+pub(super) const WAITING: &str = r#"
+CREATE TABLE IF NOT EXISTS waiting (
+  id TEXT PRIMARY KEY,
+  thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+  host TEXT NOT NULL,
+  title TEXT NOT NULL,
+  created_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS waiting_thread ON waiting(thread_id);
+CREATE TRIGGER IF NOT EXISTS ch_waiting_i AFTER INSERT ON waiting BEGIN
+  INSERT INTO changes (tbl,row,thread_id,at) VALUES ('waiting',new.id,new.thread_id,new.created_at); END;
+CREATE TRIGGER IF NOT EXISTS ch_waiting_d AFTER DELETE ON waiting BEGIN
+  INSERT INTO changes (tbl,row,thread_id,at) VALUES ('waiting',old.id,old.thread_id,old.created_at); END;
+"#;
+
 /// What a helper that looks over running work is started for (`chat::look_over`). It is
 /// Orochi's own check, not a piece of the work, so it is no ticket.
 pub const LOOKING: &str = "Look over the work while it goes on";
 /// The lead's last turns looked in for a checklist of its own.
 const TURNS: usize = 3;
-/// How many turns back a request is looked for, and how many requests are tickets.
-const BACK: usize = 60;
-const REQUESTS: usize = 8;
-/// A request that changed nothing is a ticket once it is over only where it took this long:
-/// a word of thanks is not work.
-const WORK_MS: i64 = 60_000;
+/// How many of the pieces members did before the one they are on are tickets.
+const EARLIER: usize = 80;
 
 /// A task the person put on the board.
 #[derive(Debug, Clone, Serialize)]
@@ -68,8 +80,7 @@ pub struct Ticket {
     /// `todo`, `doing`, `done` or `blocked`.
     pub status: String,
     /// Whose it is: `lead` (a plan step), `you` (the person's task), `member` (an assignment),
-    /// `agent` (the lead's own checklist), `part`, or `request` (a message of the person's,
-    /// as far as Orochi itself saw it go).
+    /// `agent` (the lead's own checklist), or `part`.
     pub by: String,
     /// The member doing it, by name.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -210,6 +221,42 @@ impl Activity {
             })
         })?;
         rows.map(|row| Ok(row?)).collect()
+    }
+
+    /// A piece of work the lead gave out waits for a member to be free.
+    pub fn wait_for_member(&self, thread: &str, id: &str, host: &str, title: &str) -> Result<()> {
+        self.connection.run(
+            "INSERT OR IGNORE INTO waiting (id, thread_id, host, title, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![id, thread, host, title, millis()],
+        )?;
+        Ok(())
+    }
+
+    /// It was given to someone, or will not be.
+    pub fn waited(&self, id: &str) -> Result<()> {
+        self.connection
+            .run("DELETE FROM waiting WHERE id=?1", params![id])?;
+        Ok(())
+    }
+
+    /// What was still waiting when another console held this conversation: that console is
+    /// gone and its requests with it, so they are taken off the board and said to the lead.
+    pub fn left_waiting(&self, thread: &str, host: &str) -> Result<Vec<String>> {
+        let titles: Vec<String> = self
+            .connection
+            .prepare_cached(
+                "SELECT title FROM waiting WHERE thread_id=?1 AND host<>?2 ORDER BY created_at",
+            )?
+            .query_map(params![thread, host], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        if !titles.is_empty() {
+            self.connection.run(
+                "DELETE FROM waiting WHERE thread_id=?1 AND host<>?2",
+                params![thread, host],
+            )?;
+        }
+        Ok(titles)
     }
 
     /// Puts a task on the board and says its number: the next in this conversation, so the
@@ -372,122 +419,6 @@ impl Activity {
             "The board the person watches is behind what happened:\n  {}\nBring it up to date with set_plan before anything else: a helper's piece is a step with its owner, a task of the person's a step with its number as task, and a step is done only where it is.",
             lines.join("\n  ")
         )))
-    }
-
-    /// What the person asked for, each message a ticket that Orochi moves itself: waiting,
-    /// under way while any turn of it runs, done or stopped as it ended. It needs nothing of
-    /// the agent, so a board is never empty while there is work; the newest is left out where
-    /// the lead's own steps already say how that work stands.
-    fn requests(&self, thread: &str, tasks: &[Task], tickets: &mut Vec<Ticket>) -> Result<()> {
-        struct Turn {
-            id: String,
-            state: String,
-            asked: bool,
-            at: i64,
-            began: i64,
-            changed: bool,
-        }
-        let mut turns: Vec<Turn> = self
-            .connection
-            .prepare_cached(
-                "SELECT t.id, t.state, t.origin IS NULL AND t.brain_check=0,
-                        COALESCE(t.ended_at, t.started_at, t.created_at),
-                        COALESCE(t.started_at, t.created_at),
-                        EXISTS(SELECT 1 FROM patches p WHERE p.turn_id=t.id)
-                 FROM turns t WHERE t.thread_id=?1 ORDER BY t.ordinal DESC LIMIT ?2",
-            )?
-            .query_map(params![thread, BACK as i64], |r| {
-                Ok(Turn {
-                    id: r.get(0)?,
-                    state: r.get(1)?,
-                    asked: r.get(2)?,
-                    at: r.get(3)?,
-                    began: r.get(4)?,
-                    changed: r.get(5)?,
-                })
-            })?
-            .collect::<rusqlite::Result<_>>()?;
-        turns.reverse();
-        // A request is the person's message and the turns Orochi ran for it afterwards.
-        let mut made = vec![];
-        let mut index = 0;
-        while index < turns.len() {
-            let end = (index + 1..turns.len())
-                .find(|at| turns[*at].asked)
-                .unwrap_or(turns.len());
-            let (head, group) = (&turns[index], &turns[index..end]);
-            let newest = end == turns.len();
-            index = end;
-            if !head.asked || head.state == "withdrawn" {
-                continue;
-            }
-            let last = group.last().expect("a request has its own turn");
-            let open = |state: &str| group.iter().any(|turn| turn.state == state);
-            let changed = group.iter().any(|turn| turn.changed);
-            let (status, note) = if open("running") {
-                ("doing", None)
-            } else if open("queued") {
-                (if group.len() > 1 { "doing" } else { "todo" }, None)
-            } else {
-                match last.state.as_str() {
-                    "failed" => ("blocked", Some("failed")),
-                    "interrupted" if changed => ("blocked", Some("stopped")),
-                    "completed" if changed || last.at - head.began >= WORK_MS => ("done", None),
-                    _ => continue,
-                }
-            };
-            // The lead's own account of this work stands in its place.
-            let told = tickets
-                .iter()
-                .any(|t| (t.step && t.by == "lead" && t.at >= head.began) || t.by == "agent");
-            if newest && told && status != "blocked" {
-                continue;
-            }
-            made.push((head.id.clone(), status, note, last.at, status == "doing"));
-        }
-        let from = made.len().saturating_sub(REQUESTS);
-        for (turn, status, note, at, live) in made.drain(from..) {
-            let said: Option<String> = self
-                .connection
-                .one(
-                    "SELECT text FROM items INDEXED BY items_said
-                     WHERE turn_id=?1 AND kind='user_message' ORDER BY id LIMIT 1",
-                    [&turn],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            let Some(title) = said
-                .as_deref()
-                .and_then(|said| said.lines().map(str::trim).find(|line| !line.is_empty()))
-            else {
-                continue;
-            };
-            let said = said.as_deref().unwrap_or_default();
-            // A task asked for from the board is its own ticket, and so is a piece given whole
-            // to a member.
-            if tasks
-                .iter()
-                .any(|task| said.contains(&task.title) && said.contains(&format!("#{}", task.n)))
-                || tickets.iter().any(|t| key(&t.title) == key(title))
-            {
-                continue;
-            }
-            let mut cut: String = title.chars().take(160).collect();
-            if cut.len() < title.len() {
-                cut.push('…');
-            }
-            tickets.push(Ticket {
-                id: format!("r:{turn}"),
-                title: cut,
-                status: status.into(),
-                by: "request".into(),
-                note: note.map(str::to_owned),
-                at,
-                live,
-                ..Ticket::default()
-            });
-        }
-        Ok(())
     }
 
     fn checklist(&self, seat: &str) -> Result<Option<Checklist>> {
@@ -725,6 +656,69 @@ impl Activity {
                 ..Ticket::default()
             });
         }
+        // A member takes one piece after another, and each is a ticket: what it did before
+        // the piece it is on stays where it ended.
+        let earlier: Vec<(String, String, String, String, i64)> = self
+            .connection
+            .prepare_cached(
+                "SELECT s.id, s.member, s.title, s.state, COALESCE(s.ended_at, s.started_at)
+                 FROM seats s JOIN turns t ON t.id=s.turn_id
+                 WHERE t.thread_id=?1 AND s.member IS NOT NULL AND s.background=1
+                   AND s.origin='lead' AND s.title IS NOT NULL AND s.ended_at IS NOT NULL
+                 ORDER BY s.started_at DESC LIMIT ?2",
+            )?
+            .query_map(params![thread, EARLIER as i64], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut shown: Vec<(String, String)> = members
+            .iter()
+            .filter_map(|m| Some((m.name.to_lowercase(), key(m.title.as_deref()?))))
+            .collect();
+        for (seat, member, title, state, at) in earlier {
+            let mark = (member.to_lowercase(), key(&title));
+            let latest = members
+                .iter()
+                .any(|m| m.name.eq_ignore_ascii_case(&member) && m.seat_id == seat);
+            if latest || title == LOOKING || title.trim().is_empty() || shown.contains(&mark) {
+                continue;
+            }
+            shown.push(mark);
+            let (status, note) = match state.as_str() {
+                "failed" => ("blocked", Some("failed")),
+                "cancelled" => ("blocked", Some("stopped")),
+                _ => ("done", None),
+            };
+            tickets.push(Ticket {
+                id: format!("m:{}:{seat}", member.to_lowercase()),
+                title,
+                status: status.into(),
+                by: "member".into(),
+                owner: Some(member),
+                note: note.map(str::to_owned),
+                at,
+                ..Ticket::default()
+            });
+        }
+        // What the lead gave out while every member was busy waits for one of them.
+        let waiting: Vec<(String, String, i64)> = self
+            .connection
+            .prepare_cached(
+                "SELECT id, title, created_at FROM waiting WHERE thread_id=?1 ORDER BY created_at",
+            )?
+            .query_map(params![thread], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        for (id, title, at) in waiting {
+            tickets.push(Ticket {
+                id: format!("w:{id}"),
+                title,
+                status: "todo".into(),
+                by: "lead".into(),
+                note: Some("waiting for a free member".into()),
+                at,
+                ..Ticket::default()
+            });
+        }
         // A lead that kept no plan still keeps a checklist, as most agents do unasked.
         // A plan that holds only the person's tasks is not the lead's account of its work.
         if !tickets.iter().any(|t| t.step && t.by == "lead") {
@@ -760,7 +754,6 @@ impl Activity {
                 break;
             }
         }
-        self.requests(thread, &tasks, &mut tickets)?;
         // The parts the newest divided turn was cut into.
         let parts: Vec<(String, String, String, Option<i64>)> = self
             .connection

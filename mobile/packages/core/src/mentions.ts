@@ -1,3 +1,4 @@
+import { leadNow } from './people';
 import type { ItemRow, Member, ThreadRow } from '@orochi/protocol';
 import { memberState } from './status';
 import { givenName } from './names';
@@ -40,7 +41,7 @@ export function mentionCandidates(
     state: memberState(m).label,
   }));
   if (thread) {
-    const lead = (thread.thread.agents || []).find((a) => a.lead);
+    const lead = leadNow(thread.thread.agents);
     const at = Math.max(0, ...thread.items.filter((i) => !i.member).map((i) => i.at || 0));
     all.push({
       name: givenName(thread.thread.names, 'lead') ?? 'lead',

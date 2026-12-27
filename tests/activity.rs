@@ -3121,7 +3121,7 @@ fn the_board_is_the_plan_the_members_and_the_persons_tasks_and_whoever_moved_a_t
 }
 
 #[test]
-fn a_request_is_a_ticket_orochi_moves_itself_and_the_lead_is_told_where_its_board_fell_behind() {
+fn a_message_is_no_ticket_and_the_lead_is_told_where_its_board_fell_behind() {
     use orochi::chat::manager::Manager;
     let dir = tempfile::tempdir().unwrap();
     let activity = Activity::open(dir.path(), 30).unwrap();
@@ -3136,68 +3136,23 @@ fn a_request_is_a_ticket_orochi_moves_itself_and_the_lead_is_told_where_its_boar
             .map(|t| (t.by, t.title, t.status, t.behind))
             .collect()
     };
-    let request = |status: &str| {
-        vec![(
-            "request".to_owned(),
-            "Fix the flaky test".to_owned(),
-            status.to_owned(),
-            None,
-        )]
-    };
-
-    // An agent that keeps no plan and no checklist still leaves a board: the message waits,
-    // is under way while its turn runs, and is done when work came of it.
-    assert_eq!(stands(), request("todo"));
+    // What the person wrote is a message, not a piece of work: waiting, under way or failed,
+    // it puts nothing on the board (the user's word 2026-12-27).
+    assert_eq!(stands(), []);
     assert!(activity.claim_turn(&turn, "host").unwrap());
-    assert_eq!(stands(), request("doing"));
+    assert_eq!(stands(), []);
     activity
-        .connection()
-        .execute(
-            "INSERT INTO items (thread_id, turn_id, kind, created_at, updated_at) VALUES (?1, ?2, 'note', 0, 0)",
-            [&thread, &turn],
-        )
+        .turn_state(&turn, orochi::activity::TurnState::Failed)
         .unwrap();
-    activity
-        .connection()
-        .execute(
-            "INSERT INTO patches (item_id, turn_id, path, change, added, removed, patch)
-             VALUES (last_insert_rowid(), ?1, 'a.rs', 'modify', 1, 1, '')",
-            [&turn],
-        )
-        .unwrap();
-    activity
-        .turn_state(&turn, orochi::activity::TurnState::Completed)
-        .unwrap();
-    assert_eq!(stands(), request("done"));
+    assert_eq!(stands(), []);
     assert_eq!(activity.behind(&thread, true).unwrap(), None);
-
-    // A word that changed nothing is no ticket once it is over, and one that failed says so.
-    let thanks = activity
-        .queue_turn(&thread, "Thanks", &[], "auto", "terminal")
-        .unwrap();
-    activity.claim_turn(&thanks, "host").unwrap();
-    activity
-        .turn_state(&thanks, orochi::activity::TurnState::Completed)
-        .unwrap();
-    assert_eq!(stands(), request("done"));
     let next = activity
-        .queue_turn(
-            &thread,
-            "Split the parser\nin two files",
-            &[],
-            "auto",
-            "terminal",
-        )
+        .queue_turn(&thread, "Split the parser", &[], "auto", "terminal")
         .unwrap();
     activity.claim_turn(&next, "host").unwrap();
     activity
         .turn_state(&next, orochi::activity::TurnState::Failed)
         .unwrap();
-    let all = stands();
-    assert_eq!(
-        (all[1].1.as_str(), all[1].2.as_str()),
-        ("Split the parser", "blocked")
-    );
 
     // A step left under way with nobody at work, a helper that ended on a step still open,
     // and a task asked for that the plan does not name: each is marked, and said to the lead.
@@ -3241,6 +3196,125 @@ fn a_request_is_a_ticket_orochi_moves_itself_and_the_lead_is_told_where_its_boar
     assert!(
         starting.contains("\"Wire it in\" was left as doing"),
         "{starting}"
+    );
+}
+
+/// A team is people who take one piece of work after another. Who is free is read from the
+/// store: whoever did the piece before comes first, a member still at work is not free, and
+/// each piece a member did stays a ticket of its own. What waits for a member is a ticket
+/// nobody holds, and what a console that is gone left waiting is taken off and said.
+#[test]
+fn a_member_is_free_once_its_work_ends_and_every_piece_it_did_is_a_ticket() {
+    let dir = tempfile::tempdir().unwrap();
+    let activity = Activity::open(dir.path(), 30).unwrap();
+    let (thread, turn, _) = thread_with_a_turn(&activity);
+    let free = |area: &str| -> Vec<(String, bool)> {
+        activity
+            .idle_members(&thread, area)
+            .unwrap()
+            .into_iter()
+            .map(|(name, .., did)| (name, did))
+            .collect()
+    };
+    let mixer = seat_a_member(&activity, &turn, 100, "mixer", "Build the mixer");
+    let export = seat_a_member(&activity, &turn, 101, "export", "Write the export");
+    assert_eq!(free("mixer"), [], "both are at work");
+    activity.seat_state(&mixer, SeatState::Done).unwrap();
+    assert_eq!(free("piano"), [("mixer".to_owned(), false)]);
+    assert_eq!(free("mixer"), [("mixer".to_owned(), true)]);
+
+    // `mixer` takes the piano roll: its name stays, the seat says which piece it is.
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    let piano = seat_a_member(&activity, &turn, 102, "mixer", "Build the piano roll");
+    activity.seat_area(&piano, "piano").unwrap();
+    assert_eq!(free("piano"), [], "at work again");
+    let member = activity
+        .members(&thread)
+        .unwrap()
+        .into_iter()
+        .find(|m| m.name == "mixer")
+        .unwrap();
+    assert_eq!(
+        (member.area.as_deref(), member.title.as_deref()),
+        (Some("piano"), Some("Build the piano roll"))
+    );
+    activity.seat_state(&piano, SeatState::Done).unwrap();
+    activity.seat_state(&export, SeatState::Done).unwrap();
+    // Whoever did the piece is asked first, and is taken up in the seat it did it in.
+    assert_eq!(free("piano")[0], ("mixer".to_owned(), true));
+    assert_eq!(free("export")[0], ("export".to_owned(), true));
+    assert_eq!(
+        activity
+            .area_seat(&thread, "mixer", "mixer")
+            .unwrap()
+            .unwrap()
+            .0,
+        mixer
+    );
+    assert_eq!(
+        activity
+            .area_seat(&thread, "mixer", "piano")
+            .unwrap()
+            .unwrap()
+            .0,
+        piano
+    );
+    assert!(
+        activity
+            .area_seat(&thread, "export", "piano")
+            .unwrap()
+            .is_none()
+    );
+
+    activity
+        .wait_for_member(&thread, "r1", "this-console", "Wire the transport")
+        .unwrap();
+    let mut tickets: Vec<(String, String, Option<String>)> = activity
+        .team(&thread)
+        .unwrap()
+        .board
+        .tickets
+        .into_iter()
+        .map(|t| (t.title, t.status, t.owner))
+        .collect();
+    tickets.sort();
+    assert_eq!(
+        tickets,
+        [
+            (
+                "Build the mixer".into(),
+                "done".into(),
+                Some("mixer".into())
+            ),
+            (
+                "Build the piano roll".into(),
+                "done".into(),
+                Some("mixer".into())
+            ),
+            ("Wire the transport".into(), "todo".into(), None),
+            (
+                "Write the export".into(),
+                "done".into(),
+                Some("export".into())
+            ),
+        ]
+    );
+    assert_eq!(
+        activity.left_waiting(&thread, "this-console").unwrap(),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        activity.left_waiting(&thread, "another").unwrap(),
+        ["Wire the transport"]
+    );
+    assert!(
+        activity
+            .team(&thread)
+            .unwrap()
+            .board
+            .tickets
+            .iter()
+            .all(|t| t.title != "Wire the transport")
     );
 }
 

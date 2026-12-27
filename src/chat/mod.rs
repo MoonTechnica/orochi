@@ -7081,7 +7081,27 @@ impl Session<'_> {
                 }),
             _ => None,
         };
-        for said in [asked, behind, unseen].into_iter().flatten() {
+        // Pieces that waited for a member under a console that is gone were never started.
+        let host = self.background.host();
+        let left = match &self.recorded {
+            Some(recorded) if own_session => recorded
+                .thread
+                .as_deref()
+                .and_then(|thread| recorded.store().left_waiting(thread, &host).ok())
+                .filter(|titles| !titles.is_empty())
+                .map(|titles| {
+                    format!(
+                        "These pieces of work were waiting for a member to be free when this conversation last stopped, and were never started. Give them out again where they are still wanted:\n{}",
+                        titles
+                            .iter()
+                            .map(|title| format!("  - {title}"))
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    )
+                }),
+            _ => None,
+        };
+        for said in [asked, behind, unseen, left].into_iter().flatten() {
             task = format!("{said}\n\n{task}");
         }
         if own_session
@@ -8881,6 +8901,7 @@ fn helper_seat(
     continues: Option<&str>,
     org: (Option<&str>, Option<&str>),
     under: Option<&str>,
+    asked_in: Option<&str>,
 ) -> Option<crate::activity::SeatRef> {
     recorded.and_then(|recorded| {
         let store = recorded.store();
@@ -8889,7 +8910,11 @@ fn helper_seat(
             (Some(turn), _) => turn.clone(),
             (None, Some(previous)) => store.seat_turn(previous).ok()?,
             // No turn is running: a lead's report sits under the turn its lead's own seat does.
-            (None, None) => store.seat_turn(under?).ok()?,
+            // A piece that waited for a free member sits under the turn that asked for it.
+            (None, None) => match asked_in {
+                Some(turn) => turn.to_owned(),
+                None => store.seat_turn(under?).ok()?,
+            },
         };
         let thread = recorded.thread.clone()?;
         let seat = store
@@ -8955,17 +8980,54 @@ fn grant<'a>(
     }
     let mut started = vec![];
     let mut shared_bases: BTreeMap<String, String> = BTreeMap::new();
-    for request in requests {
+    let host = background.host();
+    // What waited for a free member is offered again before anything new, oldest first.
+    let at_work = background.occupied();
+    let waited = if background.offered == Some(at_work) {
+        vec![]
+    } else {
+        std::mem::take(&mut background.backlog)
+    };
+    background.offered = Some(at_work);
+    let requests: Vec<(crate::mailbox::AgentRequest, Option<background::Queued>)> = waited
+        .into_iter()
+        .map(|held| (held.request.clone(), Some(held)))
+        .chain(requests.into_iter().map(|request| (request, None)))
+        .collect();
+    for (request, held) in requests {
+        // Only a piece that waited has a row to take away, and nothing that decides another
+        // kind of request holds the store while it refuses one.
+        let waited = held.is_some();
         let refuse = |reason: &str| {
             let _ = feed
                 .mailbox
                 .answer_request(&request.id, "refused", Some(reason), None, None);
+            if waited && let Some(recorded) = recorded {
+                let _ = recorded.store().waited(&request.id);
+            }
         };
-        let scope = background
-            .helpers
-            .iter()
-            .find(|helper| helper.name == request.requester_name)
-            .map_or(background.request, |helper| helper.post.request);
+        let asked_in = held.as_ref().and_then(|held| held.turn.clone());
+        // A piece that waited is the turn's that asked for it, whatever runs now.
+        let (descriptor, parent_request, read_only, unattended, single) = match &held {
+            Some(held) => (
+                Some(&held.descriptor),
+                held.said.as_str(),
+                held.read_only,
+                held.unattended,
+                false,
+            ),
+            None => (descriptor, parent_request, read_only, unattended, single),
+        };
+        let scope = held.as_ref().map_or_else(
+            || {
+                background
+                    .helpers
+                    .iter()
+                    .find(|helper| helper.name == request.requester_name)
+                    .map_or(background.request, |helper| helper.post.request)
+            },
+            |held| held.scope,
+        );
         if background.suspended.contains(&scope)
             && !request.payload["user"].as_bool().unwrap_or(false)
         {
@@ -9089,7 +9151,46 @@ fn grant<'a>(
                 .and_then(|(_, _, _, _, cap, ..)| *cap)
                 .unwrap_or(usize::MAX),
         );
-        if live >= cap || (!by_user && (single || descriptor.seats == Some(1))) {
+        let alone = !by_user && (single || descriptor.seats == Some(1));
+        // A team that is all at work does not turn the piece away, and nobody new is brought
+        // in past what the accounts and the machine carry: it waits for whoever is free first.
+        // Not a part of `start_team`: its parts share one snapshot and are finished together,
+        // so one that would start after the others is left to the lead, as before.
+        if live >= cap
+            && !alone
+            && cap > 1
+            && sub.is_none()
+            && request.payload["batch"].is_null()
+            && background.occupied() > 0
+        {
+            let _ = feed.mailbox.queue_request(
+                &request.id,
+                &format!(
+                    "every member of the team is at work ({live} of {cap}, {reason}). This piece waits and starts by itself as soon as one of them is free; its report comes to you like any other. Do not do it yourself and do not give it again."
+                ),
+            );
+            if let Some(recorded) = recorded
+                && let Some(thread) = &recorded.thread
+            {
+                let _ =
+                    recorded
+                        .store()
+                        .wait_for_member(thread, &request.id, &host, &request.title);
+            }
+            background.backlog.push(background::Queued {
+                request: request.clone(),
+                descriptor: descriptor.clone(),
+                said: parent_request.to_owned(),
+                read_only,
+                unattended,
+                scope,
+                turn: asked_in
+                    .clone()
+                    .or_else(|| recorded.and_then(|r| r.turn.clone())),
+            });
+            continue;
+        }
+        if live >= cap || alone {
             refuse(&format!(
                 "already {live} agents on this conversation (limit {cap}, org.max_members, {reason}). Defer this assignment or do it yourself"
             ));
@@ -9150,6 +9251,15 @@ fn grant<'a>(
             continue;
         }
         // The same assignment twice is two agents writing the same thing.
+        if !by_user
+            && background
+                .backlog
+                .iter()
+                .any(|held| held.request.title == request.title)
+        {
+            refuse("this piece is already waiting for a member to be free; it starts by itself");
+            continue;
+        }
         if !by_user && let Some(holder) = background.given_already(&request.title) {
             refuse(&format!(
                 "{holder} is already doing this and has not finished; wait for its report or message it with @{holder}"
@@ -9165,15 +9275,62 @@ fn grant<'a>(
             ));
             continue;
         }
-        let previous = recorded
+        let mut previous = recorded
             .and_then(|r| Some((r, r.thread.clone()?)))
             .and_then(|(r, thread)| r.store().member_seat(&thread, &request.name).ok().flatten());
         let taken = crate::mailbox::our_names();
         let members = recorded
             .and_then(|r| r.store().members(r.thread.as_deref()?).ok())
             .unwrap_or_default();
+        // A team is people who take one piece of work after another (the user's word
+        // 2026-12-27: forty turns had left 77 members, each named for one piece and never
+        // asked again). What the lead names is the piece. It goes to whoever did that piece
+        // before, taken up where it left off; else to a member of the same kind with nothing
+        // to do, in a session of its own for it; and to someone new only where all are busy.
+        let free = (previous.is_none() && !by_user)
+            .then(|| {
+                let recorded = recorded?;
+                let thread = recorded.thread.as_deref()?;
+                let open: Vec<String> =
+                    crate::workspaces::Workspaces::open(env.root, &env.workspace)
+                        .map(|work| work.workspaces.into_iter().map(|w| w.name).collect())
+                        .unwrap_or_default();
+                let above = sub.as_ref().map(|(name, ..)| name.as_str());
+                let role = named.then_some(hired.name.as_str());
+                let (member, .., did) = recorded
+                    .store()
+                    .idle_members(thread, &request.name)
+                    .ok()?
+                    .into_iter()
+                    .find(|(member, reads, manager, org_role, title, did)| {
+                        *reads != write
+                            && manager.as_deref() == above
+                            && org_role.as_deref() == role
+                            && title.as_deref() != Some(crate::activity::board::LOOKING)
+                            && !background.occupies_name(member)
+                            && !started.iter().any(|(name, _)| name == member)
+                            // Work not yet taken in is where its member goes on, never where
+                            // another piece begins.
+                            && (!open.iter().any(|name| name.eq_ignore_ascii_case(member))
+                                || (*did && batch.is_none()))
+                    })?;
+                let before = did
+                    .then(|| {
+                        recorded
+                            .store()
+                            .area_seat(thread, &member, &request.name)
+                            .ok()
+                    })
+                    .flatten()
+                    .flatten();
+                Some((member, before))
+            })
+            .flatten();
         let name = if previous.is_some() {
             request.name.clone()
+        } else if let Some((member, before)) = free {
+            previous = before;
+            member
         } else {
             background.free_name(&request.name, &|name| {
                 taken.contains(name)
@@ -9324,8 +9481,16 @@ fn grant<'a>(
                 named.then_some(hired.name.as_str()),
             ),
             sub.as_ref().and_then(|(.., seat)| seat.as_deref()),
+            asked_in.as_deref(),
         );
         let seat_id = seat.as_ref().map(|s| s.seat.clone());
+        if let Some(recorded) = recorded {
+            let store = recorded.store();
+            if let Some(seat) = seat_id.as_deref().filter(|_| name != request.name) {
+                let _ = store.seat_area(seat, &request.name);
+            }
+            let _ = store.waited(&request.id);
+        }
         // Where its answer is drawn: in the channel, or in its thread, where the person wrote.
         if reply_to_user && let Some(seat) = &seat {
             let _ = seat.store.lock().expect("activity store").seat_details(
@@ -9606,6 +9771,7 @@ fn resume_lead<'a>(
             waiting.post.parent.as_deref(),
             waiting.post.role.as_ref().map(|r| r.name.as_str()),
         ),
+        None,
         None,
     );
     *background.resumes.entry(waiting.name.clone()).or_insert(0) += 1;
@@ -10574,6 +10740,7 @@ fn settle<'a>(
                     None,
                     (None, None),
                     None,
+                    None,
                 );
                 let descriptor = descriptor.unwrap_or_else(|| {
                     crate::router::profiler::profile("resolve merge conflicts", env.root)
@@ -10899,8 +11066,15 @@ fn look_over<'a>(
         "It has been at work for {minutes} minutes. The folder is {}.",
         env.root.display()
     ));
-    let taken = crate::mailbox::our_names();
-    let name = background.free_name("check", &|n| taken.contains(n));
+    // One look runs at a time, so it is one member however often it looks: the names this
+    // process has used stay taken after a session ends, and nine hours of work had left
+    // `check` to `check-28` in the team (read from the user's store 2026-12-27).
+    let name = if background.occupies_name("check") {
+        let taken = crate::mailbox::our_names();
+        background.free_name("check", &|n| taken.contains(n))
+    } else {
+        "check".to_owned()
+    };
     let title = crate::activity::board::LOOKING.to_owned();
     let seat = helper_seat(
         recorded,
@@ -10910,6 +11084,7 @@ fn look_over<'a>(
         true,
         None,
         (None, None),
+        None,
         None,
     );
     background.start(

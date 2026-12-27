@@ -221,3 +221,37 @@ merge has gone up two levels, every claim above is design.
 | O7 | A real run on both CLIs, recorded in a dated `real-validation-*.md` | — |
 
 **Not built.** Per-subtree token budgets; `merge_trial` / `apply_merge` / `set_plan` for a lead below the top; the console's own tree (↓ listing, `/team`); `orochi org`; a project's lead being woken by a message while no console runs (a host is needed); a role naming the agent or model it runs on; and every real-CLI run (O7).
+
+## 11. A team is people who take one piece of work after another (2026-12-27)
+
+Read from the user's store: forty turns of one conversation had left 77 members, each named
+for one piece of work and never asked again. The user's word: think of a human development
+team, and hold to it.
+
+Implemented:
+
+- **What the lead names is the piece, not a person.** `start_agent`'s `name` is the area of
+  the work (`mixer`, `export`); it is kept on the helper's seat as `seats.area` where the
+  member who took it is called something else.
+- **Who takes a piece** is decided by Orochi in `grant`, in this order: the member of that
+  name, or an idle member of the same kind who did that area before, **taken up in the
+  session it did it in** (`Activity::area_seat`); else an idle member of the same kind
+  (writes or reads, same role, same lead above), in a new session; else a new member. A
+  member whose worktree is still open is given only more of its own area.
+- **A full team makes a piece wait, never refuses it.** Where every seat the accounts and the
+  machine carry is taken, the request stays open (`Mailbox::queue_request`), the tool answers
+  `{"queued": …}`, and the piece is a `todo` ticket nobody holds (`waiting`, ticket
+  `w:<id>`). It is offered again whenever a member finishes (`Background::backlog`, never
+  while nobody has: `offered`), under the turn that asked. A console that is gone leaves its
+  waiting pieces to be said to the lead at its next turn (`Activity::left_waiting`).
+- **The lead is told to give out every independent piece at once**
+  (`staffing`, `persist::BRIEF`): the queue is what makes that safe.
+- **Each piece a member did is a ticket** (`m:<name>:<seat>` for the earlier ones), and a
+  member's title is the piece it is on.
+- The helper that looks over running work is one member, `check`.
+
+Not built: choosing an idle member by how near its earlier work is; ending members the team no
+longer needs; the clients naming a member's area beside its name; a sub-lead's team waiting
+(its requests are refused as before).
+
+Not measured: a real lead, real agents, how long a queued piece waits in practice.

@@ -90,14 +90,12 @@ The persistent level's brief already required the plan and now names `owner`.
 (four files and their tests) under that note wrote no plan and no checklist, so its board was
 empty for the ten minutes it worked. Words do not make a board, so three things are Orochi's own:
 
-- **A request is a ticket** (`board::requests`, `by: "request"`): each message of the person's,
-  with the turns Orochi ran for it afterwards, is `todo` while it waits, `doing` while any turn of
-  it runs, `done` when it ended having changed a file or taken a minute (`WORK_MS`: a word of
-  thanks is no ticket), and `blocked` where it failed or was stopped after changing something. The
-  newest is left out where the lead's own steps or checklist already describe that work, and a
-  request that is a board task or a member's piece is not shown twice. Its title is read through
-  `items_said`, an index of the messages alone, so nothing scans the conversation. On the same
-  recorded run the board then showed the request under way.
+- **A message is not a ticket** (2026-12-27, the user's word: a message standing on the board
+  as a ticket is wrong). From 2026-12-25 each message of the person's was a `request` ticket
+  Orochi moved itself, so that a board was never empty; in use the lanes filled with what the
+  person had typed ("continue", a question, a complaint), marked failed where a check had run
+  out of time. It was taken out whole. A board with no plan, no checklist, no member and no
+  task is empty again; what an agent that keeps no plan is doing is not shown.
 - **A ticket says where it fell behind** (`Ticket::behind`): `ended` on a step whose owner is no
   longer working while the step is still open, `idle` on anything under way while no turn runs and
   no member works. The window marks both.

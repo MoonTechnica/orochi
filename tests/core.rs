@@ -6217,6 +6217,90 @@ fn a_level_that_keeps_working_is_chosen_only_for_the_persistent_level_and_never_
     );
 }
 
+/// A conversation under way pins its agent, which speaks for every candidate alike. The level
+/// that keeps working still goes first, and nothing cheaper shares its pool.
+#[test]
+fn the_persistent_level_takes_the_model_that_keeps_working_in_a_conversation_that_holds_its_agent()
+{
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let registry = Registry::bundled().unwrap();
+    let agent = AgentConfig::preset("codex", Provider::OPENAI, "test", &[]);
+    let mut both = caps_speaking(
+        &["gpt-6.3-astra"],
+        &["low", "medium", "high", "persistent"],
+        "medium",
+    );
+    both.models.append(&mut caps(&["gpt-6-luna"]).models);
+    let mut config = Config::default();
+    config.scheduler.required_success = 0.01;
+    let runtime = RuntimeMap::new();
+    let mut task = profiler::profile("carry on", dir.path());
+    task.complexity = Complexity::Normal;
+    let held = Overrides {
+        agent: Some("codex".into()),
+        ..Overrides::default()
+    };
+    let mut field = scorer::candidates(
+        &[(&agent, &both)],
+        &ScoringContext {
+            task: &task,
+            difficulty: None,
+            persist: true,
+            held: Some(&("codex".into(), "gpt-6-luna".into())),
+            overrides: &held,
+            config: &config,
+            policies: &registry,
+            store: &store,
+            runtime: &runtime,
+            sessions: &[],
+            busy: &[],
+            taken: &[],
+            root: dir.path(),
+            time: now(),
+        },
+    )
+    .unwrap();
+    assert!(field.iter().any(|c| c.model == "gpt-6-luna"));
+    for draw in [0.0, 0.5, 0.99] {
+        orochi::learning::select(&mut field, &config.learning, draw);
+        assert_eq!(
+            (field[0].model.as_str(), field[0].reasoning_level.as_deref()),
+            ("gpt-6.3-astra", Some("persistent"))
+        );
+    }
+}
+
+/// Blocked is the plan's to say. The word alone, from a lead that did nothing or over steps
+/// still open, is a lead that stopped: it is woken, and two rounds that move nothing end it.
+#[test]
+fn a_lead_that_only_says_blocked_is_woken_and_one_with_a_blocked_step_is_believed() {
+    use orochi::chat::manager::Manager;
+    use orochi::chat::persist::{Persisting, Round};
+    let dir = tempfile::tempdir().unwrap();
+    let task = profiler::profile("Build the browser", dir.path());
+    let hour = std::time::Duration::from_secs(3600);
+    let plan = |status: &str| {
+        Manager::default()
+            .set_plan(&serde_json::json!({"plan": [{"step": "build it", "status": status}]}))
+            .unwrap()
+    };
+    let said = || {
+        let mut run = Persisting::new("Build the browser", &task, dir.path());
+        run.heard("The turn ended before I could begin.\n\nSTATUS: blocked");
+        run
+    };
+    assert!(matches!(said().next(None, None, hour), Round::Go(_)));
+    assert!(matches!(
+        said().next(Some(&plan("doing")), None, hour),
+        Round::Go(_)
+    ));
+    assert!(matches!(
+        said().next(Some(&plan("blocked")), None, hour),
+        Round::Blocked
+    ));
+}
+
 /// Checks that failed are open work whatever the plan and the reply say, but not for ever.
 #[test]
 fn failed_checks_keep_a_finished_plan_open_for_three_rounds_and_no_more() {

@@ -192,6 +192,15 @@ export class RemoteClient {
     return `${url}${url.includes('?') ? '&' : '?'}side=900`;
   }
 
+  /**
+   * The same picture as it is looked at whole: no larger than a phone can hold. A desktop's
+   * screenshot is some sixty megabytes once decoded, and a viewer that held several went blank.
+   */
+  viewUrl(url: string) {
+    if (!url.startsWith(`${this.base}/media/`) && !url.startsWith(`${this.base}/file?`)) return url;
+    return `${url}${url.includes('?') ? '&' : '?'}side=3000`;
+  }
+
   fileUrl(thread: string, path: string) {
     return this.withToken(
       `${this.base}/file?thread=${encodeURIComponent(thread)}&path=${encodeURIComponent(path)}`,

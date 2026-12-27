@@ -8247,7 +8247,12 @@ const lowered = (value) => String(value ?? "").toLowerCase();
 
 /// The lead as the channel names it: by its role, with the route it last ran on.
 function leadOf(thread) {
-  const row = (thread.thread.agents || []).find((a) => a.lead) || {};
+  // Whoever leads now (the phone's `leadNow`): a conversation that changed agents has a lead
+  // row for each, and the first is whoever led it first.
+  const leads = (thread.thread.agents || []).filter((a) => a.lead);
+  const ledAt = (a) => a.led_at ?? a.last_at ?? 0;
+  const row = leads.find((a) => (a.led_live ?? a.live) > 0)
+    || leads.reduce((best, a) => (best && ledAt(best) >= ledAt(a) ? best : a), null) || {};
   const seat = (thread.seats || []).find((s) => s.lead);
   return {
     name: "lead",

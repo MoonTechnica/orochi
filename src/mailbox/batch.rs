@@ -164,7 +164,14 @@ pub(super) fn launch(mailbox: &Mailbox, peer: &str, arguments: &Value) -> Result
     let mut deferred = vec![];
     for (requested, id) in pending {
         loop {
-            if let Some((state, reason, name)) = mailbox.agent_request(&id)?
+            let decision = mailbox.agent_request(&id)?;
+            if let Some((_, Some(reason), _)) = &decision
+                && let Some(why) = reason.strip_prefix(super::QUEUED)
+            {
+                deferred.push(json!({"name":requested,"waiting":why}));
+                break;
+            }
+            if let Some((state, reason, name)) = decision
                 && state != "open"
             {
                 if state == "started" {

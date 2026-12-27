@@ -648,9 +648,11 @@ pub struct CheckResult {
     pub unavailable: bool,
 }
 impl CheckResult {
-    /// Whether it ran and found something wrong.
+    /// Whether it ran and found something wrong. One stopped at the time limit found nothing
+    /// either way: a workspace whose tests take longer than the limit had 795 passing tests
+    /// recorded as a failure (2026-12-27).
     pub fn failed(&self) -> bool {
-        !self.passed && !self.unavailable
+        !self.passed && !self.unavailable && !self.timed_out
     }
 }
 

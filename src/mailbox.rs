@@ -641,6 +641,16 @@ impl Mailbox {
         )? == 1)
     }
 
+    /// The request is held for a member to be free: it stays open, so the answer that starts
+    /// it later is still its first, and is no longer among those waiting to be decided.
+    pub fn queue_request(&self, id: &str, reason: &str) -> Result<bool> {
+        Ok(self.connection.run(
+            "UPDATE agent_requests SET reason=?2, answered_at=?3
+             WHERE id=?1 AND state='open' AND answered_at IS NULL AND kind='start'",
+            params![id, format!("{QUEUED}{reason}"), crate::activity::millis()],
+        )? == 1)
+    }
+
     /// A template lookup may take a network round trip. Claim it once before leaving the
     /// chat loop so subsequent polls cannot start another copy.
     pub fn claim_catalog(&self, id: &str) -> Result<bool> {
@@ -2139,6 +2149,8 @@ pub struct AgentRequest {
 /// A request's state, why it was refused, and the name its helper was started under.
 pub type Decision = (String, Option<String>, Option<String>);
 
+/// What opens the reason of a request held for a free member.
+pub(crate) const QUEUED: &str = "queued: ";
 /// How long a lead's `start_agent` waits for the console to decide.
 const REQUEST_WAIT: Duration = Duration::from_secs(30);
 const EXTEND_WAIT: Duration = Duration::from_secs(180);
@@ -2545,9 +2557,9 @@ fn tools(offer: Offer) -> Value {
     }
     if delegate {
         tools.as_array_mut().expect("tool list").push(json!(
-            {"name": "start_agent", "description": "Start a helper that works in the background on one part of this task and reports back to you, as a message of its own, when it is done. By default it reads only. With write=true it implements changes in its own Git worktree; its result includes the workspace path for integration. Use it for independent tasks, then tell the user what you handed over without waiting for it; do not do that part yourself. Orochi decides whether to start it and which agent runs it.",
+            {"name": "start_agent", "description": "Give one part of this task to a member of your team, who works in the background and reports back to you, as a message of its own, when it is done. By default it reads only. With write=true it implements changes in its own Git worktree; its result includes the workspace path for integration. Use it for independent tasks, then tell the user what you handed over without waiting for it; do not do that part yourself. Orochi decides whether to start it and which agent runs it.",
              "inputSchema": {"type": "object", "properties": {
-                 "name": {"type": "string", "pattern": "^[a-z0-9-]{1,24}$", "description": "A short name for the helper, such as `spec` or `explorer`."},
+                 "name": {"type": "string", "pattern": "^[a-z0-9-]{1,24}$", "description": "A short name for the helper, such as `spec` or `explorer`. Name the piece of work, not a person: `mixer`, `export`. The team is people who take one piece after another, and Orochi decides who takes this one: whoever did that piece before, taken up where it left off, else a member with nothing to do, and someone new only where everyone is at work. The answer says who took it, or that it waits for a member to be free."},
                  "title": {"type": "string", "maxLength": MAX_TITLE, "description": "What it is for, in a few words."},
                  "task": {"type": "string", "maxLength": MAX_TASK, "description": "What to do, and what to report back."},
                  "write": {"type": "boolean", "default": false, "description": "Implement in a dedicated Git worktree owned by this conversation."},
@@ -2901,7 +2913,14 @@ fn call(
             let id = mailbox.request_hire(peer, &name, &title, task, write, role.as_deref())?;
             let deadline = Instant::now() + REQUEST_WAIT;
             loop {
-                if let Some((state, reason, started)) = mailbox.agent_request(&id)?
+                let decision = mailbox.agent_request(&id)?;
+                // Every member is at work: the piece waits for one and starts by itself.
+                if let Some((_, Some(reason), _)) = &decision
+                    && let Some(why) = reason.strip_prefix(QUEUED)
+                {
+                    break json!({"queued": why});
+                }
+                if let Some((state, reason, started)) = decision
                     && state != "open"
                 {
                     break match state.as_str() {

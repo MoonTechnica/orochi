@@ -247,6 +247,26 @@ pub struct Background<'a> {
     pub merge_revisions: std::collections::BTreeMap<u64, i64>,
     pub outcomes: Vec<(u64, String, Instant)>,
     pub held_results: Vec<String>,
+    /// Work the lead gave out while every member was at work, oldest first: each is offered
+    /// again on every tick and starts when a member is free (`docs/org-design.md` §11).
+    pub backlog: Vec<Queued>,
+    /// This console, for the pieces of work it holds waiting.
+    host: String,
+    /// How many were at work when the waiting pieces were last offered: nothing is asked
+    /// again until someone has finished, so a wait costs nothing while nothing changes.
+    pub offered: Option<usize>,
+}
+
+/// A piece of work waiting for a member, with what the turn that asked knew.
+pub struct Queued {
+    pub request: crate::mailbox::AgentRequest,
+    pub descriptor: TaskDescriptor,
+    pub said: String,
+    pub read_only: bool,
+    pub unattended: bool,
+    pub scope: u64,
+    /// The turn that asked, which its seat sits under when it starts between turns.
+    pub turn: Option<String>,
 }
 
 impl<'a> Background<'a> {
@@ -256,7 +276,17 @@ impl<'a> Background<'a> {
     /// Nothing is running and nothing is owed: no helper, no report on its way to a lead, and
     /// no lead waiting for its reports.
     pub fn is_empty(&self) -> bool {
-        self.helpers.is_empty() && self.waiting.is_empty() && self.reports.is_empty()
+        self.helpers.is_empty()
+            && self.waiting.is_empty()
+            && self.reports.is_empty()
+            && self.backlog.is_empty()
+    }
+    /// A name for this console that no other has.
+    pub fn host(&mut self) -> String {
+        if self.host.is_empty() {
+            self.host = uuid::Uuid::new_v4().to_string();
+        }
+        self.host.clone()
     }
     pub fn len(&self) -> usize {
         self.helpers.len()

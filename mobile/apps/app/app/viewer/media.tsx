@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, FlatList, Platform, Pressable, View, useWindowDimensions } from 'react-native';
 import { Text } from '../../src/ui/Text';
+import { Image } from 'expo-image';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { galleryOf, mediaTab, mimeOf, viewKindOf } from '@orochi/core';
@@ -38,13 +39,23 @@ export default function MediaViewer() {
     0,
     items.findIndex((g) => g.id === start),
   );
-  const [index, setIndex] = useState<number | null>(null);
+  // The picture being looked at, by what it is: the conversation goes on changing under the
+  // viewer, and a place in the list is another picture once something arrives before it.
+  const [at, setAt] = useState<string | null>(null);
+  const [failed, setFailed] = useState<ReadonlySet<string>>(new Set());
   const [zoomed, setZoomed] = useState(false);
   const [chrome, setChrome] = useState(true);
   const [note, setNote] = useState<string | null>(null);
   const list = useRef<FlatList>(null);
-  const current = index ?? initial;
+  const held = at ? items.findIndex((g) => g.id === at) : -1;
+  const current = held >= 0 ? held : initial;
   const item = items[current];
+  const shownAt = useRef(current);
+  useEffect(() => {
+    if (shownAt.current === current || !items.length) return;
+    shownAt.current = current;
+    list.current?.scrollToIndex({ index: current, animated: false });
+  }, [current, items.length]);
   const url = item ? sourceUrl(client, item.source, id) : null;
 
   // What is being looked at is a tab of the conversation. Swiping on moves that one tab along
@@ -125,19 +136,41 @@ export default function MediaViewer() {
           getItemLayout={(_, i) => ({ length: width, offset: width * i, index: i })}
           keyExtractor={(g) => g.id}
           showsHorizontalScrollIndicator={false}
-          onMomentumScrollEnd={(e) => setIndex(Math.round(e.nativeEvent.contentOffset.x / width))}
+          // Only the picture in sight is held whole, and its neighbours as the small copies the
+          // chat already has: every picture of a long conversation at once went blank on a phone.
+          extraData={`${current} ${failed.size}`}
+          initialNumToRender={1}
+          maxToRenderPerBatch={1}
+          windowSize={3}
+          onScrollToIndexFailed={() => {}}
+          onMomentumScrollEnd={(e) => {
+            const i = Math.round(e.nativeEvent.contentOffset.x / width);
+            shownAt.current = i;
+            setAt(items[i]?.id ?? null);
+          }}
           renderItem={({ item: g, index: i }) => {
             const u = sourceUrl(client, g.source, id);
+            const small = u ? (client?.tileUrl(u) ?? u) : null;
             return (
               <View style={{ width, height, alignItems: 'center', justifyContent: 'center' }}>
-                {u && g.kind === 'image' ? (
+                {u && g.kind === 'image' && failed.has(g.id) ? (
+                  <Text style={{ color: stage.sub }}>
+                    {g.name} · {t('Preview unavailable')}
+                  </Text>
+                ) : null}
+                {u && small && g.kind === 'image' && !failed.has(g.id) && i === current ? (
                   <ZoomableImage
-                    url={u}
+                    url={client?.viewUrl(u) ?? u}
+                    small={small}
                     width={width}
                     height={height}
                     onZoomChange={setZoomed}
                     onTap={() => setChrome((c) => !c)}
+                    onError={() => setFailed((had) => new Set(had).add(g.id))}
                   />
+                ) : null}
+                {small && g.kind === 'image' && !failed.has(g.id) && i !== current ? (
+                  <Image source={{ uri: small }} style={{ width, height }} contentFit="contain" />
                 ) : null}
                 {u && g.kind === 'video' ? (
                   <VideoPlayerView url={u} active={i === current} />

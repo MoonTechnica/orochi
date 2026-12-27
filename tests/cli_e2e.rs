@@ -2752,7 +2752,8 @@ fn helpers_that_finish_apart_report_back_in_one_turn_once_none_is_left() {
     w.config.mailbox.enabled = true;
     let env = &mut w.config.agents[0].env;
     env.insert("MOCK_BEHAVIOR".into(), "delegate".into());
-    env.insert("MOCK_HELPER_DELAYS".into(), "spec:0.5,explorer:4".into());
+    // Both at work when the second is asked for: a member who had finished would take it.
+    env.insert("MOCK_HELPER_DELAYS".into(), "spec:3,explorer:6".into());
     w.config.scheduler.prompt_timeout_secs = 40;
     w.config.scheduler.discovery_timeout_secs = 20;
     let output = chat(&w, "Find out two things\n");
@@ -2764,16 +2765,19 @@ fn helpers_that_finish_apart_report_back_in_one_turn_once_none_is_left() {
 
 /// A lead whose helpers have reported goes on dividing the work: the turn their reports come
 /// back in may start the next ones (it was refused as a single-agent turn, so every lead ended
-/// working alone), and the same assignment is never given to two agents at once.
+/// working alone), and the same assignment is never given to two agents at once. The next
+/// piece goes to the member who has just finished, whatever the lead would have called a new
+/// one: a team hands work to whoever is free before it takes anyone on.
 #[test]
-fn a_lead_told_its_helpers_finished_starts_the_next_and_not_the_same_assignment_twice() {
+fn a_lead_told_its_helpers_finished_gives_the_next_piece_to_the_member_who_is_free_and_not_the_same_piece_twice()
+ {
     let mut w = Workspace::new();
     w.config.mailbox.enabled = true;
     let env = &mut w.config.agents[0].env;
     env.insert("MOCK_BEHAVIOR".into(), "delegate".into());
     env.insert("MOCK_HELPERS".into(), "spec:Research the API".into());
     env.insert("MOCK_NEXT".into(), "player:Map the playback path".into());
-    env.insert("MOCK_HELPER_DELAYS".into(), "player:3".into());
+    env.insert("MOCK_HELPER_DELAYS".into(), "spec:3".into());
     w.config.scheduler.prompt_timeout_secs = 40;
     w.config.scheduler.discovery_timeout_secs = 20;
     let output = chat(&w, "Make the model selectable from the front end\n");
@@ -2781,14 +2785,95 @@ fn a_lead_told_its_helpers_finished_starts_the_next_and_not_the_same_assignment_
     let stderr = String::from_utf8_lossy(&output.stderr);
     let next = std::fs::read_to_string(w.dir.path().join("repo/next.txt")).unwrap();
     let next: serde_json::Value = serde_json::from_str(&next).unwrap();
-    assert_eq!(next[0]["started"], "player", "{next}\n{stderr}");
+    assert_eq!(next[0]["started"], "spec", "{next}\n{stderr}");
     let refused = next[1]["refused"].as_str().unwrap_or_default();
     assert!(
-        refused.contains("player is already doing this"),
+        refused.contains("spec is already doing this"),
         "{next}\n{stderr}"
     );
     let completions = std::fs::read_to_string(w.dir.path().join("repo/completions.txt")).unwrap();
-    assert!(completions.contains("REPORT player"), "{completions}");
+    assert!(
+        completions.matches("REPORT spec").count() >= 2 && !completions.contains("REPORT player"),
+        "{completions}"
+    );
+    // One member did both pieces.
+    let activity = orochi::activity::Activity::open(&w.dir.path().join("data"), 30).unwrap();
+    let members: Vec<String> = activity
+        .connection()
+        .prepare("SELECT DISTINCT member FROM seats WHERE member IS NOT NULL ORDER BY 1")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(members, ["spec"]);
+}
+
+/// A team that is all at work does not turn a piece away and is not made larger for it: the
+/// piece waits, and whoever is free first takes it. Two pieces and room for one member end
+/// with one member who did both.
+#[test]
+fn a_piece_given_to_a_team_that_is_all_at_work_waits_for_the_first_member_who_is_free() {
+    let mut w = Workspace::new();
+    w.config.mailbox.enabled = true;
+    w.config.org.max_members = 2;
+    let env = &mut w.config.agents[0].env;
+    env.insert("MOCK_BEHAVIOR".into(), "delegate".into());
+    env.insert("MOCK_HELPER_DELAYS".into(), "spec:3".into());
+    w.config.scheduler.prompt_timeout_secs = 40;
+    w.config.scheduler.discovery_timeout_secs = 20;
+    let output = chat(&w, "Find out two things\n");
+    success(&output);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let started = std::fs::read_to_string(w.dir.path().join("repo/started.txt")).unwrap();
+    let started: serde_json::Value = serde_json::from_str(&started).unwrap();
+    assert_eq!(started[0]["started"], "spec", "{started}\n{stderr}");
+    assert!(
+        started[1]["queued"]
+            .as_str()
+            .is_some_and(|why| why.contains("starts by itself")),
+        "{started}\n{stderr}"
+    );
+    let completions = std::fs::read_to_string(w.dir.path().join("repo/completions.txt")).unwrap();
+    assert_eq!(
+        completions.matches("REPORT spec").count(),
+        2,
+        "{completions}\n{stderr}"
+    );
+    let activity = orochi::activity::Activity::open(&w.dir.path().join("data"), 30).unwrap();
+    let thread: String = activity
+        .connection()
+        .query_row("SELECT id FROM threads", [], |r| r.get(0))
+        .unwrap();
+    let members = activity.members(&thread).unwrap();
+    assert_eq!(
+        members
+            .iter()
+            .map(|m| (m.name.as_str(), m.area.as_deref(), m.title.as_deref()))
+            .collect::<Vec<_>>(),
+        [("spec", Some("explorer"), Some("Map the flow"))]
+    );
+    // Each piece is a ticket of the member who did it, and nothing is left waiting.
+    let mut tickets: Vec<(String, String, Option<String>)> = activity
+        .team(&thread)
+        .unwrap()
+        .board
+        .tickets
+        .into_iter()
+        .map(|t| (t.title, t.status, t.owner))
+        .collect();
+    tickets.sort();
+    assert_eq!(
+        tickets,
+        [
+            ("Map the flow".into(), "done".into(), Some("spec".into())),
+            (
+                "Research the API".into(),
+                "done".into(),
+                Some("spec".into())
+            ),
+        ]
+    );
 }
 
 /// The pinned input and the transcript share one screen: only a terminal model can tell whether

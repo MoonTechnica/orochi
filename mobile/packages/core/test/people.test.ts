@@ -34,6 +34,15 @@ describe('people', () => {
     expect(w).toMatchObject({ role: 'lead', agent: 'claude', lead: true, you: false });
     expect(whoNamed('Implementer', [], thread).agent).toBe('opencode');
   });
+  it('the lead is whoever leads now, in a conversation that changed agents', () => {
+    const agents: any = [
+      { role: 'lead', agent: 'claude', provider: 'anthropic', lead: true, live: 0, led_at: 10 },
+      { role: 'lead', agent: 'codex', provider: 'openai', lead: true, live: 0, led_at: 20 },
+    ];
+    expect(whoNamed('lead', [], { agents }).agent).toBe('codex');
+    agents[0].live = 1;
+    expect(whoNamed('lead', [], { agents }).agent).toBe('claude');
+  });
   it('you is the person, never an agent', () => {
     const me = whoOf({ mine: true, name: 'you' }, 'lead');
     expect(me.you).toBe(true);

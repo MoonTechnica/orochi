@@ -23,10 +23,27 @@ export interface Who {
 }
 
 /** The role the conversation's lead goes by (usually `lead`; an old thread may name it otherwise). */
+/**
+ * Whoever leads the conversation now. A conversation that changed agents has a lead row for
+ * each, and the first of them is whoever led it first: named by that one, the line that says
+ * the lead is working drew another face than the lead's own posts.
+ */
+export function leadNow(agents: readonly AgentUse[] | null | undefined): AgentUse | undefined {
+  const leads = (agents ?? []).filter((a) => a.lead);
+  const ledAt = (a: AgentUse) => a.led_at ?? a.last_at ?? 0;
+  return (
+    leads.find((a) => (a.led_live ?? a.live) > 0) ??
+    leads.reduce<AgentUse | undefined>(
+      (best, a) => (best && ledAt(best) >= ledAt(a) ? best : a),
+      undefined,
+    )
+  );
+}
+
 export function leadRoleOf(
   thread: { agents?: AgentUse[] | null } | null | undefined,
 ): string | null {
-  const lead = thread?.agents?.find((a) => a.lead);
+  const lead = leadNow(thread?.agents);
   return lead ? lead.role || 'lead' : null;
 }
 
@@ -80,7 +97,7 @@ export function whoNamed(
       { name: m.name, role: m.role, agent: m.agent, provider: m.provider, model: m.model },
       leadRole,
     );
-  const lead = thread?.agents?.find((a) => a.lead);
+  const lead = leadNow(thread?.agents);
   if (lead && (key === 'lead' || key === lowered(lead.role)))
     return whoOf(
       {

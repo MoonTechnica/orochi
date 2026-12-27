@@ -790,6 +790,10 @@ pub struct Member {
     /// hired in (`docs/org-design.md`).
     pub manager: Option<String>,
     pub org_role: Option<String>,
+    /// What the lead called the piece of work it is on, or did last, where that is not its
+    /// own name: a member keeps its name and takes one piece after another.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub area: Option<String>,
 }
 
 /// One line of a member's thread.
@@ -2826,6 +2830,83 @@ impl Activity {
         Ok(())
     }
 
+    /// The helpers of a conversation whose last piece of work has ended, those that have done
+    /// `area` before first and then the one that ended last: (name, read-only, the lead above
+    /// it, the role it was hired in, what it did last, whether `area` was its own before).
+    #[allow(clippy::type_complexity)]
+    pub fn idle_members(
+        &self,
+        thread: &str,
+        area: &str,
+    ) -> Result<
+        Vec<(
+            String,
+            bool,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            bool,
+        )>,
+    > {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT s.member, s.read_only, s.manager, s.org_role, s.title,
+                    EXISTS (SELECT 1 FROM seats d JOIN turns dt ON dt.id=d.turn_id
+                      WHERE dt.thread_id=?1 AND d.member=s.member
+                        AND lower(COALESCE(d.area, d.member))=lower(?2)) AS did
+             FROM seats s JOIN turns t ON t.id=s.turn_id
+             WHERE t.thread_id=?1 AND s.member IS NOT NULL AND s.background=1 AND s.origin='lead'
+               AND s.ended_at IS NOT NULL
+               AND NOT EXISTS (SELECT 1 FROM seats n JOIN turns nt ON nt.id=n.turn_id
+                 WHERE nt.thread_id=?1 AND n.member=s.member
+                   AND (n.started_at, n.ordinal) > (s.started_at, s.ordinal))
+             ORDER BY did DESC, s.ended_at DESC",
+        )?;
+        let rows = statement.query_map(params![thread, area], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+            ))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The seat a member last did `area` in, and the session it left there.
+    pub fn area_seat(
+        &self,
+        thread: &str,
+        member: &str,
+        area: &str,
+    ) -> Result<Option<(String, Option<serde_json::Value>)>> {
+        Ok(self
+            .connection
+            .one(
+                "SELECT s.id, s.continuation FROM seats s JOIN turns t ON t.id=s.turn_id
+                 WHERE t.thread_id=?1 AND lower(s.member)=lower(?2)
+                   AND lower(COALESCE(s.area, s.member))=lower(?3)
+                 ORDER BY s.started_at DESC, s.ordinal DESC LIMIT 1",
+                params![thread, member, area],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, Option<String>>(1)?
+                            .and_then(|json| serde_json::from_str(&json).ok()),
+                    ))
+                },
+            )
+            .optional()?)
+    }
+
+    /// What the lead called the piece of work a seat is for.
+    pub fn seat_area(&self, seat: &str, area: &str) -> Result<()> {
+        self.connection
+            .run("UPDATE seats SET area=?2 WHERE id=?1", params![seat, area])?;
+        Ok(())
+    }
+
     /// Seats still working under a live host, oldest first.
     /// The agents the lead works with in a conversation, running ones first.
     pub fn members(&self, thread: &str) -> Result<Vec<Member>> {
@@ -2834,7 +2915,8 @@ impl Activity {
                     reasoning, doing, reported, title, started_at, ended_at, seats, replies,
                     last_reply_at, workspace_state, trial_state, needs, manager, org_role,
                     (SELECT NULLIF(a.value,'') FROM ui_state u, json_each(u.member_names) a
-                     WHERE u.thread_id=v_members.thread_id AND a.key=lower(v_members.name))
+                     WHERE u.thread_id=v_members.thread_id AND a.key=lower(v_members.name)),
+                    area
              FROM v_members WHERE thread_id=?1 ORDER BY live DESC, started_at",
         )?;
         let rows = statement.query_map([thread], |r| {
@@ -2864,6 +2946,7 @@ impl Activity {
                 needs: r.get(21)?,
                 manager: r.get(22)?,
                 org_role: r.get(23)?,
+                area: r.get(25)?,
             })
         })?;
         rows.map(|row| Ok(row?)).collect()
@@ -4351,6 +4434,9 @@ const ADDED: &[(&str, &str, &str)] = &[
     // (NULL for a report of the lead in the user's tree) and the role it was hired in.
     ("seats", "manager", "TEXT"),
     ("seats", "org_role", "TEXT"),
+    // What the lead called the piece of work a helper's seat is for (`docs/org-design.md`
+    // §11): a member is a person of the team and does many, so the name of one is not it.
+    ("seats", "area", "TEXT"),
     // When an unanswered question is declined by itself (a routine's turn has nobody to ask),
     // in milliseconds; NULL waits for an answer as a person's question does.
     ("prompts", "expires_at", "INTEGER"),
@@ -4369,6 +4455,8 @@ const ADDED_TABLES: &[(&str, &str)] = &[
     // The tasks the person put on a conversation's board (`docs/board-design.md`): their
     // words, so here only.
     ("tasks", board::SCHEMA),
+    // Work the lead gave out while every member was busy (`docs/org-design.md` §11).
+    ("waiting", board::WAITING),
     (
         "media",
         r#"
@@ -5310,9 +5398,9 @@ SELECT l.thread_id, l.member AS name, l.seat_id, l.turn_id, l.role, l.read_only,
          WHERE ft.thread_id=l.thread_id AND f.member=l.member) AS started_at,
        (SELECT count(*) FROM seats f JOIN turns ft ON ft.id=f.turn_id
          WHERE ft.thread_id=l.thread_id AND f.member=l.member) AS seats,
-       (SELECT f.title FROM seats f JOIN turns ft ON ft.id=f.turn_id
-         WHERE ft.thread_id=l.thread_id AND f.member=l.member
-         ORDER BY f.started_at LIMIT 1) AS title,
+       -- What it is on, or did last: a member does one piece after another.
+       l.title AS title,
+       (SELECT f.area FROM seats f WHERE f.id=l.seat_id) AS area,
        (SELECT count(*) FROM messages m WHERE m.thread_id=l.thread_id
          AND lower(m.member)=lower(l.member) AND m.via<>'handoff') AS replies,
        (SELECT max(m.sent_at) FROM messages m WHERE m.thread_id=l.thread_id

@@ -21,7 +21,7 @@ const MENDS: usize = 3;
 type Mark = (Option<String>, Option<String>);
 
 /// What the persistent level says to the lead at the start of a request it carries through.
-pub const BRIEF: &str = "Work level: persistent. The person wants this carried through to the end without stopping to check in, whatever kind of work it is. Break it into steps and keep them with set_plan, marking each step's status (todo, doing, done, blocked) as it moves and its owner where a helper has it; large parts that can go on alongside go out together in one start_team call. When a stage is finished, size the next one again and divide it if it is large enough. The plan is the record of where the work stands, for the person and for whoever takes it over: bring it up to date the moment a step starts or ends, never only at the end. Another agent looks over the work from time to time and may send you a message while you work; weigh it and change course where it is right. Orochi wakes you again while any step is still open, so end a turn whenever it suits, but do not call the work finished until everything asked is done. Decide what can be undone yourself, designs and drafts included, and say what you decided; never stop for an approval of it. Only a payment, a sign-in, publishing or sending something outside, and deleting what cannot be got back are the person's: mark such a step blocked, with what you need, and go on with every step that does not depend on it. Where all that is left is to wait for something to finish, end your reply with a last line `STATUS: wait 40m` or `STATUS: wait 22:20` and Orochi wakes you then: never ask the person to come back and say so. When everything is done or blocked, end your reply with a last line `STATUS: done` or `STATUS: blocked`.";
+pub const BRIEF: &str = "Work level: persistent. The person wants this carried through to the end without stopping to check in, whatever kind of work it is. Break it into steps and keep them with set_plan, marking each step's status (todo, doing, done, blocked) as it moves and its owner where a helper has it; large parts that can go on alongside all go out together in one start_team call, however many: those the team has no free member for wait and start by themselves as members finish. When a stage is finished, size the next one again and divide it if it is large enough. The plan is the record of where the work stands, for the person and for whoever takes it over: bring it up to date the moment a step starts or ends, never only at the end. Another agent looks over the work from time to time and may send you a message while you work; weigh it and change course where it is right. Orochi wakes you again while any step is still open, so end a turn whenever it suits, but do not call the work finished until everything asked is done. Decide what can be undone yourself, designs and drafts included, and say what you decided; never stop for an approval of it. Only a payment, a sign-in, publishing or sending something outside, and deleting what cannot be got back are the person's: mark such a step blocked, with what you need, and go on with every step that does not depend on it. Where all that is left is to wait for something to finish, end your reply with a last line `STATUS: wait 40m` or `STATUS: wait 22:20` and Orochi wakes you then: never ask the person to come back and say so. When everything is done or blocked, end your reply with a last line `STATUS: done` or `STATUS: blocked`.";
 
 pub struct Persisting {
     started: Instant,
@@ -124,7 +124,19 @@ impl Persisting {
                 "persistent level · the checks still fail after {MENDS} rounds given to them. Stopping."
             ));
         }
-        if let Some(said) = self.said.filter(|_| mend.is_none()) {
+        // Blocked is the plan's to say: a step marked blocked, with its reason. A lead that
+        // only says the word over steps still open has stopped, not been stopped (2026-12-27:
+        // "the turn ended before I could begin. STATUS: blocked", after one empty tool call),
+        // so it is woken as for any round, and two that move nothing end it as before.
+        let plan_mark = planned.and_then(|p| serde_json::to_string(p).ok());
+        let tree_moved =
+            matches!((&self.mark.1, &tree), (Some(before), Some(now)) if before != now);
+        let moved = plan_mark != self.mark.0 || tree_moved;
+        let named = planned.is_some_and(|p| (0..p.plan.len()).any(|i| p.status_of(i) == "blocked"));
+        let idle = matches!(self.said, Some(Status::Blocked))
+            && !named
+            && (!open.is_empty() || (planned.is_none() && !moved));
+        if let Some(said) = self.said.filter(|_| mend.is_none() && !idle) {
             match said {
                 Status::Done => {
                     return Round::Stop(
@@ -153,15 +165,12 @@ impl Persisting {
         if self.rounds >= ROUNDS {
             return Round::Stop(format!("persistent level · stopped after {ROUNDS} rounds"));
         }
-        let plan_mark = planned.and_then(|p| serde_json::to_string(p).ok());
-        let tree_moved =
-            matches!((&self.mark.1, &tree), (Some(before), Some(now)) if before != now);
-        let moved = plan_mark != self.mark.0 || tree_moved;
         // A reply that left no plan and changed nothing was the answer to a question. Told from
         // what happened: the decision model read one of three such questions as one (2026-12-23).
         if self.rounds == 0
             && planned.is_none()
             && !moved
+            && !idle
             && !self.failed
             && self.corrections.is_empty()
             && !self.descriptor.whole
