@@ -4732,7 +4732,16 @@ impl Session<'_> {
         let persisting = self.persisting.as_ref()?;
         let round = persisting.rounds;
         self.fresh_start = persisting.fresh;
-        self.helper_descriptor = Some(persisting.descriptor.clone());
+        // Work that is carried on is never a talk: a request read as a discussion seated its
+        // lead read-only, and the wake that told it to plan and carry on inherited that seat,
+        // which could neither write nor keep a plan (the user's store, 2026-12-27).
+        let mut carried = persisting.descriptor.clone();
+        if carried.task_type == "discussion" {
+            carried.task_type = "general".into();
+            carried.collaborative = false;
+            carried.seats = None;
+        }
+        self.helper_descriptor = Some(carried);
         let line = format!(
             "persistent level · round {round}: work is still open, the lead carries on{}",
             if self.fresh_start {
@@ -6579,7 +6588,11 @@ impl Session<'_> {
         };
         // The seats of the last turn are gone; a follow-up to a discussion seats them again,
         // with what was said passed on as context, rather than answering into an empty room.
-        if let Some((count, talking)) = self.conversation.panel.filter(|_| phase.is_none()) {
+        if let Some((count, talking)) = self
+            .conversation
+            .panel
+            .filter(|_| phase.is_none() && message.origin != Some("persist"))
+        {
             profile.collaborative = true;
             profile.seats = profile.seats.or(Some(count));
             if talking {

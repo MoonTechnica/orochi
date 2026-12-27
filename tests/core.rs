@@ -6394,6 +6394,14 @@ fn the_persistent_level_carries_a_request_on_until_its_plan_is_done_and_stops_by
         ask(&question).next(Some(&p), None, hour),
         Round::Go(_)
     ));
+    // A request to mend something that changed nothing is not an answer: the lead that only
+    // said it would is woken, and a question is still over once it is answered.
+    let mut mend = question.clone();
+    mend.task_type = "bug_fix".into();
+    let told = |task: &_| Persisting::new("Fix the crash on start", task, dir.path());
+    assert!(matches!(told(&mend).next(None, None, hour), Round::Go(_)));
+    mend.task_type = "investigation".into();
+    assert!(matches!(told(&mend).next(None, None, hour), Round::Stop(_)));
     let mut broke = ask(&question);
     broke.failed = true;
     assert!(matches!(broke.next(None, None, hour), Round::Go(_)));

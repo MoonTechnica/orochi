@@ -167,6 +167,10 @@ impl Persisting {
         }
         // A reply that left no plan and changed nothing was the answer to a question. Told from
         // what happened: the decision model read one of three such questions as one (2026-12-23).
+        // Not where the request was read as something to make or mend: a lead that said "I
+        // will fix it" and ended had the level stop as answered, five times in one evening
+        // (the user's store, 2026-12-27). A question misread so costs one round, which asks
+        // the lead to carry on or to say that all of it is done.
         if self.rounds == 0
             && planned.is_none()
             && !moved
@@ -175,6 +179,7 @@ impl Persisting {
             && self.corrections.is_empty()
             && !self.descriptor.whole
             && !self.descriptor.long_horizon
+            && !makes(&self.descriptor.task_type)
         {
             return Round::Stop("persistent level · answered".into());
         }
@@ -325,6 +330,15 @@ fn hours(limit: Duration) -> String {
     } else {
         format!("{minutes} min")
     }
+}
+
+/// Whether a request of this kind is done by changing something, so that a turn which changed
+/// nothing has not done it.
+fn makes(task_type: &str) -> bool {
+    matches!(
+        task_type,
+        "bug_fix" | "implementation" | "refactor" | "migration" | "small_edit" | "test"
+    )
 }
 
 #[cfg(test)]
