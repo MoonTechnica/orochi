@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, FlatList, Platform, Pressable, View, useWindowDimensions } from 'react-native';
 import { Text } from '../../src/ui/Text';
 import { Image } from 'expo-image';
@@ -14,6 +14,70 @@ import { AudioRow, VideoPlayerView } from '../../src/ui/Players';
 import { ZoomableImage } from '../../src/ui/Zoomable';
 import { stage } from '../../src/ui/theme';
 import { closeTab, openTab, tabsOf, useTabScope } from '../../src/state/tabs';
+
+/**
+ * One page of the viewer. The conversation is read again at every change while agents work,
+ * and the viewer is drawn again with it: a page whose own picture is the same is left alone,
+ * so nothing that happens in the chat behind it touches the picture being looked at.
+ */
+const Page = React.memo(function Page({
+  id,
+  kind,
+  name,
+  url,
+  small,
+  whole,
+  inSight,
+  failed,
+  width,
+  height,
+  unavailable,
+  onZoomChange,
+  onTap,
+  onFail,
+}: {
+  id: string;
+  kind: string;
+  name: string;
+  url: string | null;
+  small: string | null;
+  whole: string | null;
+  inSight: boolean;
+  failed: boolean;
+  width: number;
+  height: number;
+  unavailable: string;
+  onZoomChange: (zoomed: boolean) => void;
+  onTap: () => void;
+  onFail: (id: string) => void;
+}) {
+  const image = kind === 'image' && url && small && whole;
+  return (
+    <View style={{ width, height, alignItems: 'center', justifyContent: 'center' }}>
+      {image && failed ? (
+        <Text style={{ color: stage.sub }}>
+          {name} · {unavailable}
+        </Text>
+      ) : null}
+      {image && !failed && inSight ? (
+        <ZoomableImage
+          url={whole}
+          small={small}
+          width={width}
+          height={height}
+          onZoomChange={onZoomChange}
+          onTap={onTap}
+          onError={() => onFail(id)}
+        />
+      ) : null}
+      {image && !failed && !inSight ? (
+        <Image source={{ uri: small }} style={{ width, height }} contentFit="contain" />
+      ) : null}
+      {url && kind === 'video' ? <VideoPlayerView url={url} active={inSight} /> : null}
+      {url && kind === 'audio' ? <AudioRow url={url} name={name} /> : null}
+    </View>
+  );
+});
 
 /** Full-screen media: swipe through the conversation's media, pinch to zoom, save or share. */
 export default function MediaViewer() {
@@ -79,6 +143,9 @@ export default function MediaViewer() {
     // `shownKey` is `shown` by value.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scope, shownKey]);
+
+  const tap = useCallback(() => setChrome((c) => !c), []);
+  const fail = useCallback((which: string) => setFailed((had) => new Set(had).add(which)), []);
 
   const say = (message: string) => {
     setNote(message);
@@ -150,33 +217,23 @@ export default function MediaViewer() {
           }}
           renderItem={({ item: g, index: i }) => {
             const u = sourceUrl(client, g.source, id);
-            const small = u ? (client?.tileUrl(u) ?? u) : null;
             return (
-              <View style={{ width, height, alignItems: 'center', justifyContent: 'center' }}>
-                {u && g.kind === 'image' && failed.has(g.id) ? (
-                  <Text style={{ color: stage.sub }}>
-                    {g.name} · {t('Preview unavailable')}
-                  </Text>
-                ) : null}
-                {u && small && g.kind === 'image' && !failed.has(g.id) && i === current ? (
-                  <ZoomableImage
-                    url={client?.viewUrl(u) ?? u}
-                    small={small}
-                    width={width}
-                    height={height}
-                    onZoomChange={setZoomed}
-                    onTap={() => setChrome((c) => !c)}
-                    onError={() => setFailed((had) => new Set(had).add(g.id))}
-                  />
-                ) : null}
-                {small && g.kind === 'image' && !failed.has(g.id) && i !== current ? (
-                  <Image source={{ uri: small }} style={{ width, height }} contentFit="contain" />
-                ) : null}
-                {u && g.kind === 'video' ? (
-                  <VideoPlayerView url={u} active={i === current} />
-                ) : null}
-                {u && g.kind === 'audio' ? <AudioRow url={u} name={g.name} /> : null}
-              </View>
+              <Page
+                id={g.id}
+                kind={g.kind}
+                name={g.name}
+                url={u}
+                small={u ? (client?.tileUrl(u) ?? u) : null}
+                whole={u ? (client?.viewUrl(u) ?? u) : null}
+                inSight={i === current}
+                failed={failed.has(g.id)}
+                width={width}
+                height={height}
+                unavailable={t('Preview unavailable')}
+                onZoomChange={setZoomed}
+                onTap={tap}
+                onFail={fail}
+              />
             );
           }}
         />
