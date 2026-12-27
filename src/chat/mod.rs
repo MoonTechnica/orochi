@@ -1111,7 +1111,7 @@ impl<'a> Session<'a> {
                         Some(name) => {
                             self.background.stop(name);
                         }
-                        None => self.background.stop_all(),
+                        None => self.background.stop_team(),
                     }
                     continue;
                 }
@@ -1150,7 +1150,7 @@ impl<'a> Session<'a> {
                                 &mut self.results,
                             );
                         }
-                        self.background.stop_all();
+                        self.background.stop_team();
                         continue;
                     }
                     Chord::Pass => {}
@@ -5576,7 +5576,7 @@ impl Session<'_> {
                             continue;
                         }
                         Key::Stop(None) => {
-                            self.background.stop_all();
+                            self.background.stop_team();
                             continue;
                         }
                         _ => {}
@@ -8981,6 +8981,18 @@ fn grant<'a>(
     let mut started = vec![];
     let mut shared_bases: BTreeMap<String, String> = BTreeMap::new();
     let host = background.host();
+    for held in std::mem::take(&mut background.withdrawn) {
+        let _ = feed.mailbox.answer_request(
+            &held.request.id,
+            "refused",
+            Some("taken back before a member was free"),
+            None,
+            None,
+        );
+        if let Some(recorded) = recorded {
+            let _ = recorded.store().waited(&held.request.id);
+        }
+    }
     // What waited for a free member is offered again before anything new, oldest first.
     let at_work = background.occupied();
     let waited = if background.offered == Some(at_work) {
@@ -9191,8 +9203,16 @@ fn grant<'a>(
             continue;
         }
         if live >= cap || alone {
+            // A part of a team shares the others' snapshot and is finished with them, so it
+            // cannot start after them; given by itself it waits like any other piece.
+            let then = if !alone && cap > 1 && sub.is_none() && !request.payload["batch"].is_null()
+            {
+                "This part did not start with the others. Give it by itself with start_agent now: it waits and starts when a member is free. Do not do it yourself"
+            } else {
+                "Defer this assignment or do it yourself"
+            };
             refuse(&format!(
-                "already {live} agents on this conversation (limit {cap}, org.max_members, {reason}). Defer this assignment or do it yourself"
+                "already {live} agents on this conversation (limit {cap}, org.max_members, {reason}). {then}"
             ));
             continue;
         }
@@ -10551,6 +10571,16 @@ fn decide_request<'a>(
                 })
                 .collect();
             let mut listing = manager.listing(helpers, env.root, &env.workspace, siblings);
+            if !background.backlog.is_empty() {
+                listing["waiting"] = background
+                    .backlog
+                    .iter()
+                    .map(|held| {
+                        json!({"name": held.request.name, "title": held.request.title,
+                               "note": "starts by itself when a member is free; stop_agent with this name takes it back"})
+                    })
+                    .collect();
+            }
             if root_lead {
                 list_reviews(&mut listing, background, env, scope, None);
             }
@@ -10561,7 +10591,9 @@ fn decide_request<'a>(
             if background.stop(&name) {
                 answer(json!({"stopped": name}));
             } else {
-                refuse(&format!("no helper named `{name}` is running"));
+                refuse(&format!(
+                    "no helper named `{name}` is running and no piece of that name is waiting"
+                ));
             }
         }
         "trial" => {

@@ -34,6 +34,8 @@ export interface AgentUse {
   led_at?: number | null;
   /** The role it was hired in, where that is not its name. */
   org_role?: string | null;
+  /** No longer of the team: its work is done and others are free. */
+  left?: boolean;
   led_live?: number;
   beside?: boolean;
 }
@@ -203,6 +205,8 @@ export interface Said {
 }
 
 export interface Member {
+  /** No longer of the team: its work is done and others are free. */
+  left?: boolean;
   thread_id: string;
   name: string;
   display_name?: string | null;

@@ -249,9 +249,31 @@ Implemented:
 - **Each piece a member did is a ticket** (`m:<name>:<seat>` for the earlier ones), and a
   member's title is the piece it is on.
 - The helper that looks over running work is one member, `check`.
+- **A team shrinks as it grew** (the same day: nobody should stay who is not needed, as on a
+  real team). Of the members with nothing to do and nothing owed (no question open, no
+  worktree waiting to be taken in), the `activity::BENCH` (2) who finished last stay and the
+  rest have `left`: computed at every reading from what the store already holds, nothing
+  written. The Office, the sidebar's roster, the organization and the mention list leave
+  them out; their threads and posts stay, and one given work again is of the team again
+  (`idle_members` still offers them, so a new name is made only when everyone there has
+  ever been is at work).
 
-Not built: choosing an idle member by how near its earlier work is; ending members the team no
-longer needs; the clients naming a member's area beside its name; a sub-lead's team waiting
-(its requests are refused as before).
+- **A waiting piece can be taken back, and a stop takes it too.** `list_work` lists what
+  waits (`waiting`), `stop_agent` with its name or title withdraws it, and the person's stop
+  of the team (`Background::stop_team`: the stop key with no name, the chord) and `/new`
+  withdraw all of it (`Background::withdraw`, settled at the next tick): before, stopping
+  everyone left the waiting pieces to start by themselves afterwards.
+- **A part of `start_team` does not wait** (its parts share one snapshot and are finished
+  together, and three tests of that hang when one starts after the rest), so its refusal
+  says to give that part by itself with `start_agent`, where it does; `persist::BRIEF` and
+  the staffing note say the same. Until this they promised a wait that did not happen.
+- Among the board's holders the members who left with all they held done are one row
+  (`goneHolders` in `desktop/src/app.js`), `orochi threads team` leaves them out and says
+  how many, and a member whose report is still of the team is kept with it.
+
+Not built: choosing an idle member by how near its earlier work is (a piece names no files,
+and its words are not read by keyword); the clients naming a member's area beside its name
+(its title is the piece it is on); a sub-lead's team waiting (its requests are refused as
+before); a part of `start_team` waiting; the person taking a waiting ticket off the board.
 
 Not measured: a real lead, real agents, how long a queued piece waits in practice.

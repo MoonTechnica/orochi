@@ -3318,6 +3318,72 @@ fn a_member_is_free_once_its_work_ends_and_every_piece_it_did_is_a_ticket() {
     );
 }
 
+/// A team grows and shrinks with the work: of the members with nothing to do, the two who
+/// finished last stay and the rest have left, in the roster and in the conversation's agents
+/// alike. One still at work, or with a worktree not yet taken in, never leaves, and whoever
+/// left is back the moment work is given to it again.
+#[test]
+fn members_with_nothing_to_do_leave_the_team_but_the_last_two_and_come_back_with_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let activity = Activity::open(dir.path(), 30).unwrap();
+    let (thread, turn, _) = thread_with_a_turn(&activity);
+    // As `start_agent` seats a helper: under its own name.
+    let seated = |ordinal: usize, name: &str| {
+        let seat = activity
+            .create_seat(&turn, ordinal, name, false, false, None, None)
+            .unwrap();
+        activity
+            .seat_details(&seat, Some(name), true, "lead")
+            .unwrap();
+        activity.seat_member(&seat, name, None).unwrap();
+        activity.seat_state(&seat, SeatState::Working).unwrap();
+        seat
+    };
+    let mut seats = vec![];
+    for (ordinal, name) in ["one", "two", "three", "four", "five"].iter().enumerate() {
+        let seat = seated(100 + ordinal, name);
+        activity
+            .create_attempt(&seat, &candidate("claude", "opus"), false, None)
+            .unwrap();
+        seats.push(seat);
+        std::thread::sleep(std::time::Duration::from_millis(3));
+    }
+    let left = |activity: &Activity| -> Vec<String> {
+        let mut names: Vec<String> = activity
+            .members(&thread)
+            .unwrap()
+            .into_iter()
+            .filter(|m| m.left)
+            .map(|m| m.name)
+            .collect();
+        names.sort();
+        names
+    };
+    assert_eq!(left(&activity), Vec::<String>::new(), "all at work");
+    // `five` goes on working; the others finish in order.
+    for seat in &seats[..4] {
+        activity.seat_state(seat, SeatState::Done).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(3));
+    }
+    assert_eq!(left(&activity), ["one", "two"]);
+    let agents = activity.thread(&thread).unwrap().unwrap().thread.agents;
+    let mut gone: Vec<&str> = agents
+        .iter()
+        .filter(|a| a.left)
+        .map(|a| a.role.as_str())
+        .collect();
+    gone.sort();
+    // The same people there, where the turn's own seats are of the team too.
+    assert!(gone.contains(&"one") && gone.contains(&"two"), "{gone:?}");
+    assert!(
+        !gone.contains(&"four") && !gone.contains(&"five"),
+        "{gone:?}"
+    );
+    // Given work again, `one` is of the team and the one who finished before the rest is not.
+    seated(110, "one");
+    assert_eq!(left(&activity), ["three", "two"]);
+}
+
 #[test]
 fn the_board_is_read_without_scanning_the_conversation() {
     let dir = tempfile::tempdir().unwrap();

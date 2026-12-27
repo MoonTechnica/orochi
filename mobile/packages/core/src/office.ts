@@ -70,6 +70,8 @@ export function staffOf(thread: ThreadRow): Staff[] {
   const beside = new Map<string, Staff>();
   for (const m of all) {
     if (!(m.beside ?? !m.lead)) continue;
+    // Whoever left the team is not at a desk: its thread and its posts stay where they are.
+    if (m.left) continue;
     const live = Math.max(0, m.live - leading(m));
     const key = lowered(m.role || m.agent);
     const had = beside.get(key);

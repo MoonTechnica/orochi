@@ -496,6 +496,7 @@ const WORDS = {
     "By owner": "担当別",
     "Recent moves": "最近の動き",
     "Show only this one's tickets": "この担当のチケットだけを目立たせる",
+    "{n} left the team": "{n}人がチームを離れました",
     Decisions: "決定事項",
     wave: "ウェーブ",
     "Its own checklist": "担当者自身のチェックリスト",
@@ -7881,7 +7882,7 @@ function teamRows(host, thread, development) {
 // The organization below the lead: each member under the lead that hired it, to any depth. Drawn
 // only where someone was hired in a role or by another lead, so a flat team looks as it did.
 function drawOrg(host) {
-  const members = state.members || [];
+  const members = (state.members || []).filter((m) => !m.left);
   if (!members.some((m) => m.manager || m.org_role)) return;
   host.append(text("p", "org-title", t("Organization")));
   const walk = (manager, depth) => {
@@ -8738,7 +8739,7 @@ function mentionCandidates(query) {
   const thread = state.view;
   const q = lowered(query);
   const last = (m) => Math.max((m.last_reply_at || 0) * 1000, m.ended_at || 0, m.started_at || 0);
-  const all = (state.members || []).map((m) => ({
+  const all = (state.members || []).filter((m) => !m.left).map((m) => ({
     name: m.display_name || m.name, member: m.name, agent: m.agent, provider: m.provider, model: m.model, role: roleLabel(m.name, m.org_role),
     live: m.live, at: last(m), state: memberState(m).label, finished: !m.live && m.state !== "asking",
   }));
@@ -9422,6 +9423,18 @@ const ticketOwner = (x) => (x.owner ? (state.members || []).find((m) => lowered(
 /// Whose a ticket is, for counting by person: a member, the person, or the lead. A part of a
 /// divided turn is nobody's until a member has it.
 const ticketHolder = (x) => (x.owner ? lowered(x.owner) : x.by === "you" ? "you" : x.by === "part" ? "" : "lead");
+/// Whoever left the team with all they held done is one row among the holders, not one each:
+/// a long conversation had listed every member it ever had.
+const LEFT = "(left)";
+const boardHolder = (x) => {
+  const key = ticketHolder(x);
+  return board.gone?.has(key) ? LEFT : key;
+};
+function goneHolders(data) {
+  const open = new Set(data.tickets.filter((x) => x.status !== "done").map(ticketHolder));
+  const gone = (state.members || []).filter((m) => m.left && !open.has(lowered(m.name))).map((m) => lowered(m.name));
+  return new Set(gone.length > 1 ? gone : []);
+}
 
 function paintBoard() {
   const { data } = board;
@@ -9433,8 +9446,9 @@ function paintBoard() {
     const member = ticketOwner(x);
     return member ? [member.agent, member.provider, member.model, memberLabel(x.owner)] : null;
   });
+  board.gone = goneHolders(data);
   const sign = JSON.stringify([board.thread, data, faces, board.working, [...board.open], board.allDone,
-    board.adding, board.editing, board.only, minute]);
+    board.adding, board.editing, board.only, minute, [...board.gone]]);
   if (sign === board.sign) return;
   board.sign = sign;
   // A conversation just opened is shown as it stands; only what changes afterwards moves.
@@ -9481,7 +9495,7 @@ function paintBoard() {
   boardMoves(frame, data);
   for (const [id, card] of kept) {
     const x = data.tickets.find((y) => y.id === id);
-    if (board.only && x && ticketHolder(x) !== board.only) card.node.dataset.dim = "true";
+    if (board.only && x && boardHolder(x) !== board.only) card.node.dataset.dim = "true";
     else delete card.node.dataset.dim;
   }
   boardNotes(frame, data);
@@ -9581,9 +9595,9 @@ function boardFrame() {
 function boardPeople(frame, data) {
   const held = new Map();
   for (const x of data.tickets) {
-    const key = ticketHolder(x);
+    const key = boardHolder(x);
     if (!key) continue;
-    if (!held.has(key)) held.set(key, { key, tickets: [], owner: x.owner });
+    if (!held.has(key)) held.set(key, { key, tickets: [], owner: key === LEFT ? null : x.owner });
     held.get(key).tickets.push(x);
   }
   if (board.only && !held.has(board.only)) board.only = null;
@@ -9600,7 +9614,8 @@ function boardPeople(frame, data) {
     return {
       key: row.key,
       face: who ? [who.agent, who.provider, who.model] : null,
-      name: row.key === "you" ? t("you") : row.key === "lead" ? t("lead") : member ? memberLabel(row.owner) : row.owner,
+      name: row.key === LEFT ? t("{n} left the team").replace("{n}", board.gone.size)
+        : row.key === "you" ? t("you") : row.key === "lead" ? t("lead") : member ? memberLabel(row.owner) : row.owner,
       now: now ? (now.live && now.doing) || now.title : "",
       stuck: Boolean(now && now.status === "blocked"),
       tally: LANES.map(([status]) => count(status)),
@@ -9618,7 +9633,7 @@ function boardPeople(frame, data) {
     node.setAttribute("aria-pressed", String(row.on));
     node.title = t("Show only this one's tickets");
     if (row.face) node.append(face(...row.face));
-    else node.append(drawn("you", "glyph"));
+    else node.append(drawn(row.key === LEFT ? "archive" : "you", "glyph"));
     node.append(text("span", "name", row.name));
     const now = text("span", "now", row.now);
     if (row.stuck) now.dataset.stuck = "true";
@@ -16549,6 +16564,8 @@ function staff(thread) {
   const beside = [];
   for (const m of all) {
     if (!(m.beside ?? !m.lead)) continue;
+    // Whoever left the team is not at a desk: its thread and its posts stay where they are.
+    if (m.left) continue;
     beside.push({ ...m, live: Math.max(0, m.live - (m.led_live ?? (m.lead ? m.live : 0))), lead: false });
   }
   return [...out, ...byName(beside)];

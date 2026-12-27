@@ -543,6 +543,24 @@ pub struct AgentUse {
     pub led_live: i64,
     /// It has also sat beside a lead, as a member or a helper.
     pub beside: bool,
+    /// No longer of the team (`rolled_off`): its work is done and the team has others free.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub left: bool,
+}
+
+/// How many members with nothing to do stay of a team beside those at work: a team grows and
+/// shrinks with the work (the user's word 2026-12-27; a conversation had kept all 77 it ever
+/// had). Whoever left comes back when work is given to them again.
+pub const BENCH: usize = 2;
+
+/// Which of a conversation's members have left it: those with nothing to do and nothing owed,
+/// but the `BENCH` who finished last. `idle` is each such member's index and when it last worked.
+fn rolled_off(mut idle: Vec<(usize, i64)>) -> Vec<usize> {
+    idle.sort_by_key(|(_, at)| std::cmp::Reverse(*at));
+    idle.into_iter()
+        .skip(BENCH)
+        .map(|(index, _)| index)
+        .collect()
 }
 
 /// A project section of the sidebar, with the threads under it.
@@ -706,7 +724,10 @@ impl Team {
     /// The members as indented lines, each under the lead that hired it (`docs/org-design.md`).
     pub fn chart(&self) -> Vec<String> {
         fn walk(members: &[Member], manager: Option<&str>, depth: usize, lines: &mut Vec<String>) {
-            for member in members.iter().filter(|m| m.manager.as_deref() == manager) {
+            for member in members
+                .iter()
+                .filter(|m| !m.left && m.manager.as_deref() == manager)
+            {
                 let role = member
                     .org_role
                     .as_deref()
@@ -734,6 +755,10 @@ impl Team {
         }
         let mut lines = vec![];
         walk(&self.members, None, 0, &mut lines);
+        let left = self.members.iter().filter(|m| m.left).count();
+        if left > 0 {
+            lines.push(format!("{left} left the team, their work done"));
+        }
         lines
     }
 }
@@ -794,6 +819,10 @@ pub struct Member {
     /// own name: a member keeps its name and takes one piece after another.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub area: Option<String>,
+    /// No longer of the team: its work is done and others are free (`BENCH`). Its thread and
+    /// what it said stay, and it comes back when work is given to it again.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub left: bool,
 }
 
 /// One line of a member's thread.
@@ -1596,7 +1625,9 @@ impl Activity {
             "SELECT tn.thread_id, s.role, a.agent, a.provider, a.model, count(*),
                     sum(s.ended_at IS NULL), max(s.lead), max(s.background), max(s.started_at),
                     max(s.manager), max(CASE WHEN s.lead THEN s.started_at END),
-                    sum(s.lead AND s.ended_at IS NULL), max(NOT s.lead), max(s.org_role)
+                    sum(s.lead AND s.ended_at IS NULL), max(NOT s.lead), max(s.org_role),
+                    max(EXISTS (SELECT 1 FROM workspaces w WHERE w.thread_id=tn.thread_id
+                      AND lower(w.name)=lower(s.role) AND w.state='open'))
              FROM seats s
              JOIN turns tn ON tn.id=s.turn_id
              JOIN attempts a ON a.seat_id=s.id
@@ -1604,7 +1635,8 @@ impl Activity {
              GROUP BY tn.thread_id, s.role, a.agent, a.provider, a.model
              ORDER BY tn.thread_id, max(s.lead) DESC, min(s.started_at)",
         )?;
-        let mut by_thread: std::collections::BTreeMap<String, Vec<AgentUse>> = Default::default();
+        let mut by_thread: std::collections::BTreeMap<String, Vec<(AgentUse, bool)>> =
+            Default::default();
         for row in statement.query_map([], |r| {
             Ok((
                 r.get::<_, String>(0)?,
@@ -1623,13 +1655,50 @@ impl Activity {
                     led_at: r.get(11)?,
                     led_live: r.get(12)?,
                     beside: r.get::<_, i64>(13)? != 0,
+                    left: false,
                 },
+                r.get::<_, i64>(15)? != 0,
             ))
         })? {
-            let (thread, used) = row?;
-            by_thread.entry(thread).or_default().push(used);
+            let (thread, used, owed) = row?;
+            by_thread.entry(thread).or_default().push((used, owed));
         }
-        Ok(by_thread)
+        Ok(by_thread
+            .into_iter()
+            .map(|(thread, rows)| {
+                // A member that ran on several models is several rows and one person.
+                let mut people: Vec<(String, bool, i64)> = vec![];
+                for (m, owed) in rows.iter().filter(|(m, _)| !m.lead) {
+                    let name = m.role.to_lowercase();
+                    let busy = m.live > 0 || *owed;
+                    match people.iter_mut().find(|(known, ..)| *known == name) {
+                        Some(person) => {
+                            person.1 |= busy;
+                            person.2 = person.2.max(m.last_at);
+                        }
+                        None => people.push((name, busy, m.last_at)),
+                    }
+                }
+                let idle = people
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, (_, busy, _))| !busy)
+                    .map(|(index, (.., at))| (index, *at))
+                    .collect();
+                let gone: Vec<&str> = rolled_off(idle)
+                    .into_iter()
+                    .map(|index| people[index].0.as_str())
+                    .collect();
+                let rows = rows
+                    .into_iter()
+                    .map(|(mut m, _)| {
+                        m.left = !m.lead && gone.contains(&m.role.to_lowercase().as_str());
+                        m
+                    })
+                    .collect();
+                (thread, rows)
+            })
+            .collect())
     }
 
     /// The thread an id names, whole or as much of it as `orochi threads` prints. A prefix
@@ -2947,9 +3016,40 @@ impl Activity {
                 manager: r.get(22)?,
                 org_role: r.get(23)?,
                 area: r.get(25)?,
+                left: false,
             })
         })?;
-        rows.map(|row| Ok(row?)).collect()
+        let mut members: Vec<Member> = rows.collect::<rusqlite::Result<_>>()?;
+        let idle = members
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| {
+                !m.live
+                    && m.needs.is_none()
+                    && m.state != "asking"
+                    && m.workspace_state.as_deref() != Some("open")
+            })
+            .map(|(index, m)| (index, m.ended_at.unwrap_or(m.started_at)))
+            .collect();
+        for index in rolled_off(idle) {
+            members[index].left = true;
+        }
+        // Whoever still has a report of the team above it is drawn with it.
+        loop {
+            let needed: Vec<String> = members
+                .iter()
+                .filter(|m| !m.left)
+                .filter_map(|m| m.manager.as_ref().map(|name| name.to_lowercase()))
+                .collect();
+            let Some(kept) = members
+                .iter_mut()
+                .find(|m| m.left && needed.contains(&m.name.to_lowercase()))
+            else {
+                break;
+            };
+            kept.left = false;
+        }
+        Ok(members)
     }
 
     /// A name the person can mention, stored against the member's stable conversation key.

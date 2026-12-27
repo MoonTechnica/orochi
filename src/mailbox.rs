@@ -2652,7 +2652,7 @@ fn tools(offer: Offer) -> Value {
                      "additionalProperties": false}}),
             json!({"name": "list_work", "description": "Plan, helpers, worktree changes, merge trials and other checkouts. For this request, workspaces includes completed direct reports and their review workspace_id.",
                    "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false}}),
-            json!({"name": "stop_agent", "description": "Stop one of your helpers by name. Whatever it had written in its worktree is kept.",
+            json!({"name": "stop_agent", "description": "Stop one of your helpers by name, or take back a piece that still waits for a member. Whatever a helper had written in its worktree is kept.",
                    "inputSchema": {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"], "additionalProperties": false}}),
             json!({"name": "merge_trial", "description": "Ask Orochi to try merging a helper's worktree into the user's working tree: it merges in a worktree of its own, runs the project's checks there and reports files changed, files both sides touched, conflicts and check results as a message of its own after you have answered. Nothing is written to the user's tree. With resolve=true a conflicted trial gets a helper that resolves the conflicts in the trial's worktree.",
                    "inputSchema": {"type": "object", "properties": {

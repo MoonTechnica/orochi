@@ -808,6 +808,11 @@ def delegate(request):
         reply = tool("start_agent", name=name, title=title, task=f"Find out: {title}", write=name in os.environ.get("MOCK_WRITERS", "").split(","))
         answers.append(reply)
     (root / "started.txt").write_text(json.dumps(answers))
+    if os.environ.get("MOCK_TAKE_BACK"):
+        # A lead that changes its mind about a piece still waiting for a member.
+        waiting = tool("list_work").get("waiting")
+        taken = tool("stop_agent", name=os.environ["MOCK_TAKE_BACK"])
+        (root / "taken-back.txt").write_text(json.dumps({"waiting": waiting, "taken": taken, "after": tool("list_work").get("waiting")}))
     if os.environ.get("MOCK_POLL"):
         # A lead that never ends its turn to wait: it polls list_work until the helper is done,
         # asks for the trial, polls until the trial is clean, asks for the apply, and only then

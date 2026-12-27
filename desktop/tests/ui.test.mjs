@@ -9484,6 +9484,31 @@ test("an agent's ticket is the agent's to move: it offers the person no way to",
   assert.equal(card(el, "s").dataset.open, "true", "it only opens to be read whole");
 });
 
+test("members who left the team with their work done are one row among the holders, and one still owing work is its own", async () => {
+  const gone = (name) => ({ name, agent: "claude", provider: "anthropic", model: "opus", state: "done", live: false, left: true });
+  const members = [gone("lexer"), gone("docs"), gone("tests"),
+    { name: "parser", agent: "claude", provider: "anthropic", model: "opus", state: "working", live: true }];
+  const answers = { team: teamWith([
+    ticket("a", "done", { owner: "lexer" }),
+    ticket("b", "done", { owner: "docs" }),
+    ticket("c", "done", { owner: "tests" }),
+    ticket("d", "todo", { owner: "tests" }),
+    ticket("e", "doing", { owner: "parser", live: true }),
+  ], { members }) };
+  const { el } = await open(answers);
+  await showBoard(el);
+  const pane = el("pane-board");
+  const people = pane.querySelectorAll(".board-person");
+  assert.deepEqual(people.map((row) => row.dataset.key), ["(left)", "tests", "parser"]);
+  assert.equal(people[0].querySelectorAll(".name")[0].textContent, "2 left the team");
+  assert.equal(people[0].querySelectorAll(".count")[0].textContent, "2/2");
+  people[0].dispatch("click");
+  await settle();
+  assert.equal(card(el, "a").dataset.dim, undefined);
+  assert.equal(card(el, "b").dataset.dim, undefined);
+  assert.equal(card(el, "c").dataset.dim, "true");
+});
+
 test("under the lanes the board says who has what and what moved last, and a press on someone leaves only their tickets lit", async () => {
   const members = [{ name: "parser", agent: "claude", provider: "anthropic", model: "opus", state: "working", live: true, title: "Rewrite the parser" }];
   const now = Date.now();

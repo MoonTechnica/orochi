@@ -250,6 +250,9 @@ pub struct Background<'a> {
     /// Work the lead gave out while every member was at work, oldest first: each is offered
     /// again on every tick and starts when a member is free (`docs/org-design.md` §11).
     pub backlog: Vec<Queued>,
+    /// Waiting pieces that were taken back before a member was free: answered, and taken
+    /// off the board, at the next tick.
+    pub withdrawn: Vec<Queued>,
     /// This console, for the pieces of work it holds waiting.
     host: String,
     /// How many were at work when the waiting pieces were last offered: nothing is asked
@@ -280,6 +283,7 @@ impl<'a> Background<'a> {
             && self.waiting.is_empty()
             && self.reports.is_empty()
             && self.backlog.is_empty()
+            && self.withdrawn.is_empty()
     }
     /// A name for this console that no other has.
     pub fn host(&mut self) -> String {
@@ -761,8 +765,28 @@ impl<'a> Background<'a> {
                 helper.abort.abort();
                 true
             }
-            None => false,
+            None => self.withdraw(Some(name)) > 0,
         }
+    }
+
+    /// Takes back work that waits for a member, by the name or the title it was given under,
+    /// or all of it: a stop that left it would see it start by itself afterwards.
+    pub fn withdraw(&mut self, name: Option<&str>) -> usize {
+        let (gone, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.backlog)
+            .into_iter()
+            .partition(|held| {
+                name.is_none_or(|name| held.request.name == name || held.request.title == name)
+            });
+        self.backlog = kept;
+        let count = gone.len();
+        self.withdrawn.extend(gone);
+        count
+    }
+
+    /// The person's stop of everyone: those at work and what waits for them.
+    pub fn stop_team(&mut self) {
+        self.stop_all();
+        self.withdraw(None);
     }
 
     /// A client control carries the seat it saw, even if its role has since been reused.
@@ -817,6 +841,7 @@ impl<'a> Background<'a> {
     /// nothing they would say belongs to the conversation that follows.
     pub fn abandon(&mut self) -> usize {
         let count = self.helpers.len();
+        self.withdraw(None);
         for helper in self.helpers.drain(..) {
             helper.abort.abort();
             if let Some(seat) = &helper.seat {

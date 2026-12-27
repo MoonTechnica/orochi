@@ -2809,6 +2809,49 @@ fn a_lead_told_its_helpers_finished_gives_the_next_piece_to_the_member_who_is_fr
     assert_eq!(members, ["spec"]);
 }
 
+/// A piece that waits can be taken back: the lead sees it in `list_work`, `stop_agent` with
+/// its name withdraws it, and it never starts — one member, one piece, nothing left waiting.
+#[test]
+fn a_waiting_piece_the_lead_takes_back_is_never_started() {
+    let mut w = Workspace::new();
+    w.config.mailbox.enabled = true;
+    w.config.org.max_members = 2;
+    let env = &mut w.config.agents[0].env;
+    env.insert("MOCK_BEHAVIOR".into(), "delegate".into());
+    env.insert("MOCK_HELPER_DELAYS".into(), "spec:3".into());
+    env.insert("MOCK_TAKE_BACK".into(), "explorer".into());
+    w.config.scheduler.prompt_timeout_secs = 40;
+    w.config.scheduler.discovery_timeout_secs = 20;
+    let output = chat(&w, "Find out two things\n");
+    success(&output);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let taken = std::fs::read_to_string(w.dir.path().join("repo/taken-back.txt")).unwrap();
+    let taken: serde_json::Value = serde_json::from_str(&taken).unwrap();
+    assert_eq!(taken["waiting"][0]["name"], "explorer", "{taken}\n{stderr}");
+    assert_eq!(taken["taken"]["stopped"], "explorer", "{taken}\n{stderr}");
+    assert!(taken["after"].is_null(), "{taken}\n{stderr}");
+    let completions = std::fs::read_to_string(w.dir.path().join("repo/completions.txt")).unwrap();
+    assert_eq!(
+        completions.matches("REPORT spec").count(),
+        1,
+        "{completions}\n{stderr}"
+    );
+    let activity = orochi::activity::Activity::open(&w.dir.path().join("data"), 30).unwrap();
+    let thread: String = activity
+        .connection()
+        .query_row("SELECT id FROM threads", [], |r| r.get(0))
+        .unwrap();
+    let tickets: Vec<(String, String)> = activity
+        .team(&thread)
+        .unwrap()
+        .board
+        .tickets
+        .into_iter()
+        .map(|t| (t.title, t.status))
+        .collect();
+    assert_eq!(tickets, [("Research the API".into(), "done".into())]);
+}
+
 /// A team that is all at work does not turn a piece away and is not made larger for it: the
 /// piece waits, and whoever is free first takes it. Two pieces and room for one member end
 /// with one member who did both.

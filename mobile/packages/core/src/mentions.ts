@@ -28,18 +28,22 @@ export function mentionCandidates(
   const q = lowered(query);
   const last = (m: Member) =>
     Math.max(toMs(m.last_reply_at) ?? 0, m.ended_at ?? 0, m.started_at ?? 0);
-  const all: Candidate[] = members.map((m) => ({
-    name: m.display_name || m.name,
-    member: m.name,
-    agent: m.agent,
-    provider: m.provider,
-    model: m.model,
-    role:
-      m.org_role && lowered(m.org_role) !== lowered(m.name) ? `${m.name} (${m.org_role})` : m.name,
-    live: m.live,
-    at: last(m),
-    state: memberState(m).label,
-  }));
+  const all: Candidate[] = members
+    .filter((m) => !m.left)
+    .map((m) => ({
+      name: m.display_name || m.name,
+      member: m.name,
+      agent: m.agent,
+      provider: m.provider,
+      model: m.model,
+      role:
+        m.org_role && lowered(m.org_role) !== lowered(m.name)
+          ? `${m.name} (${m.org_role})`
+          : m.name,
+      live: m.live,
+      at: last(m),
+      state: memberState(m).label,
+    }));
   if (thread) {
     const lead = leadNow(thread.thread.agents);
     const at = Math.max(0, ...thread.items.filter((i) => !i.member).map((i) => i.at || 0));
