@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, FlatList, Platform, Pressable, View, useWindowDimensions } from 'react-native';
+import { Alert, Platform, Pressable, ScrollView, View, useWindowDimensions } from 'react-native';
 import { Text } from '../../src/ui/Text';
 import { Image } from 'expo-image';
 import { useLocalSearchParams, useRouter } from 'expo-router';
@@ -110,7 +110,8 @@ export default function MediaViewer() {
   const [zoomed, setZoomed] = useState(false);
   const [chrome, setChrome] = useState(true);
   const [note, setNote] = useState<string | null>(null);
-  const list = useRef<FlatList>(null);
+  const list = useRef<React.ComponentRef<typeof ScrollView>>(null);
+  const placed = useRef(false);
   const held = at ? items.findIndex((g) => g.id === at) : -1;
   const current = held >= 0 ? held : initial;
   const item = items[current];
@@ -118,8 +119,8 @@ export default function MediaViewer() {
   useEffect(() => {
     if (shownAt.current === current || !items.length) return;
     shownAt.current = current;
-    list.current?.scrollToIndex({ index: current, animated: false });
-  }, [current, items.length]);
+    list.current?.scrollTo({ x: width * current, y: 0, animated: false });
+  }, [current, items.length, width]);
   const url = item ? sourceUrl(client, item.source, id) : null;
 
   // What is being looked at is a tab of the conversation. Swiping on moves that one tab along
@@ -193,32 +194,33 @@ export default function MediaViewer() {
   return (
     <View style={{ flex: 1, backgroundColor: stage.bg }}>
       {items.length > 0 ? (
-        <FlatList
+        // A plain scroller with a page a picture, and only the one in sight and its two
+        // neighbours drawn: a virtualized list opened in the middle of three hundred pictures
+        // drew none of them on a phone (2026-12-27), and all of them at once went blank before.
+        <ScrollView
           ref={list}
-          data={items}
           horizontal
           pagingEnabled
           scrollEnabled={!zoomed}
-          initialScrollIndex={initial}
-          getItemLayout={(_, i) => ({ length: width, offset: width * i, index: i })}
-          keyExtractor={(g) => g.id}
+          contentOffset={{ x: width * initial, y: 0 }}
           showsHorizontalScrollIndicator={false}
-          // Only the picture in sight is held whole, and its neighbours as the small copies the
-          // chat already has: every picture of a long conversation at once went blank on a phone.
-          extraData={`${current} ${failed.size}`}
-          initialNumToRender={1}
-          maxToRenderPerBatch={1}
-          windowSize={3}
-          onScrollToIndexFailed={() => {}}
+          onContentSizeChange={() => {
+            if (placed.current) return;
+            placed.current = true;
+            list.current?.scrollTo({ x: width * shownAt.current, y: 0, animated: false });
+          }}
           onMomentumScrollEnd={(e) => {
             const i = Math.round(e.nativeEvent.contentOffset.x / width);
             shownAt.current = i;
             setAt(items[i]?.id ?? null);
           }}
-          renderItem={({ item: g, index: i }) => {
+        >
+          {items.map((g, i) => {
+            if (Math.abs(i - current) > 1) return <View key={g.id} style={{ width, height }} />;
             const u = sourceUrl(client, g.source, id);
             return (
               <Page
+                key={g.id}
                 id={g.id}
                 kind={g.kind}
                 name={g.name}
@@ -235,8 +237,8 @@ export default function MediaViewer() {
                 onFail={fail}
               />
             );
-          }}
-        />
+          })}
+        </ScrollView>
       ) : null}
       {chrome ? (
         <>
