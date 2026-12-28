@@ -50,7 +50,7 @@ async function open(answers = {}, { prompt, pick, language, stored = {}, setup }
     "folder-picker", "folder", "folder-name", "folder-menu",
     "level-picker", "level", "level-name", "level-menu",
     "doc-tabs", "doc-menu", "doc-body", "stage", "pane-handle", "group-0", "group-1", "doc-tabs-2", "doc-body-2", "threads-ctl", "threads-menu", "mention-list", "split", "chat", "member-col", "member-head", "member-title", "member-close", "member-body", "member-form", "member-mentions", "member-reply", "member-row", "member-also", "member-also-box", "member-also-label", "member-send",
-    "tabs", "pane-team", "pane-work", "work", "pane-changes", "pane-board", "pane-git",
+    "tabs", "pane-team", "pane-work", "work", "pane-changes", "pane-board", "pane-artifact", "pane-git",
     "roster", "room", "say-form", "say", "say-hint",
     "scopes", "files", "review-form", "review-list", "review-send",
     "notice", "settings-btn", "brand", "brand-mark", "brand-name",
@@ -704,6 +704,62 @@ test("the sandbox never requests a Claude subscription token and accepts a separ
   await settle();
   assert.deepEqual(calls.find(([n]) => n === "sandbox_secret")[1], { name: "OPENROUTER_API_KEY", value: "sk-or-secret" });
   assert.equal(value.value, "", "and the field does not keep it");
+});
+
+test("the side pane follows one sandbox, clears stale addresses and recovers on refresh", async () => {
+  const answers = {
+    placement: { mode: "runner", name: "web-app", tier: "container", docker: true },
+    sandboxes: SANDBOXES,
+  };
+  const { el, calls, tick } = await open(answers);
+  const panel = el("side-sandbox");
+  assert.equal(panel.hidden, false);
+  assert.equal(panel.open, false);
+  assert.deepEqual(calls.filter(([name]) => name === "sandboxes"), [["sandboxes", { project: "web-app" }]]);
+  assert.match(panel.render(), /web-app[\s\S]*running/);
+  panel.open = true;
+  for (const value of ["Container", "This computer", "Host VM", "10.203.0.7", "localhost:54323", "Docker"]) {
+    assert.ok(panel.render().includes(value), value);
+  }
+  assert.doesNotMatch(panel.render(), /work\/api|OPENROUTER_API_KEY|auth.json/);
+  answers.sandboxes = new Error("offline");
+  el("side").hidden = false;
+  await tick({ after: 31000 });
+  assert.match(panel.render(), /unreachable/);
+  assert.doesNotMatch(panel.render(), /10\.203|localhost/);
+  assert.equal(panel.open, true);
+  answers.sandboxes = { ...SANDBOXES, vm: "Stopped", reachable: false };
+  panel.querySelectorAll("button")[0].dispatch("click");
+  await settle();
+  assert.match(panel.render(), /stopped/);
+  assert.doesNotMatch(panel.render(), /unreachable|localhost/);
+  answers.sandboxes = SANDBOXES;
+  panel.querySelectorAll("button")[0].dispatch("click");
+  await settle();
+  assert.match(panel.render(), /localhost:54323/);
+});
+
+test("a late sandbox read cannot overwrite the new environment or follow a host conversation", async () => {
+  let resolve;
+  const answers = {
+    placement: { mode: "vm", name: "old", tier: "vm", docker: true },
+    sandboxes: new Promise(done => { resolve = done; }),
+  };
+  const { el, calls, tick } = await open(answers);
+  const panel = el("side-sandbox");
+  assert.match(panel.render(), /Checking/);
+  answers.changed = [recorded.sidebar[0].threads[0].id];
+  answers.placement = { mode: "container", name: "web-app", docker: true };
+  answers.sandboxes = SANDBOXES;
+  await tick();
+  resolve(null);
+  await settle();
+  assert.match(panel.render(), /web-app[\s\S]*running/);
+  answers.placement = { mode: "host" };
+  await tick();
+  assert.equal(panel.hidden, true);
+  await tick({ after: 31000 });
+  assert.equal(calls.filter(([name]) => name === "sandboxes").length, 2);
 });
 
 test("a thread in a sandboxed project says so in its header", async () => {
@@ -4390,9 +4446,9 @@ test("the bar opens the thread as a column beside the body, and the side pane is
   const { el, calls } = await open(channel());
   const fixed = () => el("tabs").querySelectorAll("button").filter((b) => b.dataset.pane && !b.hidden).map((b) => b.dataset.pane);
   const side = () => el("side").render();
-  const panes = () => ["team", "work", "changes", "board", "files"].map((p) => el(`pane-${p}`).hidden);
+  const panes = () => ["team", "work", "changes", "board", "artifact", "files"].map((p) => el(`pane-${p}`).hidden);
   assert.equal(el("member-col").hidden, true, "no thread column until one is opened");
-  assert.deepEqual(fixed(), ["team", "work", "changes", "board", "files"]);
+  assert.deepEqual(fixed(), ["team", "work", "changes", "board", "artifact", "files"]);
   const before = { side: side(), panes: panes() };
   el("timeline").querySelectorAll(".thread-bar")[0].dispatch("click");
   await wait();
@@ -4402,7 +4458,7 @@ test("the bar opens the thread as a column beside the body, and the side pane is
   assert.ok(!el("side").contains(el("member-col")), "not inside the side pane");
   assert.match(el("member-title").render(), /implementer/, "headed by the member's name");
   assert.equal(el("tabs").hidden, false);
-  assert.deepEqual(fixed(), ["team", "work", "changes", "board", "files"], "all five tabs, untouched");
+  assert.deepEqual(fixed(), ["team", "work", "changes", "board", "artifact", "files"], "all side tabs, untouched");
   assert.equal(side(), before.side, "and what the side pane draws is the same");
   assert.deepEqual(panes(), before.panes, "with the same pane showing");
   el("tabs").querySelectorAll("button").find((b) => b.dataset.pane === "work").dispatch("click");
@@ -5988,7 +6044,7 @@ test("a project's own checkout opens with a shell where the chat would be, keepi
   assert.ok(el("doc-tabs").querySelectorAll(".doc-new").length > 0);
   // The side holds what a checkout has: the changes, the files and its git, not a conversation's team.
   const visible = el("tabs").querySelectorAll(".tab").filter((tab) => !tab.hidden).map((tab) => tab.dataset.pane);
-  assert.deepEqual(visible, ["changes", "files", "git"]);
+  assert.deepEqual(visible, ["changes", "artifact", "files", "git"]);
   assert.match(el("thread-where").textContent, /main/, "named by its branch");
 });
 
@@ -6057,19 +6113,19 @@ test("choosing a conversation after the checkout brings the chat and every pane 
   fakeXterm(window);
   fakeChannelAndEvents(window);
   const side = () => el("tabs").querySelectorAll(".tab").filter((tab) => !tab.hidden).map((tab) => tab.dataset.pane);
-  assert.equal(side().length, 5, "a conversation has every pane");
+  assert.equal(side().length, 6, "a conversation has every pane");
 
   el("projects").querySelectorAll(".place-head")[0].dispatch("click");
   await settle(80);
   assert.match(el("doc-tabs").querySelectorAll(".doc-tab")[0].render(), /Terminal/);
-  assert.deepEqual(side(), ["changes", "files", "git"]);
+  assert.deepEqual(side(), ["changes", "artifact", "files", "git"]);
 
   el("projects").querySelectorAll(".thread")[0].dispatch("click");
   await settle(80);
   const base = el("doc-tabs").querySelectorAll(".doc-tab")[0];
   assert.match(base.render(), /Chat/, "the chat is back");
   assert.equal(el("split").hidden, false);
-  assert.equal(side().length, 5, "and every pane");
+  assert.equal(side().length, 6, "and every pane");
 });
 
 test("a terminal tab starts the user's shell in the conversation's folder, and what is typed reaches it", async () => {
@@ -9384,8 +9440,36 @@ test("the board is the team's tickets in four lanes, drawn while it is looked at
   // A member's ticket opens to the way into its thread.
   card(el, "b").dispatch("click");
   await settle();
-  const thread = acts(card(el, "b"))[0];
+  const thread = acts(el("panel-body"))[0];
   assert.equal(thread.textContent, "Open its thread");
+});
+
+test("an open ticket shows the owner's checklist and follows the task across lanes", async () => {
+  const answers = { team: teamWith([ticket("b", "doing", {
+    owner: "parser", live: true, checklist: [["done", "Read"], ["doing", "Parse"], ["todo", "Test"]],
+  })]) };
+  const { el, tick } = await open(answers);
+  await showBoard(el);
+  const current = () => card(el, "b");
+  assert.equal(current().querySelectorAll(".ticket-details").length, 0);
+  assert.ok(current().render().includes("parser"));
+  current().dispatch("click");
+  assert.equal(el("panel").open, true);
+  const detail = el("panel-body");
+  assert.deepEqual(detail.querySelectorAll(".ticket-step").map(row => row.dataset.status), ["done", "doing", "todo"]);
+  assert.ok(detail.render().includes("Parse"));
+  assert.ok(detail.render().includes("Working now"));
+  const at = Date.now();
+  answers.team = teamWith([ticket("b", "done", { at })]);
+  answers.changed = [recorded.sidebar[0].threads[0].id];
+  await tick();
+  await settle();
+  assert.ok(detail.querySelectorAll(".ticket-details")[0].render().includes("Done · " + new Date(at).toLocaleString()));
+  assert.equal(detail.querySelectorAll(".ticket-step").length, 0);
+  assert.ok(!detail.render().includes("Working now"));
+  el("panel-close").dispatch("click");
+  assert.equal(el("panel").open, false);
+  assert.equal(current().querySelectorAll(".ticket-details").length, 0);
 });
 
 test("a board with nothing on it says what will come, and many finished tickets fold", async () => {
@@ -9438,8 +9522,8 @@ test("the person adds a task of their own, which waits to be asked for at rest a
   assert.match(card(el, "t1").render(), /not asked yet/);
   card(el, "t1").dispatch("click");
   await settle();
-  assert.deepEqual(acts(card(el, "t1")).map((b) => b.textContent), ["Ask the team", "Move", "Edit", "Delete"]);
-  acts(card(el, "t1"))[0].dispatch("click");
+  assert.deepEqual(acts(el("panel-body")).map((b) => b.textContent), ["Ask the team", "Move", "Edit", "Delete"]);
+  acts(el("panel-body"))[0].dispatch("click");
   await settle();
   assert.deepEqual(calls.find(([name]) => name === "task_ask")[1],
     { thread: thread.thread.id, n: 1, text: "Please take task #1 on the board: Add a regression test" });
@@ -9447,7 +9531,7 @@ test("the person adds a task of their own, which waits to be asked for at rest a
 
   // Moved from its menu: shown there at once, and the store is told.
   rightClick(card(el, "t1"));
-  assert.deepEqual(menuLabels(el), ["To do", "Doing", "Blocked", "Done", "Ask the team", "Edit", "Delete"]);
+  assert.deepEqual(menuLabels(el), ["Ticket details", "Copy title", "To do", "Doing", "Blocked", "Done", "Ask the team", "Edit", "Delete"]);
   menuItem(el, "to-done").dispatch("click");
   await settle();
   assert.deepEqual(lanes(el).done, ["t1"]);
@@ -9474,14 +9558,16 @@ test("the person adds a task of their own, which waits to be asked for at rest a
 });
 
 test("an agent's ticket is the agent's to move: it offers the person no way to", async () => {
-  const { el } = await open({ team: teamWith([ticket("s", "doing")]) });
+  const { el } = await open({ team: teamWith([ticket("s", "doing"), ticket("w:1", "todo")]) });
   await showBoard(el);
+  assert.ok(card(el, "w:1").render().includes("Unassigned"));
   rightClick(card(el, "s"));
-  assert.equal(el("context-menu").hidden, true);
-  card(el, "s").dispatch("click");
+  assert.deepEqual(menuLabels(el), ["Ticket details", "Copy title"]);
+  menuItem(el, "details").dispatch("click");
   await settle();
   assert.equal(card(el, "s").querySelectorAll(".ticket-acts").length, 0);
-  assert.equal(card(el, "s").dataset.open, "true", "it only opens to be read whole");
+  assert.equal(el("panel").open, true);
+  assert.equal(acts(el("panel-body")).length, 0);
 });
 
 test("members who left the team with their work done are one row among the holders, and one still owing work is its own", async () => {
@@ -9522,7 +9608,12 @@ test("under the lanes the board says who has what and what moved last, and a pre
   await showBoard(el);
   const pane = el("pane-board");
   const people = pane.querySelectorAll(".board-person");
-  assert.deepEqual(people.map((row) => row.dataset.key), ["lead", "parser", "you"]);
+  assert.deepEqual(people.map((row) => row.dataset.key), ["lead", "parser", "(unassigned)"]);
+  assert.ok(card(el, "t1").render().includes("Unassigned"));
+  rightClick(pane);
+  assert.deepEqual(menuLabels(el), ["Add a task of your own", "Import GitHub issue", "Widen the board, or put it back", "Copy board"]);
+  menuItem(el, "add").dispatch("click");
+  assert.equal(pane.querySelectorAll(".ticket-new").length, 1);
   const parser = people[1];
   assert.equal(parser.querySelectorAll(".now")[0].textContent, "reading lexer.rs");
   assert.equal(parser.querySelectorAll(".count")[0].textContent, "0/2");
@@ -9541,7 +9632,8 @@ test("under the lanes the board says who has what and what moved last, and a pre
   // A press on a move opens the ticket it names.
   pane.querySelectorAll(".board-move")[1].dispatch("click");
   await settle();
-  assert.equal(card(el, "a").dataset.open, "true");
+  assert.equal(el("panel").open, true);
+  assert.ok(el("panel-body").render().includes("do a"));
 });
 
 test("a request is a ticket though no agent wrote a plan, and a ticket that fell behind says so", async () => {
@@ -9577,4 +9669,53 @@ test("what the team put on the person's message is drawn under it, one chip an e
   assert.match(chips[0], /^👀Orochi$/);
   assert.match(chips[1], /^✅.+, .*parser/);
   assert.match(chips[2], /^🎉/);
+});
+
+test("GitHub tickets show their repository, live issue status and project once per opening", async () => {
+  const issue = { number: 8, repository: "acme/app", url: "https://github.com/acme/app/issues/8" };
+  const x = ticket("t1", "todo", { by: "you", task: 1, issue, title: "Fix [" + issue.url + "]" });
+  const answers = {team:teamWith([x]),board_issues:{repository:issue.repository,
+    issues:[{...issue, title:"Fix",state:"open",assignees:["mona"]}],projects:["Release · Ready"]}};
+  const {el,calls,tick}=await open(answers);
+  await showBoard(el);
+  assert.equal(card(el,"t1").querySelectorAll(".github-issue").length,1);
+  assert.equal(calls.filter(([n])=>n==="board_issues").length,0);
+  card(el,"t1").dispatch("click");
+  await settle();
+  assert.match(el("panel-body").render(),/Release · Ready/);
+  assert.match(el("panel-body").render(),/@mona/);
+  answers.team=teamWith([{...x,live:true,doing:"test"}]);
+  answers.changed=[recorded.sidebar[0].threads[0].id];
+  await tick();
+  await settle();
+  assert.equal(calls.filter(([n])=>n==="board_issues").length,1);
+});
+
+test("importing a GitHub issue creates a local ticket without starting work", async () => {
+  const url = "https://github.com/acme/app/issues/8";
+  const {el,calls}=await open({team:teamWith([]),task_add:2, board_issues:{repository:"acme/app",
+    issues:[{number:8,url,title:"Fix",state:"open",assignees:[]}]}});
+  await showBoard(el);
+  el("pane-board").querySelectorAll(".board-github")[0].dispatch("click");
+  await settle();
+  el("panel-body").querySelectorAll(".board-issue")[0].dispatch("click");
+  await settle();
+  assert.equal(calls.find(([n])=>n==="task_add")[1].title,"Fix ["+url+"]");
+  assert.ok(!calls.some(([n])=>n==="task_ask"||n==="issue_comment"));
+});
+
+test("Artifact uses project documents outside the checkout and opens Markdown safely", async () => {
+  const doc = {id:"a",format:"markdown",title:"Notes",owned:true,targets:[],author:"You",project:"demo",updated:1,revision:1};
+  const answers={artifact:[doc]};
+  const {el,calls}=await open(answers);
+  el("tabs").querySelectorAll(".tab").find(x=>x.dataset.pane==="artifact").dispatch("click");
+  await settle();
+  const host=el("pane-artifact");
+  assert.match(host.render(),/Notes/);
+  answers.artifact={...doc,body:"# Team notes\n<script>hello</script>"};
+  host.querySelectorAll(".artifact-row")[0].dispatch("click");
+  await settle();
+  assert.match(host.render(),/Team notes/);
+  assert.equal(host.querySelectorAll("script").length,0);
+  assert.deepEqual(calls.filter(([n])=>n==="artifact").map(([,a])=>a.request.action),["list","read"]);
 });

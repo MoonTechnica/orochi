@@ -3006,7 +3006,12 @@ fn the_board_is_the_plan_the_members_and_the_persons_tasks_and_whoever_moved_a_t
 
     // The lead's plan replaces its checklist, names the person's task by its number and a
     // member by name; the member's own assignment is then that step and no second ticket.
-    seat_a_member(&activity, &turn, 1, "parser", "Rewrite the parser");
+    let parser = seat_a_member(&activity, &turn, 1, "parser", "Rewrite the parser");
+    let parser_attempt = activity
+        .create_attempt(&parser, &candidate("claude", "opus"), false, None)
+        .unwrap();
+    activity.item(&thread, &turn, Some(&parser_attempt), ItemKind::Plan, None, None, "",
+        Some(r#"[{"status":"completed","content":"Read"},{"status":"in_progress","content":"Parse"}]"#)).unwrap();
     let checker = seat_a_member(
         &activity,
         &turn,
@@ -3044,6 +3049,11 @@ fn the_board_is_the_plan_the_members_and_the_persons_tasks_and_whoever_moved_a_t
     );
     assert_eq!(board.next_step, "merge the parser");
     let step = ticket("s:rewrite the parser");
+    assert_eq!(step.progress, Some((1, 2)));
+    assert_eq!(
+        step.checklist,
+        [("done", "Read".into()), ("doing", "Parse".into())]
+    );
     assert_eq!(
         (step.owner.as_deref(), step.live, step.by.as_str()),
         (Some("parser"), true, "lead")
@@ -3571,4 +3581,131 @@ fn the_board_of_a_whole_computer_is_what_is_still_open_in_each_conversation_and_
             "a conversation with nothing of the person's open shows none of their tasks"
         );
     }
+}
+
+#[test]
+fn the_board_reuses_the_open_step_while_waiting_for_capacity() {
+    let dir = tempfile::tempdir().unwrap();
+    let activity = Activity::open(dir.path(), 30).unwrap();
+    let (thread, _, _) = thread_with_a_turn(&activity);
+    activity
+        .add_task(&thread, "My build [https://github.com/demo/app/issues/42]")
+        .unwrap();
+    activity
+        .set_management(
+            &thread,
+            r#"{"plan":["Build"],"status":["doing"],"owner":["lead"],"task":[1]}"#,
+        )
+        .unwrap();
+    activity
+        .wait_for_member(&thread, "request", "console", "Build")
+        .unwrap();
+    let tickets = activity.team(&thread).unwrap().board.tickets;
+    assert_eq!(tickets.len(), 1);
+    assert!(tickets[0].step && tickets[0].queued && !tickets[0].live);
+    assert_eq!(tickets[0].task, Some(1));
+    assert_eq!(tickets[0].issue.as_ref().unwrap().number, 42);
+    assert_eq!(tickets[0].owner, None);
+    assert_eq!(
+        tickets[0].note.as_deref(),
+        Some("waiting for a free member")
+    );
+}
+
+#[test]
+fn artifacts_follow_project_grants_and_survive_thread_removal() {
+    use orochi::activity::artifacts::Action::*;
+    let dir = tempfile::tempdir().unwrap();
+    let activity = Activity::open(dir.path(), 30).unwrap();
+    let (thread, _, _) = thread_with_a_turn(&activity);
+    let owner = activity.thread_project(&thread).unwrap();
+    activity
+        .project("other", &dir.path().join("other"))
+        .unwrap();
+    let saved = activity
+        .artifact(
+            &owner,
+            Create {
+                title: "Design".into(),
+                format: "html".into(),
+                body: "<h1>Plan</h1>".into(),
+            },
+        )
+        .unwrap();
+    let id = saved["id"].as_str().unwrap().to_owned();
+    let read = || Read { id: id.clone() };
+    let share = |revision, enabled| Share {
+        id: id.clone(),
+        revision,
+        project: "other".into(),
+        enabled,
+    };
+    assert!(activity.artifact("other", read()).is_err());
+    assert_eq!(
+        activity.artifact("other", List).unwrap(),
+        serde_json::json!([])
+    );
+    activity.artifact(&owner, share(1, true)).unwrap();
+    let shared = activity.artifact("other", read()).unwrap();
+    assert_eq!(shared["body"], "<h1>Plan</h1>");
+    assert_eq!(shared["owned"], false);
+    assert!(shared.get("targets").is_none());
+    let update = |revision| Update {
+        id: id.clone(),
+        revision,
+        title: "New".into(),
+        format: "text".into(),
+        body: "revised".into(),
+    };
+    assert!(activity.artifact("other", update(2)).is_err());
+    assert!(activity.artifact(&owner, update(1)).is_err());
+    activity.artifact(&owner, update(2)).unwrap();
+    assert_eq!(
+        activity.artifact("other", read()).unwrap()["body"],
+        "revised"
+    );
+    activity.artifact(&owner, share(3, false)).unwrap();
+    assert!(activity.artifact("other", read()).is_err());
+    activity
+        .connection()
+        .execute("DELETE FROM threads WHERE id=?1", [thread])
+        .unwrap();
+    drop(activity);
+    let activity = Activity::open(dir.path(), 30).unwrap();
+    assert_eq!(activity.artifact(&owner, read()).unwrap()["revision"], 4);
+    activity
+        .artifact(&owner, Delete { id, revision: 4 })
+        .unwrap();
+    assert_eq!(
+        activity.artifact(&owner, List).unwrap(),
+        serde_json::json!([])
+    );
+}
+
+#[test]
+fn a_renamed_assignment_prefers_a_free_member_familiar_with_the_paths() {
+    let dir = tempfile::tempdir().unwrap();
+    let activity = Activity::open(dir.path(), 30).unwrap();
+    let (thread, turn, _) = thread_with_a_turn(&activity);
+    for (i, name, path) in [
+        (100, "exact", "src/ui/button.rs"),
+        (101, "parent", "src/ui"),
+        (102, "other", "src/ui2"),
+    ] {
+        let seat = seat_a_member(&activity, &turn, i, name, name);
+        activity.seat_paths(&seat, &[path.into()]).unwrap();
+        activity.seat_state(&seat, SeatState::Done).unwrap();
+    }
+    drop(activity);
+    let store = Activity::open(dir.path(), 30).unwrap();
+    let first = |area: &str| {
+        let members = store
+            .idle_members_for_paths(&thread, area, &["src/ui/button.rs".into()])
+            .unwrap();
+        (members[0].0.clone(), members[0].5)
+    };
+    assert_eq!(first("redesign"), ("exact".into(), false));
+    assert_eq!(first("other"), ("other".into(), true));
+    seat_a_member(&store, &turn, 103, "exact", "Still working");
+    assert_eq!(first("redesign"), ("parent".into(), false));
 }

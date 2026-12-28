@@ -137,12 +137,17 @@ fn orochi() -> std::path::PathBuf {
 
 /// The Sandboxes screen. It asks Incus through the VM, so it is read off the connection.
 #[tauri::command]
-async fn sandboxes(open: State<'_, Open>) -> Result<orochi_desktop::view::Sandboxes, String> {
+async fn sandboxes(
+    open: State<'_, Open>,
+    project: Option<String>,
+) -> Result<orochi_desktop::view::Sandboxes, String> {
     let (config, data) = open.0.lock().unwrap().paths();
-    tauri::async_runtime::spawn_blocking(move || orochi_desktop::view::sandboxes(&config, &data))
-        .await
-        .map_err(|e| e.to_string())?
-        .map_err(fail)
+    tauri::async_runtime::spawn_blocking(move || {
+        orochi_desktop::view::sandboxes(&config, &data, project.as_deref())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(fail)
 }
 
 // Settings → MCP servers, Skills, Plugins: what every agent Orochi starts is given.
@@ -382,6 +387,19 @@ async fn off_connection<T: Send + 'static>(
         .map_err(|e| anyhow::anyhow!(e))
         .and_then(|done| done)
         .map_err(Into::into)
+}
+
+#[tauri::command]
+async fn board_issues(
+    open: State<'_, Open>,
+    thread: String,
+    link: Option<String>,
+) -> Result<orochi::github::BoardIssues, orochi_desktop::view::IssueError> {
+    let (data, root) = {
+        let client = open.0.lock().unwrap();
+        (client.paths().1, client.cwd(&thread)?)
+    };
+    off_connection(move || orochi_desktop::view::board_issues(&data, &root, link.as_deref())).await
 }
 
 #[tauri::command]
@@ -1090,6 +1108,19 @@ fn insights(open: State<'_, Open>) -> Result<Vec<RouteStats>, String> {
 #[tauri::command(async)]
 fn board(open: State<'_, Open>, thread: String) -> Result<Vec<serde_json::Value>, String> {
     open.0.lock().unwrap().board(&thread).map_err(fail)
+}
+
+#[tauri::command(async)]
+fn artifact(
+    open: State<'_, Open>,
+    thread: String,
+    request: orochi::activity::artifacts::Action,
+) -> Result<serde_json::Value, String> {
+    open.0
+        .lock()
+        .unwrap()
+        .artifact(&thread, request)
+        .map_err(fail)
 }
 
 #[tauri::command(async)]
@@ -2891,6 +2922,7 @@ fn main() {
             placement,
             place,
             sandboxes,
+            board_issues,
             issues,
             issue,
             issue_draft,
@@ -2960,6 +2992,7 @@ fn main() {
             desktop_work_notifications,
             board,
             team,
+            artifact,
             task_add,
             task_set,
             task_delete,

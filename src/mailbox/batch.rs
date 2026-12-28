@@ -7,6 +7,8 @@ use crate::{collaboration::graph::overlap, router::roles::MAX_TEAM};
 #[serde(deny_unknown_fields)]
 struct Team {
     assignments: Vec<Assignment>,
+    #[serde(default)]
+    queue: bool,
     constraints: Option<String>,
     #[serde(default)]
     attach_request: bool,
@@ -34,9 +36,9 @@ enum Difficulty {
 }
 
 pub(super) fn tool() -> Value {
-    json!({"name":"start_team","description":"Delegate independent implementation as one batch. Each accepted writer starts from the same Git snapshot in its own worktree. Give each a unique name, a task, and disjoint project-relative files or folders. Where the request already states a part's requirements, set attach_request and Orochi gives every assignment the user's message word for word: then name the part in a line or two and add only what the message does not say (interfaces you settled, facts from the code). Do not attach a message that holds a secret; write a self-contained task instead. Omit shared files and dependent work. Put only short, relevant, non-secret constraints shared by all assignments in constraints. Relay later corrections directly to affected teammates with send_message, without expanding their assigned paths. Check the started and deferred lists. Integrate only after each report arrives.",
+    json!({"name":"start_team","description":"Delegate independent implementation as one batch. Each accepted writer starts from the same Git snapshot in its own worktree. Give each a unique name, a task, and disjoint project-relative files or folders. Where the request already states a part's requirements, set attach_request and Orochi gives every assignment the user's message word for word: then name the part in a line or two and add only what the message does not say (interfaces you settled, facts from the code). Do not attach a message that holds a secret; write a self-contained task instead. Omit shared files and dependent work. Put only short, relevant, non-secret constraints shared by all assignments in constraints. Relay later corrections directly to affected teammates with send_message, without expanding their assigned paths. Use queue=true to let Orochi fill free seats automatically. Check started, queued and deferred. Never reissue queued work. Get its actual workspace_id from list_work when it reports. Integrate only after each report arrives.",
         "inputSchema":{"type":"object","required":["assignments"],"additionalProperties":false,
-            "properties":{"attach_request":{"type":"boolean","description":"Give every assignment the user's message word for word, instead of copying requirements into each task."},"constraints":{"type":"string","maxLength":1000,"description":"Optional shared requirements or user corrections relevant to every assignment. Summarize them without secrets or conversation history."},"assignments":{"type":"array","minItems":1,"maxItems":MAX_TEAM-1,"items":{
+            "properties":{"queue":{"type":"boolean","description":"Keep excess work queued and launch it in order as writers finish."},"attach_request":{"type":"boolean","description":"Give every assignment the user's message word for word, instead of copying requirements into each task."},"constraints":{"type":"string","maxLength":1000,"description":"Optional shared requirements or user corrections relevant to every assignment. Summarize them without secrets or conversation history."},"assignments":{"type":"array","minItems":1,"maxItems":MAX_TEAM-1,"items":{
                 "type":"object","additionalProperties":false,"required":["name","title","task","paths"],
                 "properties":{
                     "name":{"type":"string","pattern":"^[a-z0-9-]{1,24}$"},
@@ -132,6 +134,39 @@ fn proposal(arguments: &Value) -> Result<Team> {
     Ok(team)
 }
 
+/// Only a lead's explicit, validated assignments can run. Board text, unasked
+/// tasks and old plans are never replayed as instructions to a worker.
+pub(super) fn dispatch(arguments: &Value) -> Result<Value> {
+    let mut batch = arguments["dispatch"].clone();
+    ensure!(batch.is_object(), "dispatch must be a team proposal");
+    batch["queue"] = true.into();
+    let team = proposal(&batch)?;
+    let mut saved = arguments.clone();
+    saved.as_object_mut().unwrap().remove("dispatch");
+    let plan = crate::chat::manager::Manager::default().set_plan(&saved)?;
+    let mut seen = std::collections::BTreeSet::new();
+    for a in team.assignments {
+        let title = a.title.trim();
+        let mut matches = plan
+            .plan
+            .iter()
+            .enumerate()
+            .filter(|(_, step)| step.as_str() == title);
+        let (index, _) = matches
+            .next()
+            .context("each assignment title must match an open plan step")?;
+        ensure!(
+            matches.next().is_none() && seen.insert(title.to_lowercase()),
+            "each assignment must name one unique step"
+        );
+        ensure!(
+            matches!(plan.status_of(index), "todo" | "doing"),
+            "only todo and doing steps can be dispatched"
+        );
+    }
+    Ok(batch)
+}
+
 impl Mailbox {
     pub fn request_team(&self, peer: &str, arguments: &Value) -> Result<Vec<(String, String)>> {
         let team = proposal(arguments)?;
@@ -145,7 +180,7 @@ impl Mailbox {
         )?;
         for a in team.assignments {
             let id = self.request_agent_workspace(peer, &a.name, &a.title, &a.task, true)?;
-            let payload = json!({"batch":batch,"paths":a.paths,"role":a.role,"difficulty":a.difficulty,"attach_request":team.attach_request,"constraints":team.constraints});
+            let payload = json!({"batch":batch,"queue":team.queue,"paths":a.paths,"role":a.role,"difficulty":a.difficulty,"attach_request":team.attach_request,"constraints":team.constraints});
             transaction.execute(
                 "UPDATE agent_requests SET payload=?2 WHERE id=?1",
                 params![id, payload.to_string()],
@@ -162,13 +197,14 @@ pub(super) fn launch(mailbox: &Mailbox, peer: &str, arguments: &Value) -> Result
     let deadline = Instant::now() + FINISH_WAIT;
     let mut started = vec![];
     let mut deferred = vec![];
+    let mut queued = vec![];
     for (requested, id) in pending {
         loop {
             let decision = mailbox.agent_request(&id)?;
             if let Some((_, Some(reason), _)) = &decision
                 && let Some(why) = reason.strip_prefix(super::QUEUED)
             {
-                deferred.push(json!({"name":requested,"waiting":why}));
+                queued.push(json!({"name":requested,"waiting":why}));
                 break;
             }
             if let Some((state, reason, name)) = decision
@@ -202,7 +238,11 @@ pub(super) fn launch(mailbox: &Mailbox, peer: &str, arguments: &Value) -> Result
             std::thread::sleep(Duration::from_millis(100));
         }
     }
-    Ok(json!({"started":started,"deferred":deferred}))
+    let mut response = json!({"started":started,"deferred":deferred});
+    if !queued.is_empty() {
+        response["queued"] = queued.into();
+    }
+    Ok(response)
 }
 
 #[derive(serde::Deserialize)]
@@ -287,4 +327,24 @@ pub(super) fn finish(
         }
         std::thread::sleep(Duration::from_millis(100));
     }
+}
+
+#[test]
+fn dispatch_requires_unique_open_steps_and_disjoint_outputs() {
+    let assignment =
+        json!({"name":"worker","title":"Build","task":"Build and check","paths":["src/build"]});
+    let mut args = json!({"plan":["[todo] Build"],"dispatch":{"assignments":[assignment.clone()]}});
+    assert_eq!(dispatch(&args).unwrap()["queue"], true);
+    for invalid in [
+        json!(["[done] Build"]),
+        json!(["Refactor"]),
+        json!(["Build", "Build"]),
+        json!([{"step":"Build","status":"blocked"}]),
+    ] {
+        args["plan"] = invalid;
+        assert!(dispatch(&args).is_err());
+    }
+    args["plan"] = json!(["Build", "Test"]);
+    args["dispatch"]["assignments"] = json!([assignment,{"name":"other","title":"Test","task":"test","paths":["src/build/test.rs"]}]);
+    assert!(dispatch(&args).is_err());
 }

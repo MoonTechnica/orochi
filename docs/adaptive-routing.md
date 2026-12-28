@@ -343,9 +343,13 @@ Just typing a prompt into `orochi` (or `orochi chat`) goes as far as collaborati
 
 Classification happens once per turn. That one result is used for the escalation decision, the phase split and routing alike (it is passed as `RunOptions::descriptor`, so the scheduler never reclassifies the decorated text).
 
-### One session first
+### Scheduling independent work
 
-At the `standard` and `persistent` levels a request is carried by one session. Before it writes anything it lists the parts with the lines each will take, and divides the work itself, with one `start_team` call, only where two or more parts are about 500 lines or more, they touch different files and wait on nothing but a short interface, and the whole is some 2,500 lines or more. At the `persistent` level it sizes each next stage the same way. Phases (`/team`, the `thorough` level) are the exception.
+At the `standard` and `persistent` levels the lead identifies outputs that can be implemented and checked independently. It settles shared interfaces and reconsiders the division as dependencies clear. Small or tightly coupled changes stay together. The lead can send a wave using `set_plan.dispatch` (one unique open step per assignment) or `start_team` with `queue=true`. Only explicit assignments with validated paths and instructions start writers. Plan labels alone cannot start a session.
+
+Writers share the batch snapshot in separate worktrees. At capacity the root host keeps overflow in order, automatically in persistent work. Each admission rechecks limits. `list_work` distinguishes queued assignments from reports ready for review. Stopping the team withdraws its pending assignments too. The lead reviews and integrates each result and verifies the combined change. An isolated writer can request one replacement with `OROCHI_HANDOFF` before edits or `OROCHI_CONTINUE` after partial edits. The replacement continues in the same worktree subject to routing and retry limits. An exhausted incomplete attempt stays available for review.
+
+### Earlier measurements
 
 Measured 2026-12-23, Claude only, hidden checks run afterwards. **One trial per figure**; several figures are trials of successive builds, the last of them on a morning when Claude Code itself took 13 to 54 s to answer one word. Orochi chose Sonnet at `medium` for everything but the shop, which it read as subtle and gave Opus. Orochi's prices are estimates from its token counts.
 

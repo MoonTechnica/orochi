@@ -85,6 +85,7 @@ def mailbox_tools():
     sublead = ["start_agent", "finish_workspace", "start_team"]
     if names[:1] == ["list_peers"]:
         assert names[4:10] == ["post", "read_channel", "read_thread", "share_file", "show", "react"], names
+        assert names[10:13] == ["list_artifacts", "read_artifact", "save_artifact"], names
     team = ["list_work", "stop_agent"]
     link = ["list_projects", "message_project"]
     schedule = ["schedule", "list_schedules", "cancel_schedule", "pause_schedule", "resume_schedule"]
@@ -98,7 +99,7 @@ def mailbox_tools():
     workspace = ["orochi_workspace", "orochi_conversation"]
     ranks += [[*r, *workspace, *writes] for r in ranks
               for writes in ([], ["orochi_action", "find_project_templates", "start_project"])]
-    assert names[10:] in [*ranks, *[[*r, *link] for r in ranks]], names
+    assert names[13:] in [*ranks, *[[*r, *link] for r in ranks]], names
 
     def tool(tool_name, *, expect_error=False, **arguments):
         reply = rpc("tools/call", {"name": tool_name, "arguments": arguments})["result"]
@@ -467,11 +468,18 @@ def parallel_implementation(text, count):
         return
     proc, tool = mailbox_tools()
     attach = bool(os.environ.get("MOCK_ATTACH"))
-    started_team = tool("start_team", constraints="Cargo checks are centralized.",
+    proposal = dict(constraints="Cargo checks are centralized.",
                         **({"attach_request": True} if attach else {}), assignments=[
         {"name":f"unit-{i}", "title":f"Implement module {i}", "task":f"Implement the independent part {i} in helper-unit-{i}.txt",
          **({"difficulty": "hard" if i else "routine"} if attach else {}),
          "role":"engineer", "paths":[f"helper-unit-{i}.txt"]} for i in range(count)])
+    if os.environ.get("MOCK_PLAN_DISPATCH"):
+        steps = [{"step": a["title"], "status": "todo"} for a in proposal["assignments"]]
+        saved = tool("set_plan", plan=steps, dispatch=proposal)
+        assert saved["saved"], saved
+        started_team = saved["dispatch"]
+    else:
+        started_team = tool("start_team", **proposal)
     (evidence / "started.json").write_text(json.dumps(started_team))
     expected = len(started_team["started"])
     while len(list(evidence.glob("writer-*"))) < expected or not (evidence / "review").exists():
@@ -493,7 +501,18 @@ def parallel_implementation(text, count):
             {"name": row["name"], "workspace_id": row["workspace_id"]},
         ])["results"][0]
         assert working["status"] == "refused" and "still running" in working["error"], working
+    if os.environ.get("MOCK_PLAN_DISPATCH"):
+        (root / "after-snapshot").write_text("lead edit")
     (evidence / "release").touch()
+    if os.environ.get("MOCK_PLAN_DISPATCH"):
+        while True:
+            listing = tool("list_work")
+            ready = [row for row in listing["workspaces"] if row.get("workspace_id")]
+            if len(ready) == count:
+                started_team["started"] = ready
+                break
+            assert time.monotonic() < deadline, listing
+            time.sleep(0.15)
     while tool("list_work")["helpers"]:
         assert time.monotonic() < deadline
         time.sleep(0.1)
@@ -601,6 +620,10 @@ def isolated_handoff(request):
             implementation = "// implementation delivered\n"
             if "Use BETA for the error result." in text:
                 implementation = "// BETA\n"
+            if os.environ.get("MOCK_HANDOFF_EDIT") == "partial" and surrenders:
+                implementation = "// partial\n"
+            elif (root / "implementation.rs").exists() and not surrenders:
+                implementation = (root / "implementation.rs").read_text() + implementation
             (root / "implementation.rs").write_text(implementation, encoding="utf-8")
         dirty = subprocess.check_output(["git", "status", "--porcelain"], cwd=root, text=True)
         with (evidence / "worker.jsonl").open("a", encoding="utf-8") as log:

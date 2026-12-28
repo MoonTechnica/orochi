@@ -480,6 +480,35 @@ const WORDS = {
     "Show the team": "チームを表示",
     "Show the work": "作業を表示",
     "Show changes": "変更を表示",
+    "Ticket details": "チケット詳細",
+    "Assignee": "担当",
+    "Working now": "現在作業中",
+    "waiting for a free member": "担当者の空き待ち",
+    "Unassigned": "未割り当て",
+    "Copy title": "タイトルをコピー",
+    "Copy tickets in this column": "この列のチケットをコピー",
+    "Import GitHub issue": "GitHub Issue を取り込む",
+    "On board": "登録済み",
+    "Projects unavailable": "Projects を取得できません",
+    "Share": "共有",
+    "You": "あなた",
+    "Open a local project to use Artifact.": "ローカルのプロジェクトを開いてください。",
+    "New document": "新規作成",
+    "Import file": "取り込み",
+    "Document title": "資料のタイトル",
+    "Write or paste content": "本文を入力または貼り付け",
+    "Share with projects": "プロジェクトと共有",
+    "Shared projects can read this document and future edits.": "共有先では今後の更新も含めて閲覧できます。",
+    "Revoke sharing": "共有解除",
+    "Shared with this project": "共有された資料・閲覧のみ",
+    "Search title, project or author": "タイトル・プロジェクト・作成者で検索",
+    "Keep project knowledge here, outside Git.": "チームの資料を Git の外に保存できます。",
+    "Visible to this project. Saved outside Git.": "このプロジェクト内で共有し、Git の外に保存します。",
+    "Maximum file size is 1 MiB.": "ファイルの上限は 1 MiB です。",
+    "Delete document?": "資料を削除しますか？",
+    "Plain text": "テキスト",
+    "Copy board": "ボードをコピー",
+    "Show all assignees": "全担当者を表示",
     "Show the board": "ボードを表示",
     Board: "ボード",
     "To do": "未着手",
@@ -1076,6 +1105,16 @@ const WORDS = {
     "Sign-in opens in Terminal: the CLI opens a browser and takes the result at the keyboard.":
       "サインインはターミナルで開きます。CLI がブラウザを開き、結果をキーボードで受け取ります。",
     Sandbox: "サンドボックス",
+    "Last checked": "最終確認",
+    "Gateway": "ゲートウェイ",
+    "Forwarded ports": "転送ポート",
+    "IP address": "IPアドレス",
+    "Disabled": "無効",
+    "Enabled": "有効",
+    "Environment": "実行環境",
+    "Container": "コンテナ",
+    "Sandbox settings": "サンドボックス設定",
+    "Remote": "リモート",
     "Set up": "セットアップ",
     "Setting up the sandbox host, then the sandbox (several minutes the first time)…":
       "サンドボックスのホストを準備してから作成しています（初回は数分かかります）…",
@@ -4791,6 +4830,7 @@ const ICONS = {
   x: ["M18 6 6 18", "m6 6 12 12"],
   minus: ["M5 12h14"],
   ellipsis: ["circle:12,12,1", "circle:19,12,1", "circle:5,12,1"],
+  github: ["M9 22v-3.5c-3 .8-4-.6-4.7-2-.4-.8-1.1-1.2-1.8-1.5", "M15 22v-3.5c0-1-.3-2-1-2.5 4-.5 7-2 7-7 0-1.6-.6-3-1.6-4 .2-.9.2-2.1-.4-3.2-1.4 0-3 .8-4 1.5a14 14 0 0 0-6 0C8 2.6 6.4 1.8 5 1.8 4.4 3 4.4 4.1 4.6 5A5.8 5.8 0 0 0 3 9c0 5 3 6.5 7 7-.7.5-1 1.5-1 2.5"],
   "circle-dot": ["circle:12,12,10", "circle:12,12,1"],
   alert: ["circle:12,12,10", "M12 8v4", "M12 16h.01"],
   check: ["M20 6 9 17l-5-5"],
@@ -6442,9 +6482,88 @@ el("setup-go").addEventListener("click", async () => {
 // the background (`sandbox_job`), and this screen follows its output, so a long image build
 // neither freezes the window nor has a second implementation here.
 
+/// The side pane follows just the selected sandbox, independently of conversation updates.
+let sideSandbox = null;
+function showSandbox(where, root) {
+  const panel = el("side-sandbox");
+  if (!where?.name || where.mode === "host") {
+    if (!sideSandbox && panel.hidden) return;
+    sideSandbox = null;
+    panel.hidden = true;
+    panel.open = false;
+    panel.replaceChildren();
+    return;
+  }
+  const key = JSON.stringify([root, where.name, where.mode, where.tier, where.docker]);
+  if (sideSandbox?.key === key) return;
+  panel.open = false;
+  panel.hidden = false;
+  const summary = text("summary");
+  const name = text("strong", null, where.name);
+  name.title = where.name;
+  const status = text("span", "sandbox-health", t(PEER ? "Remote" : "Checking"));
+  status.setAttribute("role", "status");
+  summary.append(text("span", null, t("Sandbox")), name, status);
+  const facts = text("dl");
+  const actions = text("div", "sandbox-tools");
+  const refresh = sandboxAction("Refresh", () => readSandbox());
+  const stamp = text("span");
+  if (!PEER) actions.append(stamp, refresh, sandboxAction("Sandbox settings", () => openPanel("sandboxes")));
+  panel.replaceChildren(summary, facts, actions);
+  sideSandbox = { key, where, facts, status, refresh, stamp, next: 0 };
+  panel.ontoggle = () => {
+    if (panel.open && sideSandbox && performance.now() - sideSandbox.last > 5000) void readSandbox();
+  };
+  drawSandboxFacts(sideSandbox);
+  void readSandbox();
+}
+
+function drawSandboxFacts({ where, facts }, view, project) {
+  const rows = [];
+  const add = (label, value) => rows.push(text("dt", null, t(label)), text("dd", null, value));
+  const tier = (project?.tier || where.tier || where.mode) === "vm" ? "VM" : t("Container");
+  add("Environment", tier);
+  if (where.mode === "runner") add("Agents", t("This computer"));
+  if (view?.client === "lima") add("Host VM", t(view.vm?.toLowerCase() || "not created"));
+  if (view?.client === "incus") add("Host", t(view.local ? "Local Incus host" : "Incus host elsewhere"));
+  add("Docker", t((project?.docker ?? where.docker) ? "Enabled" : "Disabled"));
+  if (project?.status === "running" && view.reachable) {
+    if (project.address) add("IP address", project.address);
+    if (project.focused?.length) add("Forwarded ports", project.focused.map(port => "localhost:" + port).join(", "));
+    if (project.url) add("Gateway", project.url);
+  }
+  facts.replaceChildren(...rows);
+}
+
+async function readSandbox() {
+  const current = sideSandbox;
+  if (!current || PEER || current.refresh.disabled) return;
+  current.refresh.disabled = true;
+  let view;
+  try {
+    view = await invoke("sandboxes", { project: current.where.name });
+  } catch {
+    // A failed read must not leave a green indicator or an old address behind.
+  }
+  if (sideSandbox !== current) return;
+  const project = view?.projects?.find(p => p.name === current.where.name);
+  const stopped = view?.client === "lima" && view.vm === "Stopped";
+  const status = stopped ? "stopped" : !view?.reachable ? "unreachable" : project?.status || "missing";
+  current.status.dataset.state = status;
+  setText(current.status, t(status) + (project?.busy ? " · " + t("working…") : ""));
+  drawSandboxFacts(current, view, project);
+  current.refresh.disabled = false;
+  current.last = performance.now();
+  current.next = current.last + (project?.busy ? 5000 : 30000);
+  current.stamp.textContent = new Date().toLocaleTimeString();
+  current.stamp.title = t("Last checked");
+}
+
 /// Says in the thread's header where its agents run, and opens the screen that changes it.
 async function drawPlace(root) {
   const head = el("thread-where");
+  const selected = state.thread;
+  const workspace = state.workspace;
   let where = null;
   if (root) {
     try {
@@ -6453,7 +6572,9 @@ async function drawPlace(root) {
       where = null;
     }
   }
-  if (!where || where.mode === "host") return;
+  if (selected !== state.thread || workspace !== state.workspace) return;
+  showSandbox(where, root);
+  if (!where?.name || where.mode === "host") return;
   const pill = document.createElement(PEER ? "span" : "button");
   if (!PEER) pill.type = "button";
   pill.className = "place-pill";
@@ -9392,7 +9513,7 @@ const DONE_SHOWN = 4;
 const BOARD_WIDE = 640;
 const board = {
   thread: null, drawn: null, data: null, working: false, sign: "", stale: false,
-  cards: new Map(), frame: null, open: new Set(), allDone: false, adding: false, editing: null,
+  cards: new Map(), frame: null, detail: null, allDone: false, adding: false, editing: null,
   sending: false, dragged: 0, narrow: null, only: null,
 };
 const boardShown = () => !el("pane-board").hidden;
@@ -9403,7 +9524,8 @@ const boardTab = () => [...document.querySelectorAll(".tab")].find((tab) => tab.
 function drawBoard(thread, team) {
   const data = team.board || { tickets: [] };
   if (board.thread !== thread.thread.id) {
-    Object.assign(board, { thread: thread.thread.id, open: new Set(), allDone: false, adding: false, editing: null, only: null });
+    if (state.panel === "ticket" || state.panel === "board-issues") closePanel();
+    Object.assign(board, { thread: thread.thread.id, detail: null, allDone: false, adding: false, editing: null, only: null });
   }
   board.data = data;
   board.working = thread.thread.status === "working";
@@ -9420,9 +9542,12 @@ function drawBoard(thread, team) {
 
 /// The owner of a ticket as the channel knows it: a face and the name the person calls it.
 const ticketOwner = (x) => (x.owner ? (state.members || []).find((m) => lowered(m.name) === lowered(x.owner)) : null);
-/// Whose a ticket is, for counting by person: a member, the person, or the lead. A part of a
-/// divided turn is nobody's until a member has it.
-const ticketHolder = (x) => (x.owner ? lowered(x.owner) : x.by === "you" ? "you" : x.by === "part" ? "" : "lead");
+/// Creating a task does not assign it to its author.
+function ticketHolder(x) {
+  if (x.owner) return lowered(x.owner);
+  if (x.by === "you" || x.by === "part" || x.id.startsWith("w:") || x.queued) return "(unassigned)";
+  return "lead";
+}
 /// Whoever left the team with all they held done is one row among the holders, not one each:
 /// a long conversation had listed every member it ever had.
 const LEFT = "(left)";
@@ -9447,7 +9572,7 @@ function paintBoard() {
     return member ? [member.agent, member.provider, member.model, memberLabel(x.owner)] : null;
   });
   board.gone = goneHolders(data);
-  const sign = JSON.stringify([board.thread, data, faces, board.working, [...board.open], board.allDone,
+  const sign = JSON.stringify([board.thread, data, faces, board.working, board.allDone,
     board.adding, board.editing, board.only, minute, [...board.gone]]);
   if (sign === board.sign) return;
   board.sign = sign;
@@ -9479,7 +9604,7 @@ function paintBoard() {
     lane.more.hidden = !hidden && !(status === "done" && board.allDone && tickets.length > DONE_SHOWN);
     setText(lane.more, hidden ? `${t("Show all")} (${hidden + DONE_SHOWN})` : t("Show fewer"));
     const nodes = tickets.map((x) => {
-      const own = JSON.stringify([x, faces[data.tickets.indexOf(x)], board.open.has(x.id), board.editing === x.id, minute]);
+      const own = JSON.stringify([x, faces[data.tickets.indexOf(x)], board.editing === x.id, minute]);
       const had = board.cards.get(x.id);
       // One being reworded is left alone whatever arrives: the words typed are in it.
       const card = had && (had.sign === own || (board.editing === x.id && had.editing)) ? had
@@ -9491,6 +9616,7 @@ function paintBoard() {
     arrange(lane.cards, nodes);
   }
   board.cards = kept;
+  if (state.panel === "ticket") drawTicket();
   boardPeople(frame, data);
   boardMoves(frame, data);
   for (const [id, card] of kept) {
@@ -9533,14 +9659,42 @@ function boardFrame() {
   wide.append(drawn("columns"));
   wide.title = t("Widen the board, or put it back");
   wide.setAttribute("aria-label", wide.title);
-  wide.addEventListener("click", () => {
+  const resizeBoard = () => {
     if (widthOf("right") >= BOARD_WIDE) return setWidth("right", board.narrow);
     board.narrow = widths.right;
     // Room for the four lanes, and the conversation keeps more than its narrowest column.
     const room = (window.innerWidth || 1440) - widthOf("left") - 520;
     setWidth("right", Math.max(BOARD_WIDE + 40, Math.min(880, room)));
-  });
-  head.append(progress, add, wide);
+  };
+  wide.addEventListener("click", resizeBoard);
+  const github = text("button", "board-wide board-github");
+  github.append(drawn("github"));
+  github.title = t("Import GitHub issue");
+  github.setAttribute("aria-label", github.title);
+  github.addEventListener("click", importIssues);
+  head.append(progress, github, add, wide);
+
+  menuOn(host, (event) => {
+    if (systemMenu(event.target)) return [];
+    const status = event.target?.closest?.(".lane")?.dataset.status;
+    const tickets = board.data.tickets.filter(x => !status || x.status === status);
+    return [
+      { key: "add", label: "Add a task of your own", icon: "plus", run: () => {
+        board.adding = true;
+        paintBoard();
+        boardComposer().field.focus?.();
+      } },
+      { key: "issues", label: "Import GitHub issue", icon: "github", run: importIssues },
+      { key: "wide", label: "Widen the board, or put it back", icon: "columns", run: resizeBoard },
+      board.only && { key: "clear", label: "Show all assignees", run: () => { board.only = null; paintBoard(); } },
+      !lanes.done.more.hidden && { key: "more", label: board.allDone ? "Show fewer" : "Show all", run: () => {
+        board.allDone = !board.allDone;
+        paintBoard();
+      } },
+      tickets.length > 0 && { key: "copy", label: status ? "Copy tickets in this column" : "Copy board", icon: "copy",
+        run: () => copyText(tickets.map(x => [ticketStatus(x.status), x.title, assignee(x)].join(" · ")).join("\n")) },
+    ];
+  }, { selectable: true });
 
   const next = text("div", "board-next");
   next.append(text("span", "label", t("next")));
@@ -9615,7 +9769,7 @@ function boardPeople(frame, data) {
       key: row.key,
       face: who ? [who.agent, who.provider, who.model] : null,
       name: row.key === LEFT ? t("{n} left the team").replace("{n}", board.gone.size)
-        : row.key === "you" ? t("you") : row.key === "lead" ? t("lead") : member ? memberLabel(row.owner) : row.owner,
+        : row.key === "(unassigned)" ? t("Unassigned") : row.key === "lead" ? t("lead") : member ? memberLabel(row.owner) : row.owner,
       now: now ? (now.live && now.doing) || now.title : "",
       stuck: Boolean(now && now.status === "blocked"),
       tally: LANES.map(([status]) => count(status)),
@@ -9677,7 +9831,7 @@ function boardMoves(frame, data) {
     if (who) node.append(text("span", "who", who));
     node.append(text("span", "when", when));
     node.addEventListener("click", () => {
-      board.open.add(id);
+      openTicket(id);
       if (status === "done") board.allDone = true;
       paintBoard();
       board.cards.get(id)?.node.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
@@ -9717,33 +9871,170 @@ function boardNotes(frame, data) {
   frame.notes.hidden = !sections.length;
 }
 
-function ticketNode(x) {
+function assignee(x) {
+  if (x.owner) return ticketOwner(x) ? memberLabel(x.owner) : x.owner;
+  return ticketHolder(x) === "lead" ? t("lead") : t("Unassigned");
+}
+
+const ticketStatus = (status) => t(LANES.find(([key]) => key === status)?.[1] || status);
+
+function openTicket(id) {
+  board.issueBox = null;
+  board.detail = id;
+  board.detailSign = null;
+  state.panel = "ticket";
+  el("panel").dataset.kind = "ticket";
+  el("panel-title").textContent = t("Ticket details");
+  drawTicket();
+  if (state.panel === "ticket") el("panel").showModal();
+}
+
+function drawTicket() {
+  const x = board.data.tickets.find(item => item.id === board.detail);
+  if (!x) return closePanel();
+  const sign = JSON.stringify([x, assignee(x), ticketOwner(x)?.model, ticketOwner(x)?.agent]);
+  if (sign === board.detailSign) return;
+  board.detailSign = sign;
+  const body = el("panel-body");
+  const scroll = el("panel").open ? body.scrollTop : 0;
+  body.replaceChildren(ticketNode(x, true));
+  body.scrollTop = scroll;
+}
+
+function issueTitle(x) {
+  return x.issue ? x.title.replace(" [" + x.issue.url + "]", "").trim() || x.title : x.title;
+}
+
+// Import creates an unasked local task. GitHub text never starts a writer.
+async function importIssues() {
+  const thread = board.thread;
+  state.panel = "board-issues";
+  const dialog = el("panel");
+  dialog.dataset.kind = "ticket";
+  el("panel-title").textContent = t("Import GitHub issue");
+  const host = text("div", "board-issues");
+  el("panel-body").replaceChildren(host);
+  dialog.showModal();
+  host.append(text("p", "empty", "GitHub…"));
+  try {
+    const data = await invoke("board_issues", { thread, link: null });
+    if (thread !== board.thread || state.panel !== "board-issues") return;
+    host.replaceChildren(text("strong", null, data.repository));
+    if (!data.issues.length) host.append(text("p", "empty", t("No open issues.")));
+    let saving = false;
+    for (const issue of data.issues) {
+      const linked = () => board.data.tickets.find(x => x.issue?.url === issue.url);
+      const button = text("button", "board-issue");
+      button.append(drawn("github"), text("span", null, "#" + issue.number + " " + issue.title));
+      if (linked()) button.append(text("small", null, t("On board")));
+      button.addEventListener("click", async () => {
+        if (thread !== board.thread || saving) return;
+        const existing = linked();
+        if (existing) {
+          closePanel();
+          return openTicket(existing.id);
+        }
+        saving = true;
+        try {
+          await invoke("task_add", { thread, title: issue.title + " [" + issue.url + "]" });
+          if (host.parentNode === el("panel-body") && state.panel === "board-issues" && board.thread === thread) closePanel();
+          await refresh(false);
+        } catch (e) { report(e.message || String(e)); }
+        finally { saving = false; }
+      });
+      host.append(button);
+    }
+  } catch (e) { host.replaceChildren(text("p", "empty", e.message || String(e))); }
+}
+
+function linkedIssue(x) {
+  const { url, number, repository } = x.issue;
+  const thread = board.thread;
+  // Live progress redraws the ticket. Only a fresh opening or Refresh contacts GitHub.
+  if (board.issueBox?.url === url && board.issueBox.title === x.title) return board.issueBox.node;
+  const box = text("div", "ticket-issue");
+  board.issueBox = { url, title: x.title, node: box };
+  const head = text("strong", null, repository + " #" + number);
+  const info = text("div");
+  const refreshIssue = text("button", "link", t("Refresh"));
+  const open = text("button", "link", t("Open on GitHub"));
+  open.hidden = true;
+  open.addEventListener("click", () => call("open_issue", { root: state.cwd, number }));
+  const load = async () => {
+    refreshIssue.disabled = true;
+    info.textContent = "GitHub…";
+    open.hidden = true;
+    try {
+      const { issues, projects } = await invoke("board_issues", { thread, link: url });
+      const issue = issues[0];
+      info.replaceChildren(text("div", null, [t(issue.state === "open" ? "Open issue" : "Closed issue"),
+        ...issue.assignees.map(name => "@" + name)].join(" · ")));
+      if (issue.title !== issueTitle(x)) info.append(text("div", null, issue.title));
+      if (projects == null) info.append(text("small", null, t("Projects unavailable")));
+      else for (const project of projects) info.append(text("div", null, "Projects · " + project));
+      open.hidden = PEER;
+    } catch (e) { info.textContent = e.message || String(e); }
+    finally { refreshIssue.disabled = false; }
+  };
+  refreshIssue.addEventListener("click", load);
+  box.append(head, info, refreshIssue, open);
+  load();
+  return box;
+}
+
+function ticketDetails(x) {
+  const details = text("div", "ticket-details");
+  const when = x.at ? " · " + new Date(x.at).toLocaleString() : "";
+  details.append(text("strong", null, ticketStatus(x.status) + when));
+  if (x.live) details.append(text("span", "ticket-live", t("Working now")));
+  if (x.behind) details.append(text("p", null, t(x.behind === "ended"
+    ? "Its owner is no longer working and the lead has not moved this step. The lead is told at its next turn."
+    : "It still says under way and nobody is at work. The lead is told at its next turn.")));
+  if (x.issue) details.append(linkedIssue(x));
+  if (x.checklist?.length) {
+    details.append(text("div", "ticket-heading", t("Its own checklist")));
+    for (const [status, title] of x.checklist) {
+      const row = text("div", "ticket-step");
+      row.dataset.status = status;
+      row.append(text("span", null, ticketStatus(status)), text("span", null, title));
+      details.append(row);
+    }
+  }
+  return details;
+}
+
+function ticketNode(x, open = false) {
   const mine = x.by === "you";
-  const open = board.open.has(x.id);
   const node = text("article", "ticket");
   node.dataset.id = x.id;
   node.dataset.by = x.by;
   node.dataset.status = x.status;
   if (x.live) node.dataset.live = "true";
   if (open) node.dataset.open = "true";
-  if (mine) node.dataset.mine = "true";
-  node.tabIndex = 0;
+  if (mine && !open) node.dataset.mine = "true";
+  if (!open) {
+    node.tabIndex = 0;
+    node.setAttribute("aria-haspopup", "dialog");
+  }
   if (board.editing === x.id) node.append(ticketEditor(x));
-  else node.append(text("div", "ticket-title", x.title));
+  else node.append(text("div", "ticket-title", issueTitle(x)));
   if (x.live && x.doing) node.append(text("div", "ticket-doing", x.doing));
+  if (x.queued && x.note !== "waiting for a free member") node.append(text("div", "ticket-note", t("waiting for a free member")));
   if (x.note && x.by !== "part") node.append(text("div", "ticket-note", t(x.note)));
 
   const meta = text("div", "ticket-meta");
   const member = ticketOwner(x);
-  if (member || x.owner) {
-    const who = text("span", "who");
-    if (member) who.append(face(member.agent, member.provider, member.model));
-    who.append(text("span", "name", member ? memberLabel(x.owner) : x.owner));
-    meta.append(who);
-  } else if (mine) {
-    const who = text("span", "who");
-    who.append(drawn("you", "glyph"), text("span", "name", t("you")));
-    meta.append(who);
+  const who = text("span", "who");
+  who.title = assignee(x);
+  who.append(text("span", null, t("Assignee")));
+  if (member) who.append(face(member.agent, member.provider, member.model));
+  who.append(text("span", "name", who.title));
+  meta.append(who);
+  if (x.issue) {
+    const link = text("span", "chip github-issue");
+    link.title = x.issue.url;
+    link.append(drawn("github"), text("span", null, "#" + x.issue.number));
+    meta.append(link);
   }
   if (x.task) meta.append(text("span", "chip", `#${x.task}`));
   if (x.by === "part") meta.append(text("span", "chip", x.wave === null || x.wave === undefined ? x.note : `${x.note} · ${t("wave")} ${x.wave + 1}`));
@@ -9775,12 +10066,14 @@ function ticketNode(x) {
   node.append(meta);
 
   if (open && board.editing !== x.id) {
+    node.append(ticketDetails(x));
     const acts = text("div", "ticket-acts");
     const act = (label, run, klass) => {
       const button = text("button", klass || null, t(label));
       button.type = "button";
       button.addEventListener("click", (event) => {
         event.stopPropagation?.();
+        closePanel();
         run(event);
       });
       acts.append(button);
@@ -9790,34 +10083,34 @@ function ticketNode(x) {
       act("Move", (event) => openMenu(event, ticketMenu(x).slice(0, LANES.length + 1)));
       act("Edit", () => editTask(x));
       act("Delete", () => removeTask(x), "danger");
-    } else if (member) {
+    }
+    if (member) {
       act("Open its thread", () => showMember(member.name));
     }
     if (acts.childNodes.length) node.append(acts);
   }
 
-  const toggle = () => {
-    if (board.editing === x.id) return;
-    if (board.open.has(x.id)) board.open.delete(x.id);
-    else board.open.add(x.id);
-    paintBoard();
+  if (open) return node;
+  const show = () => {
+    if (!board.editing) openTicket(x.id);
   };
   node.addEventListener("click", () => {
     // Letting go of a ticket that was carried is not a press, and neither is selecting its words.
     if (Date.now() - board.dragged < 400 || selecting()) return;
-    toggle();
+    show();
   });
   node.addEventListener("keydown", (event) => {
     if (event.target !== node || (event.key !== "Enter" && event.key !== " ")) return;
     event.preventDefault?.();
-    toggle();
+    show();
   });
-  if (mine) {
-    menuOn(node, () => ticketMenu(x));
-    node.addEventListener("pointerdown", (event) => carryTicket(node, x, event));
-  } else if (member) {
-    menuOn(node, () => [{ key: "thread", label: "Open its thread", icon: "message", run: () => showMember(member.name) }], { selectable: true });
-  }
+  menuOn(node, (event) => systemMenu(event.target) ? [] : [
+    { key: "details", label: "Ticket details", icon: "columns", run: show },
+    member && { key: "thread", label: "Open its thread", icon: "message", run: () => showMember(member.name) },
+    { key: "copy", label: "Copy title", icon: "copy", run: () => copyText(x.title) },
+    ...(mine ? ["sep", ...ticketMenu(x)] : []),
+  ], { selectable: true });
+  if (mine) node.addEventListener("pointerdown", (event) => carryTicket(node, x, event));
   return node;
 }
 
@@ -9829,7 +10122,7 @@ function ticketMenu(x) {
       key: `to-${status}`, label, icon: glyph, on: x.status === status, run: () => moveTask(x, status),
     })),
     "sep",
-    { key: "ask", label: "Ask the team", icon: "message", run: () => askTask(x) },
+    ...(x.status === "todo" || !x.asked ? [{ key: "ask", label: "Ask the team", icon: "message", run: () => askTask(x) }] : []),
     { key: "edit", label: "Edit", icon: "pencil", run: () => editTask(x) },
     { key: "delete", label: "Delete", icon: "trash", danger: true, run: () => removeTask(x) },
   ];
@@ -9874,7 +10167,6 @@ function ticketEditor(x) {
 }
 function editTask(x) {
   board.editing = x.id;
-  board.open.add(x.id);
   paintBoard();
   const field = board.cards.get(x.id)?.node.querySelectorAll(".ticket-edit")[0];
   field?.focus?.();
@@ -9934,7 +10226,6 @@ async function handOver(thread, x) {
 }
 async function askTask(x) {
   const thread = board.thread;
-  board.open.delete(x.id);
   try {
     await handOver(thread, x);
   } catch (error) {
@@ -9945,6 +10236,8 @@ async function askTask(x) {
 /// Shown where it was put at once; the store says the same a moment later.
 async function moveTask(x, status) {
   if (x.status === status) return;
+  x = board.data.tickets.find(item => item.id === x.id);
+  if (!x) return;
   x.status = status;
   x.at = Date.now();
   paintBoard();
@@ -9953,8 +10246,7 @@ async function moveTask(x, status) {
 }
 async function removeTask(x) {
   const thread = board.thread;
-  board.data.tickets = board.data.tickets.filter((other) => other !== x);
-  board.open.delete(x.id);
+  board.data.tickets = board.data.tickets.filter((other) => other.id !== x.id);
   paintBoard();
   await did("task_delete", { thread, n: x.task });
   refresh(false);
@@ -10825,6 +11117,7 @@ async function openSettings(page) {
 
 function closeSettings() {
   if (!state.settings) return;
+  const checkSandbox = state.settings === "sandboxes";
   state.settings = null;
   el("settings-body").dataset.page = "";
   el("settings").hidden = true;
@@ -10833,6 +11126,10 @@ function closeSettings() {
   el("thread").hidden = state.office;
   el("side").hidden = state.office;
   markPages();
+  if (checkSandbox) {
+    if (sideSandbox) sideSandbox.next = 0;
+    void refresh(true);
+  }
 }
 
 el("settings-close").addEventListener("click", closeSettings);
@@ -10929,7 +11226,7 @@ function drawGeneral(host) {
 async function drawScreen() {
   if (state.settings) return drawSettings();
   // The Issues page is GitHub's answer, read when it is asked for and not on every poll.
-  if (state.panel === "assistant" || state.panel === "issues" || state.panel === "shortcuts") return;
+  if (state.panel === "assistant" || state.panel === "issues" || state.panel === "shortcuts" || state.panel === "ticket" || state.panel === "board-issues") return;
   const host = el(state.panel === "activity" ? "activity-page-body" : "panel-body");
   // The palette is typed into; redrawing it on every refresh would take the typing away.
   if (state.panel === "search" && host.children?.length) return;
@@ -12861,6 +13158,165 @@ async function drawSettingsPage(page, host) {
 // the sidebar is one button that opens it.
 el("settings-btn").addEventListener("click", () => openPanel("settings"));
 
+// A project library, independent of the thread and its checkout.
+let artifactView = null;
+const artifactThread = () => state.workspace ? workspaceId(state.workspace) : state.thread;
+function syncArtifacts() {
+  if (!el("pane-artifact").hidden && artifactThread() !== artifactView?.thread) openArtifacts();
+}
+
+function artifactPreview(doc) {
+  if (doc.format === "markdown") return markdown(doc.body);
+  if (doc.format === "text") return text("pre", "artifact-source", doc.body);
+  // Parse in an inert template. Even a sandboxed iframe can navigate itself
+  // through a refresh directive, so only static document elements survive.
+  const template = document.createElement("template");
+  template.innerHTML = doc.body;
+  const allowed = new Set("div section article header footer main aside nav h1 h2 h3 h4 h5 h6 p span pre code blockquote ol ul li b strong i em u s br hr table thead tbody tfoot tr td th caption style details summary small mark sub sup dl dt dd figure figcaption".split(" "));
+  for (const node of template.content.querySelectorAll("*")) {
+    if (!allowed.has(node.localName)) { node.remove(); continue; }
+    for (const attr of [...node.attributes]) {
+      if (!["class","id","style","colspan","rowspan","open"].includes(attr.name)) node.removeAttribute(attr.name);
+    }
+  }
+  const frame = document.createElement("iframe");
+  frame.setAttribute("sandbox", "");
+  frame.title = doc.title;
+  frame.srcdoc = `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"><style>body{font:15px/1.6 system-ui;padding:12px;overflow-wrap:anywhere}pre{white-space:pre-wrap}</style>` + template.innerHTML;
+  return frame;
+}
+
+function openArtifacts() {
+  const host = el("pane-artifact");
+  const thread = artifactThread();
+  const view = artifactView = { thread };
+  const active = () => view === artifactView && thread === artifactThread();
+  const request = (action, fields = {}) => invoke("artifact", { thread, request: { action, ...fields } });
+  const error = text("p", "artifact-error");
+  error.setAttribute("role","alert");
+  const button = (label, run, klass) => {
+    const b = text("button", klass, t(label));
+    b.type = "button";
+    b.addEventListener("click", async () => {
+      if (!active() || b.disabled) return;
+      error.textContent = "";
+      b.disabled = true;
+      try { await run(); }
+      catch (e) { error.textContent = e.message || String(e); }
+      finally { b.disabled = false; }
+    });
+    return b;
+  };
+  const area = text("div", "artifact-body");
+  const toolbar = text("div", "artifact-bar");
+  host.replaceChildren(toolbar, error, area);
+  if (PEER || !thread) { area.append(text("p","empty",t("Open a local project to use Artifact."))); return; }
+  const render = (...nodes) => {
+    toolbar.replaceChildren(...nodes);
+    area.replaceChildren();
+    host.scrollTop = 0;
+  };
+  const formats = { markdown: "Markdown", html: "HTML", text: t("Plain text") };
+  const back = () => button("Back", list);
+  const summary = doc => text("small", null, [formats[doc.format], doc.project, doc.author === "You" ? t("You") : doc.author, new Date(doc.updated).toLocaleString()].join(" · "));
+  async function list() {
+    const rows = await request("list");
+    if (!active()) return;
+    render(button("New document", () => edit(), "primary"), button("Import file", () => file.click()), button("Refresh", list));
+    const file = document.createElement("input");
+    file.type = "file";
+    file.accept = ".md,.markdown,.html,.htm,.txt";
+    file.hidden = true;
+    file.addEventListener("change", async () => {
+      const f = file.files[0];
+      if (!f) return;
+      if (f.size > 1048576) { error.textContent = t("Maximum file size is 1 MiB."); return; }
+      try {
+        const body = await f.text();
+        if (active()) edit({ title: f.name, format: /\.html?$/i.test(f.name) ? "html" : /\.md$|\.markdown$/i.test(f.name) ? "markdown" : "text", body });
+      } catch (e) { error.textContent = String(e); }
+    });
+    const search = text("input", "artifact-search");
+    search.type = "search";
+    search.placeholder = t("Search title, project or author");
+    const results = text("div", "artifact-list");
+    const draw = () => {
+      results.replaceChildren();
+      for (const doc of rows) {
+        if (!lowered([doc.title,doc.project,doc.author,doc.format].join(" ")).includes(lowered(search.value || ""))) continue;
+        const row = button("", () => read(doc.id), "artifact-row");
+        row.append(text("strong", null, doc.title), summary(doc));
+        if (!doc.owned) row.append(text("small", null, t("Shared with this project")));
+        results.append(row);
+      }
+      if (!results.children.length) results.append(text("p","empty", t(rows.length ? "No matches" : "Keep project knowledge here, outside Git.")));
+    };
+    search.addEventListener("input", draw);
+    area.append(file, search, results);
+    draw();
+  }
+  async function read(id) {
+    const doc = await request("read", { id });
+    if (!active()) return;
+    const key = { id, revision: doc.revision };
+    render(back(), button("Copy", () => copyText(doc.body)), button("Refresh", () => read(id)));
+    if (doc.owned) toolbar.append(button("Edit", () => edit(doc)), button("Delete", async () => {
+      if (await ask({ title: t("Delete document?"), body: doc.title, verb: t("Delete") }) && active()) {
+        await request("delete",key);
+        await list();
+      }
+    }));
+    area.append(text("h3", null, doc.title), summary(doc));
+    if (doc.owned) {
+      const share = text("details","artifact-share");
+      share.append(text("summary",null,t("Share with projects") + " · " + doc.targets.filter(x => x.enabled).length));
+      share.append(text("p",null,t("Shared projects can read this document and future edits.")));
+      for (const target of doc.targets) {
+        const label = target.enabled ? "Revoke sharing" : "Share";
+        const row = text("div", "artifact-bar");
+        row.append(text("span",null,target.name),button(label,async () => {
+          if (!await ask({title:t(label),body:doc.title + " → " + target.name,verb:t(label)}) || !active()) return;
+          await request("share",{...key,project:target.id,enabled:!target.enabled});
+          await read(id);
+        }));
+        share.append(row);
+      }
+      area.append(share);
+    } else area.append(text("p","empty",t("Shared with this project")));
+    area.append(artifactPreview(doc));
+  }
+  function edit(doc = {}) {
+    const title = text("input", "artifact-title");
+    title.placeholder = t("Document title");
+    title.maxLength = 180;
+    title.value = doc.title || "";
+    const format = text("select","artifact-format");
+    for (const [key, label] of Object.entries(formats)) {
+      const opt = text("option",null,label);
+      opt.value = key;
+      format.append(opt);
+    }
+    format.value = doc.format || "markdown";
+    const body = text("textarea","artifact-content");
+    body.placeholder = t("Write or paste content");
+    body.value = doc.body || "";
+    const payload = () => ({ title:title.value.trim(), format:format.value, body:body.value });
+    const preview = text("div", "artifact-preview");
+    const toggle = button("Preview", () => {
+      body.hidden = !body.hidden;
+      toggle.textContent = t(body.hidden ? "Edit" : "Preview");
+      preview.replaceChildren(...(body.hidden ? [artifactPreview(payload())] : []));
+    });
+    render(button("Save", async () => {
+      const result = await request(doc.id ? "update" : "create", doc.id ? {id:doc.id,revision:doc.revision,...payload()} : payload());
+      if (active()) await read(result.id);
+    },"primary"),toggle,button("Cancel", () => doc.id ? read(doc.id) : list()));
+    area.append(title, format, body, preview, text("small",null,t("Visible to this project. Saved outside Git.")));
+    title.focus?.();
+  }
+  list().catch(e => { error.textContent = e.message || String(e); });
+}
+
 function showPane(pane, { draw = true } = {}) {
   for (const other of document.querySelectorAll(".tab")) {
     const on = other.dataset.pane === pane;
@@ -12870,6 +13326,7 @@ function showPane(pane, { draw = true } = {}) {
   // The tree is read when it is looked at, not while it is out of sight.
   if (pane === "files" && draw) drawFiles(true);
   if (pane === "git" && draw) drawGit();
+  if (pane === "artifact") syncArtifacts();
   if (pane === "board" && board.stale) paintBoard();
 }
 for (const tab of document.querySelectorAll(".tab")) {
@@ -16987,7 +17444,7 @@ async function openWorkspace(project) {
 function paneMode(workspace) {
   for (const tab of document.querySelectorAll(".tab")) {
     // The git of a checkout is read with no conversation to ask about; a conversation has its own.
-    tab.hidden = workspace ? !["changes", "files", "git"].includes(tab.dataset.pane) : tab.dataset.pane === "git";
+    tab.hidden = workspace ? !["changes", "files", "git", "artifact"].includes(tab.dataset.pane) : tab.dataset.pane === "git";
   }
   const shown = [...document.querySelectorAll(".tab")].find((tab) => tab.getAttribute("aria-selected") === "true");
   if (workspace && shown?.hidden) showPane("changes");
@@ -17005,9 +17462,11 @@ async function drawWorkspace() {
   // The checkout's own branch, from a conversation that has worked in it, else from the folder.
   const branch = project.threads.find((th) => !th.worktree && th.cwd === project.root)?.branch || project.branch;
   paneMode(true);
+  syncArtifacts();
   const id = workspaceId(ws);
   const view = { thread: { id, project: project.name, branch, cwd: project.root, status: "idle", title: "", worktree: null }, seats: [], items: [], files: [] };
   el("thread-where").textContent = `${project.name} · ${branch || "—"}`;
+  void drawPlace(project.root);
   el("thread-title").textContent = t("Primary checkout");
   el("thread-status").textContent = "";
   el("threads-ctl").hidden = true;
@@ -17911,6 +18370,7 @@ async function refresh(full) {
     el("app").dataset.resident = "false";
     el("app").dataset.brain = "false";
     el("panel-toggle").hidden = true;
+    showSandbox(null);
     el("thread-title").textContent = "Nothing selected";
     el("timeline").replaceChildren(
       text("p", "empty", t("Choose a folder below to start working in it.")),
@@ -17935,6 +18395,7 @@ async function refresh(full) {
   state.where = state.resident ? "" : `${thread.thread.project} · ${thread.thread.branch || "—"}`;
   el("thread-where").textContent = state.where;
   await drawPlace(thread.thread.cwd);
+  if (state.thread !== requestedThread) return;
   // The first message names it; until then it is a conversation you have not started.
   el("thread-title").textContent = state.resident
     ? residentLabel(state.resident.name)
@@ -17981,6 +18442,7 @@ async function refresh(full) {
   drawChanges(thread);
   drawRoom(thread);
   drawBoard(thread, team);
+  syncArtifacts();
   // The tree is read again when a turn in this thread ends, the moment it may have moved; a
   // streaming reply re-reads the conversation many times a second and must not re-read it.
   if (state.tree.thread !== thread.thread.id) state.tree = freshTree(thread.thread.id);
@@ -18376,6 +18838,8 @@ async function refreshAfterLoginReturn() {
 // A quiet tick costs one query over the change feed; the conversation is re-read only when
 // the feed says this thread moved.
 setInterval(async () => {
+  if (sideSandbox && !PEER && !document.hidden && !el("side").hidden && !state.resident
+    && performance.now() >= sideSandbox.next) void readSandbox();
   // A setup job writes a log, not rows: while one runs, the dialog re-reads it now and then.
   const running = (jobs) => (jobs || []).some((j) => j.exit === null || j.exit === undefined);
   if (state.setup.open && Date.now() - state.setup.at > 1500

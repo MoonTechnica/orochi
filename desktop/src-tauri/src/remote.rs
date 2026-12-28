@@ -40,7 +40,7 @@ const CODE_FAILURES: u32 = 5;
 const FILE_LIMIT: u64 = crate::files::MEDIA_LIMIT;
 
 /// Read commands, then write commands: the only names `/rpc/<command>` answers. A terminal is
-/// its own socket (`/term`), which Settings → Smartphone can turn off. Never here: settings, sandboxes, setup, keys, the agents' browser tools, opening local programs, places,
+/// its own socket (`/term`), which Settings → Smartphone can turn off. Never here: settings, sandbox management, setup, keys, the agents' browser tools, opening local programs, places,
 /// the roster and memory writers, deleting a project, notifications and the dock badge.
 const READS: &[&str] = &[
     "sidebar",
@@ -57,6 +57,8 @@ const READS: &[&str] = &[
     "board",
     // Every conversation's open tickets at once, for a phone's board of a whole computer.
     "boards",
+    "board_issues",
+    "sandbox_status",
     "open_prompts",
     "live_seats",
     "live_tasks",
@@ -1797,6 +1799,43 @@ async fn call_rpc(shared: Arc<Shared>, name: &str, args: Value) -> Result<Value,
         name => {
             let name = name.to_owned();
             tokio::task::spawn_blocking(move || {
+                if name == "board_issues" {
+                    let (data,root)={
+                        let client=locked(&shared.client);
+                        (client.paths().1,client.cwd(&text(&args,"thread")?)?)
+                    };
+                    return value(crate::view::board_issues(&data,&root,maybe(&args,"link").as_deref()));
+                }
+                if name == "sandbox_status" {
+                    // Resolve only the conversation's own sandbox. Release the client before
+                    // asking Incus so a slow VM cannot hold up chat and approvals.
+                    let ((config, data), place) = {
+                        let client = locked(&shared.client);
+                        let cwd = client.cwd(&text(&args, "thread")?)?;
+                        (client.paths(), client.placement(&cwd)?)
+                    };
+                    let Some(name) = place.name.filter(|_| place.mode != "host") else {
+                        return Ok(Value::Null);
+                    };
+                    let screen = crate::view::sandboxes(&config, &data, Some(&name))?;
+                    let row = screen.projects.first();
+                    let status = if screen.client == "lima" && screen.vm.as_deref() == Some("Stopped") {
+                        "stopped"
+                    } else if !screen.reachable {
+                        "unreachable"
+                    } else {
+                        row.map_or("missing", |p| p.status.as_str())
+                    };
+                    let live = row.filter(|_| status == "running");
+                    return Ok(json!({
+                        "name": name, "mode": place.mode, "tier": place.tier, "docker": place.docker,
+                        "status": status, "vm": screen.vm, "client": screen.client,
+                        "busy": row.is_some_and(|p| p.busy),
+                        "address": live.and_then(|p| p.address.as_ref()),
+                        "focused": live.map_or(&[][..], |p| p.focused.as_slice()),
+                        "url": live.map(|p| &p.url),
+                    }));
+                }
                 if name == "clone_project" {
                     return clone_project(&shared, &args);
                 }

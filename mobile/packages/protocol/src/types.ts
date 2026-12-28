@@ -419,8 +419,16 @@ export interface Team {
   members?: Member[];
 }
 
+export interface BoardIssues {
+  repository: string;
+  issues: { number: number; title: string; state: string; url: string; assignees: string[] }[];
+  projects: string[] | null;
+}
+
 /** One thing somebody is to do (`activity::board::Ticket`). */
 export interface Ticket {
+  queued?: boolean;
+  issue?: { url: string; repository: string; number: number };
   /** The same for the same ticket at every reading. */
   id: string;
   title: string;
@@ -438,6 +446,7 @@ export interface Ticket {
   asked: boolean;
   /** The owner's own checklist: entries done, and entries in all. */
   progress?: [number, number];
+  checklist?: [string, string][];
   doing?: string;
   needs?: string;
   wave?: number;
@@ -720,4 +729,19 @@ export interface KeeperState {
   tokens_today: number;
   daily_tokens: number;
   enabled: boolean;
+}
+
+/** Read-only state of the sandbox belonging to a single conversation. */
+export interface SandboxStatus {
+  name: string;
+  mode: string;
+  tier: string;
+  docker: boolean;
+  status: string;
+  client: string;
+  vm: string | null;
+  busy: boolean;
+  address: string | null;
+  focused: number[];
+  url: string | null;
 }

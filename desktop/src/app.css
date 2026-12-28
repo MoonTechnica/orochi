@@ -373,6 +373,30 @@ body.resizing { cursor: col-resize; user-select: none; -webkit-user-select: none
   flex-direction: column;
   min-height: 0;
 }
+#side-sandbox {
+  flex: none; max-height: 50%; overflow: auto; padding: 0 12px;
+  border-bottom: 1px solid var(--line); font-size: 12px; color: var(--muted);
+}
+#side-sandbox summary { display: flex; gap: 7px; align-items: center; cursor: pointer; padding: 9px 0; }
+#side-sandbox summary::-webkit-details-marker { display: none; }
+#side-sandbox summary::before {
+  content: ""; width: 5px; height: 5px; flex: none; margin-right: 2px;
+  border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg);
+}
+#side-sandbox[open] summary::before { transform: rotate(45deg); }
+#side-sandbox strong { color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sandbox-health { margin-left: auto; display: flex; align-items: center; gap: 5px; }
+.sandbox-health::before { content: ""; flex: none; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+.sandbox-health[data-state="running"]::before { background: var(--ok); }
+.sandbox-health:is([data-state="missing"], [data-state="unreachable"]) { color: var(--danger); }
+#side-sandbox dl {
+  display: grid; grid-template-columns: auto 1fr; gap: 5px 14px; margin: 3px 0 10px;
+  max-height: clamp(64px, 45vh - 105px, 300px); overflow: auto;
+}
+#side-sandbox dd { margin: 0; color: var(--text); overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
+.sandbox-tools:not(:empty) { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; margin-bottom: 10px; }
+.sandbox-tools span { margin-right: auto; font-variant-numeric: tabular-nums; font-size: 11px; }
+.sandbox-tools button { font-size: 12px; padding: 3px 7px; }
 #tabs { display: flex; border-bottom: 1px solid var(--line); }
 .tab { border: 0; border-radius: 0; padding: 8px 12px; color: var(--muted); }
 .tab[aria-selected="true"] { color: var(--text); box-shadow: inset 0 -2px 0 var(--brand); }
@@ -2829,6 +2853,25 @@ body.carrying { cursor: grabbing; -webkit-user-select: none; user-select: none; 
 .ticket-meta .pulse { width: 6px; height: 6px; border-radius: 50%; background: var(--text); animation: ticket-pulse 1.6s ease-in-out infinite; }
 @keyframes ticket-pulse { 50% { opacity: .25; } }
 @media (prefers-reduced-motion: reduce) { .ticket-meta .pulse { animation: none; } .board-bar i, .ticket-progress .bar i { transition: none; } }
+#panel[data-kind="ticket"] { width: min(540px, 92vw); }
+#panel[data-kind="ticket"] .ticket { border: 0; background: transparent; padding: 0; box-shadow: none; }
+.ticket[data-open="true"] .ticket-title { font-weight: 600; font-size: 17px; }
+.ticket[data-open="true"] .ticket-doing, .ticket[data-open="true"] .ticket-note {
+  display: block; white-space: pre-wrap; font-size: 14px; margin-top: 10px;
+}
+.ticket[data-open="true"] .ticket-meta { margin: 12px 0; font-size: 13px; }
+.ticket[data-open="true"] .ticket-meta .who .name { white-space: normal; overflow-wrap: anywhere; }
+.ticket[data-open="true"] .ticket-progress .bar { width: 80px; }
+.ticket[data-open="true"] .ticket-acts { margin-top: 16px; padding-top: 12px; }
+.ticket-meta .who > span:first-child { flex: none; }
+.ticket-details { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); font-size: 12px; overflow-wrap: anywhere; }
+.ticket-live { display: inline-block; margin-left: 8px; padding: 1px 6px; border-radius: 6px; background: var(--line); }
+.ticket-heading { margin: 8px 0 4px; color: var(--muted); }
+.ticket-step { display: flex; gap: 8px; padding: 5px 0; font-size: 13px; }
+.ticket-step span:first-child { flex: none; min-width: 4em; color: var(--muted); }
+.ticket-step[data-status="done"] { color: var(--muted); }
+.ticket-step[data-status="doing"] { font-weight: 600; }
+.ticket-step[data-status="blocked"] span:first-child { color: var(--danger); }
 .ticket-acts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
 .ticket-acts button { padding: 2px 8px; font-size: 12px; }
 .ticket-acts button.danger { margin-left: auto; border-color: transparent; color: var(--danger); }
@@ -2876,3 +2919,27 @@ body.carrying { cursor: grabbing; -webkit-user-select: none; user-select: none; 
 .board-note summary { cursor: pointer; color: var(--muted); font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; }
 .board-note ul { margin: 6px 0 0; padding-left: 18px; }
 .board-note li { margin: 2px 0; overflow-wrap: anywhere; }
+
+.github-issue, .board-issue { display: inline-flex; align-items: center; gap: 5px; }
+.github-issue svg, .board-issue svg { width: 14px; height: 14px; }
+.board-issues { display: grid; gap: 6px; }
+.board-issue { text-align: left; padding: 9px; overflow-wrap: anywhere; }
+.board-issue small { margin-left: auto; white-space: nowrap; color: var(--muted); }
+.ticket-issue { padding: 10px 0; margin: 8px 0; border-block: 1px solid var(--line); line-height: 1.65; }
+.ticket-issue button { margin-right: 12px; }
+
+.artifact-bar { display:flex; align-items:center; flex-wrap:wrap; gap:6px; margin:0 0 10px; }
+.artifact-bar button { font-size:12px; padding:5px 9px; }
+.artifact-bar span { flex:1; overflow-wrap:anywhere; }
+.artifact-body { display:grid; grid-template-columns:minmax(0,1fr); gap:10px; overflow-wrap:anywhere; font-size:13px; }
+.artifact-body h3 { margin:0; }
+.artifact-body small, .artifact-share p { color:var(--muted); font-size:12px; }
+.artifact-share { padding:10px 0; border-block:1px solid var(--line); }
+.artifact-share summary { cursor:pointer; }
+.artifact-row { display:flex; flex-direction:column; align-items:flex-start; gap:5px; width:100%; text-align:left; padding:12px 4px; border:0; border-bottom:1px solid var(--line); border-radius:0; background:transparent; white-space:normal; }
+.artifact-body input,.artifact-content,.artifact-format { width:100%; min-width:0; padding:8px; border:1px solid var(--line); border-radius:6px; color:var(--text); background:transparent; }
+.artifact-content,.artifact-body iframe { min-height:45vh; width:100%; line-height:1.6; resize:vertical; }
+.artifact-body iframe { border:0; background:white; }
+.artifact-source { white-space:pre-wrap; }
+.artifact-error { color:var(--danger); font-size:12px; }
+.artifact-error:empty { display:none; }

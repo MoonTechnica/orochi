@@ -908,7 +908,8 @@ fn a_team_interrupt_cancels_only_the_named_running_request_and_keeps_work() {
     let proof = w.dir.path().join("proof");
     w.config.org.max_members = 4;
     w.config.agents[0].env.extend([
-        ("MOCK_BATCH_COUNT".into(), "2".into()),
+        ("MOCK_BATCH_COUNT".into(), "5".into()),
+        ("MOCK_PLAN_DISPATCH".into(), "1".into()),
         ("MOCK_HOLD_TEAM".into(), "1".into()),
     ]);
     let out = super::handoff::run_steering_regression(&w, &[], |child, input| {
@@ -934,6 +935,28 @@ fn a_team_interrupt_cancels_only_the_named_running_request_and_keeps_work() {
                 .as_bool()
                 .unwrap()
         };
+        let board = activity.team(&thread).unwrap().board;
+        let steps: Vec<_> = board
+            .tickets
+            .iter()
+            .filter(|t| t.title.starts_with("Implement module"))
+            .collect();
+        assert_eq!(steps.len(), 5, "{steps:?}");
+        assert_eq!(
+            steps
+                .iter()
+                .filter(|t| t.live && t.status == "doing" && t.owner.is_some())
+                .count(),
+            2,
+            "{steps:?}"
+        );
+        assert_eq!(
+            steps
+                .iter()
+                .filter(|t| !t.live && t.status == "todo" && t.owner.is_none())
+                .count(),
+            3
+        );
         assert!(!stop("expired-turn"));
         assert!(stop(&turn));
         assert!(!stop(&turn));
@@ -965,6 +988,15 @@ fn a_team_interrupt_cancels_only_the_named_running_request_and_keeps_work() {
         };
         assert!(super::wait_until(10, || parent_state() != "running"));
         assert_eq!(parent_state(), "interrupted");
+        assert!(super::wait_until(10, || db
+            .query_row(
+                "SELECT count(*) FROM waiting WHERE thread_id=?1",
+                [&thread],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap()
+            == 0));
+        assert!(!proof.join("writer-unit-2").exists());
         writeln!(input, "別件です。単独でNEWを実装してください。").unwrap();
     });
     success(&out);
@@ -985,4 +1017,106 @@ fn a_team_interrupt_cancels_only_the_named_running_request_and_keeps_work() {
             .all(|(origin, _)| origin != "background" && origin != "persist")
     );
     assert!(!w.dir.path().join("repo/helper-unit-0.txt").exists());
+}
+
+#[test]
+fn a_plan_dispatch_refills_free_writers_without_reissuing_assignments() {
+    let mut w = project();
+    // The conversation still has spare seats. Its lead can only supervise two.
+    w.config.org.max_members = 7;
+    w.config.org.max_reports = 2;
+    let env = &mut w.config.agents[0].env;
+    env.insert("MOCK_PLAN_DISPATCH".into(), "1".into());
+    env.insert("MOCK_BATCH_COUNT".into(), "5".into());
+    env.insert("MOCK_BATCH_FINISH".into(), "1".into());
+    let output = chat(
+        &w,
+        "7人の開発チームで独立したモジュールを分担して実装してください。\n",
+    );
+    success(&output);
+    let proof = w.dir.path().join("proof");
+    let read = |name: &str| {
+        fs::read_to_string(proof.join(name)).unwrap_or_else(|_| {
+            panic!(
+                "missing {name}: {} {}",
+                String::from_utf8_lossy(&output.stderr),
+                fs::read_to_string(w.dir.path().join("agent.jsonl.err")).unwrap_or_default()
+            )
+        })
+    };
+    let first: Value = serde_json::from_str(&read("started.json")).unwrap();
+    assert_eq!(first["started"].as_array().unwrap().len(), 2, "{first}");
+    assert_eq!(first["queued"].as_array().unwrap().len(), 3, "{first}");
+    assert_eq!(first["deferred"], serde_json::json!([]));
+    let answers: Value = serde_json::from_str(&read("answers.json")).unwrap();
+    assert_eq!(answers.as_object().unwrap().len(), 5);
+    for i in 0..5 {
+        assert_eq!(read(&format!("writer-unit-{i}")), read("writer-unit-0"));
+        assert_eq!(
+            fs::read_to_string(w.dir.path().join(format!("repo/helper-unit-{i}.txt"))).unwrap(),
+            format!("verified unit-{i}")
+        );
+    }
+    assert_eq!(
+        fs::read_to_string(w.dir.path().join("repo/after-snapshot")).unwrap(),
+        "lead edit"
+    );
+}
+
+#[test]
+fn protected_test_file_allows_two_writers_and_a_declared_failure_exits_incomplete() {
+    let mut w = project();
+    let root = w.dir.path().join("repo");
+    let prompt = "Pythonの独立した2モジュールを並列実装してください。bounds.py と chunks.py を作成。test_math.py は変更禁止。\n";
+    fs::write(root.join("test_math.py"), "unchanged").unwrap();
+    let task = orochi::router::profiler::profile(prompt, &root);
+    assert_eq!(task.task_type, "implementation");
+    w.config.org.max_members = 4;
+    w.config.agents[0]
+        .env
+        .insert("MOCK_BATCH_COUNT".into(), "2".into());
+    let preview = orochi::router::staffing::Staffing::assess(
+        &w.config,
+        &w.store(),
+        &root,
+        &task,
+        prompt,
+        false,
+    );
+    assert_eq!(preview.writers, 2, "{preview:?}");
+    let out = chat(&w, prompt);
+    success(&out);
+    let proof = w.dir.path().join("proof");
+    assert!(
+        proof.join("writer-unit-0").exists() && proof.join("writer-unit-1").exists(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("test_math.py")).unwrap(),
+        "unchanged"
+    );
+
+    let mut w = Workspace::new();
+    super::committed_repository(&w);
+    w.config.agents[0].env.extend([
+        ("MOCK_READ_ONLY".into(), "1".into()),
+        (
+            "MOCK_REPLY".into(),
+            "並列実装は実行できませんでした。追加の実装者を起動できないためです。".into(),
+        ),
+    ]);
+    let out = chat(&w, prompt);
+    assert_eq!(
+        out.status.code(),
+        Some(3),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let store = orochi::activity::Activity::open(&w.dir.path().join("data"), 30).unwrap();
+    let row:(String,String,String)=store.connection().query_row("SELECT t.state,a.outcome,a.error_kind FROM attempts a JOIN seats s ON a.seat_id=s.id JOIN turns t ON s.turn_id=t.id WHERE s.lead=1",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
+    assert_eq!(
+        row,
+        ("failed".into(), "failure".into(), "incomplete".into())
+    );
 }

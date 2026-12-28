@@ -869,6 +869,29 @@ fn set_scope(
     descriptor.estimated_context = (scope as u64 * 1500).min(120_000) + task.len() as u64 / 3;
 }
 
+/// Explicit requests to implement in parallel survive references to a test
+/// filename or the command used to verify the finished work.
+pub(crate) fn parallel_implementation(prose: &str) -> bool {
+    [
+        "並列実装",
+        "並列で実装",
+        "並列に実装",
+        "並列して実装",
+        "並行実装",
+        "並行して実装",
+        "分担して実装",
+        "implement in parallel",
+        "parallel implementation",
+    ]
+    .iter()
+    .any(|s| {
+        prose.contains(s)
+            && !["しない", "せず", "は禁止", "は不要", "の調査", "のレビュー"]
+                .iter()
+                .any(|end| prose.contains(&format!("{s}{end}")))
+    })
+}
+
 fn task_intent(lower: &str) -> (&str, bool, Option<usize>) {
     let has = |words: &[&str]| words.iter().any(|w| lower.contains(w));
     // Supporting deliverables (for example "also write a README and run tests")
@@ -882,7 +905,8 @@ fn task_intent(lower: &str) -> (&str, bool, Option<usize>) {
     let opening_has = |words: &[&str]| words.iter().any(|w| opening.contains(w));
     let japanese = japanese_deliverable(lower);
     let english = english_deliverable(lower);
-    let builds_software = [japanese, english].contains(&Some("implementation"));
+    let builds_software = [japanese, english].contains(&Some("implementation"))
+        || parallel_implementation(lower) && !read_only_prose(lower);
     // Asking for the agents themselves to work together is a request for more than one seat.
     let together = has(&[
         "会話",
@@ -1242,7 +1266,34 @@ pub(crate) fn read_only_request(request: &str) -> bool {
     read_only_prose(&prose)
 }
 
+fn protected_file(target: &str) -> bool {
+    !target.starts_with('/')
+        && !target.contains("..")
+        && target
+            .chars()
+            .all(|c| c.is_alphanumeric() || "/_.-".contains(c))
+        && Path::new(target)
+            .extension()
+            .and_then(|s| s.to_str())
+            .is_some_and(|ext| !ext.is_empty() && ext.chars().all(|c| c.is_ascii_alphanumeric()))
+}
+
 fn read_only_prose(prose: &str) -> bool {
+    edit_constraints(prose, &mut Vec::new())
+}
+
+/// Reject a writer scope containing a file explicitly excluded from this request.
+pub(crate) fn conflicts_with_protected_file(request: &str, paths: &[String]) -> bool {
+    let mut excluded = vec![];
+    edit_constraints(&request_prose(&request.to_lowercase()), &mut excluded);
+    !excluded.is_empty()
+        && crate::collaboration::graph::overlap(
+            &excluded,
+            &paths.iter().map(|p| p.to_lowercase()).collect::<Vec<_>>(),
+        )
+}
+
+fn edit_constraints(prose: &str, excluded: &mut Vec<String>) -> bool {
     prose
         .split(['。', '！', '？', '!', '?', '\n'])
         .flat_map(|sentence| sentence.split(". "))
@@ -1282,6 +1333,16 @@ fn read_only_prose(prose: &str) -> bool {
                         .trim_end()
                         .trim_end_matches(['の', 'を', 'は'])
                         .trim_end();
+                    // Keep the original constraint in the agent prompt. Only
+                    // a concrete file, never a directory, glob or global ban,
+                    // can qualify a separate implementation request.
+                    if (prose.contains("実装") || prose.contains("作成") || prose.contains("修正"))
+                        && (ending.starts_with("変更") || ending.starts_with("編集"))
+                        && protected_file(target)
+                    {
+                        excluded.push(target.trim_start_matches("./").to_owned());
+                        return false;
+                    }
                     !["本体", "製品コード", "実装コード", "プロダクションコード"]
                         .iter()
                         .any(|scope| target.ends_with(scope))

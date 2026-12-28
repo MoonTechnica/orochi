@@ -1540,7 +1540,7 @@ fn the_sandboxes_screen_lists_each_project_even_when_the_host_is_not_there() {
         ..Project::default()
     });
     state.save(dir.path()).unwrap();
-    let screen = view::sandboxes(&config, dir.path()).unwrap();
+    let screen = view::sandboxes(&config, dir.path(), None).unwrap();
     assert_eq!(screen.client, "incus");
     assert!(!screen.reachable);
     assert_eq!(screen.projects.len(), 1);
@@ -1550,6 +1550,15 @@ fn the_sandboxes_screen_lists_each_project_even_when_the_host_is_not_there() {
         "reached through the VM's gateway, with nothing set up on this machine"
     );
     assert!(screen.jobs.is_empty());
+    let pane = view::sandboxes(&config, dir.path(), Some("web")).unwrap();
+    assert_eq!(pane.projects[0].status, "unreachable");
+    assert!(pane.auth.is_empty());
+    assert!(
+        view::sandboxes(&config, dir.path(), Some("other"))
+            .unwrap()
+            .projects
+            .is_empty()
+    );
 }
 
 #[test]
@@ -2917,4 +2926,34 @@ fn a_picture_too_large_to_send_goes_smaller() {
             .keep_upload(&thread, "x.bin", &vec![1; 9 * 1024 * 1024])
             .is_err()
     );
+}
+
+#[test]
+fn artifacts_use_the_project_of_the_open_thread_or_checkout() {
+    use orochi::activity::artifacts::Action::*;
+    let dir = tempfile::tempdir().unwrap();
+    let (thread, _) = fixture(dir.path());
+    let client = Client::open(dir.path()).unwrap();
+    let saved = client
+        .artifact(
+            &thread,
+            Create {
+                title: "Team memo".into(),
+                format: "markdown".into(),
+                body: "# Handoff".into(),
+            },
+        )
+        .unwrap();
+    let doc = client
+        .artifact(
+            "ws:proj",
+            Read {
+                id: saved["id"].as_str().unwrap().into(),
+            },
+        )
+        .unwrap();
+    assert_eq!(doc["body"], "# Handoff");
+    assert!(doc["targets"].is_array());
+    assert!(client.artifact("ws:missing", List).is_err());
+    assert!(client.artifact("unknown", List).is_err());
 }

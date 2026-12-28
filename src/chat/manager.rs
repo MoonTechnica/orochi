@@ -78,6 +78,30 @@ pub fn step_status(word: &str) -> Option<&'static str> {
 }
 
 impl Plan {
+    /// A granted writer owns a unique open step until the lead reviews its result.
+    pub(super) fn assign(&mut self, title: &str, name: &str) -> bool {
+        let mut matches = self
+            .plan
+            .iter()
+            .enumerate()
+            .filter(|(_, step)| step.as_str() == title);
+        let Some((i, _)) = matches.next() else {
+            return false;
+        };
+        if matches.next().is_some() || !matches!(self.status_of(i), "todo" | "doing") {
+            return false;
+        }
+        self.owner.resize(self.plan.len(), String::new());
+        self.owner[i] = name.into();
+        if self.status_of(i) == "todo" {
+            self.status.resize(self.plan.len(), "todo".into());
+            self.status[i] = "doing".into();
+            self.at.resize(self.plan.len(), 0);
+            self.at[i] = crate::activity::millis();
+        }
+        true
+    }
+
     pub fn status_of(&self, index: usize) -> &str {
         self.status.get(index).map_or("todo", String::as_str)
     }

@@ -12,6 +12,7 @@
 //! Every write names its columns, and additive changes do not move `user_version`, so an
 //! older Orochi sharing the data directory keeps working (`storage::minor_migrations` makes
 //! the same promise for telemetry).
+pub mod artifacts;
 pub mod board;
 mod development;
 pub mod names;
@@ -2899,6 +2900,15 @@ impl Activity {
         Ok(())
     }
 
+    /// Agent requests expire after a day. Keep the assigned scope with the work instead.
+    pub fn seat_paths(&self, seat: &str, paths: &[String]) -> Result<()> {
+        self.connection.run(
+            "UPDATE seats SET assigned_paths=?2 WHERE id=?1",
+            params![seat, serde_json::to_string(paths)?],
+        )?;
+        Ok(())
+    }
+
     /// The helpers of a conversation whose last piece of work has ended, those that have done
     /// `area` before first and then the one that ended last: (name, read-only, the lead above
     /// it, the role it was hired in, what it did last, whether `area` was its own before).
@@ -2907,6 +2917,27 @@ impl Activity {
         &self,
         thread: &str,
         area: &str,
+    ) -> Result<
+        Vec<(
+            String,
+            bool,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            bool,
+        )>,
+    > {
+        self.idle_members_for_paths(thread, area, &[])
+    }
+
+    /// A scope match selects a familiar person, but only a matching area may
+    /// continue a session or reopen an existing workspace.
+    #[allow(clippy::type_complexity)]
+    pub fn idle_members_for_paths(
+        &self,
+        thread: &str,
+        area: &str,
+        paths: &[String],
     ) -> Result<
         Vec<(
             String,
@@ -2928,18 +2959,28 @@ impl Activity {
                AND NOT EXISTS (SELECT 1 FROM seats n JOIN turns nt ON nt.id=n.turn_id
                  WHERE nt.thread_id=?1 AND n.member=s.member
                    AND (n.started_at, n.ordinal) > (s.started_at, s.ordinal))
-             ORDER BY did DESC, s.ended_at DESC",
+             ORDER BY did DESC,
+               CASE WHEN ?3 <> '[]' THEN (
+                 SELECT max(CASE WHEN old.value=new.value THEN 2
+                   WHEN instr(old.value || '/', new.value || '/')=1
+                     OR instr(new.value || '/', old.value || '/')=1 THEN 1 END)
+                 FROM seats d JOIN turns dt ON dt.id=d.turn_id,
+                   json_each(d.assigned_paths) old, json_each(?3) new
+                 WHERE dt.thread_id=?1 AND d.member=s.member AND d.state='done'
+                   AND d.read_only=s.read_only AND d.manager IS s.manager AND d.org_role IS s.org_role
+               ) END DESC, s.ended_at DESC, s.ordinal DESC",
         )?;
-        let rows = statement.query_map(params![thread, area], |r| {
-            Ok((
-                r.get(0)?,
-                r.get(1)?,
-                r.get(2)?,
-                r.get(3)?,
-                r.get(4)?,
-                r.get(5)?,
-            ))
-        })?;
+        let rows =
+            statement.query_map(params![thread, area, serde_json::to_string(paths)?], |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -3101,10 +3142,10 @@ impl Activity {
             );
         }
         tx.run(
-            "INSERT INTO ui_state (thread_id, member_names)
-             VALUES (?1,json_object(?2,?3))
+            "INSERT INTO ui_state (thread_id, member_names, name_version)
+             VALUES (?1,json_object(?2,?3),1)
              ON CONFLICT(thread_id) DO UPDATE SET
-                 member_names=json_patch(ui_state.member_names,json_object(?2,?3))",
+                 name_version=1, member_names=json_patch(ui_state.member_names,json_object(?2,?3))",
             params![thread, key, name],
         )?;
         tx.run(
@@ -4529,6 +4570,8 @@ const ADDED: &[(&str, &str, &str)] = &[
     ("messages", "reactions", "TEXT"),
     ("ui_state", "seen_mention", "INTEGER NOT NULL DEFAULT 0"),
     ("ui_state", "member_names", "TEXT NOT NULL DEFAULT '{}'"),
+    ("ui_state", "name_version", "INTEGER NOT NULL DEFAULT 0"),
+    ("seats", "assigned_paths", "TEXT"),
     ("ui_state", "seen_at", "INTEGER"),
     // Where a member sits in the agent organization (`docs/org-design.md`): the lead above it
     // (NULL for a report of the lead in the user's tree) and the role it was hired in.
@@ -4555,6 +4598,7 @@ const ADDED_TABLES: &[(&str, &str)] = &[
     // The tasks the person put on a conversation's board (`docs/board-design.md`): their
     // words, so here only.
     ("tasks", board::SCHEMA),
+    ("artifacts", artifacts::SCHEMA),
     // Work the lead gave out while every member was busy (`docs/org-design.md` §11).
     ("waiting", board::WAITING),
     (

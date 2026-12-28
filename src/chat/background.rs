@@ -78,6 +78,7 @@ pub struct Post {
     pub check: bool,
     /// Original assignment, before the host adds team instructions.
     pub assignment: Option<String>,
+    pub scoped_writer: bool,
     /// The team-wide ceiling when this manager was hired.
     pub team_limit: Option<usize>,
     pub team_depth: Option<usize>,
@@ -250,6 +251,8 @@ pub struct Background<'a> {
     /// Work the lead gave out while every member was at work, oldest first: each is offered
     /// again on every tick and starts when a member is free (`docs/org-design.md` §11).
     pub backlog: Vec<Queued>,
+    /// Persistent work keeps ready batch assignments across waves.
+    pub continuous: bool,
     /// Waiting pieces that were taken back before a member was free: answered, and taken
     /// off the board, at the next tick.
     pub withdrawn: Vec<Queued>,
@@ -263,6 +266,8 @@ pub struct Background<'a> {
 /// A piece of work waiting for a member, with what the turn that asked knew.
 pub struct Queued {
     pub request: crate::mailbox::AgentRequest,
+    /// A later wave must see exactly the first wave's checkout.
+    pub base: Option<String>,
     pub descriptor: TaskDescriptor,
     pub said: String,
     pub read_only: bool,
@@ -486,6 +491,7 @@ impl<'a> Background<'a> {
             }
             let mut turn = scheduler::Turn {
                 inherited_mcp,
+                scoped_writer: offered.scoped_writer,
                 isolated_worktree: workspace_id.is_some()
                     && !options.read_only
                     && !offered.in_place
@@ -704,6 +710,7 @@ impl<'a> Background<'a> {
     pub fn ended(&mut self, name: &str, ending: Ending) -> Option<Finished> {
         let index = self.helpers.iter().position(|h| h.name == name)?;
         let mut helper = self.helpers.remove(index);
+        self.offered = None;
         while let Ok(event) = helper.receiver.try_recv() {
             Self::observe(&mut helper, &event);
         }
@@ -824,6 +831,11 @@ impl<'a> Background<'a> {
 
     /// Cancel the background helpers belonging to the interrupted request.
     pub fn stop_request(&mut self, request: u64) {
+        let (gone, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.backlog)
+            .into_iter()
+            .partition(|q| q.scope == request);
+        self.backlog = kept;
+        self.withdrawn.extend(gone);
         for helper in &self.helpers {
             if helper.post.request == request {
                 helper.abort.abort();
@@ -864,16 +876,21 @@ impl<'a> Background<'a> {
 
     /// One line for the lead's next turn, so it does not start what is already running.
     pub fn running_note(&self) -> Option<String> {
-        if self.helpers.is_empty() {
+        if self.helpers.is_empty() && self.backlog.is_empty() {
             return None;
         }
         let names: Vec<String> = self
             .helpers
             .iter()
             .map(|h| format!("`{}` ({})", h.name, h.title))
+            .chain(
+                self.backlog
+                    .iter()
+                    .map(|q| format!("{} (queued)", q.request.title)),
+            )
             .collect();
         Some(format!(
-            "Background agents still running: {}. Their results arrive as their own messages; do not start them again.",
+            "Background agents still running or queued: {}. Their results arrive as their own messages; do not start them again.",
             names.join(", ")
         ))
     }
@@ -891,7 +908,7 @@ pub fn completion(finished: &[Finished]) -> String {
                     format!("{head} finished after {elapsed} without reporting anything.")
                 }
                 Ending::Finished => format!("{head} finished after {elapsed}:\n{}", f.result),
-                Ending::Incomplete => format!("{head} reported incomplete work; workspace preserved.\n{}", f.result),
+                Ending::Incomplete => format!("{head} reported incomplete work; workspace preserved. Review the changes and reassign remaining work if unblocked. Do not count this as done.\n{}", f.result),
                 Ending::Stopped => format!("{head} was stopped by the user after {elapsed}."),
                 Ending::Failed(why) => format!("{head} failed after {elapsed}: {why}."),
             };
@@ -1042,7 +1059,7 @@ fn prompt(
     }
     if let Some(root) = workspace {
         return format!(
-            "You are `{name}`, working in the background for `{lead}` on one part of what the user asked: {title}.\n\n{role}{brief}Implement your task in your dedicated Git worktree at {}. Other agents work concurrently in their own directories. Keep edits inside this worktree; do not commit, merge or push — `{lead}` closes the worktree when your report is in, merging your changes. Report changed files, checks and remaining issues. {others}\n\nYour task:\n{task}",
+            "You are `{name}`, working in the background for `{lead}` on one part of what the user asked: {title}.\n\n{role}{brief}Implement your task in your dedicated Git worktree at {}. Other agents work concurrently in their own directories. Keep edits inside this worktree; do not commit, merge or push — `{lead}` closes the worktree when your report is in, merging your changes. Stay on the assignment through implementation and checks. Do not hand unfinished steps back to the lead merely because you have inspected the code or completed one part. If another writer can continue but you cannot, end your report with OROCHI_HANDOFF on its own line before any edits, or OROCHI_CONTINUE after partial edits. Never use those signals for a user decision, permission, dependency, policy refusal or missing credentials. Report changed files, checks and remaining issues. {others}\n\nYour task:\n{task}",
             root.display()
         );
     }

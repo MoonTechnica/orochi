@@ -141,6 +141,8 @@ describe('one meaning for red', () => {
     'src/ui/Entries.tsx',
     'src/ui/Machines.tsx',
     'src/ui/NewThread.tsx',
+    // The conversation's sandbox is missing or cannot be reached.
+    'src/ui/SandboxPanel.tsx',
     'src/ui/Sheet.tsx',
     // A failed step, and what an agent's interface marks as a failure (`danger`).
     'src/ui/Board.tsx',

@@ -74,6 +74,11 @@ pub struct Task {
 
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct Ticket {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub issue: Option<crate::github::IssueLink>,
+    /// Waiting for capacity, without an active owner.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub queued: bool,
     /// The same for the same ticket at every reading, so a client moves a card it has.
     pub id: String,
     pub title: String,
@@ -98,6 +103,9 @@ pub struct Ticket {
     /// The owner's own checklist: entries done, and entries in all.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub progress: Option<(usize, usize)>,
+    /// The same checklist as progress, in the owner’s order (status, title).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub checklist: Vec<(&'static str, String)>,
     /// What the owner is on, in its own words.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub doing: Option<String>,
@@ -163,6 +171,12 @@ impl Checklist {
             "in_progress" => "doing",
             other => step_status(other).unwrap_or("todo"),
         }
+    }
+    fn entries(self) -> Vec<(&'static str, String)> {
+        self.0
+            .into_iter()
+            .map(|(status, title)| (Self::status(&status), title))
+            .collect()
     }
     fn progress(&self) -> Option<(usize, usize)> {
         let done = self
@@ -599,6 +613,7 @@ impl Activity {
                     .and_then(Checklist::doing)
                     .or_else(|| member.doing.clone())
                     .filter(|_| member.live);
+                ticket.checklist = list.map(Checklist::entries).unwrap_or_default();
             } else {
                 ticket.owner = plan.owner_of(index).map(str::to_owned);
                 ticket.live = running && ticket.status == "doing";
@@ -652,6 +667,7 @@ impl Activity {
                     .and_then(Checklist::doing)
                     .or_else(|| member.doing.clone())
                     .filter(|_| member.live),
+                checklist: list.map(Checklist::entries).unwrap_or_default(),
                 needs: member.needs.clone(),
                 ..Ticket::default()
             });
@@ -709,8 +725,35 @@ impl Activity {
             .query_map(params![thread], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
             .collect::<rusqlite::Result<_>>()?;
         for (id, title, at) in waiting {
+            // The first tickets correspond to the plan in order. A linked
+            // local task can show a different title than its assignment.
+            let mut open = steps
+                .iter()
+                .zip(tickets.iter_mut())
+                .filter_map(|(name, t)| {
+                    (name == &title && !t.queued && matches!(t.status.as_str(), "todo" | "doing"))
+                        .then_some(t)
+                });
+            if let Some(step) = open.next()
+                && open.next().is_none()
+            {
+                step.status = "todo".into();
+                step.at = at;
+                step.owner = None;
+                step.behind = None;
+                step.progress = None;
+                step.checklist.clear();
+                step.live = false;
+                step.doing = None;
+                step.needs = None;
+                step.queued = true;
+                step.note
+                    .get_or_insert_with(|| "waiting for a free member".into());
+                continue;
+            }
             tickets.push(Ticket {
                 id: format!("w:{id}"),
+                queued: true,
                 title,
                 status: "todo".into(),
                 by: "lead".into(),
@@ -784,6 +827,9 @@ impl Activity {
                 wave,
                 ..Ticket::default()
             });
+        }
+        for ticket in &mut tickets {
+            ticket.issue = crate::github::issue_link(&ticket.title);
         }
         Ok(Board {
             tickets,

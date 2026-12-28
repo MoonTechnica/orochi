@@ -12,6 +12,7 @@ import { Header, useWide } from '../../../../../src/ui/Screen';
 import { ErrorState } from '../../../../../src/ui/Feedback';
 import { SkeletonCards } from '../../../../../src/ui/Skeleton';
 import { useRefresh } from '../../../../../src/ui/useOverviewRefresh';
+import { SandboxPanel } from '../../../../../src/ui/SandboxPanel';
 import { Board } from '../../../../../src/ui/Board';
 
 /**
@@ -48,7 +49,11 @@ export default function Work() {
     [onChanged, id, load],
   );
 
-  const refreshControl = useRefresh(load);
+  const [revision, setRevision] = useState(0);
+  const refreshControl = useRefresh(() => {
+    setRevision((n) => n + 1);
+    return load();
+  });
   const asks = prompts.filter((p) => p.thread_id === id);
   const head = (text: string) => (
     <Text
@@ -91,6 +96,7 @@ export default function Work() {
         refreshControl={team ? refreshControl : undefined}
         keyboardShouldPersistTaps="handled"
       >
+        <SandboxPanel key={'sandbox-' + id} thread={id} revision={revision} />
         {asks.length > 0 ? (
           <>
             {head(t('Waiting on you'))}
@@ -113,6 +119,7 @@ export default function Work() {
         ) : null}
         {team?.board ? (
           <Board
+            key={id}
             thread={id}
             board={team.board}
             members={team.members}

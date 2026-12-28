@@ -502,6 +502,8 @@ pub(crate) const INCOMPLETE_EXIT: u8 = 3;
 #[derive(Default)]
 pub(crate) struct Turn {
     pub(crate) isolated_worktree: bool,
+    pub(crate) scoped_writer: bool,
+    pub(crate) parallel_requested: bool,
     /// The model whose work this seat reads: another one as strong is taken where it costs
     /// about the same (`scorer::other_eyes`).
     pub(crate) written_by: Option<String>,
@@ -1120,7 +1122,7 @@ async fn run_recorded(
         // missing a required MCP server) cannot take over the work.
         // Do not put that conversation to sleep behind the original limit.
         if !options.dry_run
-            && !matches!(replacement, Some(Replacement::Unedited(_)))
+            && !matches!(replacement, Some(Replacement::Unfinished { .. }))
             && ranked.is_empty()
             && failures.iter().any(|f| f.kind == ErrorKind::Authentication)
         {
@@ -1481,8 +1483,12 @@ async fn run_recorded(
                 break;
             }
             match reason {
-                Replacement::Unedited(from) => {
-                    let unchanged = if writing_lead {
+                Replacement::Unfinished { from, edits } => {
+                    let unchanged = if let Some(tree) = edits {
+                        context::tree_fingerprint(root).as_ref() == Some(tree)
+                            && context::git(root, &["rev-parse", "--verify", "HEAD"])
+                                == initial_head
+                    } else if writing_lead {
                         initial_tree == context::tree_fingerprint(root)
                     } else {
                         initial_head == team::clean_head(root)
@@ -1879,7 +1885,18 @@ async fn run_recorded(
         if ended && lead && team::waits_for_user(&clients[index].answer_tail()) {
             turn.pause_reports = true;
         }
-        let incomplete = if writing_lead {
+        // A second route may continue an explicitly unfinished implementation
+        // without discarding the first route's edits. Never transfer a user's tree.
+        let partial = ended
+            && initial_head.is_some()
+            && options.background
+            && team::partial(&clients[index].answer_tail(), turn.scoped_writer);
+        let edits = partial.then(|| context::tree_fingerprint(root)).flatten();
+        let unstaffed =
+            ended && turn.parallel_requested && team::unstaffed(&clients[index].answer_tail());
+        let incomplete = if partial || unstaffed {
+            true
+        } else if writing_lead {
             // Keep the pre-existing foreground handoff, also available outside Git.
             ended
                 && initial_tree.is_some()
@@ -1891,7 +1908,7 @@ async fn run_recorded(
             })
         };
         let attempt_error = if incomplete {
-            Some("implementation reported incomplete work with no changes".to_owned())
+            Some("implementation reported incomplete work".to_owned())
         } else {
             result.as_ref().err().map(|error| error.to_string())
         };
@@ -2029,6 +2046,14 @@ async fn run_recorded(
             });
         }
         save_quota(store, &clients[index])?;
+        // A different model cannot grant missing team permissions. Record
+        // the failure without spending another session or bypassing the limit.
+        if unstaffed {
+            turn.pause_reports = true;
+            turn.continuation = None;
+            notify("Parallel implementation could not start · request incomplete".into());
+            return Ok(INCOMPLETE_EXIT);
+        }
         if result.is_ok() && !incomplete && !stopped {
             store.signed_in(&candidate.agent, login_cutoff)?;
         }
@@ -2069,7 +2094,10 @@ async fn run_recorded(
             let already_replaced = replacement.is_some();
             replacement.get_or_insert_with(|| {
                 if incomplete {
-                    Replacement::Unedited(candidate.agent.clone())
+                    Replacement::Unfinished {
+                        from: candidate.agent.clone(),
+                        edits: edits.clone(),
+                    }
                 } else {
                     Replacement::TimedOut(candidate.agent.clone())
                 }
@@ -2084,8 +2112,9 @@ async fn run_recorded(
             if lead {
                 turn.continuation = None;
             }
-            if (already_replaced
-                && (incomplete || matches!(replacement, Some(Replacement::Unedited(_)))))
+            if (partial && edits.is_none())
+                || (already_replaced
+                    && (incomplete || matches!(replacement, Some(Replacement::Unfinished { .. }))))
                 || attempts
                     >= if writing_lead && incomplete {
                         limit
@@ -2424,7 +2453,7 @@ async fn run_recorded(
         turn.pause_reports = true;
         turn.continuation = None;
         match reason {
-            Replacement::Unedited(_) => {
+            Replacement::Unfinished { .. } => {
                 notify("Implementation remains incomplete · current worktree preserved".into());
                 return Ok(INCOMPLETE_EXIT);
             }

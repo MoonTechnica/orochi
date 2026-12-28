@@ -357,3 +357,38 @@ fn an_empty_or_oversized_comment_never_reaches_github_and_a_refused_one_says_why
     assert!(error.contains("HTTP 403"), "{error}");
     assert!(!hub.dir.path().join("posted.json").exists());
 }
+
+#[test]
+fn board_links_reject_local_numbers_and_only_read_the_current_repo() {
+    for invalid in [
+        "#7",
+        "https://github.com/acme/widgets/pull/7",
+        "https://user@github.com/acme/widgets/issues/7",
+        "https://github.com/acme/widgets/issues/7/foo",
+    ] {
+        assert!(github::issue_link(invalid).is_none());
+    }
+    let hub = Hub::new();
+    let link = github::issue_link("Local #2 [https://github.com/acme/widgets/issues/7]").unwrap();
+    assert_eq!(link.number, 7);
+    assert!(
+        github::board_issues(
+            &hub.gh(),
+            &repo(),
+            Some("https://github.com/another/widgets/issues/7")
+        )
+        .is_err()
+    );
+    assert!(hub.calls().is_empty());
+    hub.answer("repos/acme/widgets/issues/7", issue(7, "A task", 4));
+    let read = || github::board_issues(&hub.gh(), &repo(), Some(&link.url)).unwrap();
+    assert!(read().projects.is_none());
+    hub.answer(
+        "projects",
+        json!({"projectItems":[{"title":"Launch","status":{"name":"Ready"}}]}),
+    );
+    let row = read();
+    assert_eq!(row.issues[0].assignees, ["hubot"]);
+    assert_eq!(row.projects.unwrap(), ["Launch · Ready"]);
+    assert!(!hub.calls().contains("POST"));
+}

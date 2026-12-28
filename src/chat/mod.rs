@@ -451,6 +451,7 @@ struct Session<'a> {
     approval: Approval,
     twice: Twice,
     quit: bool,
+    incomplete_request: bool,
     /// `/mcp`, kept for the loop to run once the key that typed it has been handled: it is the
     /// one command that needs the network and a browser, so it is not over when `dispatch` is.
     login: Option<String>,
@@ -768,6 +769,7 @@ pub async fn run_with(
         approval,
         twice: Twice::default(),
         quit: false,
+        incomplete_request: false,
         login: None,
         mcp: None,
         signins: BTreeSet::new(),
@@ -1270,7 +1272,11 @@ impl<'a> Session<'a> {
                 tracing::debug!(%error, "turn failed; the session continues");
             }
         }
-        Ok(0)
+        Ok(if !self.tty && !self.headless && self.incomplete_request {
+            scheduler::INCOMPLETE_EXIT
+        } else {
+            0
+        })
     }
 
     /// Runs a command straight away, or hands a plain message back to be executed.
@@ -4462,6 +4468,9 @@ impl Session<'_> {
             self.suspend_work();
             result = Ok(130);
         }
+        if matches!(result, Ok(scheduler::INCOMPLETE_EXIT)) {
+            self.incomplete_request = true;
+        }
         // A failed evaluation counts as a round that moved nothing.
         match &result {
             // Stopped is never failed, whatever the turn had come to: nothing goes on with it.
@@ -5646,7 +5655,7 @@ impl Session<'_> {
             }
             text.push('\n');
         }
-        text.push_str("Do not carry these out alone one after another. Do a part that nothing can run beside yourself. As soon as two or more are ready, start them together with start_team, one part each under its own name, keeping at most one for yourself. Wait for their reports with read_messages, integrate them with finish_team, then go on to what depended on them. Finish only when every part is integrated and checked. If a start is refused, say why in your reply and do that part yourself.");
+        text.push_str("Do not carry these out alone one after another. Do a part that nothing can run beside yourself. As soon as two or more are ready, start them together with start_team (queue=true), one part each under its own name, keeping at most one for yourself. Wait for their reports with read_messages, integrate them with finish_team, then go on to what depended on them. Finish only when every part is integrated and checked. If a start is refused, say why in your reply and do that part yourself.");
         text
     }
 
@@ -6659,14 +6668,14 @@ impl Session<'_> {
             seats.push(crate::router::roles::PARTNER);
         }
         let divide = crate::router::staffing::parallel_writing(&profile, request);
-        // One session first: a mate reading along was a second session's cost for work the lead
-        // had not even begun. Asked for in words, or by the level, it is still seated.
-        // The persistent level is where the work is largest, and is staffed by the same rule.
+        // Let the lead inspect an unclear request before paying for extra readers.
+        // Keep an existing split when the request already identifies independent outputs.
         if matches!(self.level, Level::Standard | Level::Persistent)
             && phase.is_none()
             && !routine
             && message.origin.is_none()
             && !profile.collaborative
+            && staffing.writers == 0
             && profile.task_type != "discussion"
             && seats[0].writes
             && !crate::router::staffing::explicit_reader(request)
@@ -6776,6 +6785,12 @@ impl Session<'_> {
                 .helpers
                 .iter()
                 .any(|h| h.post.request == self.background.request);
+        turn.parallel_requested = own_session
+            && !routine
+            && !message.from_helpers
+            && crate::router::profiler::parallel_implementation(
+                &crate::router::profiler::request_prose(&message.text.to_lowercase()),
+            );
         turn.lead_overrides = (own_session && seats[0].writes && team_turn && !routine)
             .then(|| self.options.overrides.clone());
         // A phase is routed on its own merits, in its own session.
@@ -7014,7 +7029,7 @@ impl Session<'_> {
         }
         if matches!(message.origin, Some("project_launch" | "brain_team")) {
             task = format!(
-                "You are the development lead for this new Orochi project session. Orochi Brain handed over the brief below. Start development in this checkout. Give the agents already seated concrete assignments. Use list_roles and start_agent to add implementation or independent verification when needed. Use set_plan when available. Follow the project's permissions and worktree settings, integrate the team's work, verify the result, and report what actually ran and any blockers.\n\n{task}"
+                "You are the development lead for this new Orochi project session. Orochi Brain handed over the brief below. Start development in this checkout. Give the agents already seated concrete assignments. Dispatch independent implementation steps together with set_plan.dispatch or start_team (queue=true). Use list_roles and start_agent for independent verification when needed. Use set_plan when available. Follow the project's permissions and worktree settings, integrate the team's work, verify the result, and report what actually ran and any blockers.\n\n{task}"
             );
         }
         if let Some(pending) = self.conversation.pending.take() {
@@ -7192,6 +7207,7 @@ impl Session<'_> {
         // language, after pages of English instructions, answered in English anyway.
         // The persistent level runs its lead long and tells it how the request is carried on.
         let persist = self.level == Level::Persistent && own_session && !guest;
+        self.background.continuous = persist;
         if persist && is_request(message.origin) && !message.from_helpers {
             task = format!("{}\n\n{task}", persist::BRIEF);
         } else if own_session
@@ -9027,6 +9043,19 @@ fn grant<'a>(
             let _ = feed
                 .mailbox
                 .answer_request(&request.id, "refused", Some(reason), None, None);
+            if waited {
+                let note = format!(
+                    "Queued assignment {} could not start: {reason}. Review and reschedule if appropriate.",
+                    request.title
+                );
+                let _ = feed.mailbox.report(
+                    &feed.channel,
+                    recorded.and_then(|r| r.thread.as_deref()),
+                    &request.name,
+                    &request.requester_name,
+                    &note,
+                );
+            }
             if waited && let Some(recorded) = recorded {
                 let _ = recorded.store().waited(&request.id);
             }
@@ -9179,22 +9208,82 @@ fn grant<'a>(
         let alone = !by_user && (single || descriptor.seats == Some(1));
         // A team that is all at work does not turn the piece away, and nobody new is brought
         // in past what the accounts and the machine carry: it waits for whoever is free first.
-        // Not a part of `start_team`: its parts share one snapshot and are finished together,
-        // so one that would start after the others is left to the lead, as before.
-        if live >= cap
+        let group = request.payload["batch"].as_str();
+        let paths: Vec<String> =
+            serde_json::from_value(request.payload["paths"].clone()).unwrap_or_default();
+        if group.is_some()
+            && crate::router::profiler::conflicts_with_protected_file(parent_request, &paths)
+        {
+            refuse(
+                "This assignment includes a file the user protected. Narrow its paths before dispatch.",
+            );
+            continue;
+        }
+        let queueable =
+            group.is_none() || background.continuous || request.payload["queue"] == true || waited;
+        // A lead can run out of direct reports before the conversation runs
+        // out of seats. Keep the same snapshot and admission checks in both cases.
+        let reports_full = group.is_some()
+            && current_org.max_reports > 0
+            && background.org.reports(None).len() >= current_org.max_reports;
+        if (live >= cap || reports_full)
             && !alone
             && cap > 1
             && sub.is_none()
-            && request.payload["batch"].is_null()
+            && queueable
             && background.occupied() > 0
+            && (group.is_none() || !unattended)
         {
-            let _ = feed.mailbox.queue_request(
-                &request.id,
-                &format!(
-                    "every member of the team is at work ({live} of {cap}, {reason}). This piece waits and starts by itself as soon as one of them is free; its report comes to you like any other. Do not do it yourself and do not give it again."
-                ),
-            );
-            if let Some(recorded) = recorded
+            if background.given_already(&request.title).is_some()
+                || background.backlog.iter().any(|q| {
+                    q.request.title == request.title
+                        || q.request.name == request.name && group.is_some()
+                })
+            {
+                refuse("already running or waiting for a free member");
+                continue;
+            }
+            let mut base = held.as_ref().and_then(|q| q.base.clone());
+            if let Some(group) = group {
+                if !env.worktrees || by_user || !request.write {
+                    refuse("queued batch assignments require an isolated writing worktree");
+                    continue;
+                }
+                if base.is_none() {
+                    if let Some(saved) = shared_bases.get(group) {
+                        base = Some(saved.clone());
+                    } else {
+                        match crate::workspaces::snapshot(env.root) {
+                            Ok(snapshot) => {
+                                shared_bases.insert(group.to_owned(), snapshot.clone());
+                                base = Some(snapshot);
+                            }
+                            Err(error) => {
+                                refuse(&format!("cannot snapshot assignment: {error:#}"));
+                                continue;
+                            }
+                        }
+                    }
+                }
+            }
+            if !waited {
+                let limit = if reports_full {
+                    format!(
+                        "all {} direct reports are at work (org.max_reports)",
+                        current_org.max_reports
+                    )
+                } else {
+                    format!("every member of the team is at work ({live} of {cap}, {reason})")
+                };
+                let note = format!(
+                    "{limit}. This piece waits and starts by itself as soon as one of them is free. Do not do it yourself and do not give it again. Use list_work for its workspace_id."
+                );
+                if !matches!(feed.mailbox.queue_request(&request.id, &note), Ok(true)) {
+                    continue;
+                }
+            }
+            if !waited
+                && let Some(recorded) = recorded
                 && let Some(thread) = &recorded.thread
             {
                 let _ =
@@ -9203,6 +9292,7 @@ fn grant<'a>(
                         .wait_for_member(thread, &request.id, &host, &request.title);
             }
             background.backlog.push(background::Queued {
+                base,
                 request: request.clone(),
                 descriptor: descriptor.clone(),
                 said: parent_request.to_owned(),
@@ -9216,8 +9306,7 @@ fn grant<'a>(
             continue;
         }
         if live >= cap || alone {
-            // A part of a team shares the others' snapshot and is finished with them, so it
-            // cannot start after them; given by itself it waits like any other piece.
+            // Compatibility for callers that require an immediate admission decision.
             let then = if !alone && cap > 1 && sub.is_none() && !request.payload["batch"].is_null()
             {
                 "This part did not start with the others. Give it by itself with start_agent now: it waits and starts when a member is free. Do not do it yourself"
@@ -9244,9 +9333,7 @@ fn grant<'a>(
         // A role says whether its holder writes; without one the lead says.
         let write = (!unattended || !read_only && routine_reach(recorded, &env.config) != "read")
             && if named { hired.writes } else { request.write };
-        let batch = request.payload["batch"].as_str();
-        let paths: Vec<String> =
-            serde_json::from_value(request.payload["paths"].clone()).unwrap_or_default();
+        let batch = group;
         if batch.is_some() && (unattended || by_user || !write || paths.is_empty()) {
             refuse(
                 "start_team requires a writing role, isolated worktrees and an interactive development request",
@@ -9332,7 +9419,7 @@ fn grant<'a>(
                 let role = named.then_some(hired.name.as_str());
                 let (member, .., did) = recorded
                     .store()
-                    .idle_members(thread, &request.name)
+                    .idle_members_for_paths(thread, &request.name, &paths)
                     .ok()?
                     .into_iter()
                     .find(|(member, reads, manager, org_role, title, did)| {
@@ -9417,13 +9504,14 @@ fn grant<'a>(
             && crate::workspaces::Workspaces::open(env.root, &env.workspace)
                 .map(|work| !work.workspaces.iter().any(|w| w.name == name))
                 .unwrap_or(true);
-        let workspace = if write && !unattended && !beside_user {
-            if let Err(error) = hold_live(&env) {
-                refuse(&format!("cannot hold the session directory: {error:#}"));
-                continue;
-            }
-            let from = sub.as_ref().and_then(|(_, _, root, ..)| root.clone());
-            match crate::workspaces::Workspaces::open(env.root, &env.workspace).and_then(
+        let workspace =
+            if write && !unattended && !beside_user {
+                if let Err(error) = hold_live(&env) {
+                    refuse(&format!("cannot hold the session directory: {error:#}"));
+                    continue;
+                }
+                let from = sub.as_ref().and_then(|(_, _, root, ..)| root.clone());
+                match crate::workspaces::Workspaces::open(env.root, &env.workspace).and_then(
                 |mut work| {
                     // A worktree the member still has open is where it goes on.
                     if let Some(open) = work.workspaces.iter().find(|w| w.name == name) {
@@ -9456,9 +9544,8 @@ fn grant<'a>(
                             "a scoped writing lead uses start_team with paths inside its assignment"
                         );
                     }
-                    let common = batch
-                        .and_then(|id| shared_bases.get(id))
-                        .map(String::as_str);
+                    let common = held.as_ref().and_then(|q| q.base.as_deref())
+                        .or_else(|| batch.and_then(|id| shared_bases.get(id)).map(String::as_str));
                     let root = work.create_scoped(
                         &name,
                         &request.title,
@@ -9485,9 +9572,9 @@ fn grant<'a>(
                     continue;
                 }
             }
-        } else {
-            None
-        };
+            } else {
+                None
+            };
         if let Some(root) = &workspace
             && let Err(error) = feed.mailbox.set_request_workspace(&request.id, root)
         {
@@ -9521,6 +9608,9 @@ fn grant<'a>(
             let store = recorded.store();
             if let Some(seat) = seat_id.as_deref().filter(|_| name != request.name) {
                 let _ = store.seat_area(seat, &request.name);
+            }
+            if let Some(seat) = seat_id.as_deref().filter(|_| !paths.is_empty()) {
+                let _ = store.seat_paths(seat, &paths);
             }
             let _ = store.waited(&request.id);
         }
@@ -9567,6 +9657,17 @@ fn grant<'a>(
                     .seat_state(&seat.seat, crate::activity::SeatState::Cancelled);
             }
             continue;
+        }
+        if batch.is_some()
+            && scope == background.request
+            && sub.is_none()
+            && let Some(plan) = &mut manager.plan
+            && plan.assign(&request.title, &name)
+            && let Some(recorded) = recorded
+            && let Some(thread) = recorded.thread.as_deref()
+            && let Ok(json) = serde_json::to_string(plan)
+        {
+            let _ = recorded.store().set_management(thread, &json);
         }
         // The lead's assignment is the first post of the member's thread, and the one it hangs
         // from; a member asked again gets another under the same thread. What the person said
@@ -9616,6 +9717,7 @@ fn grant<'a>(
             ));
         }
         let mut post = background::Post {
+            scoped_writer: batch.is_some() && !role.as_ref().is_some_and(|r| r.lead),
             lead: role.as_ref().is_some_and(|r| r.lead),
             // The merge tools are the lead in the user's tree's: a lead below it integrates
             // with `finish_workspace`, and lists and stops only its own team.
@@ -10229,7 +10331,13 @@ fn decide_request<'a>(
             }
         }
         "plan" => match manager.set_plan(&request.payload) {
-            Ok(plan) => {
+            Ok(mut plan) => {
+                for h in &background.helpers {
+                    if h.post.scoped_writer && h.post.request == scope {
+                        plan.assign(&h.title, &h.name);
+                    }
+                }
+                manager.plan = Some(plan.clone());
                 if let (Some(recorded), Some(thread)) = (recorded, &thread)
                     && let Ok(json) = serde_json::to_string(&plan)
                 {
@@ -10249,6 +10357,19 @@ fn decide_request<'a>(
                     _ => None,
                 };
                 let mut saved = json!({"saved": true});
+                if env.worktrees
+                    && root_lead
+                    && background.helpers.is_empty()
+                    && background.backlog.is_empty()
+                    && plan
+                        .status
+                        .iter()
+                        .filter(|s| matches!(s.as_str(), "todo" | "doing"))
+                        .count()
+                        > 1
+                {
+                    saved["staffing"] = "No helpers active. If delegation is available, send ready independent implementation steps together with start_team(queue=true). Check list_work for results first.".into();
+                }
                 if !tasks.is_empty() {
                     saved["tasks_of_the_user"] = tasks
                         .iter()
