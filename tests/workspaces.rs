@@ -474,6 +474,59 @@ mod thread_worktrees {
     }
 
     #[test]
+    fn interrupted_helpers_are_recovered_only_when_unlocked_and_owned() {
+        let repo = repository();
+        let root = repo.path().canonicalize().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let activity = Activity::open(data.path(), 0).unwrap();
+        let id = thread(&activity, &root);
+        let dir = directory(&Default::default(), &root, &id);
+        let mut state = Workspaces::open(&root, &dir).unwrap();
+        let worker = state.create("worker").unwrap();
+        let file = worker.join("report.txt");
+        std::fs::write(&file, "keep me").unwrap();
+        let recover = || {
+            assert!(
+                orochi::reclaim::recover_helpers(&Config::default(), &activity)
+                    .unwrap()
+                    .is_empty()
+            )
+        };
+        recover();
+        assert!(file.exists());
+        let held = hold(&dir).unwrap().unwrap();
+        activity
+            .open_workspace(&id, state.find("worker").unwrap(), None)
+            .unwrap();
+        recover();
+        assert!(file.exists());
+        let trial = orochi::merge::trial(&root, state.find("worker").unwrap(), &dir, 1).unwrap();
+        activity.record_merge(&id, &trial).unwrap();
+        let unrelated = dir.join("trials/unrelated");
+        std::fs::create_dir(&unrelated).unwrap();
+        drop(held);
+        // Parallel git processes can briefly inherit an open lock across fork.
+        for _ in 0..50 {
+            recover();
+            if !worker.exists() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(!worker.exists());
+        assert!(!trial.worktree.exists());
+        assert!(unrelated.exists());
+        assert!(
+            std::fs::read_to_string(dir.join("worker.patch"))
+                .unwrap()
+                .contains("keep me")
+        );
+        assert_eq!(activity.team(&id).unwrap().workspaces[0].state, "patch");
+        recover();
+        assert!(!dir.join("worker-2.patch").exists());
+    }
+
+    #[test]
     fn a_deleted_project_leaves_no_thread_worktree_behind() {
         let repo = repository();
         let root = repo.path().canonicalize().unwrap();

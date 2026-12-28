@@ -440,3 +440,94 @@ fn take_session(directory: &Path) -> Result<()> {
 fn canonical(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
 }
+
+/// Recover helper checkouts after an interrupted host, even when its thread still exists.
+/// Never enumerate arbitrary folders or take an unlocked manifest alone as proof of ownership.
+pub fn recover_helpers(config: &Config, activity: &Activity) -> Result<Vec<String>> {
+    let mut query = activity.connection().prepare(
+        "SELECT id,cwd FROM threads WHERE id IN
+         (SELECT thread_id FROM workspaces WHERE state='open')",
+    )?;
+    let threads = query
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut errors = Vec::new();
+    for (thread, cwd) in threads {
+        let source = Path::new(&cwd);
+        for sessions in workspaces::sessions_dirs(&config.workspaces, source) {
+            let dir = sessions.join(crate::context::hash(&[thread.as_bytes()]));
+            if !dir.join("workspaces.json").is_file() || dir.is_symlink() {
+                continue;
+            }
+            if let Err(error) = recover_session(activity, &thread, source, &dir) {
+                errors.push(format!("{}: {error:#}", dir.display()));
+            }
+        }
+    }
+    Ok(errors)
+}
+
+fn recover_session(
+    activity: &Activity,
+    thread: &str,
+    source: &Path,
+    directory: &Path,
+) -> Result<()> {
+    let Some(_live) = workspaces::hold(directory)? else {
+        return Ok(());
+    };
+    let mut state = workspaces::Workspaces::open(source, directory)?;
+    if state.workspaces.is_empty() {
+        return Ok(());
+    }
+    let mut known = activity.connection().prepare(
+        "SELECT EXISTS(SELECT 1 FROM workspaces WHERE id=?1 AND thread_id=?2 AND name=?3
+           AND root=?4 AND base=?5 AND state='open')",
+    )?;
+    for workspace in &state.workspaces {
+        let Some(id) = workspace.id else {
+            return Ok(());
+        };
+        let path = state.directory.join(&workspace.name);
+        if workspace.name.is_empty()
+            || !workspace
+                .name
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            || path.is_symlink()
+            || (path.exists() && !path.join(".git").is_file())
+            || !workspace.root.starts_with(&path)
+            || !known.query_row(
+                rusqlite::params![
+                    id.to_string(),
+                    thread,
+                    workspace.name,
+                    workspace.root.display().to_string(),
+                    workspace.base
+                ],
+                |r| r.get::<_, bool>(0),
+            )?
+        {
+            return Ok(());
+        }
+    }
+    // Keep recovery patches and conversation data. Only scratch trials and helpers go.
+    let trials = state.directory.join("trials");
+    if trials.is_dir() && !trials.is_symlink() {
+        for trial in activity.merges(thread)? {
+            if state.find(&trial.workspace).is_some()
+                && trial.worktree == trials.join(format!("{}-{}", trial.workspace, trial.n))
+                && !trial.worktree.is_symlink()
+                && trial.worktree.join(".git").is_file()
+            {
+                crate::merge::discard(source, &trial)?;
+            }
+        }
+    }
+    for closed in state.close_all(&workspaces::Tools::default())? {
+        if state.find(&closed.name).is_none() {
+            activity.close_workspace(thread, &closed)?;
+        }
+    }
+    Ok(())
+}

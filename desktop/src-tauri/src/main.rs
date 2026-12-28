@@ -2795,6 +2795,33 @@ fn term_close(shells: State<'_, Shells>, id: String) -> Result<(), String> {
     shells.0.close(&id).map_err(fail)
 }
 
+/// Run one sweep at a time, off the UI thread, with a fresh connection for each pass.
+fn schedule_worktree_recovery((settings, store): (std::path::PathBuf, std::path::PathBuf)) {
+    tauri::async_runtime::spawn(async move {
+        loop {
+            let config_path = settings.clone();
+            let path = store.clone();
+            let result = tauri::async_runtime::spawn_blocking(move || -> anyhow::Result<_> {
+                let config = orochi::config::Config::load(&config_path)?;
+                let activity =
+                    orochi::activity::Activity::attach(&path, config.activity.retention_days)?;
+                orochi::reclaim::recover_helpers(&config, &activity)
+            })
+            .await;
+            match result {
+                Ok(Ok(errors)) => {
+                    for error in errors {
+                        eprintln!("worktree recovery: {error}");
+                    }
+                }
+                Ok(Err(error)) => eprintln!("worktree recovery: {error:#}"),
+                Err(error) => eprintln!("worktree recovery: {error}"),
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(15 * 60)).await;
+        }
+    });
+}
+
 fn main() {
     tauri::Builder::default()
         // Asynchronous: another computer's picture comes over the network, and the thread this is
@@ -2879,6 +2906,7 @@ fn main() {
             {
                 let client = client.lock().unwrap();
                 client.reclaim_at_start();
+                schedule_worktree_recovery(client.paths());
                 client.ensure_keeper(&orochi());
                 // The daily look for ACP agents already on this machine: the command does
                 // nothing unless it is due, and what it finds is listed turned off.

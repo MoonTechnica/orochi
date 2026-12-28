@@ -741,8 +741,13 @@ impl Workspaces {
                 Err(error) => {
                     // Keep going: one worktree that cannot be closed must not leave the rest.
                     closed.push(Closed {
+                        how: if self.find(&name).is_some() {
+                            "retained"
+                        } else {
+                            "closed"
+                        }
+                        .into(),
                         name,
-                        how: "closed".into(),
                         error: Some(format!("{error:#}")),
                         ..Default::default()
                     });

@@ -2210,6 +2210,9 @@ impl Activity {
         worktree: &Path,
         closed: &crate::workspaces::Closed,
     ) -> Result<bool> {
+        if closed.how == "retained" {
+            return Ok(false);
+        }
         let worktree = worktree.display().to_string();
         let changed = self.connection.run(
             "UPDATE workspaces SET state=?2, closed=?3, closed_at=?4
