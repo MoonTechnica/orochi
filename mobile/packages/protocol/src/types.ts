@@ -356,6 +356,7 @@ export interface SearchHit {
 }
 
 export interface WorkspaceRow {
+  created_at?: number;
   id: string;
   name: string;
   title: string;
@@ -374,6 +375,7 @@ export interface WorkspaceRow {
 }
 
 export interface MergeRow {
+  created_at?: number;
   id: string;
   workspace: string;
   n: number;
@@ -748,4 +750,38 @@ export interface SandboxStatus {
   address: string | null;
   focused: number[];
   url: string | null;
+}
+
+export type WorkSection = 'workspaces' | 'history';
+export type WorkEntry =
+  | ({ kind: 'workspace'; at: number } & Pick<
+      WorkspaceRow,
+      | 'id'
+      | 'name'
+      | 'title'
+      | 'state'
+      | 'agent'
+      | 'model'
+      | 'seat_state'
+      | 'doing'
+      | 'trial'
+      | 'trial_state'
+    >)
+  | ({
+      kind: 'seat';
+      at: number;
+      id: string;
+      ordinal: number;
+      title?: string | null;
+    } & DevelopmentRoute)
+  | ({ kind: 'trial'; at: number; files: number; overlap: number; conflicts: number } & Pick<
+      MergeRow,
+      'id' | 'workspace' | 'n' | 'state' | 'checks' | 'error'
+    >);
+
+export interface WorkPage {
+  page: number;
+  limit: number;
+  total: number;
+  rows: WorkEntry[];
 }

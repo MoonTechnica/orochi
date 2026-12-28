@@ -35,3 +35,4 @@ export * from './usage';
 export * from './tabs';
 export * from './board';
 export * from './conversation';
+export * from './workPage';

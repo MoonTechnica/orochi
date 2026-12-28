@@ -21,6 +21,8 @@ import type {
   SearchHit,
   Talk,
   Team,
+  WorkPage,
+  WorkSection,
   ThreadBoard,
   Thread,
   FileText,
@@ -52,7 +54,10 @@ export const api = (c: RemoteClient) => ({
   renameMember: (thread: string, member: string, name: string) =>
     c.rpc<null>('rename_member', { thread, member, name }),
   mentions: () => c.rpc<Mention[]>('mentions'),
-  team: (thread: string) => c.rpc<Team>('team', { thread }),
+  team: (thread: string, section?: 'board') =>
+    c.rpc<Team>('team', section ? { thread, section } : { thread }),
+  workPage: (thread: string, section: WorkSection, page: number) =>
+    c.rpc<WorkPage | Team>('team', { thread, section, page }),
   /** What is open in every conversation of the desktop. One older than this answers an error. */
   boards: () => c.rpc<ThreadBoard[]>('boards'),
   openPrompts: () => c.rpc<Prompt[]>('open_prompts'),

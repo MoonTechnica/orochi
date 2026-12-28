@@ -2174,3 +2174,21 @@ async fn a_phone_can_reply_to_one_message_without_naming_a_recipient() {
     assert_eq!(last.text, "follow up");
     assert_eq!(last.reply_root.as_deref(), Some(root.as_str()));
 }
+
+#[tokio::test]
+async fn mobile_team_sections_return_bounded_pages() {
+    let door = door().await;
+    let token = paired(&door).await;
+    for section in ["history", "workspaces"] {
+        let data = rpc(
+            &door,
+            &token,
+            "team",
+            json!({"thread":door.thread,"section":section,"page":1}),
+        )
+        .await
+        .json();
+        assert_eq!(data["limit"], 10);
+        assert!(data["rows"].as_array().unwrap().len() <= 10);
+    }
+}

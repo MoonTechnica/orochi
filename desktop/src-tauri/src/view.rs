@@ -2597,6 +2597,13 @@ impl Client {
         self.activity.team(thread)
     }
 
+    pub fn work_page(&self, thread: &str, section: &str, page: i64) -> Result<serde_json::Value> {
+        if section == "board" {
+            return Ok(serde_json::to_value(self.activity.team_board(thread)?)?);
+        }
+        self.activity.work_page(thread, section, page)
+    }
+
     /// Pins the route a thread's next messages take (`agent[/model] [effort]`), or with `None`
     /// lets Orochi choose. The row says so at once; the host acts on it as `/model`.
     pub fn set_route(&self, thread: &str, route: Option<&str>) -> Result<()> {

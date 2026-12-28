@@ -1492,7 +1492,12 @@ fn call(
             value(client.rename_member(&thread()?, &text(args, "member")?, &text(args, "name")?))
         }
         "mentions" => value(client.mentions()),
-        "team" => value(client.team(&thread()?)),
+        "team" => match maybe(args, "section") {
+            Some(section) => {
+                value(client.work_page(&thread()?, &section, args["page"].as_i64().unwrap_or(1)))
+            }
+            None => value(client.team(&thread()?)),
+        },
         "board" => value(client.board(&thread()?)),
         "boards" => value(client.boards()),
         "open_prompts" => value(client.open_prompts()),
