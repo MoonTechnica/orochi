@@ -429,6 +429,8 @@ export interface BoardIssues {
 
 /** One thing somebody is to do (`activity::board::Ticket`). */
 export interface Ticket {
+  /** Compact identity supplied on boards without a conversation roster. */
+  assignee?: Pick<Member, 'display_name' | 'role' | 'agent' | 'provider' | 'model'>;
   queued?: boolean;
   issue?: { url: string; repository: string; number: number };
   /** The same for the same ticket at every reading. */

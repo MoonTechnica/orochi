@@ -12,6 +12,7 @@ import {
   isOwnTask,
   ticketMarks,
   ticketOwner,
+  ticketHolder,
 } from '../src/board';
 
 const t = (key: string) => key;
@@ -142,4 +143,23 @@ test('a board of many conversations lists what is open under each conversation, 
     ['a:t1:x', 'Studio · Fix login', 'a'],
   ]);
   expect(acrossProgress(sources)).toMatchObject({ done: 4, total: 7, conversations: 2 });
+});
+
+test('the portrait follows the assignee and never the author of an unassigned task', () => {
+  expect(ticketHolder(ticket('a', 'doing'))).toBe('lead');
+  expect(ticketHolder(ticket('b', 'todo', { by: 'you' }))).toBeNull();
+  expect(ticketHolder(ticket('c', 'todo', { queued: true }))).toBeNull();
+  const assigned = ticket('d', 'doing', {
+    by: 'you',
+    owner: 'parser',
+    assignee: {
+      display_name: 'Mika',
+      role: 'parser',
+      agent: 'codex',
+      provider: 'openai',
+      model: null,
+    },
+  });
+  expect(ticketHolder(assigned)).toBe('parser');
+  expect(ticketOwner(assigned, undefined, t)).toBe('Mika · parser');
 });

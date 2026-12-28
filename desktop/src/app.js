@@ -9691,6 +9691,15 @@ function ticketHolder(x) {
   if (x.by === "you" || x.by === "part" || x.id.startsWith("w:") || x.queued) return "(unassigned)";
   return "lead";
 }
+function ticketPortrait(x) {
+  const key = ticketHolder(x);
+  if (key === "(unassigned)") return null;
+  const member = key === "lead" && state.view ? leadOf(state.view) : ticketOwner(x);
+  return {
+    role: key === "lead" ? key : member?.role || member?.name || x.owner,
+    lead: key === "lead", agent: member?.agent, provider: member?.provider, model: member?.model,
+  };
+}
 /// Whoever left the team with all they held done is one row among the holders, not one each:
 /// a long conversation had listed every member it ever had.
 const LEFT = "(left)";
@@ -9710,10 +9719,7 @@ function paintBoard() {
   board.stale = false;
   // "12m" on a ticket under way is said again as the minutes pass, when something is drawn anyway.
   const minute = data.tickets.some((x) => x.status === "doing" && x.at) ? Math.floor(Date.now() / 60000) : 0;
-  const faces = data.tickets.map((x) => {
-    const member = ticketOwner(x);
-    return member ? [member.agent, member.provider, member.model, memberLabel(x.owner)] : null;
-  });
+  const faces = data.tickets.map((x) => [ticketPortrait(x), assignee(x)]);
   board.gone = goneHolders(data);
   const sign = JSON.stringify([board.thread, data, faces, board.working, board.allDone,
     board.adding, board.editing, board.only, minute, [...board.gone]]);
@@ -9901,16 +9907,15 @@ function boardPeople(frame, data) {
   // One holder is the whole board over again.
   frame.people.hidden = held.size < 2;
   if (frame.people.hidden) return;
-  const lead = state.view ? leadOf(state.view) : {};
   const rows = [...held.values()].map((row) => {
     const member = row.owner ? memberOf(row.owner) : null;
-    const who = row.key === "lead" ? lead : member;
+    const who = row.key === LEFT ? null : ticketPortrait(row.tickets[0]);
     const count = (status) => row.tickets.filter((x) => x.status === status).length;
     const now = row.tickets.find((x) => x.live && x.doing) || row.tickets.find((x) => x.status === "doing")
       || row.tickets.find((x) => x.status === "blocked");
     return {
       key: row.key,
-      face: who ? [who.agent, who.provider, who.model] : null,
+      face: who,
       name: row.key === LEFT ? t("{n} left the team").replace("{n}", board.gone.size)
         : row.key === "(unassigned)" ? t("Unassigned") : row.key === "lead" ? t("lead") : member ? memberLabel(row.owner) : row.owner,
       now: now ? (now.live && now.doing) || now.title : "",
@@ -9929,7 +9934,7 @@ function boardPeople(frame, data) {
     node.dataset.on = String(row.on);
     node.setAttribute("aria-pressed", String(row.on));
     node.title = t("Show only this one's tickets");
-    if (row.face) node.append(face(...row.face));
+    if (row.face) node.append(person(row.face));
     else node.append(drawn(row.key === LEFT ? "archive" : "you", "glyph"));
     node.append(text("span", "name", row.name));
     const now = text("span", "now", row.now);
@@ -10035,7 +10040,7 @@ function openTicket(id) {
 function drawTicket() {
   const x = board.data.tickets.find(item => item.id === board.detail);
   if (!x) return closePanel();
-  const sign = JSON.stringify([x, assignee(x), ticketOwner(x)?.model, ticketOwner(x)?.agent]);
+  const sign = JSON.stringify([x, assignee(x), ticketPortrait(x)]);
   if (sign === board.detailSign) return;
   board.detailSign = sign;
   const body = el("panel-body");
@@ -10170,7 +10175,8 @@ function ticketNode(x, open = false) {
   const who = text("span", "who");
   who.title = assignee(x);
   who.append(text("span", null, t("Assignee")));
-  if (member) who.append(face(member.agent, member.provider, member.model));
+  const portrait = ticketPortrait(x);
+  if (portrait) who.append(person(portrait));
   who.append(text("span", "name", who.title));
   meta.append(who);
   if (x.issue) {
