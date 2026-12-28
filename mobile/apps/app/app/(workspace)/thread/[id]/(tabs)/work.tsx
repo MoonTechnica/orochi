@@ -13,6 +13,7 @@ import { ErrorState } from '../../../../../src/ui/Feedback';
 import { SkeletonCards } from '../../../../../src/ui/Skeleton';
 import { useRefresh } from '../../../../../src/ui/useOverviewRefresh';
 import { SandboxPanel } from '../../../../../src/ui/SandboxPanel';
+import { PeopleProvider } from '../../../../../src/ui/people/People';
 import { Board } from '../../../../../src/ui/Board';
 
 /**
@@ -112,17 +113,19 @@ export default function Work() {
           </>
         ) : null}
         {team?.board ? (
-          <Board
-            key={id}
-            thread={id}
-            board={team.board}
-            members={team.members}
-            working={conversation?.status === 'working'}
-            onChanged={load}
-            onMember={(name) =>
-              router.push({ pathname: '/thread/[id]/member/[name]', params: { id, name } })
-            }
-          />
+          <PeopleProvider thread={conversation} members={team.members}>
+            <Board
+              key={id}
+              thread={id}
+              board={team.board}
+              members={team.members}
+              working={conversation?.status === 'working'}
+              onChanged={load}
+              onMember={(name) =>
+                router.push({ pathname: '/thread/[id]/member/[name]', params: { id, name } })
+              }
+            />
+          </PeopleProvider>
         ) : null}
         {team?.development?.routes.length
           ? head(`${t('Latest team turn')} #${team.development.ordinal}`)

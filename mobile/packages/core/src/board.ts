@@ -61,15 +61,16 @@ export const isOwnTask = (x: Ticket) => x.by === 'you' && x.task !== undefined;
 export const canAsk = (x: Ticket) => isOwnTask(x) && (x.status === 'todo' || !x.asked);
 
 /** Who holds a ticket, as the person calls them. */
+export function ticketHolder(x: Ticket): string | null {
+  if (x.owner) return x.owner;
+  return x.by === 'you' || x.by === 'part' || x.id.startsWith('w:') || x.queued ? null : 'lead';
+}
+
 export function ticketOwner(x: Ticket, members: readonly Member[] | undefined, t: T): string {
-  if (!x.owner)
-    return t(
-      x.by === 'you' || x.by === 'part' || x.id.startsWith('w:') || x.queued
-        ? 'Unassigned'
-        : 'lead',
-    );
+  if (!x.owner) return t(ticketHolder(x) ? 'lead' : 'Unassigned');
   const member = members?.find((m) => m.name.toLowerCase() === x.owner?.toLowerCase());
-  return member?.display_name ? `${member.display_name} · ${x.owner}` : x.owner;
+  const label = member?.display_name ?? x.assignee?.display_name;
+  return label ? `${label} · ${x.owner}` : x.owner;
 }
 
 export interface TicketMark {

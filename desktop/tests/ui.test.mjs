@@ -9462,6 +9462,9 @@ test("the board is the team's tickets in four lanes, drawn while it is looked at
     assert.ok(drawn.includes(said), said);
   }
   assert.ok(card(el, "b").querySelectorAll(".face").length, "the member doing it is seen on it");
+  assert.equal(card(el, "b").querySelectorAll(".avatar").length, 1);
+  assert.equal(card(el, "a").querySelectorAll(".avatar").length, 1, "implicit lead");
+  assert.equal(el("pane-board").querySelectorAll(".board-person").filter(p=>p.querySelectorAll(".avatar").length).length,2);
   assert.equal(calls.filter(([name]) => name === "board").length, 0);
 
   // The lead moves one: that ticket is drawn again in its new lane, the others are untouched.
@@ -9601,6 +9604,7 @@ test("an agent's ticket is the agent's to move: it offers the person no way to",
   const { el } = await open({ team: teamWith([ticket("s", "doing"), ticket("w:1", "todo")]) });
   await showBoard(el);
   assert.ok(card(el, "w:1").render().includes("Unassigned"));
+  assert.equal(card(el, "w:1").querySelectorAll(".avatar").length, 0);
   rightClick(card(el, "s"));
   assert.deepEqual(menuLabels(el), ["Ticket details", "Copy title"]);
   menuItem(el, "details").dispatch("click");

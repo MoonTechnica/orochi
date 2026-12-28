@@ -5,12 +5,16 @@ import {
   since,
   ticketMarks,
   ticketOwner,
+  ticketHolder,
+  whoOf,
   type LaneStatus,
   type TicketMark,
 } from '@orochi/core';
 import type { Member, Ticket } from '@orochi/protocol';
 import { haptic } from '../lib/haptics';
 import { usePrefs } from '../state/prefs';
+import { WhoFace } from './people/WhoFace';
+import { usePeople } from './people/People';
 import { Icon, type IconName } from './Icon';
 import { Text } from './Text';
 import { radius, space } from './theme';
@@ -108,6 +112,13 @@ export function TicketCard({
   hint?: string;
 }) {
   const { colors, t } = usePrefs();
+  const people = usePeople();
+  const holder = ticketHolder(x);
+  const face = holder
+    ? x.assignee
+      ? whoOf({ ...x.assignee, name: holder }, 'lead')
+      : people.who(holder)
+    : null;
   const owner = t('Assignee') + ' · ' + ticketOwner(x, members, t);
   const marks = ticketMarks(x, t);
   const when = x.at && x.status !== 'todo' ? since(x.at) : '';
@@ -158,9 +169,15 @@ export function TicketCard({
       ) : null}
       {owner || marks.length || when ? (
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
-          {owner ? (
-            <Text style={{ color: colors.sub, fontSize: 12, fontWeight: '600' }}>{owner}</Text>
-          ) : null}
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, maxWidth: '100%' }}>
+            {face ? <WhoFace who={face} size={onPress ? 24 : 30} /> : null}
+            <Text
+              numberOfLines={onPress ? 1 : undefined}
+              style={{ flexShrink: 1, color: colors.sub, fontSize: 12, fontWeight: '600' }}
+            >
+              {owner}
+            </Text>
+          </View>
           {marks.map((m, i) => (
             <Chip key={`${i}-${m.text}`} mark={m} />
           ))}

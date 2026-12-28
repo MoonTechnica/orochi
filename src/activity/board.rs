@@ -74,6 +74,9 @@ pub struct Task {
 
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct Ticket {
+    /// Cross-conversation boards have no roster on the client.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub assignee: Option<Assignee>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub issue: Option<crate::github::IssueLink>,
     /// Waiting for capacity, without an active owner.
@@ -121,6 +124,15 @@ pub struct Ticket {
     /// A step of the lead's plan.
     #[serde(skip)]
     pub step: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Assignee {
+    pub role: String,
+    pub display_name: Option<String>,
+    pub agent: Option<String>,
+    pub provider: Option<String>,
+    pub model: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -497,13 +509,51 @@ impl Activity {
             let members = self.members(&thread.id)?;
             let board = self.board(&thread.id, plan.as_ref(), &members)?;
             let total = board.tickets.len();
-            let tickets: Vec<Ticket> = board
+            let mut tickets: Vec<Ticket> = board
                 .tickets
                 .into_iter()
                 .filter(|ticket| ticket.status != "done")
                 .collect();
             if tickets.is_empty() {
                 continue;
+            }
+            // Reuse the sidebar and roster already loaded for this conversation.
+            // The same role on another computer can be a different person.
+            let lead = thread
+                .agents
+                .iter()
+                .filter(|a| a.lead)
+                .max_by_key(|a| (a.led_live > 0, a.led_at.unwrap_or(a.last_at)));
+            for ticket in &mut tickets {
+                let owner = ticket.owner.as_deref();
+                if let Some(member) = owner
+                    .and_then(|name| members.iter().find(|m| m.name.eq_ignore_ascii_case(name)))
+                {
+                    ticket.assignee = Some(Assignee {
+                        role: member.role.clone(),
+                        display_name: member.display_name.clone(),
+                        agent: member.agent.clone(),
+                        provider: member.provider.clone(),
+                        model: member.model.clone(),
+                    });
+                } else if owner.is_some_and(|name| name.eq_ignore_ascii_case("lead"))
+                    || (owner.is_none()
+                        && !ticket.queued
+                        && !ticket.id.starts_with("w:")
+                        && !matches!(ticket.by.as_str(), "you" | "part"))
+                {
+                    ticket.assignee = Some(Assignee {
+                        role: "lead".into(),
+                        display_name: thread.names.get("lead").cloned(),
+                        agent: lead
+                            .map(|a| a.agent.clone())
+                            .or_else(|| thread.agent.clone()),
+                        provider: lead
+                            .map(|a| a.provider.clone())
+                            .or_else(|| thread.provider.clone()),
+                        model: lead.map(|a| a.model.clone()),
+                    });
+                }
             }
             boards.push(ThreadBoard {
                 thread: thread.id,

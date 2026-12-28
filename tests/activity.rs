@@ -3732,3 +3732,40 @@ fn a_renamed_assignment_prefers_a_free_member_familiar_with_the_paths() {
     seat_a_member(&store, &turn, 103, "exact", "Still working");
     assert_eq!(first("redesign"), ("parent".into(), false));
 }
+
+#[test]
+fn overview_tickets_carry_the_assignee_portrait_without_sending_the_roster() {
+    let dir = tempfile::tempdir().unwrap();
+    let activity = Activity::open(dir.path(), 30).unwrap();
+    let (thread, turn, _) = thread_with_a_turn(&activity);
+    let parser = activity
+        .create_seat(&turn, 1, "parser", false, true, None, None)
+        .unwrap();
+    activity.seat_member(&parser, "parser", None).unwrap();
+    activity
+        .seat_details(&parser, Some("Inspect syntax"), true, "helper")
+        .unwrap();
+    activity
+        .create_attempt(&parser, &candidate("claude", "opus"), false, None)
+        .unwrap();
+    let unassigned = activity.add_task(&thread, "Unclaimed").unwrap();
+    let boards = activity.boards().unwrap();
+    let tickets = &boards.iter().find(|b| b.thread == thread).unwrap().tickets;
+    let face = tickets
+        .iter()
+        .find(|t| t.owner.as_deref() == Some("parser"))
+        .unwrap()
+        .assignee
+        .as_ref()
+        .unwrap();
+    assert_eq!(face.role, "parser");
+    assert_eq!(face.agent.as_deref(), Some("claude"));
+    assert!(
+        tickets
+            .iter()
+            .find(|t| t.task == Some(unassigned))
+            .unwrap()
+            .assignee
+            .is_none()
+    );
+}
