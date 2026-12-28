@@ -694,6 +694,11 @@ const ja: Record<string, string> = {
   'Close {name}': '{name}を閉じる',
   Ended: '終了済み',
   'Look at': '見る',
+  'Update the desktop to close this tab everywhere. The preview is hidden here.':
+    'この端末では非表示にしました。タブ自体を閉じるにはデスクトップ版を更新してください。',
+  'Could not close tab': 'タブを閉じられませんでした',
+  'Closed previews': '閉じたプレビュー',
+  'Reopen preview': 'プレビューを再表示',
   'Running now': '動いているもの',
   Members: 'メンバー',
   'No members yet.': 'まだメンバーはいません。',

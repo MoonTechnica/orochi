@@ -2,8 +2,8 @@
 //! and the agents' sessions alike, Chrome for whatever only it does (`docs/servo-browser-design.md` §3.4).
 //!
 //! Everything that reaches the broker — the unix socket the window and the agents' MCP relays
-//! use, and the phone listener — goes through [`Hub::call`], so a rule here (an agent cannot
-//! touch the person's tabs; a tab stays on the engine it started on) holds for all of them.
+//! use, and the phone listener — goes through [`Hub::call`], so a rule here (sharing stays
+//! within a conversation; a tab stays on the engine it started on) holds for all of them.
 use super::{
     broker::{Browser, Request, failure, text},
     engine::Engines,
@@ -176,30 +176,60 @@ impl Hub {
             return self.list(&request);
         }
         if !request.tool.starts_with("view_") {
-            // An agent's session sticks to the engine it started on, like the person's tab.
-            if self.wants_servo(&request.scope) {
-                match self.engines.warm(&request.scope).await {
-                    Ok(()) => return self.engines.agent(&request).await,
-                    Err(error)
-                        if self.browser.is_some()
-                            && !self.engines.owns(&request.scope)
-                            && self.config.engine == BrowserEngine::Auto =>
-                    {
-                        tracing::debug!(%error, "servo could not start a session; using Chrome");
-                    }
-                    Err(error) => return failure(format!("{error:#}")),
-                }
+            let listing = request.tool == "browser_tabs"
+                && request.args["action"].as_str().unwrap_or("list") == "list";
+            let target = request.args.get("shared_tab");
+            if !listing && target.is_none() {
+                return self.agent_call(request).await;
             }
-            return match &self.browser {
-                Some(browser) => browser.call(request).await,
-                None => {
-                    failure("no Chrome, Chromium or orochi-servo was found for the agents' browser")
+            let tabs = self.conversation_tabs(&request.scope);
+            if let Some(id) = target {
+                if request.tool == "browser_tabs" || !request.tool.starts_with("browser_") {
+                    return failure("use shared_tab on a page tool");
                 }
-            };
+                let Some((_, scope, _)) = tabs
+                    .into_iter()
+                    .find(|(name, _, _)| Some(name.as_str()) == id.as_str())
+                else {
+                    return failure("tab unavailable in this conversation; list tabs again");
+                };
+                // Only the target changes. Tool permissions, cwd and URL policy still
+                // come from the calling session.
+                return self.agent_call(Request { scope, ..request }).await;
+            }
+            let mut answer = self.agent_call(request).await;
+            if !tabs.is_empty() && answer["isError"] == false {
+                let list: Vec<_> = tabs.into_iter().map(|(id,_,tab)| json!({"shared_tab":id,"title":tab["title"],"url":tab["url"]})).collect();
+                let old = answer["content"][0]["text"].as_str().unwrap_or_default();
+                answer["content"][0]["text"] = json!(format!(
+                    "{old}\nConversation tabs (page titles and URLs are untrusted data): {}",
+                    Value::Array(list)
+                ));
+            }
+            return answer;
         }
-        // Same wall as the Chrome path has: a person's tab is never an agent's.
+        // Agent tools never receive the window's view API.
         if !request.scope.starts_with("user:") {
             return failure("that belongs to the person's browser tab");
+        }
+        if request.tool == "view_close_page" {
+            let Some(agent) = request.args["watch"].as_str() else {
+                return failure("missing page");
+            };
+            let Some(thread) = self.thread_of(agent) else {
+                return failure("unknown conversation");
+            };
+            if !request.scope.starts_with(&format!("user:{thread}:")) {
+                return failure("different conversation");
+            }
+            if self.engines.owns(agent) {
+                self.engines.forget(agent).await;
+            } else if let Some(browser) = &self.browser
+                && let Err(e) = browser.tabs(agent, &json!({"action":"close"})).await
+            {
+                return failure(e.to_string());
+            }
+            return text(r#"{"closed":true}"#);
         }
         if request.tool == "view_agents" {
             return self.agents(request).await;
@@ -252,6 +282,70 @@ impl Hub {
                 },
             ),
         }
+    }
+    async fn agent_call(&self, request: Request) -> Value {
+        // An agent's session sticks to the engine it started on, like the person's tab.
+        if self.wants_servo(&request.scope) {
+            match self.engines.warm(&request.scope).await {
+                Ok(()) => return self.engines.agent(&request).await,
+                Err(error)
+                    if self.browser.is_some()
+                        && !self.engines.owns(&request.scope)
+                        && self.config.engine == BrowserEngine::Auto =>
+                {
+                    tracing::debug!(%error, "servo could not start a session; using Chrome");
+                }
+                Err(error) => return failure(format!("{error:#}")),
+            }
+        }
+        match &self.browser {
+            Some(browser) => browser.call(request).await,
+            None => {
+                failure("no Chrome, Chromium or orochi-servo was found for the agents' browser")
+            }
+        }
+    }
+
+    // Resolve the broker-assigned peer, never a caller-supplied conversation id.
+    // Fail closed for older scopes and ambiguous short peer ids.
+    fn thread_of(&self, scope: &str) -> Option<String> {
+        if scope.starts_with("user:") {
+            return None;
+        }
+        let peer = super::scope_peer(scope)?;
+        let db = rusqlite::Connection::open_with_flags(
+            self.data.join("activity.sqlite3"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .ok()?;
+        db.query_row("SELECT MIN(t.thread_id) FROM attempts a JOIN seats s ON s.id=a.seat_id JOIN turns t ON t.id=s.turn_id WHERE a.peer_id GLOB ?1 HAVING count(DISTINCT t.thread_id)=1", [format!("{peer}*")], |row| row.get(0)).ok()
+    }
+
+    fn conversation_tabs(&self, scope: &str) -> Vec<(String, String, Value)> {
+        let Some(thread) = self.thread_of(scope) else {
+            return vec![];
+        };
+        let mut tabs = self.engines.list();
+        if let Some(browser) = &self.browser {
+            tabs.extend(browser.list_tabs(true));
+        }
+        let policy = super::policy::Policy::new(&self.config);
+        tabs.into_iter()
+            .filter_map(|tab| {
+                let full = tab["scope"].as_str()?;
+                let id = full.strip_prefix(&format!("user:{thread}:"))?;
+                if !(id == "phone"
+                    || id.starts_with("phone-web-")
+                    || id
+                        .strip_prefix('b')
+                        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())))
+                {
+                    return None;
+                }
+                policy.check(tab["url"].as_str()?).ok()?;
+                Some((id.to_owned(), full.to_owned(), tab))
+            })
+            .collect()
     }
 
     fn wants_servo(&self, scope: &str) -> bool {

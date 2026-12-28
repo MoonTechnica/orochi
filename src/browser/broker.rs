@@ -117,7 +117,7 @@ pub fn definitions(config: &BrowserConfig, read_only: bool) -> Value {
     let mut tools = vec![
         (
             "browser_tabs",
-            "List, open, select or close this session's browser tabs.",
+            "List, open, select or close tabs. List also returns conversation tabs. Pass shared_tab to browser tools to work in the same live page as the person.",
             object(
                 json!({"action": {"type": "string", "enum": ["list", "open", "select", "close"]},
                        "index": {"type": "integer"}, "url": {"type": "string"}}),
@@ -215,7 +215,8 @@ pub fn definitions(config: &BrowserConfig, read_only: bool) -> Value {
         tools
             .into_iter()
             .filter(|(name, ..)| !read_only || READ_TOOLS.contains(name))
-            .map(|(name, description, schema)| {
+            .map(|(name, description, mut schema)| {
+                if name != "browser_tabs" { schema["properties"]["shared_tab"] = json!({"type":"string","description":"Live conversation tab id from browser_tabs list. Use the same id on each call."}); }
                 json!({"name": name, "description": description, "inputSchema": schema})
             })
             .collect(),
@@ -285,6 +286,10 @@ impl Browser {
 
     /// The person's tabs Chrome draws, for the list a phone is offered.
     pub fn user_tabs(&self) -> Vec<Value> {
+        self.list_tabs(false)
+    }
+
+    pub(super) fn list_tabs(&self, exclude_previews: bool) -> Vec<Value> {
         let state = self.state.lock().unwrap();
         let mut tabs: Vec<Value> = state
             .scopes
@@ -292,6 +297,9 @@ impl Browser {
             .filter(|(name, _)| name.starts_with("user:"))
             .filter_map(|(name, scope)| {
                 let tab = state.tabs.get(scope.tabs.get(scope.active)?)?;
+                if exclude_previews && tab.confine.is_some() {
+                    return None;
+                }
                 Some(json!({"scope": name, "title": tab.title, "url": tab.url,
                             "engine": "chromium"}))
             })
@@ -1332,7 +1340,7 @@ impl Browser {
         }
     }
 
-    async fn tabs(&self, scope: &str, args: &Value) -> Result<Value> {
+    pub(super) async fn tabs(&self, scope: &str, args: &Value) -> Result<Value> {
         let action = args["action"].as_str().unwrap_or("list");
         let listing = |this: &Self| {
             let state = this.state.lock().unwrap();

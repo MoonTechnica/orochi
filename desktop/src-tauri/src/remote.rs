@@ -1934,7 +1934,11 @@ fn watching(shared: &Shared, name: &str, args: &Value) -> Result<Value, Failure>
                     .map_err(|e| Failure::bad(format!("{e:#}")))?;
                 let reply = client
                     .call(&orochi::browser::broker::Request {
-                        scope: PHONE_SCOPE.into(),
+                        scope: if tool == "view_close_page" {
+                            format!("user:{}:phone", thread.as_deref().unwrap_or_default())
+                        } else {
+                            PHONE_SCOPE.into()
+                        },
                         tool: tool.into(),
                         args,
                         read_only: false,
@@ -1977,6 +1981,7 @@ fn agent_act(shared: &Shared, args: &Value) -> Result<(&'static str, Value), Fai
         "view_input",
         "view_dialog",
         "view_handoff_done",
+        "view_close",
     ]
     .into_iter()
     .find(|tool| *tool == asked)
@@ -1994,7 +1999,14 @@ fn agent_act(shared: &Shared, args: &Value) -> Result<(&'static str, Value), Fai
         return Err(Failure::bad("`args` must be an object"));
     };
     fields.insert("watch".into(), json!(agent));
-    Ok((tool, given))
+    Ok((
+        if tool == "view_close" {
+            "view_close_page"
+        } else {
+            tool
+        },
+        given,
+    ))
 }
 
 /// What the phone's own tab may be asked: the window tab's calls, less a preview (which serves a

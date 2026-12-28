@@ -1,3 +1,6 @@
+import { Alert } from 'react-native';
+import { usePrefs } from '../state/prefs';
+import { useHiddenPages } from '../state/tabs';
 import { useEffect, useRef, useState } from 'react';
 import type { AgentPage, Simulator } from '@orochi/protocol';
 import { useSession } from '../state/session';
@@ -37,11 +40,42 @@ function usePoll<T>(key: string | null, read: () => Promise<T>, every: number): 
   return value;
 }
 
+// The broker owns the page. Desktops predating view_close on shared
+// tabs can only dismiss the preview locally until they are updated.
+export function useClosePage(thread: string) {
+  const { api } = useSession();
+  const { hide } = useHiddenPages(thread);
+  const { t } = usePrefs();
+  return async (agent: string) => {
+    if (!api) return false;
+    try {
+      await api.agentAct(thread, agent, 'view_close');
+      return true;
+    } catch (e) {
+      if (e instanceof Error && /is not done to an agent's page|unknown command/i.test(e.message)) {
+        hide(agent, true);
+        Alert.alert(
+          t('Update the desktop to close this tab everywhere. The preview is hidden here.'),
+        );
+        return true;
+      }
+      Alert.alert(t('Could not close tab'), e instanceof Error ? e.message : String(e));
+      return false;
+    }
+  };
+}
+
 /** The pages this conversation's agents have open. `off` when the desktop's browser is off. */
 export function usePages(thread: string, every = 2000) {
   const { api } = useSession();
   const listed = usePoll(api ? `pages:${thread}` : null, () => api!.agentPages(thread), every);
-  return { pages: listed?.agents ?? null, off: Boolean(listed?.off) };
+  const { hidden, hide } = useHiddenPages(thread);
+  return {
+    pages: listed?.agents?.filter((p) => !hidden(p.scope)) ?? null,
+    closed: listed?.agents?.filter((p) => hidden(p.scope)) ?? [],
+    hide,
+    off: Boolean(listed?.off),
+  };
 }
 
 /** The booted simulators this conversation's agents drive. */

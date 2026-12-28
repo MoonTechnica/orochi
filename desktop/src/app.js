@@ -7601,7 +7601,6 @@ function paletteCommands() {
     inThread && ["file", "Find a file…", "file", `${MOD}P`, () => openQuickOpen()],
     !PEER && inThread && ["terminal", "New terminal tab", "terminal", null, () => openTerminalTab()],
     !PEER && inThread && ["browser", "New browser tab", "globe", null, () => openBrowserTab()],
-    !PEER && conversation && ["agents-browser", "Watch the agents' browser", "globe", null, () => openAgentBrowserTab()],
     !PEER && inThread && ["simulator", "Open the simulator", "phone", null, () => openSimulatorTab()],
     inThread && ["split", "Split or join the view", "columns", `${MOD}\\`, () => toggleSplit()],
     conversation && ["pane-team", "Show the team", "users", null, go("team")],
@@ -15021,7 +15020,7 @@ setInterval(async () => {
 
 function openAgentBrowserTab(agent = null) {
   if (!tabs.thread) return;
-  const existing = tabs.order.find((id) => tabs.tabs[id]?.watch);
+  const existing = tabs.order.find((id) => tabs.tabs[id]?.watch && tabs.tabs[id].agent === agent);
   if (existing) {
     if (agent) tabs.tabs[existing].agent = agent;
     showTab(existing);
@@ -15033,7 +15032,7 @@ function openAgentBrowserTab(agent = null) {
   }
   const id = `w${++tabs.seq}`;
   tabs.order.push(id);
-  tabs.tabs[id] = { kind: "browser", watch: true, title: t("Agents' browser"), url: "", agent };
+  tabs.tabs[id] = { kind: "browser", watch: true, title: t("Browser"), url: "", agent };
   showTab(id);
 }
 
@@ -15048,7 +15047,6 @@ function openAgentBrowserTab(agent = null) {
 const announced = new Set();
 const ownAgents = (listed) => (listed.ok?.agents || []).filter((agent) => agent.mine !== false);
 const elsewhere = new Set();
-const listedAgents = new Set();
 const dismissedAgents = new Set();
 let watchingAgents = false;
 setInterval(async () => {
@@ -15076,13 +15074,12 @@ setInterval(async () => {
     }
     if (!atWork(threads.find((th) => th.id === thread))) return;
     const own = ownAgents(listed);
-    const scopes = own.map((agent) => agent.scope);
     const known = new Set(everyone.map((agent) => agent.scope));
-    listedAgents.clear();
-    for (const scope of scopes) listedAgents.add(scope);
     for (const scope of [...dismissedAgents]) if (!known.has(scope)) dismissedAgents.delete(scope);
-    if (scopes.some((scope) => !dismissedAgents.has(scope)) && !tabs.order.some((id) => tabs.tabs[id]?.watch)) {
-      addTabQuietly("w", { kind: "browser", watch: true, title: t("Agents' browser"), url: "", agent: null });
+    for (const page of own) {
+      if (dismissedAgents.has(page.scope) || tabs.order.some((id) => tabs.tabs[id]?.agent === page.scope)) continue;
+      if (tabs.order.filter((id) => tabs.tabs[id]?.kind === "browser").length >= BROWSERS_PER_THREAD) break;
+      addTabQuietly("w", { kind: "browser", watch: true, title: page.title || readableUrl(page.url) || t("Browser"), url: "", agent: page.scope });
     }
     for (const agent of own) {
       const key = agent.handoff ? `${agent.scope}:handoff:${agent.handoff}` : agent.shown ? `${agent.scope}:shown` : null;
@@ -15165,12 +15162,6 @@ async function startWatch(id, panel) {
     send("view_navigate", { watch: tab.agent, url }).then((r) => r.error && report(r.error));
   });
   chrome.omnibox.append(address);
-  // Which agent's page it is is a choice only when there are two.
-  const choose = document.createElement("select");
-  choose.className = "browser-address";
-  choose.setAttribute("aria-label", t("An agent's page"));
-  choose.hidden = true;
-  bar.append(choose);
   const view = text("div", "browser-view");
   const canvas = document.createElement("canvas");
   canvas.className = "browser-canvas";
@@ -15220,11 +15211,6 @@ async function startWatch(id, panel) {
     showHandoff(null);
   };
   entry.stop = stopWatching;
-  choose.addEventListener("change", () => {
-    tab.agent = choose.value;
-    persistTabs();
-    stopWatching();
-  });
   const paint = (frame) => {
     const image = new Image();
     image.onload = () => {
@@ -15247,36 +15233,28 @@ async function startWatch(id, panel) {
       listedAt = Date.now();
       const listed = await send("view_agents");
       agents = ownAgents(listed);
-      choose.replaceChildren();
-      for (const agent of agents) {
-        const option = document.createElement("option");
-        option.value = agent.scope;
-        const page = agent.title || readableUrl(agent.url) || t("a blank page");
-        const name = agentName(agent.label);
-        option.textContent = name ? `${name} — ${page}` : page;
-        choose.append(option);
-      }
-      choose.hidden = agents.length < 2;
-      if (!agents.some((agent) => agent.scope === tab.agent)) {
-        if (entry.watching) stopWatching();
-        tab.agent = agents[0]?.scope || null;
-      }
-      choose.value = tab.agent || "";
-      note.hidden = agents.length > 0;
+      if (!tab.agent) tab.agent = agents[0]?.scope || null;
       const here = agents.find((agent) => agent.scope === tab.agent);
+      note.hidden = Boolean(here);
+      if (!here) {
+        if (entry.watching) stopWatching();
+        canvas.width = 0;
+        await pause(500);
+        continue;
+      }
       if (document.activeElement !== address) {
         address.value = readableUrl(here?.url);
         address.title = here?.url || "";
       }
       // A tab is named by its page, as a browser's are.
-      const named = here ? here.title || readableUrl(here.url) || agentName(here.label) || t("Agents' browser") : t("Agents' browser");
+      const named = here ? here.title || readableUrl(here.url) || agentName(here.label) || t("Browser") : t("Browser");
       setFavicon(id, here?.favicon);
       if (named !== tab.title) {
         tab.title = named;
         drawTabs();
       }
     }
-    if (!tab.agent) {
+    if (!tab.agent || !agents.some((page) => page.scope === tab.agent)) {
       await pause(500);
       continue;
     }
@@ -15335,7 +15313,7 @@ function stopBrowser(id) {
   entry.alive = false;
   entry.stop?.();
   browsers.delete(key);
-  viewCall(entry.thread, id, "view_close");
+  if (!tabs.tabs[id]?.watch) viewCall(entry.thread, id, "view_close");
 }
 
 // Tabs ----------------------------------------------------------------------
@@ -15761,7 +15739,13 @@ function closeTab(id) {
   if (at < 1) return;
   if (tabs.tabs[id]?.kind === "terminal") stopTerminal(id);
   if (tabs.tabs[id]?.kind === "browser") stopBrowser(id);
-  if (tabs.tabs[id]?.watch) for (const scope of listedAgents) dismissedAgents.add(scope);
+  const watched = tabs.tabs[id]?.watch && tabs.tabs[id].agent;
+  if (watched) {
+    dismissedAgents.add(watched);
+    viewCall(tabs.thread, id, "view_close_page", { watch: watched }).then(({ error }) => {
+      if (error) { dismissedAgents.delete(watched); report(error); }
+    });
+  }
   tabs.panels.get(id)?.remove();
   tabs.panels.delete(id);
   tabs.order.splice(at, 1);
@@ -16441,7 +16425,6 @@ function openNewMenu(anchor = null) {
   for (const [what, label, run] of [
     ["terminal", t("Terminal"), () => { closeQuickOpen(); openTerminalTab(); }],
     ["browser", t("Browser"), () => { closeQuickOpen(); openBrowserTab(); }],
-    ["agents", t("Agents' browser"), () => { closeQuickOpen(); openAgentBrowserTab(); }],
     ["simulator", t("Simulator"), () => { closeQuickOpen(); openSimulatorTab(); }],
     ["file", t("File…"), () => openQuickOpen()],
   ].filter(([what]) => !PEER || what === "file")) {

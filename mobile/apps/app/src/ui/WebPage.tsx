@@ -1,3 +1,4 @@
+import { useClosePage } from '../lib/live';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
@@ -273,9 +274,14 @@ export function WebPage({
     if (scope && !off && !agent) openTab(scope, { id: tab, kind: 'browser', title, detail: where });
   }, [scope, off, title, where, agent, tab]);
 
+  const closePage = useClosePage(thread);
   const close = async () => {
-    await call('view_close');
-    if (scope) closeTab(scope, tab);
+    if (agent) {
+      if (!(await closePage(agent))) return;
+    } else {
+      if (!(await call('view_close'))) return;
+      if (scope) closeTab(scope, tab);
+    }
     if (router.canGoBack()) router.back();
   };
 
@@ -315,9 +321,7 @@ export function WebPage({
         subtitle={where}
         right={
           <>
-            {agent ? null : (
-              <HeaderButton icon="close" label={t('Close the tab')} onPress={close} />
-            )}
+            <HeaderButton icon="close" label={t('Close the tab')} onPress={close} />
             <TabsButton thread={thread} current={agent ? `page:${agent}` : tab} />
           </>
         }

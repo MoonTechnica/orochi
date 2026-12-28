@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { Pressable, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { newToolId, nextTerminal, type Tab } from '@orochi/core';
-import { pageName, readableUrl, usePages, useSimulators } from '../lib/live';
+import { pageName, readableUrl, useClosePage, usePages, useSimulators } from '../lib/live';
 import { haptic } from '../lib/haptics';
 import { usePrefs } from '../state/prefs';
 import { useSession } from '../state/session';
@@ -297,8 +297,8 @@ export function TabsDrawer({
             onClose={() => close(tab)}
           />
         ))}
+        {visible ? <Live thread={thread} current={current} go={go} onClose={onClose} /> : null}
       </DrawerSection>
-      {visible ? <Live thread={thread} current={current} go={go} /> : null}
       {look.length ? <Tools title={t('Look at')} tools={look} onClose={onClose} /> : null}
       {more?.tools.length ? (
         <Tools title={more.title} tools={more.tools} onClose={onClose} />
@@ -399,48 +399,80 @@ function Tools({ title, tools, onClose }: { title: string; tools: Tool[]; onClos
 }
 
 /**
- * What the agents have on a screen now: looked at, never closed from here. Mounted only while
+ * Live tabs join saved tabs in the same list. Mounted only while
  * the drawer is open, so the desktop is asked only then, and absent while there is nothing.
  */
 function Live({
   thread,
   current,
   go,
+  onClose,
 }: {
   thread: string;
   current: Current;
+  onClose: () => void;
   go: (pathname: string, params: Record<string, string>) => void;
 }) {
   const { t } = usePrefs();
-  const { pages } = usePages(thread, 3000);
+  const router = useRouter();
+  const closePage = useClosePage(thread);
+  const { pages, closed, hide } = usePages(thread, 3000);
   const simulators = useSimulators(thread, 5000);
   const tabs = useTabs(useTabScope(thread));
-  if (!pages?.length && !simulators?.length) return null;
   return (
-    <DrawerSection title={t('Running now')}>
+    <>
       {(pages ?? []).map((page) => (
         <TabRow
           key={page.scope}
-          icon="sparkles-outline"
+          icon="globe-outline"
           label={pageName(page)}
           detail={readableUrl(page.url)}
           selected={current === `page:${page.scope}`}
           onPress={() => go('/viewer/browser', { agent: page.scope })}
-        />
-      ))}
-      {(simulators ?? []).map((device) => (
-        <TabRow
-          key={device.udid}
-          icon={device.platform === 'android' ? 'logo-android' : 'phone-portrait-outline'}
-          label={device.name}
-          detail={[device.runtime, t('view only')].filter(Boolean).join(' · ')}
-          selected={tabs.some((t) => t.id === current && t.device === device.udid)}
-          onPress={() => {
-            const tab = tabs.find((t) => t.kind === 'simulator' && t.device === device.udid);
-            go('/viewer/simulator', { device: device.udid, tab: tab?.id ?? newToolId('sim') });
+          onClose={async () => {
+            if (!(await closePage(page.scope))) return;
+            if (current === 'page:' + page.scope) {
+              onClose();
+              if (router.canGoBack()) router.back();
+              else router.replace({ pathname: '/thread/[id]', params: { id: thread } });
+            }
           }}
         />
       ))}
-    </DrawerSection>
+      {simulators?.length ? (
+        <DrawerSection title={t('Running now')}>
+          {(simulators ?? []).map((device) => (
+            <TabRow
+              key={device.udid}
+              icon={device.platform === 'android' ? 'logo-android' : 'phone-portrait-outline'}
+              label={device.name}
+              detail={[device.runtime, t('view only')].filter(Boolean).join(' · ')}
+              selected={tabs.some((t) => t.id === current && t.device === device.udid)}
+              onPress={() => {
+                const tab = tabs.find((t) => t.kind === 'simulator' && t.device === device.udid);
+                go('/viewer/simulator', { device: device.udid, tab: tab?.id ?? newToolId('sim') });
+              }}
+            />
+          ))}
+        </DrawerSection>
+      ) : null}
+      {closed.length ? (
+        <DrawerSection title={t('Closed previews')}>
+          {closed.map((page) => (
+            <TabRow
+              key={page.scope}
+              icon="globe-outline"
+              label={pageName(page)}
+              detail={t('Reopen preview')}
+              selected={false}
+              onPress={() => {
+                hide(page.scope, false);
+                go('/viewer/browser', { agent: page.scope });
+              }}
+            />
+          ))}
+        </DrawerSection>
+      ) : null}
+    </>
   );
 }
