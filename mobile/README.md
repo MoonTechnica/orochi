@@ -158,8 +158,8 @@ work (matched by host:port).
 - **Tabs** (2026-12-16, `src/ui/Tabs.tsx`, `packages/core/src/tabs.ts`): the square in a conversation's
   header holds how many tabs are open and opens a right-hand drawer (`src/ui/Drawer.tsx`, reusable: 80% width,
   dimmed backdrop, close by tap, swipe right or back; a strip on the right edge opens it). The drawer lists
-  the chat, the person's own tabs (shells, browser pages, simulator views, the five files, pictures and recordings last looked at), each with a
-  cross, then what the agents have on a screen now (view only), then Git and the gallery; "New tab" at the
+  the chat, shells, shared browser tabs, simulator views and recent files, each with a
+  close button, then live simulators, Git and the gallery; "New tab" at the
   bottom opens another terminal, browser tab or simulator view (a file is picked in the Files tab of the bar, and is a tab once open). Every tab's own screen carries the same square, and
   choosing another tab there replaces the screen, so Back always returns to the conversation. A shell
   belongs to its tab (`src/state/terminals.ts`): leaving its screen keeps it running and coming back replays
@@ -643,3 +643,12 @@ Orochi opens the URL on the paired desktop. Each new page has a separate history
 Update the desktop alongside the app for the `browser_tab` command. The original `browser` command
 still serves the single tab of older clients. Simulator tabs select from running devices and remember
 which one they show. Closing a simulator tab leaves the device running.
+
+
+### Shared browser tabs
+
+Members can list the same conversation's open mobile and desktop browser pages with
+`browser_tabs` and target one by passing its `shared_tab` id to page tools. Browser URL
+policy and read-only permissions still apply. File previews and other conversations stay
+outside the list. Closing a member's tab closes its current page. On older desktop builds
+that lack this operation the phone explains that only its local preview was hidden.

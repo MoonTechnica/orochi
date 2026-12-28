@@ -6809,13 +6809,25 @@ test("the sides come back as they were, and with nothing to put on a second side
   await closeBrowsers(el);
 });
 
+function workingConversation() {
+  const sidebar = structuredClone(recorded.sidebar);
+  for (const project of sidebar) for (const thread of project.threads) thread.status = "working";
+  return { sidebar, thread: { ...recorded.thread, thread: { ...recorded.thread.thread, id: sidebar[0].threads[0].id } } };
+}
+
+async function discoverPages(intervals) {
+  for (const { fn } of intervals.filter((i) => i.ms === 2000)) await fn();
+  await settle(40);
+}
+
 // Watching an agent's page --------------------------------------------------------------------
 test("an agent's page in a sandbox reads as its port, and a conversation's own session is not a name", async () => {
   const agents = [
     { scope: "t-42cad5-f040-1a2b3c4d", label: "t-42cad5-f040", title: "", url: "http://11434-be45aace321b7bd9e97fc654d405f5c261621adc539f8b3a84157273.localhost:1355/api?x=1", tabs: 1 },
     { scope: "reviewer-5e6f7a8b", label: "reviewer", title: "Docs", url: "http://localhost:4000/", tabs: 1 },
   ];
-  const { el } = await open({
+  const { el, intervals } = await open({
+    ...workingConversation(),
     browser_status: { enabled: true, servo: "orochi-servo" },
     browser_call: ({ tool }) => {
       if (tool === "view_agents") return { agents };
@@ -6823,15 +6835,15 @@ test("an agent's page in a sandbox reads as its port, and a conversation's own s
       return {};
     },
   }, { setup: () => { globalThis.Image = class { set src(value) { void value; } }; } });
-  await newIn(el, 0, "agents");
+  await discoverPages(intervals);
   await settle(1800);
-  const bar = el("doc-body").querySelectorAll(".browser-bar")[0].render();
+  const bar = el("doc-body-2").querySelectorAll(".browser-bar")[0].render();
   assert.match(bar, /localhost:11434\/api\?x=1/, "the port the server listens on");
   assert.doesNotMatch(bar, /be45aace/, "not the sandbox's hash");
-  assert.doesNotMatch(el("doc-tabs").render(), /t-42cad5/, "the thread's session names nobody");
-  assert.match(el("doc-tabs").render(), /localhost:11434/);
-  const options = el("doc-body").querySelectorAll("option").map((o) => o.textContent);
-  assert.deepEqual(options, ["localhost:11434/api?x=1", "reviewer — Docs"], "two pages: a choice, by name where there is one");
+  assert.doesNotMatch(el("doc-tabs-2").render(), /t-42cad5/, "the thread's session names nobody");
+  assert.match(el("doc-tabs-2").render(), /localhost:11434/);
+  assert.deepEqual(tabIds(el), ["chat", "w1", "w2"]);
+  assert.match(el("doc-tabs-2").render(), /Docs/);
   await closeBrowsers(el, "w");
 });
 
@@ -6840,7 +6852,8 @@ test("the agents' browser lists the agents that have a page, shows the chosen on
   let agents = [];
   let busy = false;
   const painted = [];
-  const { el, calls } = await open({
+  const { el, calls, intervals } = await open({
+    ...workingConversation(),
     browser_status: { enabled: true, chrome: "chrome" },
     browser_call: ({ tool }) => {
       if (tool === "view_agents") return { agents };
@@ -6848,27 +6861,27 @@ test("the agents' browser lists the agents that have a page, shows the chosen on
       return {};
     },
   }, { setup: () => { globalThis.Image = class { set src(value) { painted.push(value); } }; } });
-  await newIn(el, 0, "agents");
+  await discoverPages(intervals);
   await settle(150);
-  assert.deepEqual(tabIds(el), ["chat", "w1"]);
-  assert.match(el("doc-body").render(), /No agent has a page open yet/, "nobody to watch");
+  assert.deepEqual(tabIds(el), ["chat"]);
   assert.equal(viewTools(calls).some((c) => c.tool === "view_frame"), false, "no frames asked for with nobody chosen");
 
   agents = [agent];
+  await discoverPages(intervals);
   await settle(1800);
-  assert.match(el("doc-tabs").render(), /Dev server/, "the tab is named by its page, as a browser's are");
-  assert.equal(el("doc-tabs").querySelectorAll(".favicon").length, 0, "no icon until the page has one");
+  assert.match(el("doc-tabs-2").render(), /Dev server/, "the tab is named by its page, as a browser's are");
+  assert.equal(el("doc-tabs-2").querySelectorAll(".favicon").length, 0, "no icon until the page has one");
   agent.favicon = "data:image/png;base64,QQ==";
   await settle(1800);
-  const icons = el("doc-tabs").querySelectorAll(".favicon");
+  const icons = el("doc-tabs-2").querySelectorAll(".favicon");
   assert.equal(icons.length, 1, "the page's icon in place of the globe, as a browser's tab");
   assert.equal(icons[0].src, agent.favicon);
-  assert.match(el("doc-body").render(), /localhost:3000/, "the bar is the page's address");
-  assert.equal(el("doc-body").querySelectorAll(".browser-address")[0].hidden, true, "one page: nothing to choose");
+  assert.match(el("doc-body-2").render(), /localhost:3000/, "the bar is the page's address");
+  assert.equal(el("doc-body-2").querySelectorAll("select.browser-address").length, 0);
   const frames = viewTools(calls).filter((c) => c.tool === "view_frame");
   assert.ok(frames.length > 0 && frames.every((f) => f.args.watch === agent.scope), "frames of that agent's page");
   // Once the pane holds still the page is given its size.
-  const pane = el("doc-body").querySelectorAll(".browser-view")[0];
+  const pane = el("doc-body-2").querySelectorAll(".browser-view")[0];
   const asked = async (wide, high) => {
     Object.assign(pane, { clientWidth: wide, clientHeight: high });
     const from = viewTools(calls).length;
@@ -6891,15 +6904,15 @@ test("the agents' browser lists the agents that have a page, shows the chosen on
   delete document.hasFocus;
 
   // A press and a key reach the page, with nothing to ask or wait for.
-  const canvas = el("doc-body").querySelectorAll(".browser-canvas")[0];
+  const canvas = el("doc-body-2").querySelectorAll(".browser-canvas")[0];
   canvas.dispatch("mousedown", { clientX: 5, clientY: 5, button: 0, buttons: 1, detail: 1 });
-  el("doc-body").querySelectorAll(".browser-typing")[0].dispatch("keydown", { key: "a", code: "KeyA" });
+  el("doc-body-2").querySelectorAll(".browser-typing")[0].dispatch("keydown", { key: "a", code: "KeyA" });
   await settle(30);
   const did = viewTools(calls).filter((c) => c.tool === "view_input");
   assert.deepEqual(did.map((c) => [c.args.type, c.args.watch]), [["mouse", agent.scope], ["key", agent.scope]]);
 
   // While the AI is at work in it a line says so, and it still takes the person's hands.
-  const acting = el("doc-body").querySelectorAll(".browser-acting")[0];
+  const acting = el("doc-body-2").querySelectorAll(".browser-acting")[0];
   assert.equal(acting.hidden, true);
   busy = true;
   await settle(250);
@@ -6913,11 +6926,11 @@ test("the agents' browser lists the agents that have a page, shows the chosen on
   assert.equal(acting.hidden, true);
 
   // Its address bar moves it, as a browser's does; the broker holds it to where the agent may go.
-  const bar = el("doc-body").querySelectorAll(".watch-url")[0];
+  const bar = el("doc-body-2").querySelectorAll(".watch-url")[0];
   assert.equal(bar.value, "localhost:3000", "the page's address, as a browser shows it");
   bar.value = "localhost:3000/next";
   bar.dispatch("keydown", { key: "Enter" });
-  el("doc-body").querySelectorAll(".browser-button")[0].dispatch("click");
+  el("doc-body-2").querySelectorAll(".browser-button")[0].dispatch("click");
   await settle(30);
   const moved = viewTools(calls).filter((c) => ["view_navigate", "view_back"].includes(c.tool));
   assert.deepEqual(moved.map((c) => [c.tool, c.args.watch, c.args.url]),
@@ -6926,13 +6939,15 @@ test("the agents' browser lists the agents that have a page, shows the chosen on
   await closeBrowsers(el, "w");
   const last = viewTools(calls).map((c) => c.tool);
   assert.ok(last.includes("view_unwatch"), "closing the tab stops the stream");
-  assert.equal(last.at(-1), "view_close");
+  assert.equal(last.at(-1), "view_close_page");
+  assert.equal(viewTools(calls).at(-1).args.watch, agent.scope);
 });
 
 test("what an agent asks of the person stands above its page, and Done gives it back", async () => {
   const agent = { scope: "implementer-1a2b3c4d", label: "implementer", title: "Sign in", url: "http://localhost:3000/login", tabs: 1 };
   let handoff = null;
-  const { el, calls } = await open({
+  const { el, calls, intervals } = await open({
+    ...workingConversation(),
     browser_status: { enabled: true, servo: "orochi-servo" },
     browser_call: ({ tool }) => {
       if (tool === "view_agents") return { agents: [{ ...agent, handoff }] };
@@ -6940,12 +6955,12 @@ test("what an agent asks of the person stands above its page, and Done gives it 
       return {};
     },
   }, { setup: () => { globalThis.Image = class { set src(value) { void value; } }; } });
-  await newIn(el, 0, "agents");
+  await discoverPages(intervals);
   await settle(1800);
-  const canvas = el("doc-body").querySelectorAll(".browser-canvas")[0];
+  const canvas = el("doc-body-2").querySelectorAll(".browser-canvas")[0];
   canvas.dispatch("mousedown", { clientX: 5, clientY: 5, button: 0, buttons: 1, detail: 1 });
   await settle(30);
-  const asked = el("doc-body").querySelectorAll(".browser-asked")[0];
+  const asked = el("doc-body-2").querySelectorAll(".browser-asked")[0];
   assert.equal(asked.hidden, true);
 
   handoff = "sign in to the shop";
@@ -6966,7 +6981,7 @@ test("what an agent asks of the person stands above its page, and Done gives it 
   const placed = viewTools(calls).filter((c) => c.tool === "view_input").slice(before)[0];
   assert.deepEqual([placed.args.x, placed.args.y], [100, 50], "the middle of the drawn page is the middle of the page");
 
-  el("doc-body").querySelectorAll("button").find((b) => b.textContent === "Done").dispatch("click");
+  el("doc-body-2").querySelectorAll("button").find((b) => b.textContent === "Done").dispatch("click");
   await settle(30);
   assert.ok(viewTools(calls).some((c) => c.tool === "view_handoff_done" && c.args.watch === agent.scope));
   await closeBrowsers(el, "w");
@@ -7225,17 +7240,14 @@ test("another conversation's browser is never shown in this one, and its handove
   await fire();
   assert.equal(tabIds(el).some((id) => id.startsWith("w")), false, "no tab for their page, shown or not");
 
-  // A tab opened by hand has nobody to watch, whatever the other one does.
-  await newIn(el, 0, "agents");
-  await settle(150);
-  assert.match(el("doc-body").render(), /No agent has a page open yet/);
+  // A page from another conversation never creates a shared tab here.
   assert.equal(viewTools(calls).some((c) => c.args?.watch === other.scope), false, "no frame of theirs is asked for");
 
   agents = [{ ...other, handoff: "sign in" }, own];
   await fire();
   await fire();
   await settle(1800);
-  assert.match(el("doc-tabs").render(), /Our page/);
+  assert.match(el("doc-tabs-2").render(), /Our page/);
   assert.equal(viewTools(calls).some((c) => c.args?.watch === other.scope), false);
   const told = calls.filter((c) => c[0] === "notify");
   assert.equal(told.length, 1, "once");

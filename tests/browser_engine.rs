@@ -946,3 +946,61 @@ async fn a_sign_in_made_in_one_engine_is_given_to_the_next_one_and_only_when_sha
     answer(&hub.call(request(TAB, "view_close", json!({}))).await);
     assert!(!other.path().join("browser/servo/logins.json").exists());
 }
+
+#[tokio::test]
+async fn a_person_and_a_member_use_one_tab_but_another_conversation_cannot() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = hub(dir.path(), BrowserEngine::Servo, Some(fake()));
+    let db = rusqlite::Connection::open(dir.path().join("activity.sqlite3")).unwrap();
+    db.execute_batch("CREATE TABLE attempts(peer_id,seat_id); CREATE TABLE seats(id,turn_id); CREATE TABLE turns(id,thread_id);
+ INSERT INTO attempts VALUES('12345678abcd',1),('87654321abcd',2);
+ INSERT INTO seats VALUES(1,1),(2,2); INSERT INTO turns VALUES(1,'first'),(2,'second');").unwrap();
+    let tab = "user:first:phone-web-test";
+    let peer = "lead-12345678abcd";
+    let other = "lead-87654321abcd";
+    answer(
+        &hub.call(request(
+            tab,
+            "view_open",
+            json!({"url":"http://localhost/a"}),
+        ))
+        .await,
+    );
+    for _ in 0..100 {
+        if hub
+            .engines
+            .list()
+            .iter()
+            .any(|t| t["url"] == "http://localhost/a")
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    let list = json!({"action":"list"});
+    assert!(
+        said(&hub.call(request(peer, "browser_tabs", list.clone())).await)
+            .contains("phone-web-test")
+    );
+    assert!(
+        !said(&hub.call(request(other, "browser_tabs", list)).await).contains("phone-web-test")
+    );
+    let navigate = json!({"shared_tab":"phone-web-test","url":"http://localhost/new"});
+    error(
+        &hub.call(request(other, "browser_navigate", navigate.clone()))
+            .await,
+    );
+    said(&hub.call(request(peer, "browser_navigate", navigate)).await);
+    let state = answer(&hub.call(request(tab, "view_frame", json!({}))).await);
+    assert_eq!(state["url"], "http://localhost/new");
+    let close = json!({"watch":peer});
+    error(
+        &hub.call(request("user:second:b2", "view_close_page", close.clone()))
+            .await,
+    );
+    answer(&hub.call(request(tab, "view_close_page", close)).await);
+    assert!(!hub.engines.owns(peer));
+    assert!(hub.engines.owns(tab));
+    hub.shutdown().await;
+}

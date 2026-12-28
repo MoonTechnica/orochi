@@ -95,7 +95,51 @@ export function closeTab(scope: TabScope, id: string) {
 export async function forgetTabs(machine: string) {
   endShellsOf(machine);
   machines.delete(machine);
+  hiddenPages.delete(machine);
+  void writeKept(previewSlot(machine), null);
   loaded.delete(machine);
   tell();
   await writeKept(tabsSlot(machine), null, 'document');
+}
+
+// Closing a preview only changes this phone. The agent owns its browser session.
+const hiddenPages = new Map<string, readonly string[]>();
+const previewSlot = (machine: string) => 'orochi.previews.' + machine;
+const emptyPages: readonly string[] = [];
+export function useHiddenPages(thread: string) {
+  const machine = useSession().active?.key;
+  const read = () => (machine ? (hiddenPages.get(machine) ?? emptyPages) : emptyPages);
+  const pages = useSyncExternalStore(subscribe, read, read);
+  useEffect(() => {
+    if (!machine || hiddenPages.has(machine)) return;
+    let live = true;
+    void readKept(previewSlot(machine)).then((raw) => {
+      if (!live || hiddenPages.has(machine)) return;
+      let list: string[] = [];
+      try {
+        const parsed = JSON.parse(raw ?? '[]');
+        if (Array.isArray(parsed)) list = parsed.filter((item) => typeof item === 'string');
+      } catch {
+        /* cache miss */
+      }
+      hiddenPages.set(machine, list);
+      tell();
+    });
+    return () => {
+      live = false;
+    };
+  }, [machine]);
+  const key = (agent: string) => JSON.stringify([thread, agent]);
+  return {
+    hidden: (agent: string) => pages.includes(key(agent)),
+    hide: (agent: string, hide: boolean) => {
+      if (!machine) return;
+      const next = read().filter((item) => item !== key(agent));
+      if (hide) next.push(key(agent));
+      const bounded = next.slice(-256);
+      hiddenPages.set(machine, bounded);
+      tell();
+      void writeKept(previewSlot(machine), JSON.stringify(bounded));
+    },
+  };
 }

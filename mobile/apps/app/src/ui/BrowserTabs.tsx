@@ -7,10 +7,7 @@ import { usePrefs } from '../state/prefs';
 import { Icon } from './Icon';
 import { Text } from './Text';
 
-// One browser, as the person sees it: their own page first, then whatever page each agent has
-// open, as tabs of the same screen. They were two entries in the tools drawer ("Browser" and
-// "My browser") and nobody could tell which was which (the user, 2026-12-15). An agent's page
-// is marked with a sparkle: the AI uses it too.
+// Every conversation page appears in the same strip, regardless of who opened it.
 export function BrowserTabs({
   thread,
   current,
@@ -33,7 +30,7 @@ export function BrowserTabs({
   const chip = (
     key: string,
     label: string,
-    icon: 'compass-outline' | 'sparkles-outline',
+    icon: 'globe-outline',
     selected: boolean,
     onPress: () => void,
     hint?: string,
@@ -85,7 +82,7 @@ export function BrowserTabs({
               chip(
                 item.id,
                 [item.title || item.detail || t('Browser'), item.n].filter(Boolean).join(' · '),
-                'compass-outline',
+                'globe-outline',
                 !current && item.id === tab,
                 () => {
                   if (current || item.id !== tab)
@@ -93,16 +90,9 @@ export function BrowserTabs({
                 },
               ),
             )
-          : chip('mine', t('Yours'), 'compass-outline', current === null, onMine)}
+          : chip('mine', t('New tab'), 'globe-outline', current === null, onMine)}
         {(pages ?? []).map((p) =>
-          chip(
-            p.scope,
-            pageName(p),
-            'sparkles-outline',
-            p.scope === current,
-            () => onAgent(p.scope),
-            t('an agent uses it too'),
-          ),
+          chip(p.scope, pageName(p), 'globe-outline', p.scope === current, () => onAgent(p.scope)),
         )}
       </ScrollView>
     </View>

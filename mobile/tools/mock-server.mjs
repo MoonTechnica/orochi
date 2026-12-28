@@ -696,6 +696,7 @@ const shifted = (row) => ({
 });
 
 const mockTabs = {};
+const closedPages = new Set();
 const rpc = {
   sidebar: () => projects,
   thread: ({ id }) => threads.get(id) ?? null,
@@ -898,8 +899,12 @@ const rpc = {
   tree_list: () => files.root,
   agent_icons: () => ({}),
   watch: () => ({ lost: false, queued: false }),
-  agent_pages: () => ({
-    agents: [
+  agent_act: ({thread,tool}) => {
+    if (tool === 'view_close') closedPages.add(thread);
+    return {closed: tool === 'view_close'};
+  },
+  agent_pages: ({thread}) => ({
+    agents: closedPages.has(thread) ? [] : [
       { scope: 'lead-1a2b3c4d', label: 'lead', url: 'http://localhost:5173/', title: 'Dev server' },
     ],
   }),

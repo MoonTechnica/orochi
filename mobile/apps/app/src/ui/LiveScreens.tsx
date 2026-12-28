@@ -8,6 +8,7 @@ import {
   pageName,
   readableUrl,
   useBrowserFrame,
+  useClosePage,
   usePages,
   useSimulatorFrame,
   useSimulators,
@@ -24,6 +25,7 @@ const CARD_H = 92;
  * on its own. Nothing is shown while there is nothing.
  */
 export function LiveScreens({ thread }: { thread: string }) {
+  const closePage = useClosePage(thread);
   const { pages } = usePages(thread, 3000);
   const simulators = useSimulators(thread, 5000);
   if (!pages?.length && !simulators?.length) return null;
@@ -35,7 +37,12 @@ export function LiveScreens({ thread }: { thread: string }) {
       contentContainerStyle={{ gap: 8, paddingHorizontal: 12, paddingVertical: 6 }}
     >
       {(pages ?? []).map((page) => (
-        <PageCard key={page.scope} thread={thread} page={page} />
+        <PageCard
+          onClose={() => void closePage(page.scope)}
+          key={page.scope}
+          thread={thread}
+          page={page}
+        />
       ))}
       {(simulators ?? []).map((device) => (
         <SimulatorCard key={device.udid} thread={thread} device={device} />
@@ -51,6 +58,7 @@ function Card({
   uri,
   onPress,
   testID,
+  onClose,
 }: {
   icon: React.ComponentProps<typeof Icon>['name'];
   title: string;
@@ -58,57 +66,87 @@ function Card({
   uri: string | null;
   onPress: () => void;
   testID: string;
+  onClose?: () => void;
 }) {
-  const { colors } = usePrefs();
+  const { colors, t } = usePrefs();
   return (
-    <Pressable
-      testID={testID}
-      onPress={onPress}
-      accessibilityRole="button"
-      accessibilityLabel={title}
-      style={{
-        width: CARD_W,
-        borderRadius: 10,
-        borderWidth: 1,
-        borderColor: colors.line,
-        backgroundColor: colors.card,
-        overflow: 'hidden',
-      }}
-    >
-      <View style={{ width: CARD_W, height: CARD_H, backgroundColor: colors.bg }}>
-        {uri ? (
-          <Image
-            source={{ uri }}
-            style={{ width: '100%', height: '100%' }}
-            contentFit="cover"
-            contentPosition="top"
-            transition={0}
-          />
-        ) : null}
-      </View>
-      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, padding: 6 }}>
-        <Icon name={icon} size={12} color={colors.sub} />
-        <View style={{ flex: 1 }}>
-          <Text numberOfLines={1} style={{ color: colors.text, fontSize: 12, fontWeight: '600' }}>
-            {title}
-          </Text>
-          {subtitle ? (
-            <Text numberOfLines={1} style={{ color: colors.sub, fontSize: 10 }}>
-              {subtitle}
-            </Text>
+    <View>
+      <Pressable
+        testID={testID}
+        onPress={onPress}
+        accessibilityRole="button"
+        accessibilityLabel={title}
+        style={{
+          width: CARD_W,
+          borderRadius: 10,
+          borderWidth: 1,
+          borderColor: colors.line,
+          backgroundColor: colors.card,
+          overflow: 'hidden',
+        }}
+      >
+        <View style={{ width: CARD_W, height: CARD_H, backgroundColor: colors.bg }}>
+          {uri ? (
+            <Image
+              source={{ uri }}
+              style={{ width: '100%', height: '100%' }}
+              contentFit="cover"
+              contentPosition="top"
+              transition={0}
+            />
           ) : null}
         </View>
-      </View>
-    </Pressable>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, padding: 6 }}>
+          <Icon name={icon} size={12} color={colors.sub} />
+          <View style={{ flex: 1 }}>
+            <Text numberOfLines={1} style={{ color: colors.text, fontSize: 12, fontWeight: '600' }}>
+              {title}
+            </Text>
+            {subtitle ? (
+              <Text numberOfLines={1} style={{ color: colors.sub, fontSize: 10 }}>
+                {subtitle}
+              </Text>
+            ) : null}
+          </View>
+        </View>
+      </Pressable>
+      {onClose ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={t('Close {name}').replace('{name}', title)}
+          onPress={onClose}
+          hitSlop={6}
+          style={{
+            position: 'absolute',
+            right: 4,
+            top: 4,
+            backgroundColor: colors.card,
+            borderRadius: 15,
+            padding: 6,
+          }}
+        >
+          <Icon name="close" size={18} color={colors.text} />
+        </Pressable>
+      ) : null}
+    </View>
   );
 }
 
-function PageCard({ thread, page }: { thread: string; page: AgentPage }) {
+function PageCard({
+  thread,
+  page,
+  onClose,
+}: {
+  thread: string;
+  page: AgentPage;
+  onClose: () => void;
+}) {
   const router = useRouter();
   const frame = useBrowserFrame(page.scope, 390, 640, 1500);
   return (
     <Card
       testID={`live-page-${page.scope}`}
+      onClose={onClose}
       icon="globe-outline"
       title={pageName(page)}
       subtitle={readableUrl(page.url)}
