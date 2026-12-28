@@ -1591,6 +1591,7 @@ fn call(
                 &text(args, "text")?,
                 maybe(args, "member").as_deref(),
                 &files,
+                flag(args, "also_channel"),
             ))
         }
         "keep_upload" => {

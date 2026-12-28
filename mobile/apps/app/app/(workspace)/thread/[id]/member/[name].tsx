@@ -345,10 +345,7 @@ function MemberBody({ data }: { data: ThreadData }) {
           candidates={(q) => mentionCandidates(q, members, thread)}
           also={{ label: t('Also send to the channel'), value: also, onChange: setAlso }}
           onSend={async (text) => {
-            await api!.say(id, text, null, name);
-            if (also) {
-              await api!.send(id, `${name}: ${text}`);
-            }
+            await api!.say(id, text, null, name, [], also);
             setAlso(false);
             setLastRead(null);
             stick.current = true;

@@ -4350,6 +4350,7 @@ function drawTimelineIn(host, thread, said) {
           {
             who, to, model: item.model, at: item.at, text: item.text, mine: item.via === "user",
             agent: item.agent, provider: item.provider, mentions: item.mentions, reactions: item.reactions,
+            openMember: item.broadcast && !assignment && item.member,
           },
           voice === who && item.via !== "handoff",
         ),
@@ -8834,10 +8835,8 @@ el("member-form").addEventListener("submit", async (event) => {
     await startLogin(value.slice(6).trim() || null);
     return;
   }
-  await call("say", { thread: state.thread, to: null, text: value, member });
-  if (also) {
-    await call("send", { thread: state.thread, text: `${member}: ${value}` });
-  }
+  await call("say", { thread: state.thread, to: null, text: value, member, alsoChannel: also });
+  el("member-also-box").checked = false;
   await call("ensure_host", { thread: state.thread });
   await call("see_mentions", { thread: state.thread });
   await refresh(true);

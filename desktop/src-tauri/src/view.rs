@@ -2013,7 +2013,7 @@ impl Client {
         text: &str,
         member: Option<&str>,
     ) -> Result<()> {
-        self.say_with(thread, to, text, member, &[])
+        self.say_with(thread, to, text, member, &[], false)
     }
 
     /// A post with files. A post is text an agent reads, so the files go in it as the paths
@@ -2025,6 +2025,7 @@ impl Client {
         text: &str,
         member: Option<&str>,
         files: &[std::path::PathBuf],
+        also_channel: bool,
     ) -> Result<()> {
         let project: String = self.activity.connection().query_row(
             "SELECT project_id FROM threads WHERE id=?1",
@@ -2041,7 +2042,7 @@ impl Client {
             ));
         }
         let mailbox = orochi::mailbox::Mailbox::open(self.store.data_dir(), &self.mailbox)?;
-        mailbox.speak_in(&project, to, &text, Some(thread), member)?;
+        mailbox.speak_with_visibility(&project, to, &text, Some(thread), member, also_channel)?;
         Ok(())
     }
 

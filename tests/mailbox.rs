@@ -3657,3 +3657,104 @@ fn artifact_tools_allow_project_writers_to_publish_and_reviewers_to_read() {
     assert_eq!(rows[0]["title"], "Decision");
     assert!(rows[0]["body"].is_null());
 }
+
+#[test]
+fn lead_followups_and_shared_user_replies_stay_in_the_assigned_thread() {
+    let t = team();
+    let m = &t.mailbox;
+    let reply = m
+        .post(&t.lead, "@implementer check unicode", None, false)
+        .unwrap();
+    assert_eq!(reply.thread.as_deref(), Some("implementer"));
+    assert!(m.read_channel(&t.reviewer, None, 20).unwrap().is_empty());
+    let explicit = m
+        .post(
+            &t.lead,
+            "@implementer shared deadline",
+            Some("channel"),
+            false,
+        )
+        .unwrap();
+    assert!(explicit.thread.is_none());
+    let group = m
+        .post(
+            &t.lead,
+            "@reviewer @implementer agree on the interface",
+            None,
+            false,
+        )
+        .unwrap();
+    assert!(group.thread.is_none());
+    let shared = m
+        .speak_with_visibility(
+            "room",
+            None,
+            "test it",
+            Some(&t.thread),
+            Some("implementer"),
+            true,
+        )
+        .unwrap();
+    assert!(shared.broadcast);
+    let replies = m.read_thread(&t.helper, "implementer", 20).unwrap();
+    assert_eq!(replies.iter().filter(|p| p.body == "test it").count(), 1);
+    let posts = m.read_channel(&t.reviewer, None, 20).unwrap();
+    assert_eq!(posts.iter().filter(|p| p.body == "test it").count(), 1);
+    assert_eq!(
+        m.read(&t.helper, 20)
+            .unwrap()
+            .iter()
+            .filter(|p| p.body == "test it")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn another_conversations_assignment_does_not_capture_a_followup() {
+    let t = team();
+    let other = t
+        .activity
+        .create_thread(
+            "room",
+            t._dir.path(),
+            None,
+            "repo",
+            orochi::activity::Origin::Console,
+            &orochi::types::Overrides::default(),
+            "ask",
+        )
+        .unwrap();
+    let m = &t.mailbox;
+    let assign = |thread: &str| {
+        m.assign(
+            "room",
+            Some(thread),
+            (&t.lead, "lead"),
+            "implementer",
+            "check",
+        )
+        .unwrap()
+    };
+    let here = assign(&t.thread);
+    let elsewhere = assign(&other);
+    let reply = m
+        .post(&t.lead, "@implementer follow up", None, false)
+        .unwrap();
+    let parent: i64 = t
+        .activity
+        .connection()
+        .query_row("SELECT parent FROM messages WHERE id=?1", [reply.id], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(parent, here.id);
+    for messages in [
+        m.read_thread(&t.helper, "implementer", 20).unwrap(),
+        m.read_channel(&t.reviewer, None, 20).unwrap(),
+        m.read(&t.helper, 20).unwrap(),
+    ] {
+        assert!(messages.iter().any(|p| p.id == here.id));
+        assert!(!messages.iter().any(|p| p.id == elsewhere.id));
+    }
+}

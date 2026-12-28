@@ -4575,7 +4575,9 @@ test("a reply in a thread is a note to that member, and also goes to the channel
   el("member-form").dispatch("submit");
   await wait();
   assert.equal(calls.findLast(([name]) => name === "say")[1].member, "implementer");
-  assert.equal(calls.findLast(([name]) => name === "send")[1].text, "implementer: and no mocks", "also to the channel, as a message naming the member");
+  assert.equal(calls.findLast(([name]) => name === "say")[1].alsoChannel, true);
+  assert.equal(calls.filter(([name]) => name === "say").length, 2);
+  assert.equal(calls.some(([name]) => name === "send"), false, "sharing a reply does not start another turn");
 });
 
 test("typing @ offers the lead, the members and @channel: running first, then recent, filtered by prefix", async () => {

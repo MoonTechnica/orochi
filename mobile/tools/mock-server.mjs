@@ -1009,7 +1009,7 @@ const rpc = {
     if (waiting.length === 1) next();
     return turn;
   },
-  say: ({ thread, to, text, member }) => {
+  say: ({ thread, to, text, member, also_channel }) => {
     const list = room.get(thread) ?? [];
     const mentioned = [...String(text).matchAll(/@([\w.-]+)/g)].map((m) => m[1].toLowerCase());
     list.push({
@@ -1027,7 +1027,7 @@ const rpc = {
       parent: null,
       member: member ?? null,
       mentions: mentioned,
-      broadcast: false,
+      broadcast: Boolean(member && also_channel),
     });
     room.set(thread, list);
     changed(thread);

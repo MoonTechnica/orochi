@@ -705,6 +705,7 @@ fn say(
     to: Option<String>,
     text: String,
     member: Option<String>,
+    also_channel: Option<bool>,
     files: Option<Vec<std::path::PathBuf>>,
 ) -> Result<(), String> {
     open.0
@@ -716,6 +717,7 @@ fn say(
             &text,
             member.as_deref(),
             &files.unwrap_or_default(),
+            also_channel.unwrap_or(false),
         )
         .map_err(fail)
 }

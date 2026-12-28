@@ -114,11 +114,16 @@ export const api = (c: RemoteClient) => ({
     to: string | null = null,
     member: string | null = null,
     files: string[] = [],
+    alsoChannel = false,
   ) =>
-    c.rpc<null>(
-      'say',
-      files.length ? { thread, to, text, member, files } : { thread, to, text, member },
-    ),
+    c.rpc<null>('say', {
+      thread,
+      to,
+      text,
+      member,
+      ...(files.length ? { files } : {}),
+      ...(alsoChannel ? { also_channel: true } : {}),
+    }),
   /** Sends a file's bytes to the desktop, which keeps it beside the conversation; its path there. */
   keepUpload: (thread: string, name: string, data: string) =>
     c.rpc<string>('keep_upload', { thread, name, data }, 120_000),
