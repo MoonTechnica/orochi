@@ -61,7 +61,9 @@ export function TicketSheet({
             {[t(label(x.status)), x.live ? t('Working now') : ''].filter(Boolean).join(' · ')}
           </Text>
           <TicketCard x={x} members={members} where={where} />
-          {x.issue ? <IssueStatus key={x.issue.url} thread={thread} url={x.issue.url} /> : null}
+          {x.issue ? (
+            <IssueStatus onClose={onClose} key={x.issue.url} thread={thread} url={x.issue.url} />
+          ) : null}
           {x.at > 0 ? (
             <Text style={{ color: colors.sub, fontSize: 13 }}>
               {new Date(x.at).toLocaleString()}

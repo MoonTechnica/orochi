@@ -75,7 +75,14 @@ export function useTabs(scope: TabScope | null): Tab[] {
 export function openTab(scope: TabScope, tab: Omit<Tab, 'at'>) {
   const now = tabsOf(scope);
   const had = now.find((t) => t.id === tab.id);
-  if (had && had.title === tab.title && had.detail === tab.detail && had.kind !== 'file') return;
+  if (
+    had &&
+    had.device === tab.device &&
+    had.title === tab.title &&
+    had.detail === tab.detail &&
+    had.kind !== 'file'
+  )
+    return;
   change(scope, withTab(now, { ...tab, at: Date.now() }));
 }
 

@@ -10,6 +10,7 @@ import React, {
 import { AppState } from 'react-native';
 import type {
   ConnectionState,
+  EventSubscription,
   LiveSeat,
   LiveTask,
   Mention,
@@ -38,6 +39,7 @@ interface DataValue {
   seenAt: number | null;
   error: string | null;
   refresh(): Promise<void>;
+  reconnectIfNeeded(): void;
   /** Called with the thread ids a `changed` event named (empty list: everything). */
   onChanged(listener: (ids: string[]) => void): () => void;
 }
@@ -54,7 +56,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
   const [mentions, setMentions] = useState<Mention[]>([]);
   const [seats, setSeats] = useState<LiveSeat[]>([]);
   const [tasks, setTasks] = useState<LiveTask[]>([]);
-  const [connection, setConnection] = useState<ConnectionState>('closed');
+  const [stream, setStream] = useState<ConnectionState>('closed');
   const [loaded, setLoaded] = useState(false);
   const [staleSince, setStaleSince] = useState<number | null>(null);
   const [seenAt, setSeenAt] = useState<number | null>(null);
@@ -66,49 +68,95 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
   const [error, setError] = useState<string | null>(null);
   const listeners = useRef(new Set<(ids: string[]) => void>());
 
-  const refresh = useCallback(async () => {
-    if (!api || repair) return;
-    try {
-      const [p, pr, m, s, k, r] = await Promise.all([
-        api.sidebar(),
-        api.openPrompts(),
-        api.mentions(),
-        api.liveSeats(),
-        api.liveTasks(),
-        api.residents().catch(() => null),
-      ]);
-      setProjects(p);
-      if (Array.isArray(r)) setResidents(r);
-      setPrompts(pr);
-      setMentions(m);
-      setSeats(s);
-      setTasks(k);
-      setError(null);
-      setLoaded(true);
-      answered.current = true;
-      setStaleSince(null);
-      setSeenAt(Date.now());
-      // Written at most every few seconds: a busy desktop changes many times a second.
-      if (key) {
-        keep.current.text = packLastKnown(
-          { projects: p, residents: Array.isArray(r) ? r : [], mentions: m },
-          Date.now(),
-        );
-        keep.current.timer ??= setTimeout(() => {
-          keep.current.timer = null;
-          if (keep.current.text) void writeLastKnown(key, keep.current.text);
-        }, 3000);
+  // Commands and reads use authenticated HTTP. The change feed only
+  // accelerates updates and can be blocked independently on mobile networks.
+  const connection: ConnectionState = repair || error ? 'closed' : loaded ? 'open' : 'connecting';
+  const pollingFast = stream !== 'open' || Boolean(error);
+  const events = useRef<EventSubscription | null>(null);
+  const generation = useRef(0);
+  const pendingRead = useRef<Promise<void> | null>(null);
+  const reconnectIfNeeded = useCallback(() => {
+    if (repair) return;
+    generation.current++;
+    pendingRead.current = null;
+    if (stream !== 'open' || error) events.current?.reconnect();
+    listeners.current.forEach((notify) => notify([]));
+  }, [repair, stream, error]);
+
+  const refresh = useCallback((): Promise<void> => {
+    if (!api || repair) return Promise.resolve();
+    if (pendingRead.current) return pendingRead.current;
+    const run = ++generation.current;
+    const current = () => run === generation.current;
+    // A slow secondary request must not withhold the project list. Keep
+    // previous data on transient errors, but never keep stale approval actions.
+    async function read<T>(
+      source: Promise<T>,
+      apply: (value: T) => void,
+      failed?: (error: Error) => void,
+    ) {
+      try {
+        const value = await source;
+        if (current()) apply(value);
+      } catch (e: any) {
+        if (!current()) return;
+        if (e?.status === 401) {
+          generation.current++;
+          pendingRead.current = null;
+          await revoked(key);
+        } else {
+          failed?.(e);
+        }
       }
-    } catch (e: any) {
-      setError(String(e?.message ?? e));
-      if (e?.status === 401) await revoked(key);
     }
+    const work = Promise.all([
+      read(
+        api.sidebar(),
+        (value) => {
+          answered.current = true;
+          setProjects(value);
+          setLoaded(true);
+          setStaleSince(null);
+          setSeenAt(Date.now());
+          setError(null);
+        },
+        (e) => setError(String(e?.message ?? e)),
+      ),
+      read(api.openPrompts(), setPrompts, () => setPrompts([])),
+      read(api.mentions(), setMentions),
+      read(api.liveSeats(), setSeats),
+      read(api.liveTasks(), setTasks),
+      read(api.residents(), (value) => {
+        if (Array.isArray(value)) setResidents(value);
+      }),
+    ])
+      .then(() => {})
+      .finally(() => {
+        if (current()) pendingRead.current = null;
+      });
+    pendingRead.current = work;
+    return work;
   }, [api, revoked, key, repair]);
 
   useEffect(() => {
     setLoaded(false);
-    refresh();
+    setError(null);
+    answered.current = false;
+    void refresh();
+    return () => {
+      generation.current++;
+      pendingRead.current = null;
+    };
   }, [refresh]);
+
+  useEffect(() => {
+    if (!key || repair || !loaded || error || !seenAt) return;
+    keep.current.text = packLastKnown({ projects, residents, mentions }, seenAt);
+    keep.current.timer ??= setTimeout(() => {
+      keep.current.timer = null;
+      if (keep.current.text) void writeLastKnown(key, keep.current.text);
+    }, 3000);
+  }, [key, repair, loaded, error, seenAt, projects, residents, mentions]);
 
   // What this desktop last said is on the screen before it answers; its answer replaces it.
   useEffect(() => {
@@ -128,18 +176,34 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
       live = false;
       if (pending.timer) clearTimeout(pending.timer);
       pending.timer = null;
+      pending.text = null;
     };
   }, [key, repair]);
 
   useEffect(() => {
     if (!client || repair) return;
     let timer: ReturnType<typeof setTimeout> | null = null;
+    let disposed = false;
+    let queued = false;
+    const update = async () => {
+      // An event can arrive after sidebar responded while a secondary read
+      // is still running. Coalesce such events into one trailing refresh.
+      if (queued) return;
+      if (pendingRead.current) {
+        queued = true;
+        const previous = generation.current;
+        await pendingRead.current;
+        queued = false;
+        if (disposed || previous !== generation.current) return;
+      }
+      void refresh();
+    };
     const soon = (ids: string[]) => {
       listeners.current.forEach((l) => l(ids));
       if (timer) return;
       timer = setTimeout(() => {
         timer = null;
-        refresh();
+        void update();
       }, 250);
     };
     const sub = client.subscribe(
@@ -148,19 +212,47 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
         else if (event.type === 'prompts') soon([]);
         else if (event.type === 'hello') soon([]);
       },
-      setConnection,
-      () => revoked(key),
+      setStream,
+      // A socket policy close alone must never erase local drafts.
+      // Confirm revocation via an authenticated HTTP response.
+      () => soon([]),
     );
-    // A socket that is down must not leave the lists stale.
-    const poll = setInterval(() => refresh(), 20000);
-    const app = AppState.addEventListener('change', (s) => s === 'active' && soon([]));
+    events.current = sub;
+
+    // A sleeping phone may still report an open socket on its old network.
+    let slept = AppState.currentState === 'background';
+    const app = AppState.addEventListener('change', (s) => {
+      if (s === 'background') slept = true;
+      if (s !== 'active') return;
+      if (slept) {
+        generation.current++;
+        pendingRead.current = null;
+        sub.reconnect();
+      }
+      slept = false;
+      soon([]);
+    });
     return () => {
+      disposed = true;
+      events.current = null;
       sub.close();
-      clearInterval(poll);
       app.remove();
       if (timer) clearTimeout(timer);
     };
-  }, [client, refresh, revoked, key, repair]);
+  }, [client, refresh, repair]);
+
+  useEffect(() => {
+    if (!client || repair) return;
+    const poll = setInterval(
+      () => {
+        if (AppState.currentState !== 'active') return;
+        void refresh();
+        listeners.current.forEach((notify) => notify([]));
+      },
+      pollingFast ? 5000 : 20000,
+    );
+    return () => clearInterval(poll);
+  }, [client, repair, refresh, pollingFast]);
 
   const onChanged = useCallback((listener: (ids: string[]) => void) => {
     listeners.current.add(listener);
@@ -183,6 +275,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
       seenAt,
       error,
       refresh,
+      reconnectIfNeeded,
       onChanged,
     }),
     [
@@ -198,6 +291,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
       seenAt,
       error,
       refresh,
+      reconnectIfNeeded,
       onChanged,
     ],
   );

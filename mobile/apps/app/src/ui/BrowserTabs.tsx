@@ -1,6 +1,8 @@
 import React from 'react';
 import { Pressable, ScrollView, View } from 'react-native';
 import { pageName, usePages } from '../lib/live';
+import { useRouter } from 'expo-router';
+import { useTabScope, useTabs } from '../state/tabs';
 import { usePrefs } from '../state/prefs';
 import { Icon } from './Icon';
 import { Text } from './Text';
@@ -12,18 +14,22 @@ import { Text } from './Text';
 export function BrowserTabs({
   thread,
   current,
+  tab,
   onMine,
   onAgent,
 }: {
   thread: string;
   /** The agent whose page is shown, or null for the person's own. */
   current: string | null;
+  tab?: string;
   onMine: () => void;
   onAgent: (scope: string) => void;
 }) {
   const { t, colors } = usePrefs();
   const { pages } = usePages(thread, 3000);
-  if (!pages?.length && current === null) return null;
+  const router = useRouter();
+  const mine = useTabs(useTabScope(thread)).filter((t) => t.kind === 'browser');
+  if (!pages?.length && current === null && mine.length < 2) return null;
   const chip = (
     key: string,
     label: string,
@@ -74,7 +80,20 @@ export function BrowserTabs({
         showsHorizontalScrollIndicator={false}
         contentContainerStyle={{ gap: 6, paddingHorizontal: 10, paddingVertical: 8 }}
       >
-        {chip('mine', t('Yours'), 'compass-outline', current === null, onMine)}
+        {mine.length
+          ? mine.map((item) =>
+              chip(
+                item.id,
+                [item.title || item.detail || t('Browser'), item.n].filter(Boolean).join(' · '),
+                'compass-outline',
+                !current && item.id === tab,
+                () => {
+                  if (current || item.id !== tab)
+                    router.replace({ pathname: '/viewer/web', params: { thread, tab: item.id } });
+                },
+              ),
+            )
+          : chip('mine', t('Yours'), 'compass-outline', current === null, onMine)}
         {(pages ?? []).map((p) =>
           chip(
             p.scope,

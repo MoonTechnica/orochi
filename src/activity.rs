@@ -1130,6 +1130,8 @@ impl Activity {
             // `items_launches` and `items_actions` are named by the host's own queries (`INDEXED BY`): the planner takes
             // the conversation's index instead and reads all of it, ten times a second.
             "CREATE INDEX IF NOT EXISTS items_attempt ON items(attempt_id, kind, status, id);
+             -- v_timeline counts patches once per item, including every mobile refresh.
+             CREATE INDEX IF NOT EXISTS patches_item ON patches(item_id);
              CREATE INDEX IF NOT EXISTS items_launches ON items(thread_id)
                WHERE kind='project_launch';
              CREATE INDEX IF NOT EXISTS items_actions ON items(thread_id)

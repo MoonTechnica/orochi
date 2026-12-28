@@ -158,9 +158,9 @@ work (matched by host:port).
 - **Tabs** (2026-12-16, `src/ui/Tabs.tsx`, `packages/core/src/tabs.ts`): the square in a conversation's
   header holds how many tabs are open and opens a right-hand drawer (`src/ui/Drawer.tsx`, reusable: 80% width,
   dimmed backdrop, close by tap, swipe right or back; a strip on the right edge opens it). The drawer lists
-  the chat, the person's own tabs (shells, their browser page, the five files, pictures and recordings last looked at), each with a
+  the chat, the person's own tabs (shells, browser pages, simulator views, the five files, pictures and recordings last looked at), each with a
   cross, then what the agents have on a screen now (view only), then Git and the gallery; "New tab" at the
-  bottom starts a terminal, the browser or the simulator screen (a file is picked in the Files tab of the bar, and is a tab once open). Every tab's own screen carries the same square, and
+  bottom opens another terminal, browser tab or simulator view (a file is picked in the Files tab of the bar, and is a tab once open). Every tab's own screen carries the same square, and
   choosing another tab there replaces the screen, so Back always returns to the conversation. A shell
   belongs to its tab (`src/state/terminals.ts`): leaving its screen keeps it running and coming back replays
   what it printed (the last ~1.5 MB); closing the tab, or the app, ends it. The list is kept per desktop
@@ -286,7 +286,7 @@ is sent as `Authorization: Bearer` on `/me` and `/rpc/<command>`, and as `?token
   Activity. `ErrorState` in `src/ui/Feedback.tsx` is the one way a failed load is shown: a sentence
   from `explainError` in core (unreachable, needs pairing again, a desktop too old, anything else),
   the server's own words underneath, and Retry. `ConnectionBanner` is the slim line under a
-  workspace screen's header while the socket is down: "Reconnecting…" (after 1.2 s, so a blip
+  workspace screen's header while authenticated sidebar reads are failing: "Reconnecting…" (after 1.2 s, so a blip
   shows nothing) or "Offline — showing the last update" with how old that is.
 - **Last-known lists.** After each successful refresh the projects, their conversations, the
   residents and the mentions of a desktop are kept (`packages/core/src/cache.ts` packs them, at
@@ -363,7 +363,9 @@ is sent as `Authorization: Bearer` on `/me` and `/rpc/<command>`, and as `?token
 - The mock's "Screenshots and recordings" conversation carries a plan, a thought and tool calls of
   each kind (one failed with 40 lines of output, two inside a `Task`). `--tokens FILE` keeps issued
   tokens across restarts, so stopping and starting the mock is a desktop that was unreachable, not
-  one that revoked the phone.
+  one that revoked the phone. Add `--no-events` to block the WebSocket while HTTP works.
+  The active desktop should remain online and new replies should appear in an open conversation
+  within the next foreground refresh (5 seconds without events, 20 seconds with a live socket).
 
 ## iOS end-to-end
 
@@ -633,3 +635,11 @@ Pure logic is `packages/core/src/threads.ts` (tests: `packages/core/test/threads
   device, Android, the "New replies" pill and first-unread jump on the iOS simulator (web only), the checkbox state is read from screenshots
   (maestro cannot read it), real replies arriving from a real desktop. Metro on the external volume did not see file changes: the web
   checks needed a restart with `--clear` after each edit.
+
+### Opening links and switching tools
+
+Tap a web link in a message or a GitHub issue to choose the system browser or a new Orochi tab.
+Orochi opens the URL on the paired desktop. Each new page has a separate history and input target.
+Update the desktop alongside the app for the `browser_tab` command. The original `browser` command
+still serves the single tab of older clients. Simulator tabs select from running devices and remember
+which one they show. Closing a simulator tab leaves the device running.

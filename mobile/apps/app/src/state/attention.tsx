@@ -89,7 +89,6 @@ export function AttentionProvider({ children }: { children: React.ReactNode }) {
   const {
     connection,
     error,
-    loaded,
     prompts,
     mentions,
     projects,
@@ -234,13 +233,11 @@ export function AttentionProvider({ children }: { children: React.ReactNode }) {
       if (m.key === active?.key) {
         states[m.key] = m.needsRepair
           ? 'repair'
-          : error && connection !== 'open'
-            ? 'offline'
-            : connection === 'open'
-              ? 'online'
-              : connection === 'connecting' || !loaded
-                ? 'connecting'
-                : 'offline';
+          : connection === 'open'
+            ? 'online'
+            : connection === 'connecting'
+              ? 'connecting'
+              : 'offline';
         if (!m.needsRepair) add(m, prompts, mentions, projects);
       } else {
         const seen = others[m.key];
@@ -277,7 +274,6 @@ export function AttentionProvider({ children }: { children: React.ReactNode }) {
     others,
     connection,
     error,
-    loaded,
     prompts,
     mentions,
     projects,

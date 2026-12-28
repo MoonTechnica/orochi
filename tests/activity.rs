@@ -2816,6 +2816,29 @@ fn a_conversation_read_by_its_changes_is_the_one_read_whole() {
     assert_eq!((unknown.base, unknown.thread.items.len()), (None, 2));
 }
 
+#[test]
+fn timeline_counts_patches_by_item_after_upgrade() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Activity::open(dir.path(), 30).unwrap();
+    db.connection()
+        .execute_batch("DROP INDEX patches_item")
+        .unwrap();
+    drop(db);
+    let db = Activity::open(dir.path(), 30).unwrap();
+    let plan = db.connection()
+        .prepare("EXPLAIN QUERY PLAN SELECT seq, patches FROM v_timeline WHERE thread_id=?1 ORDER BY seq")
+        .unwrap()
+        .query_map(["t"], |r| r.get::<_, String>(3))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap();
+    assert!(
+        plan.iter()
+            .any(|s| s.contains("SEARCH pa ") && s.contains("patches_item")),
+        "{plan:?}"
+    );
+}
+
 /// Every list of agents asks what each is doing now, at every change of a conversation. It read
 /// every item ever kept once per seat, so the window stood still longer the more it was used.
 #[test]

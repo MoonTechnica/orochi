@@ -905,14 +905,16 @@ const rpc = {
   }),
   agent_frame: () => ({ frame: null }),
   agent_unwatch: () => null,
-  browser: ({ thread, tool, args }) => {
+  browser_tab: (params) => rpc.browser(params),
+  browser: ({ thread, tool, args, tab: id }) => {
     if (!threads.get(thread)) throw new Error('no such thread');
-    const tab = (mockTabs[thread] ??= { url: 'about:blank', title: '' });
+    const key = JSON.stringify([thread, id]);
+    const tab = (mockTabs[key] ??= { url: 'about:blank', title: '' });
     if ((tool === 'view_open' || tool === 'view_navigate') && args?.url) {
       tab.url = args.url;
       tab.title = new URL(args.url).host;
     }
-    if (tool === 'view_close') delete mockTabs[thread];
+    if (tool === 'view_close') delete mockTabs[key];
     return { frame: null, url: tab.url, title: tab.title, back: false, forward: false };
   },
   simulators: () => [{ udid: 'SIM-1', name: 'iPhone 17', state: 'Booted', runtime: 'iOS 27.0' }],
@@ -1291,6 +1293,7 @@ const server = http.createServer(async (req, res) => {
 
 const wss = new WebSocketServer({ noServer: true });
 server.on('upgrade', (req, socket, head) => {
+  if (process.argv.includes('--no-events')) return socket.destroy();
   const url = new URL(req.url, `http://${req.headers.host}`);
   if (url.pathname !== '/events' || !authed(req, url)) {
     socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');

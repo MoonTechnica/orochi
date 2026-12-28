@@ -122,7 +122,7 @@ function ConversationBody({
   // answered or gone, so none is drawn, and nothing is sent until its desktop answers again.
   const cached = data.cachedAt !== null;
   const prompts = useMemo(() => (cached ? [] : openPrompts), [cached, openPrompts]);
-  const readOnly = cached && (connection !== 'open' || !!data.error);
+  const readOnly = cached;
   // The list's own row names the conversation while its messages are still on their way.
   const listed = useMemo(
     () => projects.flatMap((p) => p.threads).find((th) => th.id === id)?.title,
