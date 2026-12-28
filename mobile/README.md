@@ -61,6 +61,8 @@ the binary, so stop (Ctrl-C) and run again. Logs: `.orochi/dev/logs/`.
 
 ## Release builds and over-the-air updates
 
+See [Orochi distribution](../docs/distribution.md#mobile-store-builds) for store builds and review preparation.
+
 ```sh
 APPLE_TEAM_ID=XXXXXXXXXX mise run mobile:install   # a release build onto the connected iPhone
 mise run mobile:update                              # publish the JavaScript (EAS Update)

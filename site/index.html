@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0b0b0c">
+  <meta name="description" content="Run Codex, Claude Code, OpenCode, and more in one workspace. Route coding tasks, review changes, and track your agents with Orochi for macOS, Windows, and Linux.">
+  <title>Orochi — Build your own AI dream team</title>
+  <link rel="icon" href="assets/orochi.png">
+  <link rel="stylesheet" href="styles.css">
+  <link rel="alternate" hreflang="en" href="./">
+  <link rel="alternate" hreflang="ja" href="ja.html">
+  <link rel="alternate" hreflang="x-default" href="./">
+  <script src="site.js" defer></script>
+  <script src="run.js" defer></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="shell header">
+    <a class="brand" href="./"><img src="assets/orochi.png" alt="" width="34" height="34">Orochi</a>
+    <nav aria-label="Main navigation">
+      <a class="nav-product" href="#product">Features</a>
+      <a href="#mobile">Mobile</a>
+      <a class="nav-github" href="https://github.com/MoonTechnica/orochi">GitHub <span aria-hidden="true">↗</span></a>
+      <a class="nav-download" href="#download">Download <span aria-hidden="true">↓</span></a>
+      <a class="locale" href="ja.html" lang="ja" hreflang="ja" aria-label="日本語">日本語</a>
+    </nav>
+  </header>
+  <main id="main">
+    <section class="hero" aria-labelledby="hero-title">
+      <div class="shell hero-grid">
+        <div class="hero-copy">
+          <p class="kicker">Open-source agent orchestration</p>
+          <h1 id="hero-title">Build your own <em>AI dream team<span>.</span></em></h1>
+          <p class="lede">Give Orochi a task. It picks from the coding agents you already use, coordinates their work, and checks the result with your tests.</p>
+          <div class="hero-actions">
+            <a class="button primary" href="#download">Download for desktop <span aria-hidden="true">↓</span></a>
+            <a class="text-link" href="#product">See it in action <span aria-hidden="true">↘</span></a>
+          </div>
+          <p class="platforms">macOS <span>·</span> Windows <span>·</span> Linux</p>
+        </div>
+        <section class="run" aria-label="Example agent workflow">
+          <div class="prompt"><b aria-hidden="true">›</b> Prevent duplicate orders<small>Demo</small><button type="button" class="toggle" hidden data-play="Play" data-stop="Pause"></button></div>
+          <div class="diagram">
+            <canvas aria-hidden="true"></canvas>
+            <div class="agents">
+              <button type="button" data-running="Implementing" data-result="Guard added">
+                <strong>Codex</strong><span>Implement</span>
+              </button>
+              <button type="button" data-running="Testing" data-result="8 tests passed">
+                <strong>Claude Code</strong><span>Test</span>
+              </button>
+              <button type="button" data-running="Reviewing" data-result="Reviewed">
+                <strong>OpenCode</strong><span>Review</span>
+              </button>
+            </div>
+          </div>
+          <div class="trace" hidden><b aria-hidden="true">›</b> <code></code></div>
+        </section>
+      </div>
+    </section>
+
+    <section class="shell section product" id="product" aria-labelledby="product-title">
+      <p class="kicker">Workspace</p>
+      <h2 id="product-title">See what your agents are doing.</h2>
+      <p class="section-note">Follow a task from the first message to the final diff.</p>
+      <div class="demo" data-tabs>
+        <div class="tab-list" role="tablist" aria-label="Desktop workspace demo" hidden>
+          <button type="button" id="tab-chat" role="tab" aria-controls="demo-chat" aria-selected="true">Team chat</button>
+          <button type="button" id="tab-office" role="tab" aria-controls="demo-office" aria-selected="false">Office</button>
+          <button type="button" id="tab-changes" role="tab" aria-controls="demo-changes" aria-selected="false">Changes &amp; files</button>
+          <button type="button" id="tab-board" role="tab" aria-controls="demo-board" aria-selected="false">Kanban</button>
+        </div>
+        <section id="demo-chat" class="demo-panel" role="tabpanel" aria-labelledby="tab-chat" tabindex="0">
+          <div class="demo-copy"><h3>Coordinate work in one conversation.</h3><p>Ask agents to implement or review a change, follow replies in threads, and approve commands from the conversation.</p></div>
+          <img src="assets/orochi-workspace-en.webp" width="1360" height="800" loading="lazy" alt="A team conversation with agent threads and a command approval card">
+        </section>
+        <section id="demo-office" class="demo-panel" role="tabpanel" aria-labelledby="tab-office" tabindex="0">
+          <div class="demo-copy"><h3>See who is working across projects.</h3><p>See what each agent is working on and which requests are waiting for your input.</p></div>
+          <img src="assets/orochi-office-en.webp" width="1360" height="800" loading="lazy" alt="The Office view shows agents working across two projects">
+        </section>
+        <section id="demo-changes" class="demo-panel" role="tabpanel" aria-labelledby="tab-changes" tabindex="0">
+          <div class="demo-copy"><h3>Review the code your agents changed.</h3><p>Inspect diffs from the last turn, the working tree, or the branch. Search for files and open them in the workspace.</p></div>
+          <img src="assets/orochi-changes-en.webp" width="1360" height="800" loading="lazy" alt="The Changes tab showing a modified file and its working tree diff">
+        </section>
+        <section id="demo-board" class="demo-panel" role="tabpanel" aria-labelledby="tab-board" tabindex="0">
+          <div class="demo-copy"><h3>Track tasks and owners.</h3><p>Organize work by status, see what each agent owns, and import GitHub issues into the board.</p></div>
+          <img src="assets/orochi-board-en.webp" width="1360" height="800" loading="lazy" alt="Kanban columns with task cards and progress by assignee">
+        </section>
+      </div>
+    </section>
+
+    <section class="routing section" aria-labelledby="routing-title">
+      <div class="shell routing-grid">
+        <div>
+          <p class="kicker">Routing</p>
+          <h2 id="routing-title">How Orochi picks an agent.</h2>
+          <p class="section-note">Orochi chooses an agent, model, and reasoning level based on the task and available capacity. Pick an example to see how routing works.</p>
+        </div>
+        <div class="route-demo" data-tabs>
+          <div class="tab-list" role="tablist" aria-label="Routing examples" hidden>
+            <button type="button" id="tab-implement" role="tab" aria-controls="route-implement" aria-selected="true">Implementation</button>
+            <button type="button" id="tab-review" role="tab" aria-controls="route-review" aria-selected="false">Code review</button>
+            <button type="button" id="tab-quota" role="tab" aria-controls="route-quota" aria-selected="false">Rate limits</button>
+          </div>
+          <div id="route-implement" role="tabpanel" aria-labelledby="tab-implement" tabindex="0">
+            <ol class="route-steps"><li><b>Request</b><span>Add input validation to a sign-in form</span></li><li><b>Route</b><span>Select an agent and model suited to the implementation</span></li><li><b>Run &amp; verify</b><span>Make the change and verify it with the project’s tests</span></li></ol>
+          </div>
+          <div id="route-review" role="tabpanel" aria-labelledby="tab-review" tabindex="0">
+            <ol class="route-steps"><li><b>Request</b><span>Review the sign-in form changes</span></li><li><b>Route</b><span>Choose a model and reasoning level based on the scope and complexity</span></li><li><b>Review &amp; report</b><span>Read the diff and report findings in the conversation</span></li></ol>
+          </div>
+          <div id="route-quota" role="tabpanel" aria-labelledby="tab-quota" tabindex="0">
+            <ol class="route-steps"><li><b>Trigger</b><span>The current agent hits its usage limit</span></li><li><b>Reroute</b><span>Look for another eligible agent</span></li><li><b>Continue or wait</b><span>Switch to an available agent or wait for capacity to reset</span></li></ol>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="shell section tools" aria-labelledby="tools-title">
+      <p class="kicker">Developer tools</p>
+      <h2 id="tools-title">Beyond the chat.</h2>
+      <div class="tool-grid">
+        <article><h3>Project workspaces</h3><p>Group conversations by folder and switch between threads and active work.</p></article>
+        <article><h3>Shared artifacts</h3><p>Keep shared project outputs together and open images or documents from a conversation.</p></article>
+        <article><h3>Usage and approvals</h3><p>Monitor usage and find requests that need your approval in Activity.</p></article>
+        <article><h3>CLI and editor integration</h3><p>Send a task from the terminal or connect Orochi as an ACP agent in an editor such as Zed.</p></article>
+      </div>
+    </section>
+
+    <section class="download section" id="download" aria-labelledby="download-title">
+      <div class="shell">
+        <p class="kicker"><span></span> DOWNLOAD</p>
+        <h2 id="download-title">Download Orochi</h2>
+        <p class="section-note">Pick your operating system. Orochi guides you through agent setup on first launch.</p>
+        <div class="builds">
+          <article class="build">
+            <h3>macOS</h3><p>Apple Silicon / Intel · macOS 10.15+</p>
+            <a class="button installer" href="https://github.com/MoonTechnica/orochi/releases/latest/download/Orochi-macos-universal.dmg">Download DMG<span class="sr-only"> for macOS</span> <span aria-hidden="true">↓</span></a>
+          </article>
+          <article class="build">
+            <h3>Windows</h3><p>x64</p>
+            <a class="button installer" href="https://github.com/MoonTechnica/orochi/releases/latest/download/Orochi-windows-x64-setup.exe">Download EXE<span class="sr-only"> for Windows</span> <span aria-hidden="true">↓</span></a>
+            <a class="alternate" href="https://github.com/MoonTechnica/orochi/releases/latest/download/Orochi-windows-x64.msi">Download MSI</a>
+          </article>
+          <article class="build">
+            <h3>Linux</h3><p>x86_64 · glibc 2.35+</p>
+            <a class="button installer" href="https://github.com/MoonTechnica/orochi/releases/latest/download/Orochi-linux-x86_64.AppImage">Download AppImage<span class="sr-only"> for Linux</span> <span aria-hidden="true">↓</span></a>
+            <a class="alternate" href="https://github.com/MoonTechnica/orochi/releases/latest/download/Orochi-linux-amd64.deb">Download DEB</a>
+          </article>
+        </div>
+        <div class="download-meta">
+          <a href="https://github.com/MoonTechnica/orochi/releases/latest">Release notes ↗</a>
+          <a href="https://github.com/MoonTechnica/orochi#command-line-tool">Install the CLI ↗</a>
+        </div>
+      </div>
+    </section>
+    <section class="shell section mobile" id="mobile" aria-labelledby="mobile-title">
+      <div>
+        <p class="kicker">Mobile companion</p>
+        <h2 id="mobile-title">Keep up with work away from your desk.</h2>
+        <p class="section-note">Read conversations, send messages and photos, and check progress and pending approvals from your phone. Scan a QR code on the desktop to pair.</p>
+        <p class="mobile-requirement">Requires Orochi on your desktop and both devices connected to the same Tailscale network.</p>
+      </div>
+      <div class="stores">
+        <article class="store" data-store="ios" data-store-label="Get it on the App Store">
+          <div><h3>iPhone / iPad</h3><p>App Store</p></div>
+          <span class="store-status">Coming soon</span>
+        </article>
+        <article class="store" data-store="android" data-store-label="Get it on Google Play">
+          <div><h3>Android</h3><p>Google Play</p></div>
+          <span class="store-status">Coming soon</span>
+        </article>
+      </div>
+    </section>
+  </main>
+  <footer class="shell footer">
+    <a class="brand" href="./"><img src="assets/orochi.png" alt="" width="28" height="28">Orochi</a>
+    <div><a href="https://github.com/MoonTechnica/orochi/issues">Support ↗</a><span>© Moon Technica</span></div>
+  </footer>
+</body>
+</html>

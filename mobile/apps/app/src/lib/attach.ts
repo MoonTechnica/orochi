@@ -16,10 +16,8 @@ function fromAsset(asset: ImagePicker.ImagePickerAsset): Outgoing {
   };
 }
 
-/** Photos from the library; empty when the person chose none or refused access. */
-export async function pickPhotos(room: number): Promise<Outgoing[] | 'denied'> {
-  const asked = await ImagePicker.requestMediaLibraryPermissionsAsync();
-  if (!asked.granted) return 'denied';
+/** Images the person chose in the system picker, without full-library access. */
+export async function pickPhotos(room: number): Promise<Outgoing[]> {
   const result = await ImagePicker.launchImageLibraryAsync({
     mediaTypes: ['images'],
     allowsMultipleSelection: true,
