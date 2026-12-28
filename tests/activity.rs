@@ -3769,3 +3769,61 @@ fn overview_tickets_carry_the_assignee_portrait_without_sending_the_roster() {
             .is_none()
     );
 }
+
+#[test]
+fn mobile_work_pages_are_bounded_stable_and_scoped() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Activity::open(dir.path(), 30).unwrap();
+    let (thread, turn, _) = thread_with_a_turn(&db);
+    for i in 0..21 {
+        db.connection()
+            .execute(
+                "INSERT INTO workspaces(id,thread_id,name,title,root,base,state,created_at)
+        VALUES (?1,?2,?1,'test','repo','base',?3,?4)",
+                params![
+                    format!("w{i:02}"),
+                    thread,
+                    if i == 0 { "open" } else { "closed" },
+                    i
+                ],
+            )
+            .unwrap();
+    }
+    for i in 0..11 {
+        let seat = db
+            .create_seat(&turn, i, "reviewer", false, true, None, None)
+            .unwrap();
+        db.create_attempt(&seat, &candidate("claude", "opus"), false, None)
+            .unwrap();
+    }
+    db.connection()
+        .execute(
+            "INSERT INTO merges(id,thread_id,workspace,n,state,trial,created_at,updated_at)
+        VALUES ('m',?1,'w00',1,'failed',?2,?3,?3)",
+            params![thread, r#"{"files":["a","b"],"checks":[]}"#, i64::MAX - 1],
+        )
+        .unwrap();
+    let page = |tab, n| db.work_page(&thread, tab, n).unwrap();
+    let first = page("workspaces", 0);
+    assert_eq!(first["page"], 1);
+    assert_eq!(first["total"], 21);
+    assert_eq!(first["rows"][0]["id"], "w00");
+    assert_eq!(first["rows"][1]["id"], "w20");
+    let last = page("workspaces", i64::MAX);
+    assert_eq!(last["page"], 3);
+    assert_eq!(last["rows"].as_array().unwrap().len(), 1);
+    let history = page("history", 1);
+    assert_eq!(history["total"], 12);
+    assert_eq!(history["rows"][0]["files"], 2);
+    assert_eq!(history["rows"][1]["agent"], "claude");
+    let mut ids = std::collections::HashSet::new();
+    for p in [history, page("history", 2)] {
+        for row in p["rows"].as_array().unwrap() {
+            assert!(ids.insert(row["id"].clone()));
+        }
+    }
+    assert_eq!(ids.len(), 12);
+    assert_eq!(db.work_page("other", "history", 2).unwrap()["total"], 0);
+    assert!(db.team_board(&thread).unwrap().workspaces.is_empty());
+    assert_eq!(db.team(&thread).unwrap().workspaces.len(), 21);
+}

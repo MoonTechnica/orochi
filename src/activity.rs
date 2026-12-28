@@ -18,6 +18,7 @@ mod development;
 pub mod names;
 pub mod reactions;
 mod replies;
+mod work_page;
 pub use board::{Board, Task, Ticket};
 pub use development::{DevelopmentTeam, TeamRoute};
 pub mod recorder;
@@ -2226,15 +2227,8 @@ impl Activity {
     /// The team of a thread: the plan the lead set, every worktree opened in it with its seat
     /// and latest trial, and every merge trial.
     pub fn team(&self, thread: &str) -> Result<Team> {
-        let management = self.management(thread)?;
-        let plan = management
-            .as_deref()
-            .and_then(|m| serde_json::from_str(m).ok());
-        let steps: Option<crate::chat::manager::Plan> = management
-            .as_deref()
-            .and_then(|m| serde_json::from_str(m).ok());
-        let members = self.members(thread)?;
-        let board = self.board(thread, steps.as_ref(), &members)?;
+        let mut team = self.team_board(thread)?;
+        team.development = self.development_team(thread)?;
         let json = |text: Option<String>| text.and_then(|t| serde_json::from_str(&t).ok());
         let list = |text: Option<String>| -> Vec<String> {
             json(text)
@@ -2304,12 +2298,27 @@ impl Activity {
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;
+        team.workspaces = workspaces;
+        team.merges = merges;
+        Ok(team)
+    }
+
+    pub fn team_board(&self, thread: &str) -> Result<Team> {
+        let management = self.management(thread)?;
+        let plan = management
+            .as_deref()
+            .and_then(|m| serde_json::from_str(m).ok());
+        let steps: Option<crate::chat::manager::Plan> = management
+            .as_deref()
+            .and_then(|m| serde_json::from_str(m).ok());
+        let members = self.members(thread)?;
+        let board = self.board(thread, steps.as_ref(), &members)?;
         Ok(Team {
-            development: self.development_team(thread)?,
+            development: None,
             plan,
             board,
-            workspaces,
-            merges,
+            workspaces: vec![],
+            merges: vec![],
             members,
         })
     }
