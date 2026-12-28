@@ -10,7 +10,8 @@ import {
   type NativeSyntheticEvent,
 } from 'react-native';
 import { Text } from './Text';
-import { useIsFocused, useRouter } from 'expo-router';
+import { useVisibleScreen } from '../state/visible';
+import { useRouter } from 'expo-router';
 import {
   STATE_LABELS,
   buildTimeline,
@@ -18,6 +19,7 @@ import {
   draftKey,
   explainError,
   galleryOf,
+  retainSnapshot,
   inCharge,
   LEVELS,
   levelOf,
@@ -118,7 +120,7 @@ function ConversationBody({
   switchable?: { residents: ResidentRow[]; onSwitch: (thread: string) => void };
 }) {
   const { api, client, active, titleOf } = useSession();
-  const { prompts: openPrompts, projects, seats, refresh, connection } = useData();
+  const { prompts: openPrompts, projects, residents, seats, refresh, connection } = useData();
   // A conversation drawn from the phone's own record is the past: a request read then may be
   // answered or gone, so none is drawn, and nothing is sent until its desktop answers again.
   const cached = data.cachedAt !== null;
@@ -129,7 +131,7 @@ function ConversationBody({
     () => projects.flatMap((p) => p.threads).find((th) => th.id === id)?.title,
     [projects, id],
   );
-  const focused = useIsFocused();
+  const focused = useVisibleScreen();
   const wide = useWide();
   const { colors, t, lang } = usePrefs();
   const router = useRouter();
@@ -145,7 +147,7 @@ function ConversationBody({
   const unreadNotifications = thread?.thread.unread_notifications ?? 0;
   const now = useNow();
   const { seen } = useThreadSeen(id);
-  const [me, setMe] = useState<ResidentRow | null>(null);
+  const me = residents.find((r) => r.thread_id === id) ?? null;
   const [routines, setRoutines] = useState<RoutineRow[]>([]);
   const check = routines.find((r) => r.id.startsWith('brain-check-'));
   const proposals = routines.filter((r) => r.proposed);
@@ -155,22 +157,25 @@ function ConversationBody({
   );
   const loadResident = useCallback(async () => {
     if (!api) return;
-    const [all, rows] = await Promise.all([
-      api.residents().catch(() => null),
-      api.routines().catch(() => null),
-    ]);
-    setMe(all?.find((r) => r.thread_id === id) ?? null);
-    if (rows) setRoutines(rows.filter((r) => r.thread_id === id));
+    const rows = await api.routines().catch(() => null);
+    if (rows)
+      setRoutines((old) =>
+        retainSnapshot(
+          old,
+          rows.filter((r) => r.thread_id === id),
+        ),
+      );
   }, [api, id]);
   // A proposal arrives with the reply that made it, so it is read again as the conversation
   // moves, and now and then for a run that ended elsewhere.
   useEffect(() => {
-    loadResident();
-  }, [loadResident, data.thread?.items.length, data.thread?.thread.status]);
+    if (focused && !cached && data.thread) void loadResident();
+  }, [loadResident, focused, cached, data.thread?.thread.status, !!data.thread]);
   useEffect(() => {
+    if (!focused || cached) return;
     const timer = setInterval(loadResident, 15000);
     return () => clearInterval(timer);
-  }, [loadResident]);
+  }, [loadResident, focused, cached]);
 
   // Where the person last left it, read once as it opens: the "New" line stays put while it is
   // open, as Slack's does, though opening it moves the mark on.
@@ -179,7 +184,7 @@ function ConversationBody({
     if (since === undefined && thread) setSince(thread.thread.seen_at ?? null);
   }, [thread, since]);
   // Posts are not items, so the unread count does not see them; the mark is moved for them too.
-  const lastSaid = said.reduce((m, l) => Math.max(m, toMs(l.at) ?? 0), 0);
+  const lastSaid = useMemo(() => said.reduce((m, l) => Math.max(m, toMs(l.at) ?? 0), 0), [said]);
   useEffect(() => {
     // Opening a conversation reads it: the unread count and mentions clear.
     if (
@@ -213,7 +218,18 @@ function ConversationBody({
   const timeline = useMemo(() => {
     const next = thread ? withDays(buildTimeline({ thread, said, members, prompts })) : [];
     return (drawn.current = keepRows(drawn.current, next));
-  }, [thread, said, members, prompts]);
+    // Seen markers, unread counts and sidebar titles are not timeline rows.
+  }, [
+    thread?.thread.id,
+    thread?.thread.status,
+    thread?.running_turn,
+    thread?.items,
+    thread?.seats,
+    thread?.files,
+    said,
+    members,
+    prompts,
+  ]);
   const entries = useMemo(() => withNewLine(timeline, since), [timeline, since]);
   // The list is drawn upside down, so the newest end, offset 0, is the bottom of the screen.
   const rows = useMemo(() => [...entries].reverse(), [entries]);
@@ -286,7 +302,17 @@ function ConversationBody({
   };
   const summaries = useMemo(
     () => (thread ? summarizeThreads({ thread, said, members }, lang) : []),
-    [thread, said, members, lang],
+    [
+      thread?.thread.id,
+      thread?.thread.status,
+      thread?.thread.agents,
+      thread?.running_turn,
+      thread?.items,
+      thread?.seats,
+      said,
+      members,
+      lang,
+    ],
   );
   // By the names themselves: the members are read anew at every change, their names seldom are.
   const names = [
@@ -305,8 +331,8 @@ function ConversationBody({
     [id, thread?.thread.cwd, known, me],
   );
   const gallery = useMemo(
-    () => (thread ? galleryOf(thread.items, { thread: id, cwd: thread.thread.cwd }) : []),
-    [thread, id],
+    () => (menu && thread ? galleryOf(thread.items, { thread: id, cwd: thread.thread.cwd }) : []),
+    [menu, thread?.items, thread?.thread.cwd, id],
   );
   const working = thread?.thread.status === 'working';
   // Use the desktop's turn identity only. Older timeline items may belong to another request.
@@ -986,6 +1012,7 @@ function ConversationBody({
                     onPress: async () => {
                       if (!me) return;
                       await api?.residentAction(me.name, me.paused ? 'resume' : 'pause');
+                      await refresh();
                       await loadResident();
                     },
                   },

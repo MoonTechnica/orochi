@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useState } from 'react';
 import { Pressable, ScrollView, View } from 'react-native';
 import { Text } from '../../../../../src/ui/Text';
 import { useRouter } from 'expo-router';
@@ -7,7 +7,7 @@ import { developmentRow, developmentSummary, seatLabel } from '@orochi/core';
 import type { BoardPart, Team } from '@orochi/protocol';
 import { usePrefs } from '../../../../../src/state/prefs';
 import { useSession } from '../../../../../src/state/session';
-import { useData } from '../../../../../src/state/data';
+import { useData, useThreadRefresh } from '../../../../../src/state/data';
 import { Header, useWide } from '../../../../../src/ui/Screen';
 import { ErrorState } from '../../../../../src/ui/Feedback';
 import { SkeletonCards } from '../../../../../src/ui/Skeleton';
@@ -23,7 +23,7 @@ export default function Work() {
   const id = useConversationId();
   const { api } = useSession();
   const { colors, t } = usePrefs();
-  const { onChanged, prompts, projects } = useData();
+  const { prompts, projects } = useData();
   const conversation = projects.flatMap((p) => p.threads).find((th) => th.id === id);
   const router = useRouter();
   const wide = useWide();
@@ -41,13 +41,7 @@ export default function Work() {
       setError(e);
     }
   }, [api, id]);
-  useEffect(() => {
-    load();
-  }, [load]);
-  useEffect(
-    () => onChanged((ids) => (ids.length === 0 || ids.includes(id)) && load()),
-    [onChanged, id, load],
-  );
+  useThreadRefresh(id, load);
 
   const [revision, setRevision] = useState(0);
   const refreshControl = useRefresh(() => {

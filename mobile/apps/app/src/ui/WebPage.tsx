@@ -10,7 +10,8 @@ import {
   type LayoutChangeEvent,
 } from 'react-native';
 import { Text, TextInput } from './Text';
-import { hasPage, BROWSER_TAB, addressOf, pagePoint } from '@orochi/core';
+import { useVisibleScreen } from '../state/visible';
+import { retainSnapshot, hasPage, BROWSER_TAB, addressOf, pagePoint } from '@orochi/core';
 import type { AgentFrame, OwnTabTool } from '@orochi/protocol';
 import { readableUrl } from '../lib/live';
 import { usePrefs } from '../state/prefs';
@@ -144,9 +145,10 @@ export function WebPage({
     };
   }, [box, api, call, asked, agent]);
 
+  const visible = useVisibleScreen();
   // Frames, one after the other, while the screen is open; leaving stops the picture, not the page.
   useEffect(() => {
-    if (!api || !box) return;
+    if (!visible || !api || !box) return;
     let alive = true;
     (async () => {
       while (alive) {
@@ -196,7 +198,9 @@ export function WebPage({
             since.current = r.frame.seq;
             setFrame({ uri: `data:image/jpeg;base64,${r.frame.jpeg}` });
           }
-          setState(r);
+          // Keep JPEG data only in the image, not in the toolbar's state.
+          const { frame: _, ...controls } = r;
+          setState((old) => retainSnapshot(old, controls));
         } catch (e) {
           if (alive) setError(e instanceof Error ? e.message : String(e));
           await pause(1500);
@@ -212,7 +216,7 @@ export function WebPage({
         : api.browser(thread, 'view_unwatch', {}, undefined, tab)
       ).catch(() => {});
     };
-  }, [api, box, thread, agent, tab]);
+  }, [api, box, thread, agent, tab, visible]);
 
   useEffect(() => {
     if (!editing && state?.url) setAddress(state.url === 'about:blank' ? '' : state.url);

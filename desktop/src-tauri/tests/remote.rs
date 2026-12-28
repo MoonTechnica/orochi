@@ -1984,6 +1984,11 @@ async fn a_phone_reads_a_conversation_light_once_and_then_only_what_changed() {
     connection
         .execute("UPDATE items SET text='Done!' WHERE id=?1", [short])
         .unwrap();
+    let edited = read(ask(json!({"id": door.thread,"have": version})).await);
+    assert_eq!(edited["items"].as_array().unwrap().len(), 1);
+    assert_eq!(edited["items"][0]["text"], "Done!");
+    assert_eq!(edited["gone"], json!([]));
+    assert_ne!(edited["version"], version);
     connection
         .execute("DELETE FROM items WHERE id=?1", [commands])
         .unwrap();

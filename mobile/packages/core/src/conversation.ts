@@ -8,6 +8,13 @@ export interface HeldConversation {
   members: Member[];
 }
 
+function priorHeader(from: HeldConversation | null, next: Thread['thread']) {
+  const prev = from?.thread.thread;
+  if (!prev) return next;
+  if (same(prev, next)) return prev;
+  return same(prev.agents, next.agents) ? { ...next, agents: prev.agents } : next;
+}
+
 /**
  * The conversation after an update: the update itself where it is whole, else `held` with what
  * changed put in. Null when the update builds on something else than what is held, which is
@@ -21,29 +28,59 @@ export function applyUpdate(
   if (update.base && update.base !== held?.version) return null;
   const from = update.base ? held : null;
   let items = from?.thread.items ?? [];
-  if (update.items.length || update.gone.length) {
+  // Most streaming updates append or replace just the tail. Keep the general
+  // merge for deletions, out-of-order batches, and historical edits.
+  const last = items.at(-1);
+  const first = update.items[0];
+  if (
+    last &&
+    first &&
+    !update.gone.length &&
+    first.seq >= last.seq &&
+    update.items.every((row, i) => !i || row.seq > update.items[i - 1]!.seq)
+  ) {
+    items = first.seq === last.seq ? items.slice(0, -1) : items.slice();
+    for (const row of update.items) items.push(row);
+  } else if (update.items.length || update.gone.length) {
     const next = new Map(items.map((item) => [item.seq, item]));
     for (const seq of update.gone) next.delete(seq);
     for (const item of update.items) next.set(item.seq, item);
     items = [...next.values()].sort((a, b) => a.seq - b.seq);
   }
   const said = from?.said ?? [];
+  const thread: Thread = {
+    thread: priorHeader(from, update.thread),
+    running_turn: update.running_turn,
+    level: update.level,
+    items,
+    seats: update.seats ?? from?.thread.seats ?? [],
+    files: update.files ?? from?.thread.files ?? [],
+  };
+  // Version hashes omit the thread header and running turn. Compare these
+  // even on an empty delta, without walking the unchanged history.
+  const prior = from?.thread;
+  const unchanged =
+    prior &&
+    items === prior.items &&
+    thread.seats === prior.seats &&
+    thread.files === prior.files &&
+    thread.level === prior.level &&
+    thread.running_turn === prior.running_turn &&
+    thread.thread === prior.thread;
   return {
     version: update.version,
-    thread: {
-      thread: update.thread,
-      running_turn: update.running_turn,
-      level: update.level,
-      items,
-      seats: update.seats ?? from?.thread.seats ?? [],
-      files: update.files ?? from?.thread.files ?? [],
-    },
+    thread: unchanged ? prior : thread,
     said:
       from && !update.said.length && update.said_kept === said.length
         ? said
         : [...said.slice(0, update.said_kept), ...update.said],
     members: update.members ?? from?.members ?? [],
   };
+}
+
+/** Retain the previous JSON snapshot when polling returned the same data. */
+export function retainSnapshot<T>(before: T, next: T): T {
+  return same(before, next) ? before : next;
 }
 
 const same = (a: unknown, b: unknown): boolean => {
@@ -60,8 +97,12 @@ const same = (a: unknown, b: unknown): boolean => {
 /** The new rows, each being the row drawn before wherever it says the same thing. */
 export function keepRows<T extends { key: string }>(before: readonly T[], next: T[]): T[] {
   const known = new Map(before.map((row) => [row.key, row]));
-  return next.map((row) => {
+  let unchanged = before.length === next.length;
+  const result = next.map((row, i) => {
     const old = known.get(row.key);
-    return old && same(old, row) ? old : row;
+    const kept = old && same(old, row) ? old : row;
+    if (kept !== before[i]) unchanged = false;
+    return kept;
   });
+  return unchanged && Array.isArray(before) ? before : result;
 }

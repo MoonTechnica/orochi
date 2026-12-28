@@ -9,6 +9,7 @@ import { memberState, type MemberState } from './status';
 import { ago, dayNumber, toMs } from './time';
 import {
   buildMemberThread,
+  memberIndex,
   type Entry,
   type ThreadLine,
   type TimelineInput,
@@ -90,9 +91,12 @@ export function summarizeLines(
 /** Every thread of a conversation that has an assignment or a reply. */
 export function summarizeThreads(input: TimelineInput, lang: Lang = 'en'): ThreadSummary[] {
   const out: ThreadSummary[] = [];
-  for (const name of threadNames(input)) {
+  const names = threadNames(input);
+  if (!names.length) return out;
+  const index = memberIndex(input);
+  for (const name of names) {
     const member = input.members.find((m) => lowered(m.name) === lowered(name));
-    const { lines } = buildMemberThread({ ...input, name });
+    const { lines } = buildMemberThread({ ...input, name }, index);
     const s = summarizeLines(name, lines, member, lang);
     if (s.parent || s.replies > 0) out.push(s);
   }

@@ -7,7 +7,7 @@ import { crumbs, parentDir, sizeLabel, sortTree } from '@orochi/core';
 import type { DiffScope, FileRow, TreeEntry, TreeHit } from '@orochi/protocol';
 import { usePrefs } from '../../../../../src/state/prefs';
 import { useSession } from '../../../../../src/state/session';
-import { useData } from '../../../../../src/state/data';
+import { useThreadRefresh } from '../../../../../src/state/data';
 import { Icon } from '../../../../../src/ui/Icon';
 import { ErrorState } from '../../../../../src/ui/Feedback';
 import { Empty, Header, useWide } from '../../../../../src/ui/Screen';
@@ -31,7 +31,6 @@ export default function Files() {
   const id = useConversationId();
   const { api } = useSession();
   const { colors, syntax, t } = usePrefs();
-  const { onChanged } = useData();
   const router = useRouter();
   const [mode, setMode] = useState<Mode>('browse');
   const [dir, setDir] = useState('');
@@ -57,13 +56,7 @@ export default function Files() {
       setError(e);
     }
   }, [api, id, mode, dir, scope]);
-  useEffect(() => {
-    load();
-  }, [load]);
-  useEffect(
-    () => onChanged((ids) => (ids.length === 0 || ids.includes(id)) && load()),
-    [onChanged, id, load],
-  );
+  useThreadRefresh(id, load);
 
   useEffect(() => {
     if (!api || query.trim().length < 2) return setHits(null);
