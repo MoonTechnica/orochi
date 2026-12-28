@@ -1,5 +1,7 @@
 import { expect, test } from 'vitest';
 import {
+  adjacentTab,
+  hasPage,
   availableSimulator,
   newToolId,
   BROWSER_TAB,
@@ -97,4 +99,25 @@ test('two tabs per tool can switch and close independently, and simulator choice
   expect(restored.map((t) => t.id)).toEqual([second, 'sim-a', 'sim-b']);
   expect(restored.slice(1).map((t) => t.device)).toEqual(['a', 'b']);
   expect(restored[0]?.n).toBe(2);
+});
+
+test('closing a browser selects the next tab, previous tab or chat', () => {
+  expect(adjacentTab(['a', 'page:b', 'c'], 'page:b')).toBe('c');
+  expect(adjacentTab(['a', 'page:b'], 'page:b')).toBe('a');
+  expect(adjacentTab(['a'], 'a')).toBeUndefined();
+});
+test('empty pages never survive as saved tabs', () => {
+  for (const url of [undefined, '', '  ', 'about:blank', 'about:blank#top'])
+    expect(hasPage(url)).toBe(false);
+  expect(hasPage('http://localhost:1234/')).toBe(true);
+  expect(
+    unpackTabs(
+      JSON.stringify({
+        t: [
+          { ...browser, title: 'about:blank' },
+          { ...browser, title: '', detail: '' },
+        ],
+      }),
+    ).size,
+  ).toBe(0);
 });

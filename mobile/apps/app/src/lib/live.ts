@@ -1,3 +1,4 @@
+import { hasPage } from '@orochi/core';
 import { Alert } from 'react-native';
 import { usePrefs } from '../state/prefs';
 import { useHiddenPages } from '../state/tabs';
@@ -40,6 +41,8 @@ function usePoll<T>(key: string | null, read: () => Promise<T>, every: number): 
   return value;
 }
 
+const pageChanges = new Set<(thread: string, agent: string) => void>();
+
 // The broker owns the page. Desktops predating view_close on shared
 // tabs can only dismiss the preview locally until they are updated.
 export function useClosePage(thread: string) {
@@ -50,6 +53,7 @@ export function useClosePage(thread: string) {
     if (!api) return false;
     try {
       await api.agentAct(thread, agent, 'view_close');
+      pageChanges.forEach((notify) => notify(thread, agent));
       return true;
     } catch (e) {
       if (e instanceof Error && /is not done to an agent's page|unknown command/i.test(e.message)) {
@@ -70,9 +74,28 @@ export function usePages(thread: string, every = 2000) {
   const { api } = useSession();
   const listed = usePoll(api ? `pages:${thread}` : null, () => api!.agentPages(thread), every);
   const { hidden, hide } = useHiddenPages(thread);
+  // Hide a closed page immediately, then trust the next list (the same
+  // browser may already have opened another page).
+  const [removed, setRemoved] = useState<{ list: typeof listed; ids: string[] } | null>(null);
+  useEffect(() => {
+    const notify = (where: string, agent: string) => {
+      if (thread === where)
+        setRemoved((last) => ({
+          list: listed,
+          ids: [...(last?.list === listed ? last.ids : []), agent],
+        }));
+    };
+    pageChanges.add(notify);
+    return () => {
+      pageChanges.delete(notify);
+    };
+  }, [thread, listed]);
+  const live = listed?.agents?.filter(
+    (p) => hasPage(p.url) && !(removed?.list === listed && removed.ids.includes(p.scope)),
+  );
   return {
-    pages: listed?.agents?.filter((p) => !hidden(p.scope)) ?? null,
-    closed: listed?.agents?.filter((p) => hidden(p.scope)) ?? [],
+    pages: live?.filter((p) => !hidden(p.scope)) ?? null,
+    closed: live?.filter((p) => hidden(p.scope)) ?? [],
     hide,
     off: Boolean(listed?.off),
   };
@@ -106,6 +129,10 @@ export function useBrowserFrame(agent: string | null, width: number, height: num
             setFrame({ uri: `data:image/jpeg;base64,${r.frame.jpeg}`, ratio });
           }
         } catch {
+          if (alive) {
+            since = null;
+            setFrame(null);
+          }
           await pause(800);
         }
         await pause(every);

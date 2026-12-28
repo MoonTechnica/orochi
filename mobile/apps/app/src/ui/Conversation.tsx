@@ -723,6 +723,7 @@ function ConversationBody({
             ) : undefined
           }
         />
+        {focused && !readOnly ? <LiveScreens key={id} thread={id} away={away} /> : null}
         {away ? (
           <Pressable
             onPress={toLatest}
@@ -755,11 +756,6 @@ function ConversationBody({
           />
         </View>
       ) : null}
-      {readOnly ? null : (
-        <View style={wide}>
-          <LiveScreens thread={id} />
-        </View>
-      )}
       {wait ? (
         <View
           style={[
