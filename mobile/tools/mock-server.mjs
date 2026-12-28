@@ -30,6 +30,15 @@ const SEEN_AT = arg('seen-at', null);
 // ---- data --------------------------------------------------------------------------------
 const sidebar = load('sidebar');
 const channel = load('channel');
+const assigned = channel.team.board.tickets.find((x) => x.owner === 'implementer' && x.live);
+if (assigned)
+  assigned.checklist = [
+    ['done', 'Reproduce the race'],
+    ['done', 'Read the test'],
+    ['done', 'Check seat order'],
+    ['doing', 'Replace the sleep'],
+    ['todo', 'Run the suite'],
+  ];
 const office = load('office');
 const files = load('files');
 const now = Date.now();
@@ -712,7 +721,7 @@ const rpc = {
         read: null,
       })),
   mentions: () => mentions,
-  team: () => channel.team,
+  team: () => ({ ...channel.team, members: channel.members }),
   // What is open in every conversation: the one team this mock keeps, under each of the first
   // two conversations, as a desktop with several at work would answer.
   boards: () =>
@@ -734,11 +743,27 @@ const rpc = {
         };
       }),
   // The person's own tasks on the board, kept as the desktop keeps them: only they move.
+  board_issues: () => ({
+    repository: 'demo/app',
+    issues: [
+      {
+        url: 'https://github.com/demo/app/issues/42',
+        number: 42,
+        title: 'Test the board',
+        state: 'open',
+        assignees: ['mona'],
+      },
+    ],
+    projects: ['Release · Ready'],
+  }),
   task_add: ({ title }) => {
     const tickets = channel.team.board.tickets;
     const n = Math.max(0, ...tickets.map((x) => x.task ?? 0)) + 1;
     tickets.push({
       id: `t${n}`,
+      issue: title.includes('[https://github.com/demo/app/issues/42]')
+        ? { url: 'https://github.com/demo/app/issues/42', repository: 'demo/app', number: 42 }
+        : undefined,
       title,
       status: 'todo',
       by: 'you',
@@ -767,6 +792,19 @@ const rpc = {
     if (x) Object.assign(x, { asked: true, status: 'doing', live: true, at: Date.now() });
     return 'turn-asked';
   },
+  sandbox_status: () => ({
+    name: 'web-app',
+    mode: 'runner',
+    tier: 'container',
+    docker: true,
+    status: 'running',
+    client: 'lima',
+    vm: 'Running',
+    busy: false,
+    address: '10.203.0.7',
+    focused: [3000],
+    url: 'http://<port>-web-app.localhost:1355',
+  }),
   board: () => [],
   open_prompts: () => prompts,
   live_seats: () =>

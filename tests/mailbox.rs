@@ -260,7 +260,10 @@ fn mcp_server_exposes_the_mailbox_tools_to_one_peer() {
             "read_thread",
             "share_file",
             "show",
-            "react"
+            "react",
+            "list_artifacts",
+            "read_artifact",
+            "save_artifact"
         ]
     );
     let (error, peers) = server.tool("list_peers", json!({}));
@@ -3633,4 +3636,24 @@ fn batch_rejects_partial_unsafe_or_overlapping_assignments_before_starting_any()
             .all(|r| r.write && r.payload["batch"] == requests[0].payload["batch"])
     );
     assert_eq!(requests[2].payload["paths"][0], "docs/仕様.md");
+}
+
+#[test]
+fn artifact_tools_allow_project_writers_to_publish_and_reviewers_to_read() {
+    let team = team();
+    let mut writer = Server::start(team._dir.path(), &team.helper);
+    let mut reviewer = Server::start(team._dir.path(), &team.reviewer);
+    let args = json!({"title":"Decision","format":"markdown","body":"# Use a queue"});
+    let (failed, saved) = writer.tool("save_artifact", args.clone());
+    assert!(!failed, "{saved}");
+    assert!(reviewer.tool("save_artifact", args).0);
+    let (failed, doc) = reviewer.tool("read_artifact", saved);
+    assert!(!failed, "{doc}");
+    assert_eq!(doc["body"], "# Use a queue");
+    assert_eq!(doc["author"], "implementer");
+    assert!(doc.get("targets").is_none());
+    let (failed, rows) = reviewer.tool("list_artifacts", json!({}));
+    assert!(!failed);
+    assert_eq!(rows[0]["title"], "Decision");
+    assert!(rows[0]["body"].is_null());
 }

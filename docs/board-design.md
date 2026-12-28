@@ -130,19 +130,28 @@ therefore the last word until the lead moves it again.
 - **A ticket** shows its title (three lines; a press opens it whole), what its owner is doing
   now, a note, and one line of marks: who, the task number, the owner's checklist progress,
   *waiting for you* where the member asks something, and how long it has stood there.
+- **Ticket details** opens on click, Enter or Space and follows the ticket by ID across
+  lanes. The dialog shows the full text, status time where known, and the assigned member's
+  latest checklist with a status per entry. The checklist describes the member's assignment.
+- **Assignment** appears on each card. A named owner takes precedence. Tasks created by the
+  person without an owner, unclaimed parts and work waiting for a free member appear under
+  *Unassigned*. Other unnamed work is grouped under the lead.
+- **Right-click** a ticket to see details or copy its title. The board menu offers adding a
+  task, resizing the board and copying the board or the selected column. When applicable it
+  also clears the owner filter and expands or folds finished work.
 - **Done** shows the four finished last; the rest are asked for.
 - **Next step, open questions and decisions** of the lead's plan are on the board too. The old
   pane showed only the next step.
 - **Side by side, the lanes reach the foot of the pane**, so the whole height takes a dropped
   ticket. Under them (the user's request the same day: the lower half was empty):
-  **By owner**, one row per holder (the lead, each member, the person) with what it is on now
+  **By owner**, one row per holder (the lead, each member, unassigned) with what it is on now
   and how many of its tickets stand where, shown from two holders up, and a press leaves only
   that holder's tickets lit; and **Recent moves**, the six tickets that changed last, newest
   first, a press opening the ticket. Both are read from the tickets already there.
 - **The person's own ticket** can be dragged to another lane, and has *Ask the team*, *Move*,
   *Edit* and *Delete* when opened and on a right-click. Dragging follows the pointer on the
   window, as the panel edges do, because HTML drag and drop is taken by the webview for files.
-- **An agent's ticket** offers nothing but, for a member's, the way into its thread.
+- **An agent's ticket** is read-only. A member's ticket also links to its thread.
 - **Enter** adds a task; Enter that settles an input method's composition does not.
 
 Colour follows the window's palette: near black and white, and red only for what is stuck. Where
@@ -197,8 +206,7 @@ the pane.
 
 **Not built:**
 
-- On the phone: moving a ticket by dragging (a sheet lists the lanes), who holds what and what
-  moved last, and the count on the tab.
+- The phone uses a sheet for lane changes. Dragging, a recent moves list and the count on the tab remain desktop features.
 - Ordering tickets within a lane by hand, due dates, labels, assigning a task to a member from
   the board.
 - The person moving an agent's ticket (§1, R7), or commenting on one.
@@ -215,9 +223,16 @@ little narrower than the screen so the next shows at the edge, with the four lan
 counts as tabs above that follow the swipe and jump to a lane when pressed. It **opens on Doing**,
 else on Blocked: a phone is looked at to learn what is under way and what is stuck. A ticket carries what
 the window's does (owner, what it is on, its own checklist, the marks, how long). The person adds
-a task in the field above the lanes, and a press on a task of their own lists asking the team,
-the lanes, editing and deleting; a press on a member's ticket opens its thread. A desktop older
-than the board sends none, and the tab shows what it showed before.
+a task in the field above the lanes. Tapping a ticket opens its live details by ID. Holding it
+opens quick actions. The person's tasks offer asking, moving, editing and deleting. Assigned
+tickets link to the member's thread when the member is known. Board options filter by assignee
+and copy the visible selection. Holding a lane tab limits copying to that lane.
+
+**Sandbox** appears above the board when the conversation runs in one. The read-only
+`sandbox_status` command resolves the conversation folder on the desktop. Its response
+excludes job logs, project paths, other projects and sign-in reports. The tab refreshes on
+focus and pull, then every 30 seconds during use or 5 seconds during sandbox operations.
+Older desktops can still show the board without this section or individual checklist entries.
 
 **One board for a computer, and one for all of them** (the user's design 2026-12-26: across
 computers on the phone's home, one computer's on its own screen). `Activity::boards` answers what
@@ -227,7 +242,7 @@ only those with a ticket not done, each with its `done`/`total`. The phone's hom
 tab (`all-work.tsx`) that asks every paired desktop, and a desktop's own screen has one
 (`(sections)/work.tsx`) that asks that desktop; both draw `BoardAcross`: the lanes without Done
 (what is finished is counted, not listed), each ticket under its conversation's name (and the
-computer's, where there are several), what waits on the person first, and a press opens the
+computer's, where there are several), what waits on the person first, and tapping opens details with a link to the
 conversation. It is read while the tab is in sight: every 20 s, and on one computer's screen also
 0.6 s after anything changed there. At rest it costs a desktop one read of up to 40 boards each
 time; nothing reads it while no phone shows the tab. A desktop older than this answers an error
@@ -236,5 +251,11 @@ and is named under the board as needing an update.
 Checked: the logic's tests, the app's type check, and the web build at a phone's width against
 `tools/mock-server.mjs` (which now keeps tasks): adding, the sheet, asking, the lane it opens
 on, a lane tab's press and the tabs following a scroll, both boards of many conversations and a
-press on a ticket there opening its conversation. **Not checked:** a
+press on a ticket there showing details and a link to its conversation. **Not checked:** a
 real phone, a real desktop.
+
+### GitHub issues
+
+The desktop and phone import open issues on demand from the current conversation's repository using the connected host's GitHub CLI. The picker shows up to the first 100 most recently updated results, excluding pull requests. A selection adds an unasked local task with its canonical issue URL in square brackets. Selecting a linked issue again opens the ticket. Keep the URL when renaming a task to keep its link. A local task number alone never identifies an issue.
+
+Opening the ticket or refreshing it reads the issue state and GitHub assignees. When the CLI can read Projects, the detail also shows project names and statuses. These are independent of the local lane and Orochi owner. Moving a card never writes to GitHub. The host resolves the checkout from the conversation and rejects links outside its repository.

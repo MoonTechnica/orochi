@@ -315,6 +315,16 @@ pub fn issues(data: &Path, root: &Path, state: &str) -> Result<orochi::github::L
     })
 }
 
+pub fn board_issues(
+    data: &Path,
+    root: &Path,
+    link: Option<&str>,
+) -> Result<orochi::github::BoardIssues> {
+    use orochi::github;
+    let repo = issue_repository(root)?;
+    github::board_issues(&github::gh(data)?, &repo, link)
+}
+
 /// One issue and what was said under it.
 pub fn issue(data: &Path, root: &Path, number: u64) -> Result<orochi::github::Issue> {
     use orochi::github;
@@ -378,7 +388,8 @@ fn open_in_browser(url: &str) -> Result<()> {
 
 /// Reads the Sandboxes screen. It asks Incus (through the VM), so it is slow enough to run off
 /// the window's connection.
-pub fn sandboxes(config: &Path, data: &Path) -> Result<Sandboxes> {
+/// The side pane asks for one project and needs neither sign-in reports nor job logs.
+pub fn sandboxes(config: &Path, data: &Path, project: Option<&str>) -> Result<Sandboxes> {
     use orochi::sandbox::{State, jobs, ops};
     let config = orochi::config::Config::load(config).unwrap_or_default();
     let sandbox = &config.sandbox;
@@ -417,6 +428,7 @@ pub fn sandboxes(config: &Path, data: &Path) -> Result<Sandboxes> {
         reachable,
         projects: rows
             .into_iter()
+            .filter(|(row, _, _)| project.is_none_or(|name| name == row.name))
             .map(|(project, status, address)| SandboxRow {
                 focused: state
                     .focus
@@ -435,11 +447,11 @@ pub fn sandboxes(config: &Path, data: &Path) -> Result<Sandboxes> {
                 address,
             })
             .collect(),
-        jobs,
+        jobs: if project.is_some() { vec![] } else { jobs },
         auth: config
             .agents
             .iter()
-            .filter(|a| a.enabled && !a.routing_only)
+            .filter(|a| project.is_none() && a.enabled && !a.routing_only)
             .filter_map(|a| orochi::sandbox::auth::report(a, data, &config.mcp).ok())
             .collect(),
         host_ports: sandbox.host_ports.clone(),
@@ -2479,6 +2491,21 @@ impl Client {
             }))
         })?;
         rows.map(|row| Ok(row?)).collect()
+    }
+
+    pub fn artifact(
+        &self,
+        thread: &str,
+        request: orochi::activity::artifacts::Action,
+    ) -> Result<serde_json::Value> {
+        let project = match thread.strip_prefix(WORKSPACE) {
+            Some(id) => {
+                self.cwd(thread)?;
+                id.to_owned()
+            }
+            None => self.activity.thread_project(thread)?,
+        };
+        self.activity.artifact(&project, request)
     }
 
     /// The person's own tasks on a conversation's board (`docs/board-design.md`). An agent's

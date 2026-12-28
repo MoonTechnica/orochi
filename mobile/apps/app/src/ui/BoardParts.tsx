@@ -97,16 +97,18 @@ export function TicketCard({
   members,
   where,
   onPress,
+  onLongPress,
   hint,
 }: {
   x: Ticket;
   members?: Member[];
   where?: string;
   onPress?: () => void;
+  onLongPress?: () => void;
   hint?: string;
 }) {
   const { colors, t } = usePrefs();
-  const owner = ticketOwner(x, members, t);
+  const owner = t('Assignee') + ' · ' + ticketOwner(x, members, t);
   const marks = ticketMarks(x, t);
   const when = x.at && x.status !== 'todo' ? since(x.at) : '';
   const said = [x.title, where, owner, ...marks.map((m) => m.text)].filter(Boolean).join(', ');
@@ -125,15 +127,32 @@ export function TicketCard({
           fontWeight: x.live ? '600' : '400',
         }}
       >
-        {x.title}
+        {x.issue ? x.title.replace(' [' + x.issue.url + ']', '').trim() || x.title : x.title}
       </Text>
+      {x.issue ? (
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: space.sm }}>
+          <Icon name="logo-github" color={colors.text} size={16} />
+          <Text numberOfLines={1} style={{ color: colors.sub, fontSize: 13, flexShrink: 1 }}>
+            {x.issue.repository + ' #' + x.issue.number}
+          </Text>
+        </View>
+      ) : null}
       {x.live && x.doing ? (
-        <Text numberOfLines={2} style={{ color: colors.sub, fontSize: 13, lineHeight: 18 }}>
+        <Text
+          numberOfLines={onPress ? 2 : undefined}
+          style={{ color: colors.sub, fontSize: 13, lineHeight: 18 }}
+        >
           {x.doing}
         </Text>
       ) : null}
-      {x.note && x.by !== 'part' ? (
-        <Text numberOfLines={3} style={{ color: colors.sub, fontSize: 13, lineHeight: 18 }}>
+      {x.queued || x.note === 'waiting for a free member' ? (
+        <Text style={{ color: colors.sub, fontSize: 13 }}>{t('waiting for a free member')}</Text>
+      ) : null}
+      {x.note && x.note !== 'waiting for a free member' && x.by !== 'part' ? (
+        <Text
+          numberOfLines={onPress ? 3 : undefined}
+          style={{ color: colors.sub, fontSize: 13, lineHeight: 18 }}
+        >
           {x.note}
         </Text>
       ) : null}
@@ -181,6 +200,7 @@ export function TicketCard({
       accessibilityRole="button"
       accessibilityLabel={said}
       accessibilityHint={hint}
+      onLongPress={onLongPress}
       onPress={() => {
         haptic.select();
         onPress();
@@ -209,11 +229,13 @@ export function BoardLanes<T>({
   lanes,
   opens,
   render,
+  onLaneMenu,
   foot,
 }: {
   lanes: DrawnLane<T>[];
   opens: string;
   render: (ticket: T) => ReactNode;
+  onLaneMenu?: (status: LaneStatus) => void;
   /** What closes a lane, under its tickets. */
   foot?: (lane: DrawnLane<T>) => ReactNode;
 }) {
@@ -255,6 +277,7 @@ export function BoardLanes<T>({
             accessibilityRole="tab"
             accessibilityLabel={`${t(lane.label)} ${lane.count ?? lane.tickets.length}`}
             accessibilityState={{ selected: i === at }}
+            onLongPress={onLaneMenu ? () => onLaneMenu(lane.status) : undefined}
             onPress={() => {
               haptic.select();
               go(i);

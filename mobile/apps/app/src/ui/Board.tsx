@@ -14,15 +14,17 @@ import { haptic } from '../lib/haptics';
 import { usePrefs } from '../state/prefs';
 import { useSession } from '../state/session';
 import { BoardLanes, BoardProgress, TicketCard } from './BoardParts';
+import { IssueImport } from './BoardIssues';
 import { Icon } from './Icon';
-import { Sheet, TextPrompt, type SheetAction } from './Sheet';
+import { TicketSheet, useBoardTools, type Selection } from './TicketSheet';
+import { TextPrompt, type SheetAction } from './Sheet';
 import { Text, TextInput } from './Text';
 import { radius, space } from './theme';
 
 /**
  * A conversation's board (`docs/board-design.md`): what everyone is to do and how far it is, as
  * the window's Plan tab shows it. The person adds, asks for, moves and deletes tasks of their
- * own; an agent's ticket is the agent's to move, and opens its thread.
+ * own; an agent's ticket offers a link to its thread from the details sheet.
  */
 export function Board({
   thread,
@@ -46,7 +48,13 @@ export function Board({
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
   const [allDone, setAllDone] = useState(false);
-  const [menu, setMenu] = useState<Ticket | null>(null);
+  const [selection, select] = useState<Selection | null>(null);
+  const menu = board.tickets.find((x) => x.id === selection?.key);
+  const tools = useBoardTools(
+    board.tickets.map((x) => ({ x })),
+    members,
+  );
+  const member = members?.find((m) => m.name.toLowerCase() === menu?.owner?.toLowerCase());
   const [editing, setEditing] = useState<Ticket | null>(null);
 
   // A ticket that changed lane slides to its place; nothing else is worth a motion.
@@ -82,7 +90,7 @@ export function Board({
   };
   const ask = (x: Ticket) => run(() => api!.taskAsk(thread, x.task!, askWords(x, t)));
 
-  const lanes = boardLanes(board);
+  const lanes = boardLanes({ ...board, tickets: board.tickets.filter(tools.matches) });
   const progress = boardProgress(board);
   const actions = (x: Ticket): SheetAction[] => [
     ...(canAsk(x)
@@ -107,15 +115,14 @@ export function Board({
   ];
 
   const ticket = (x: Ticket) => {
-    const own = isOwnTask(x);
-    const member = !own && x.owner && members?.some((m) => m.name === x.owner) ? x.owner : null;
     return (
       <TicketCard
         key={x.id}
         x={x}
         members={members}
-        hint={t(own ? 'Move, edit or delete' : 'Open its thread')}
-        onPress={own ? () => setMenu(x) : member ? () => onMember(member) : undefined}
+        hint={t('Ticket details')}
+        onPress={() => select({ key: x.id, quick: false })}
+        onLongPress={() => select({ key: x.id, quick: true })}
       />
     );
   };
@@ -180,6 +187,13 @@ export function Board({
         {failed ? <Text style={{ color: colors.dangerInk, fontSize: 12 }}>{failed}</Text> : null}
       </View>
 
+      <IssueImport
+        key={thread}
+        thread={thread}
+        tickets={board.tickets}
+        onAdd={(title) => run(() => api!.taskAdd(thread, title))}
+        onView={(key) => select({ key, quick: false })}
+      />
       {progress.total === 0 ? (
         <Text style={{ color: colors.sub, fontSize: 14, lineHeight: 20, textAlign: 'center' }}>
           {t(
@@ -189,30 +203,38 @@ export function Board({
       ) : null}
 
       {progress.total > 0 ? (
-        <BoardLanes
-          opens={thread}
-          lanes={lanes.map((lane) =>
-            lane.status === 'done' && !allDone && lane.tickets.length > DONE_SHOWN
-              ? { ...lane, count: lane.tickets.length, tickets: lane.tickets.slice(0, DONE_SHOWN) }
-              : lane,
-          )}
-          render={ticket}
-          foot={(lane) =>
-            lane.status === 'done' && (lane.count ?? lane.tickets.length) > DONE_SHOWN ? (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={allDone ? t('Show fewer') : t('Show all')}
-                onPress={() => setAllDone(!allDone)}
-                hitSlop={8}
-                style={{ minHeight: 36, justifyContent: 'center', paddingHorizontal: 4 }}
-              >
-                <Text style={{ color: colors.sub, fontSize: 13, fontWeight: '600' }}>
-                  {allDone ? t('Show fewer') : `${t('Show all')} (${lane.count})`}
-                </Text>
-              </Pressable>
-            ) : null
-          }
-        />
+        <>
+          {tools.button}
+          <BoardLanes
+            onLaneMenu={tools.onLaneMenu}
+            opens={thread + (tools.active ?? '')}
+            lanes={lanes.map((lane) =>
+              lane.status === 'done' && !allDone && lane.tickets.length > DONE_SHOWN
+                ? {
+                    ...lane,
+                    count: lane.tickets.length,
+                    tickets: lane.tickets.slice(0, DONE_SHOWN),
+                  }
+                : lane,
+            )}
+            render={ticket}
+            foot={(lane) =>
+              lane.status === 'done' && (lane.count ?? lane.tickets.length) > DONE_SHOWN ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={allDone ? t('Show fewer') : t('Show all')}
+                  onPress={() => setAllDone(!allDone)}
+                  hitSlop={8}
+                  style={{ minHeight: 36, justifyContent: 'center', paddingHorizontal: 4 }}
+                >
+                  <Text style={{ color: colors.sub, fontSize: 13, fontWeight: '600' }}>
+                    {allDone ? t('Show fewer') : `${t('Show all')} (${lane.count})`}
+                  </Text>
+                </Pressable>
+              ) : null
+            }
+          />
+        </>
       ) : null}
 
       {(
@@ -238,12 +260,29 @@ export function Board({
         ) : null,
       )}
 
-      <Sheet
-        visible={menu !== null}
-        title={menu ? `#${menu.task} ${menu.title}` : undefined}
-        actions={menu ? actions(menu) : []}
-        onClose={() => setMenu(null)}
-      />
+      {tools.sheet}
+      {menu && selection ? (
+        <TicketSheet
+          thread={thread}
+          x={menu}
+          members={members}
+          quick={selection.quick}
+          onClose={() => select(null)}
+          onDetails={() => select({ ...selection, quick: false })}
+          actions={[
+            ...(member
+              ? [
+                  {
+                    id: 'thread',
+                    label: t('Open its thread'),
+                    onPress: () => onMember(member.name),
+                  },
+                ]
+              : []),
+            ...(isOwnTask(menu) ? actions(menu) : []),
+          ]}
+        />
+      ) : null}
       <TextPrompt
         visible={editing !== null}
         title={t('Edit')}

@@ -528,3 +528,111 @@ pub fn title(issue: &IssueRow) -> String {
     let title: String = issue.title.chars().take(80).collect();
     format!("#{} {}", issue.number, title.trim())
 }
+
+/// Only explicit HTTPS issue links count. Board task numbers use the same
+/// # notation as GitHub, so a bare number must never cross that boundary.
+#[derive(Clone, Debug, Serialize)]
+pub struct IssueLink {
+    pub url: String,
+    pub repository: String,
+    pub number: u64,
+}
+
+pub fn issue_link(text: &str) -> Option<IssueLink> {
+    text.split_whitespace().rev().find_map(|word| {
+        let url = word
+            .trim_matches(['(', ')', '[', ']', '<', '>', ',', '。'])
+            .split(['?', '#'])
+            .next()?
+            .trim_end_matches('/');
+        let (base, n) = url.rsplit_once("/issues/")?;
+        let repo = Repo::parse(base)?;
+        let number = n.parse::<u64>().ok()?;
+        if number == 0
+            || base != repo.url()
+            || number.to_string() != n
+            || !repo
+                .host
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'))
+        {
+            return None;
+        }
+        Some(IssueLink {
+            url: url.into(),
+            repository: repo.slug(),
+            number,
+        })
+    })
+}
+
+#[derive(Serialize)]
+pub struct BoardIssues {
+    pub repository: String,
+    pub issues: Vec<IssueRow>,
+    /// None when Projects is inaccessible, empty when no projects were found.
+    pub projects: Option<Vec<String>>,
+}
+
+pub fn board_issues(gh: &Path, repo: &Repo, link: Option<&str>) -> Result<BoardIssues> {
+    let (mut issues, projects) = if let Some(url) = link {
+        let issue = issue_link(url).context("invalid issue link")?;
+        let number = issue.number;
+        ensure!(
+            url.eq_ignore_ascii_case(&format!("{}/issues/{number}", repo.url())),
+            "Issue belongs to another repository"
+        );
+        let raw: RawIssue = api(gh, repo, &format!("issues/{number}"))?;
+        ensure!(
+            raw.number == number && raw.pull_request.is_none(),
+            "invalid issue or pull request"
+        );
+        (vec![raw.row().0], projects(gh, repo, number))
+    } else {
+        (list(gh, repo, Which::Open, PAGE)?, None)
+    };
+    for row in &mut issues {
+        row.url = format!("{}/issues/{}", repo.url(), row.number);
+    }
+    Ok(BoardIssues {
+        repository: repo.slug(),
+        issues,
+        projects,
+    })
+}
+
+fn projects(gh: &Path, repo: &Repo, number: u64) -> Option<Vec<String>> {
+    // A missing read:project scope must not hide the issue itself.
+    let output = Command::new(gh)
+        .args([
+            "issue",
+            "view",
+            &number.to_string(),
+            "--repo",
+            &format!("{}/{}", repo.host, repo.slug()),
+            "--json",
+            "projectItems",
+        ])
+        .env("GH_PROMPT_DISABLED", "1")
+        .env("GH_NO_UPDATE_NOTIFIER", "1")
+        .stdin(Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let data: serde_json::Value = serde_json::from_slice(&output.stdout).ok()?;
+    Some(
+        data["projectItems"]
+            .as_array()?
+            .iter()
+            .filter_map(|item| {
+                let title = item["title"].as_str()?;
+                Some(match item["status"]["name"].as_str() {
+                    Some(status) => format!("{title} · {status}"),
+                    None => title.to_owned(),
+                })
+            })
+            .collect(),
+    )
+}

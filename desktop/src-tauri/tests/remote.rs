@@ -342,6 +342,50 @@ async fn devices_outlive_the_server_and_the_server_can_be_turned_off() {
 }
 
 #[tokio::test]
+async fn sandbox_status_is_scoped_to_the_threads_folder() {
+    use orochi::sandbox::{Mode, Project, State};
+    let door = door().await;
+    let token = paired(&door).await;
+    let mut settings = orochi::config::Config::default();
+    settings.sandbox.client = orochi::config::SandboxClient::Incus;
+    settings.sandbox.incus = "/nonexistent/incus".into();
+    std::fs::write(
+        door.data.join("config.toml"),
+        toml::to_string(&settings).unwrap(),
+    )
+    .unwrap();
+    let mut state = State::default();
+    for (name, root) in [
+        ("other", door.data.clone()),
+        ("web", door.repo.canonicalize().unwrap()),
+    ] {
+        state.projects.push(Project {
+            name: name.into(),
+            root,
+            mode: Mode::Container,
+            tier: Mode::Container,
+            ..Project::default()
+        });
+    }
+    state.save(&door.data).unwrap();
+    let answer = rpc(
+        &door,
+        &token,
+        "sandbox_status",
+        json!({"thread":door.thread,"project":"other"}),
+    )
+    .await;
+    assert_eq!(answer.status, 200);
+    let info = answer.json();
+    assert_eq!(info["name"], "web");
+    assert_eq!(info["status"], "unreachable");
+    assert_eq!(info["focused"], json!([]));
+    for field in ["root", "projects", "jobs", "auth", "host_ports"] {
+        assert!(info.get(field).is_none());
+    }
+}
+
+#[tokio::test]
 async fn rpc_answers_with_the_views_the_window_reads_and_writes_what_it_writes() {
     let door = door().await;
     let token = paired(&door).await;
@@ -396,6 +440,19 @@ async fn rpc_answers_with_the_views_the_window_reads_and_writes_what_it_writes()
     let root = door.repo.to_string_lossy().into_owned();
     let started = rpc(&door, &token, "new_thread", json!({"root": root})).await;
     assert_eq!(started.status, 200);
+    let sandbox = rpc(
+        &door,
+        &token,
+        "sandbox_status",
+        json!({"thread": door.thread}),
+    )
+    .await;
+    assert_eq!(sandbox.status, 200);
+    assert!(sandbox.json().is_null());
+    let unrelated = rpc(&door, &token, "board_issues", json!({"root":root})).await;
+    assert_eq!(unrelated.status, 400);
+    let missing = rpc(&door, &token, "sandbox_status", json!({"root": root})).await;
+    assert_eq!(missing.status, 400);
     // It reads where a known project's conversations may run, and only a known project's.
     let place = rpc(&door, &token, "placement", json!({"root": root})).await;
     assert_eq!(place.status, 200);

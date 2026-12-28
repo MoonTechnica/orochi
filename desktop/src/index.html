@@ -104,9 +104,11 @@
       <button class="tab" data-pane="work" role="tab" aria-selected="false">Work</button>
       <button class="tab" data-pane="changes" role="tab" aria-selected="false">Changes</button>
       <button class="tab" data-pane="board" role="tab" aria-selected="false">Board</button>
+      <button class="tab" data-pane="artifact" role="tab" aria-selected="false">Artifact</button>
       <button class="tab" data-pane="files" role="tab" aria-selected="false">Files</button>
       <button class="tab" data-pane="git" role="tab" aria-selected="false" hidden>Git</button>
     </div>
+    <details id="side-sandbox" hidden></details>
     <section id="pane-team" class="pane">
       <div id="roster"></div>
       <div id="room"></div>
@@ -130,6 +132,7 @@
         <button type="submit" id="review-send">Send as a message</button>
       </form>
     </section>
+    <section id="pane-artifact" class="pane" hidden></section>
     <section id="pane-board" class="pane" hidden></section>
     <section id="pane-git" class="pane" hidden></section>
     <section id="pane-files" class="pane" hidden>

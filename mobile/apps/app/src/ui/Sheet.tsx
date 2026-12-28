@@ -29,11 +29,13 @@ export interface SheetAction {
 /** A bottom sheet of actions; tapping the backdrop closes it. */
 export function Sheet({
   visible,
+  children,
   title,
   actions,
   onClose,
 }: {
   visible: boolean;
+  children?: React.ReactNode;
   title?: string;
   actions: SheetAction[];
   onClose: () => void;
@@ -83,6 +85,7 @@ export function Sheet({
             contentContainerStyle={{ paddingHorizontal: space.lg }}
             alwaysBounceVertical={false}
           >
+            {children}
             <View
               style={{
                 backgroundColor: colors.raised,
@@ -159,7 +162,7 @@ export function Sheet({
             })}
           >
             <Text style={{ color: colors.text, fontSize: type.title, fontWeight: '600' }}>
-              {t('Cancel')}
+              {t(children ? 'Close' : 'Cancel')}
             </Text>
           </Pressable>
         </View>

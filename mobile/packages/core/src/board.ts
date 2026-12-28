@@ -62,9 +62,13 @@ export const canAsk = (x: Ticket) => isOwnTask(x) && (x.status === 'todo' || !x.
 
 /** Who holds a ticket, as the person calls them. */
 export function ticketOwner(x: Ticket, members: readonly Member[] | undefined, t: T): string {
-  if (x.by === 'you') return t('you');
-  if (!x.owner) return '';
-  const member = members?.find((m) => m.name === x.owner);
+  if (!x.owner)
+    return t(
+      x.by === 'you' || x.by === 'part' || x.id.startsWith('w:') || x.queued
+        ? 'Unassigned'
+        : 'lead',
+    );
+  const member = members?.find((m) => m.name.toLowerCase() === x.owner?.toLowerCase());
   return member?.display_name ? `${member.display_name} · ${x.owner}` : x.owner;
 }
 

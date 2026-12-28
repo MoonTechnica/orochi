@@ -87,8 +87,12 @@ test('a ticket’s owner is the name the person gave it beside its role', () => 
   const members = [{ name: 'api', display_name: 'Mika' }] as never;
   expect(ticketOwner(ticket('m', 'doing', { owner: 'api' }), members, t)).toBe('Mika · api');
   expect(ticketOwner(ticket('m', 'doing', { owner: 'ui' }), members, t)).toBe('ui');
-  expect(ticketOwner(ticket('t', 'todo', { by: 'you' }), members, t)).toBe('you');
-  expect(ticketOwner(ticket('s', 'todo'), members, t)).toBe('');
+  expect(ticketOwner(ticket('t', 'todo', { by: 'you' }), members, t)).toBe('Unassigned');
+  expect(ticketOwner(ticket('s', 'todo'), members, t)).toBe('lead');
+  expect(ticketOwner(ticket('w:1', 'todo'), members, t)).toBe('Unassigned');
+  expect(ticketOwner(ticket('t1', 'doing', { by: 'you', owner: 'api' }), members, t)).toBe(
+    'Mika · api',
+  );
 });
 
 test('a task is handed over in the person’s own words', () => {

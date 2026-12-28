@@ -212,7 +212,7 @@ pub fn lead_brief(config: &OrgConfig) -> String {
         })
         .collect();
     let mut text = String::from(
-        "You lead this work and the user has given it to you whole: decide how to divide the work. If one agent can do it, do it yourself. Every helper is a whole session. When you need help, keep a plan with set_plan. Use start_agent for an individual reader and start_team for disjoint writing assignments, naming a role",
+        "You lead this work and the user has given it to you whole: decide how to divide the work. For a small or inseparable job work alone. When multiple independent implementation tasks are ready, delegate them together and refill the team as dependencies clear. Coordinate interfaces, review changes and check integration. When you need help, keep a plan with set_plan. Use start_agent for an individual reader and start_team for disjoint writing assignments, naming a role",
     );
     text.push_str(&format!(". Roles: {}.", hireable.join("; ")));
     if config.enabled && config.max_depth > 1 {

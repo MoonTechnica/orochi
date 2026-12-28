@@ -20,6 +20,9 @@ with open(home / "calls.log", "a") as log:
 if (home / "signed-out").exists():
     sys.stderr.write("To get started with GitHub CLI, please run:  gh auth login\n")
     sys.exit(4)
+if args[:2] == ["issue", "view"] and (home / "projects.json").exists():
+    print((home / "projects.json").read_text())
+    sys.exit(0)
 if not args or args[0] != "api":
     sys.stderr.write(f"unknown command {args[:1]}\n")
     sys.exit(1)

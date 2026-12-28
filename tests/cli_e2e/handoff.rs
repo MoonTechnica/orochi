@@ -255,6 +255,27 @@ fn assert_replaced(
 }
 
 #[test]
+fn scheduler_passes_partial_implementation_to_a_replacement_in_place() {
+    let mut w = isolated_handoff(
+        "sol-test,astra-test",
+        true,
+        "Implementation is incomplete.\nOROCHI_CONTINUE",
+    );
+    w.config.agents[1]
+        .env
+        .insert("MOCK_HANDOFF_EDIT".into(), "partial".into());
+    let out = isolated_turn(&w);
+    let prompts = isolated_prompts(&w, &out);
+    assert_eq!(prompts.len(), 2, "{prompts:?}");
+    assert_ne!(prompts[0]["agent"], prompts[1]["agent"]);
+    assert_eq!(prompts[0]["cwd"], prompts[1]["cwd"]);
+    assert_eq!(
+        std::fs::read_to_string(w.dir.path().join("repo/implementation.rs")).unwrap(),
+        "// partial\n// implementation delivered\n"
+    );
+}
+
+#[test]
 fn scheduler_reassigns_unedited_incomplete_git_worker_to_another_agent() {
     let w = isolated_handoff("sol-test,astra-test", true, UNEDITED_JAPANESE);
     let out = isolated_turn(&w);

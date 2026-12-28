@@ -2,10 +2,10 @@
 use super::RunOptions;
 use std::path::Path;
 
-/// A timeout can leave edits in the tree. Only a voluntary surrender requires
-/// an unchanged checkout and allows at most one replacement.
+/// At most one replacement for a voluntary handoff. A writer explicitly
+/// passing on partial edits also pins the checkout seen at handoff.
 pub(super) enum Replacement {
-    Unedited(String),
+    Unfinished { from: String, edits: Option<String> },
     TimedOut(String),
 }
 
@@ -234,10 +234,9 @@ pub(super) fn waits_for_user(answer: &str) -> bool {
 }
 
 /// Use only the final public answer. Treat ambiguity as a normal end of turn.
-pub(super) fn surrendered(answer: &str) -> bool {
-    let answer = answer.trim_end().to_lowercase().replace('’', "'");
-    if answer.trim().is_empty()
-        || blocked(&answer)
+fn excluded(answer: &str) -> bool {
+    answer.trim().is_empty()
+        || blocked(answer)
         || answer.contains(['「', '」', '『', '』', '"', '“', '”', '‘'])
         || answer.contains("```")
         || answer.contains("~~~")
@@ -245,6 +244,7 @@ pub(super) fn surrendered(answer: &str) -> bool {
             line.starts_with("    ") || line.starts_with('\t') || line.trim_start().starts_with('>')
         })
         || [
+            "no changes needed",
             "no changes are needed",
             "no edits are needed",
             "no change is needed",
@@ -275,7 +275,77 @@ pub(super) fn surrendered(answer: &str) -> bool {
         ]
         .iter()
         .any(|phrase| answer.contains(phrase))
-    {
+}
+
+/// Partial edits stay in the isolated tree. Only the final public answer can
+/// request continuation. A generic handoff, missing tests, or a dirty checkout
+/// alone never authorizes another writer.
+pub(super) fn partial(answer: &str, scoped: bool) -> bool {
+    let answer = answer.trim_end().to_lowercase().replace('’', "'");
+    if excluded(&answer) {
+        return false;
+    }
+    answer.lines().next_back() == Some("orochi_continue")
+        || scoped
+            && answer.split(['。', '\n']).any(|line| {
+                let line = line.trim().trim_matches('*');
+                line == "作業は未完了です"
+                    || line == "担当範囲の実装は未完了です"
+                    || line.ends_with("は未実装です")
+                    || line.ends_with("が未実装です")
+                    || line == "implementation is incomplete."
+            })
+}
+
+/// An explicit failure to launch the requested team is a failed deliverable,
+/// even when the lead was constrained to a read-only session.
+pub(super) fn unstaffed(answer: &str) -> bool {
+    let lower = answer.to_lowercase();
+    if lower.contains("```") {
+        return false;
+    }
+    lower
+        .split(['。', '\n', '！', '.'])
+        .rev()
+        .map(|s| s.trim().trim_start_matches("- ").trim_matches('*'))
+        .any(|line| {
+            if line.starts_with(['>', '「', '“', '"']) {
+                return false;
+            }
+            let failed = [
+                "できませんでした",
+                "できません",
+                "失敗しました",
+                "未実施です",
+                "不可能です",
+                "未着手です",
+            ];
+            let subject = [
+                "並列実装",
+                "並行実装",
+                "並列分担",
+                "並列作業",
+                "チームの起動",
+                "実装者を起動",
+                "実装者の起動",
+                "チーム編成",
+            ];
+            (subject.iter().any(|word| line.contains(word))
+                && failed.iter().any(|end| line.ends_with(end)))
+                || [
+                    "i could not start the team",
+                    "i could not implement in parallel",
+                    "i couldn't start the team",
+                    "parallel implementation could not start",
+                ]
+                .iter()
+                .any(|prefix| line.starts_with(prefix))
+        })
+}
+
+pub(super) fn surrendered(answer: &str) -> bool {
+    let answer = answer.trim_end().to_lowercase().replace('’', "'");
+    if excluded(&answer) {
         return false;
     }
     let marker = answer.lines().next_back().map(str::trim) == Some("orochi_handoff");
@@ -352,23 +422,28 @@ pub(super) fn surrendered(answer: &str) -> bool {
         {
             return true;
         }
-        unfinished |= [
-            "i could not implement ",
-            "i couldn't implement ",
-            "i was unable to implement ",
-            "i couldn't complete ",
-            "i did not finish ",
-            "i have not completed ",
-            "i haven't completed ",
-            "i was unable to complete ",
-            "implementation is incomplete",
-            "the implementation is incomplete",
-            "implementation remains incomplete",
-            "i was unable to start implement",
-            "i could not start implement",
-        ]
-        .iter()
-        .any(|phrase| sentence.starts_with(phrase))
+        unfinished |= sentence == "未完了です"
+            || sentence == "未完了"
+            || sentence.ends_with("は未実装です")
+            || sentence.ends_with("を実装できていません")
+            || sentence.ends_with("は実装できていません")
+            || [
+                "i could not implement ",
+                "i couldn't implement ",
+                "i was unable to implement ",
+                "i couldn't complete ",
+                "i did not finish ",
+                "i have not completed ",
+                "i haven't completed ",
+                "i was unable to complete ",
+                "implementation is incomplete",
+                "the implementation is incomplete",
+                "implementation remains incomplete",
+                "i was unable to start implement",
+                "i could not start implement",
+            ]
+            .iter()
+            .any(|phrase| sentence.starts_with(phrase))
             || (["実装", "修正", "変更", "作業", "編集"]
                 .iter()
                 .any(|subject| sentence.contains(subject))
@@ -407,6 +482,10 @@ pub(super) fn surrendered(answer: &str) -> bool {
                 "差分は0です",
                 "差分はありません",
                 "変更はありません",
+                "変更はしていません",
+                "変更なし",
+                "変更ファイルなし",
+                "変更ファイルはありません",
             ]
             .iter()
             .any(|phrase| sentence.ends_with(phrase));
@@ -467,6 +546,8 @@ mod tests {
             "I couldn't implement the fix. I did not modify any files.",
             "担当範囲の実装に着手できませんでした。差分はゼロです。",
             "Implementation is incomplete. I did not edit any files.",
+            "未完了です。設定画面は実装できていません。ファイルの変更はありません。",
+            "担当箇所を確認しましたが、変換機能とメニューは未実装です。変更ファイルはありません。",
             "I could not implement the login form. I made no changes.",
             "No changes or functional test results were produced.",
         ] {
@@ -507,6 +588,34 @@ mod tests {
         ] {
             assert!(!surrendered(answer), "{answer}");
         }
+    }
+
+    #[test]
+    fn reports_failure_to_staff_but_not_an_example_or_completed_team() {
+        assert!(super::unstaffed(
+            "今回は並列実装を開始できませんでした。追加の実装者を起動できないためです。"
+        ));
+        assert!(!super::unstaffed(
+            "並列実装は完了しました。検証はできませんでした。"
+        ));
+        assert!(!super::unstaffed("> 並列実装は実行できませんでした。"));
+    }
+
+    #[test]
+    fn partial_writes_need_a_continuation_not_just_an_edit() {
+        assert!(super::partial("作業は未完了です。抽出は未実装です。", true));
+        assert!(super::partial("Half implemented.\nOROCHI_CONTINUE", false));
+        for answer in [
+            "Permission denied.\nOROCHI_CONTINUE",
+            "検証は未完了です。",
+            "承認待ちです。\nOROCHI_CONTINUE",
+            "OROCHI_HANDOFF",
+            "> OROCHI_CONTINUE",
+            "No changes needed.\nOROCHI_CONTINUE",
+        ] {
+            assert!(!super::partial(answer, true), "{answer}");
+        }
+        assert!(!super::partial("UIは未実装です。", false));
     }
 
     #[test]

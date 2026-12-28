@@ -297,7 +297,9 @@ impl Staffing {
         let evidence = requested_work(task, request);
         let areas = evidence.areas;
         plan.evidence = Some(evidence);
-        let wide = independent_areas(task, areas) && !profiler::read_only_request(request);
+        let parallel = parallel_writing(task, request);
+        let wide =
+            (independent_areas(task, areas) || parallel) && !profiler::read_only_request(request);
         let reader_requested = explicit_reader(request);
         let paired_write =
             cap == 2 && (wide || parallel_writing(task, request)) && !reader_requested;
@@ -346,7 +348,11 @@ impl Staffing {
             plan.suggested = 2;
             return plan;
         }
-        if wide && core > 2 {
+        if cap == 3 && parallel && !reader_requested && !task.collaborative {
+            // Use both remaining seats for implementation when no reviewer was requested.
+            core = 1;
+            plan.readers = 0;
+        } else if wide && core > 2 {
             core = 2;
             plan.readers = 1;
             plan.suggested = core;
@@ -356,7 +362,13 @@ impl Staffing {
         }
         // Unclear work stays with the pair. A lead may discover a more precise split
         // during inspection. Ten requested agents do not imply ten separable edits.
-        let possible = if wide { areas } else { 0 };
+        let possible = if parallel {
+            areas.max(2)
+        } else if wide {
+            areas
+        } else {
+            0
+        };
         plan.writers = possible.min(cap - core);
         plan.suggested = core + plan.writers;
         if plan.suggested < cap {
@@ -423,16 +435,16 @@ impl Staffing {
     /// When dividing pays, and how: the parts of the published practice that measured true here
     /// (`docs/adaptive-routing.md`).
     fn lead_first_brief(&self) -> String {
-        let mut brief = "This whole request is yours: read what you need, decide, build it and check it in this one session. Make related reads and edits together in one step, and do not write plans, status or reports nobody asked for. ".to_owned();
+        let mut brief = "Lead this request through implementation and verification. Keep a small or inseparable change in this one session. Group related reads and edits. ".to_owned();
         brief.push_str(self.checking);
         if self.limit > 1 && !matches!(self.reason, "worktrees_off" | "no_git_base") {
             brief.push_str(if self.divide {
                 " The user asked for it to be worked on side by side, so divide it into parts of about equal length that write different files."
             } else {
-                " Settle first how it is to be done, before you write or probe anything beyond what sizing it takes: list its parts, each with the lines it will take, tests included. An engine, a parser or an interpreter that has to be exact is 500 to 2,000 lines, and is easily guessed too small. Divide it when two or more parts are about five hundred lines or more, they write different files, none waits for another beyond an interface you can state in a few lines, and the whole is some 2,500 lines or more; a piece that only joins the others stays with you and is no reason against it. Otherwise do it all yourself: for a handful of 250-line modules, or steps that follow from one another, briefing and integrating cost more than writing. Say which in one line, with the sizes, and act on it at once. When you divide, make parts of about equal length, small ones together."
+                " Settle first how it is to be done. Split independent deliverables that can be checked separately and write different files. Group tiny related edits. Keep small, tightly coupled or sequential changes together. Reassess as tasks arrive and dependencies clear."
             });
             brief.push_str(&format!(
-                " Settle any shared interface first, then make one start_team call before you write anything (up to {} more session(s)), and do one part of the same length yourself meanwhile. Where the user's message already says what each part must do, set attach_request rather than copying it out, and name each part in a line or two. Every requirement has one owner, and so has the file that joins the parts, which is yours. While they work, do your own part and what is shared; do not poll them. As soon as your part is done wait for their reports in read_messages, take them all in with one finish_team call. A part that failed or came back unfinished you finish yourself from what it left; do not send the same brief again. Then run the whole check once and correct what it shows. Read closely only where a report or a check gives you a reason.",
+                " When dividing, settle shared interfaces first. Send all ready parts in one start_team call per wave (queue=true, up to {} more live sessions) or set_plan.dispatch. Use attach_request for shared requirements only when free of secrets. Keep shared files and integration with you. Check list_work before delegating more. Never duplicate active or queued work. Review each report and diff, integrate accepted changes with finish_team, and reassign unfinished parts with the remaining requirements. Repeat until the combined result passes checks.",
                 self.limit - 1
             ));
         }
@@ -453,14 +465,14 @@ impl Staffing {
                 && !matches!(self.reason, "worktrees_off" | "no_git_base" | "discussion")
             {
                 brief.push_str(&format!(
-                    " This is an estimate from the request alone. If reading the code shows two or more sizeable parts that write different files, do not work through them alone one after another: hand them out with start_team (up to {} more session(s)), keep one for yourself, and integrate them before you finish.",
+                    " This is an estimate from the request alone. If reading the code shows two or more sizeable parts that write different files, do not work through them alone one after another: hand them out with start_team (queue=true, up to {} more live sessions), coordinate shared work, and integrate them before you finish.",
                     self.limit - self.suggested
                 ));
             }
             return brief;
         }
         let mut brief = format!(
-            "Orochi estimates {} sessions including you and {} read-only peer(s), up to {} live ({}) and {} suggested writing assignments. Check current files and the latest request before trusting an older plan. For independent implementation, use start_team at each parent with disjoint outputs (name, title, task, paths, role). Each writer gets a separate worktree from its parent's snapshot. Give writers the relevant request constraints without copying secrets or history. Relay later user corrections only to affected direct reports and have them do the same. Give out at once every piece that waits on no other, however many: Orochi runs as many side by side as the team carries; a part start_team defers for want of a free member, give by itself with start_agent straight away, where it waits and starts the moment a member is free, so hold nothing back for a later turn and do none of them yourself meanwhile. Keep in sequence only shared interfaces and what needs another piece's result. Each parent integrates reviewed work with finish_team and verifies it before reporting up. Report actual staffing and deferred work. Never run a second harness.",
+            "Orochi estimates {} sessions including you and {} read-only peer(s), up to {} live ({}) and {} suggested writing assignments. Check current files and the latest request before trusting an older plan. For independent implementation, use start_team at each parent with disjoint outputs (name, title, task, paths, role). Each writer gets a separate worktree from its parent's snapshot. Give writers the relevant request constraints without copying secrets or history. Relay later user corrections only to affected direct reports and have them do the same. Give out at once every piece that waits on no other, however many: Orochi runs as many side by side as the team carries; at the root set queue=true to refill free seats. Check list_work before each wave. Never reissue queued or running work. Review incomplete results and delegate the remaining scope. Keep in sequence only shared interfaces and what needs another piece's result. Each parent integrates reviewed work with finish_team and verifies it before reporting up. Report actual staffing and deferred work. Never run a second harness.",
             self.suggested, self.readers, self.limit, self.reason, self.writers
         );
         if self.direct_writing_leads > 0 {
@@ -687,20 +699,16 @@ pub(crate) fn parallel_writing(task: &TaskDescriptor, request: &str) -> bool {
         task.task_type.as_str(),
         "implementation" | "architecture" | "migration" | "refactor" | "bug_fix"
     ) && !profiler::read_only_request(request)
-        && [
-            "parallel implementation",
-            "implement in parallel",
-            "in parallel",
-            "independent implementation",
-            "independent modules",
-            "independent outputs",
-            "並行実装",
-            "並行して実装",
-            "分担して実装",
-            "独立実装",
-        ]
-        .iter()
-        .any(|phrase| prose.contains(phrase))
+        && (profiler::parallel_implementation(&prose)
+            || [
+                "in parallel",
+                "independent implementation",
+                "independent modules",
+                "independent outputs",
+                "独立実装",
+            ]
+            .iter()
+            .any(|phrase| prose.contains(phrase)))
 }
 
 pub(crate) fn explicit_reader(request: &str) -> bool {
@@ -930,6 +938,47 @@ mod tests {
         let mut review = task;
         review.task_type = "review".into();
         assert!(!independent_development(&review, request));
+    }
+
+    #[test]
+    fn japanese_parallel_assignments_preserve_explicit_limits() {
+        let root = checkout();
+        let ask = "Pythonの独立した2モジュールを並列実装してください。bounds.py と chunks.py を作成。test_math.py は変更禁止。";
+        let task = profiler::profile(ask, root.path());
+        assert!(profiler::conflicts_with_protected_file(
+            ask,
+            &["test_math.py".into()]
+        ));
+        assert!(!profiler::conflicts_with_protected_file(
+            ask,
+            &["bounds.py".into()]
+        ));
+        assert!(profiler::conflicts_with_protected_file(
+            "機能を実装。tests/unit.py は変更禁止。",
+            &["tests".into()]
+        ));
+        for (cap, writers) in [(1, 0), (2, 1), (3, 2), (4, 2)] {
+            let plan = Staffing::plan(&task, ask, root.path(), true, false, cap, "capacity");
+            assert_eq!(plan.writers, writers, "{plan:?}");
+            assert!(plan.suggested <= cap);
+        }
+        assert_eq!(
+            Staffing::plan(&task, ask, root.path(), true, true, 4, "capacity").writers,
+            0
+        );
+        assert_eq!(
+            Staffing::plan(&task, ask, root.path(), false, false, 4, "capacity").writers,
+            0
+        );
+        for ban in [
+            "変更禁止。",
+            "全ファイルは編集禁止。",
+            "src/ は変更禁止。",
+            "*.py は変更禁止。",
+            "読み取りのみ。",
+        ] {
+            assert!(profiler::read_only_request(&format!("{ask}{ban}")));
+        }
     }
 
     #[test]

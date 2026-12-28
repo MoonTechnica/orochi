@@ -263,10 +263,12 @@ Implemented:
   of the team (`Background::stop_team`: the stop key with no name, the chord) and `/new`
   withdraw all of it (`Background::withdraw`, settled at the next tick): before, stopping
   everyone left the waiting pieces to start by themselves afterwards.
-- **A part of `start_team` does not wait** (its parts share one snapshot and are finished
-  together, and three tests of that hang when one starts after the rest), so its refusal
-  says to give that part by itself with `start_agent`, where it does; `persist::BRIEF` and
-  the staffing note say the same. Until this they promised a wait that did not happen.
+- **Root batches can wait.** With `set_plan.dispatch`, persistent work or
+  `start_team(queue=true)`, excess assignments keep the same base as the
+  immediate writers. The host refills slots in order as live members and
+  direct reports finish. The caller checks `queued` and reads workspace IDs
+  from `list_work` after delivery. An immediate-only batch outside persistent
+  work still returns excess assignments in `deferred`.
 - Among the board's holders the members who left with all they held done are one row
   (`goneHolders` in `desktop/src/app.js`), `orochi threads team` leaves them out and says
   how many, and a member whose report is still of the team is kept with it.
@@ -274,6 +276,6 @@ Implemented:
 Not built: choosing an idle member by how near its earlier work is (a piece names no files,
 and its words are not read by keyword); the clients naming a member's area beside its name
 (its title is the piece it is on); a sub-lead's team waiting (its requests are refused as
-before); a part of `start_team` waiting; the person taking a waiting ticket off the board.
+before); the person taking a waiting ticket off the board.
 
 Not measured: a real lead, real agents, how long a queued piece waits in practice.

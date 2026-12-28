@@ -6,6 +6,8 @@ import type {
   GitHubAccountTemplates,
   GitHubTemplate,
   Placement,
+  SandboxStatus,
+  BoardIssues,
   ProjectAdded,
   ItemFull,
   LiveSeat,
@@ -170,6 +172,9 @@ export const api = (c: RemoteClient) => ({
   /** A sandbox the folder does not have yet is made at the window, never from here. */
   newThread: (root: string, worktree = false, sandbox: string | null = null) =>
     c.rpc<string>('new_thread', { root, worktree, sandbox }),
+  boardIssues: (thread: string, link?: string) =>
+    c.rpc<BoardIssues>('board_issues', { thread, link }),
+  sandboxStatus: (thread: string) => c.rpc<SandboxStatus | null>('sandbox_status', { thread }),
   placement: (root: string) => c.rpc<Placement>('placement', { root }),
   browse: (path: string | null = null) => c.rpc<Browse>('browse', { path }),
   addProject: (root: string) => c.rpc<ProjectAdded>('add_project', { root }),

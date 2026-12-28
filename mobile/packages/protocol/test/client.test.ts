@@ -27,6 +27,26 @@ const reply = (body: unknown, status = 200) =>
   new Response(typeof body === 'string' ? body : JSON.stringify(body), { status });
 
 describe('RemoteClient', () => {
+  it('reads GitHub issues in the conversation repository', async () => {
+    const fetchMock = vi.fn(async (_url: string, _init: RequestInit) => reply({ issues: [] }));
+    const client = new RemoteClient({ base: 'http://h:1', token: 'tok', fetch: fetchMock as any });
+    await api(client).boardIssues('c1', 'https://github.com/demo/app/issues/42');
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(url).toBe('http://h:1/rpc/board_issues');
+    expect(JSON.parse(String(init.body))).toEqual({
+      thread: 'c1',
+      link: 'https://github.com/demo/app/issues/42',
+    });
+  });
+  it('requests sandbox status by conversation only', async () => {
+    const fetchMock = vi.fn(async (_url: string, _init: RequestInit) => reply(null));
+    const client = new RemoteClient({ base: 'http://h:1', token: 'tok', fetch: fetchMock as any });
+    await expect(api(client).sandboxStatus('c1')).resolves.toBeNull();
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(url).toBe('http://h:1/rpc/sandbox_status');
+    expect(init.body).toBe(JSON.stringify({ thread: 'c1' }));
+  });
+
   it.each([
     { status: 200, body: true },
     { status: 200, body: false },
