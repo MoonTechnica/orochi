@@ -326,7 +326,7 @@ impl Action {
                         .seats
                         .iter()
                         .find(|row| row.seat_id == *seat && row.background)
-                        .context("Choose a background agent in this conversation")?;
+                        .context("Choose a team member in this conversation")?;
                     target.push_str(&format!(
                         " · {}",
                         row.member.as_deref().unwrap_or(&row.role)

@@ -275,7 +275,7 @@ struct Message {
     prequeued: bool,
     /// What the user asked for explicitly; otherwise Orochi decides.
     steps: Steps,
-    /// Written by Orochi to hand background agents' results back to the lead, not typed.
+    /// Written by Orochi to hand team members' results back to the lead, not typed.
     from_helpers: bool,
     /// Which of Orochi's own turns it is: `background`, `merge` or `mail`.
     origin: Option<&'static str>,
@@ -528,7 +528,7 @@ struct Session<'a> {
     /// about a call by its id alone (codex-acp does), and the question must still say what.
     announced: Announced,
     chord: StopChord,
-    /// The background agents' list, while it is open.
+    /// The team members' list, while it is open.
     managing: Option<Manage>,
     /// The lead as this conversation's manager: its plan, its merge trials, its inbox.
     manager: manager::Manager<'a>,
@@ -1133,9 +1133,9 @@ impl<'a> Session<'a> {
                     Chord::Held => continue,
                     Chord::Arm => {
                         self.view.note(if self.background.is_empty() {
-                            "No background agents running"
+                            "No team members running"
                         } else {
-                            "Press ctrl+x ctrl+k again to stop background agents"
+                            "Press ctrl+x ctrl+k again to stop team members"
                         });
                         continue;
                     }
@@ -1161,7 +1161,7 @@ impl<'a> Session<'a> {
                     self.manage(key);
                     continue;
                 }
-                // As in Claude Code: ↓ with nothing newer to recall opens the background agents.
+                // As in Claude Code: ↓ with nothing newer to recall opens the team members.
                 if matches!(key, Key::Down)
                     && self.view.term.suggestions.is_empty()
                     && self.view.term.prompt.at_newest()
@@ -1239,7 +1239,7 @@ impl<'a> Session<'a> {
                         } else {
                             self.view.note(&format!(
                                 "{} running · press Ctrl-D again to stop them and exit",
-                                background_agents(self.background.len())
+                                team_members_label(self.background.len())
                             ));
                         }
                     }
@@ -1426,7 +1426,7 @@ impl<'a> Session<'a> {
                 sync_pane(&mut self.view, &self.background, &self.results);
                 if stopped > 0 {
                     self.view
-                        .note(&format!("Stopped {}", background_agents(stopped)));
+                        .note(&format!("Stopped {}", team_members_label(stopped)));
                 }
                 self.conversation = Conversation::default();
                 self.warm = None;
@@ -1834,7 +1834,7 @@ impl<'a> Session<'a> {
         self.view.note(&text);
     }
 
-    /// A key while the background agents' list is open.
+    /// A key while the team members' list is open.
     fn manage(&mut self, key: Key) {
         let running = self.background.len();
         let count = running + ended_names(self.recorded.as_ref(), &self.background).len();
@@ -2869,15 +2869,15 @@ impl<'a> Session<'a> {
             None if !self.background.is_empty() => tail.push(match self.background.tasks() {
                 0 => format!(
                     "✻ Waiting for {} to finish",
-                    background_agents(self.background.len())
+                    team_members_label(self.background.len())
                 ),
                 1 => format!(
                     "✻ Waiting for {} · 1 sub-agent",
-                    background_agents(self.background.len())
+                    team_members_label(self.background.len())
                 ),
                 n => format!(
                     "✻ Waiting for {} · {n} sub-agents",
-                    background_agents(self.background.len())
+                    team_members_label(self.background.len())
                 ),
             }),
             None if accounts.is_none() => tail.push("/help for commands".into()),
@@ -7717,9 +7717,9 @@ impl Session<'_> {
                             Chord::Pass => None,
                             Chord::Held => Some(None),
                             Chord::Arm => Some(Some(if helpers.is_empty() {
-                                "No background agents running"
+                                "No team members running"
                             } else {
-                                "Press ctrl+x ctrl+k again to stop background agents"
+                                "Press ctrl+x ctrl+k again to stop team members"
                             })),
                             Chord::Fire => {
                                 stop_finishes = true;
@@ -8390,7 +8390,7 @@ fn enqueue(
     screen.interject(line);
 }
 
-/// Claude Code's Ctrl-X Ctrl-K, pressed twice, stops every background agent.
+/// Claude Code's Ctrl-X Ctrl-K, pressed twice, stops every team member.
 #[derive(Default)]
 struct StopChord {
     x: Option<Instant>,
@@ -8434,7 +8434,7 @@ impl StopChord {
     }
 }
 
-/// The background agents' list, open over the input.
+/// The team members' list, open over the input.
 #[derive(Default)]
 struct Manage {
     selected: usize,
@@ -8518,7 +8518,7 @@ fn show_manager(
         view.term.render();
         return;
     }
-    rows.push(format!(" {}", view.paint(BOLD, "Background agents")));
+    rows.push(format!(" {}", view.paint(BOLD, "Team members")));
     let name_width = background
         .helpers
         .iter()
@@ -9745,7 +9745,7 @@ fn grant<'a>(
             let mut rated = descriptor.clone();
             rate(&mut rated, request.payload["difficulty"].as_str());
             post.brief.push_str(&format!(
-                "\n\nOnly change the assigned paths {}. Other agents own the rest, each in a directory of its own, so there is nothing to claim or announce, and temporary files go in a directory you create for yourself, never a fixed path under /tmp: start with the work, and use the coordination tools only when you cannot go on without an answer, or when an interface others rely on changes. Follow the lead's corrections within this assignment. {} Report briefly: what differs from the request, the checks you ran and what is open.",
+                "\n\nOnly change the assigned paths {}. Other agents own the rest, each in a directory of its own, so you need no file claims. Create your own temporary directory. Share important milestones in your thread and coordinate with affected peers when an interface changes. Follow the lead's corrections within this assignment. {} Report briefly: what differs from the request, the checks you ran and what is open.",
                 serde_json::json!(paths),
                 crate::router::staffing::checking(&rated),
             ));
@@ -11345,7 +11345,7 @@ fn on_helper(
                 if matches!(finished.ending, background::Ending::Stopped) {
                     lines.push(view.paint(
                         MUTED,
-                        &format!("  Background agent \"{name}\" was stopped by the user."),
+                        &format!("  Team member \"{name}\" was stopped by the user."),
                     ));
                 }
                 // A lead that ends while its reports still work is not over: they run on and it
@@ -11444,7 +11444,7 @@ fn on_helper(
 
 /// The launch block for helpers that started together, as one transcript item.
 fn launch_line(view: &View, started: Vec<(String, String)>) -> String {
-    let heading = format!("{} launched", background_agents(started.len()));
+    let heading = format!("{} launched", team_members_label(started.len()));
     view.launch_block(&heading, started)
         .trim_end_matches('\n')
         .to_owned()
@@ -11525,12 +11525,12 @@ fn sync_pane(
     view.report();
 }
 
-/// `1 background agent`, `2 background agents`.
-fn background_agents(count: usize) -> String {
+/// `1 team member`, `2 team members`.
+fn team_members_label(count: usize) -> String {
     if count == 1 {
-        "1 background agent".into()
+        "1 team member".into()
     } else {
-        format!("{count} background agents")
+        format!("{count} team members")
     }
 }
 
@@ -12185,7 +12185,7 @@ impl View {
         self.result(MUTED, text);
     }
     /// A block announcing seats that start now: a heading, then one `name (title)` per seat,
-    /// in the shape Claude Code gives its background agents.
+    /// in the shape Claude Code gives its team members.
     fn launched(&mut self, heading: &str, seats: Vec<(String, String)>) {
         let block = self.launch_block(heading, seats);
         self.term.note(&block);
@@ -12708,7 +12708,7 @@ impl<'v> Screen<'v> {
             parts.push(format!("{queued} queued"));
         }
         if self.view.helpers > 0 {
-            parts.push(format!("{} in background", self.view.helpers));
+            parts.push(team_members_label(self.view.helpers));
         }
         parts.push(format!(
             "{} ({}s) · esc to interrupt",

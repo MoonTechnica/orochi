@@ -1033,7 +1033,6 @@ kbd { font: 11px/1 ui-sans-serif, -apple-system, system-ui, sans-serif; color: v
 .member.task { padding-left: 18px; }
 .member.task .role { font-weight: 500; color: var(--muted); }
 .child.task { padding-left: 56px; }
-.seats-block .row.task { padding-left: 24px; color: var(--muted); }
 .work .inside { padding-left: 16px; }
 .thread[data-status="failed"] .state { color: var(--danger); }
 
@@ -1714,6 +1713,12 @@ audio.attachment-media { display: block; width: min(420px, 100%); }
   border: 1px solid var(--line); border-radius: var(--radius); background: transparent;
   color: var(--muted); font-size: 12px; text-align: left; cursor: pointer;
 }
+.member-work { display: flex; align-items: center; gap: 10px; margin: 6px 0 6px 32px; max-width: 80ch; }
+.member-work .thread-bar { margin: 0; flex: 1; min-width: 0; max-width: none; padding: 8px 10px; gap: 5px 9px; overflow-wrap: anywhere; }
+.member-work .assignment, .member-work .progress { flex-basis: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.member-work .assignment { color: var(--text); }
+.member-work .elapsed, .member-work .link { font-size: 12px; color: var(--muted); }
+.member-work .link:hover { color: var(--text); }
 .thread-bar:hover { background: var(--raised); }
 .thread-bar .name { color: var(--text); font-weight: 600; }
 .thread-bar .replies { color: var(--brand); }
@@ -2339,7 +2344,7 @@ button.link { background: none; border: 0; color: var(--accent, #3b82f6); cursor
 /* A member answering the person directly, as a chat shows someone typing. */
 .replying { display: flex; gap: 8px; align-items: center; color: var(--muted); font-size: 13px; padding: 6px 0 6px 4px; }
 .replying .name { color: var(--text, inherit); font-weight: 600; }
-.replying .what { font-style: italic; }
+.replying .what { font-style: italic; overflow-wrap: anywhere; }
 .replying button.link { margin-left: auto; font-size: 12px; }
 
 /* A newer version, ready: a card in the corner that stays until it is used or put away. */

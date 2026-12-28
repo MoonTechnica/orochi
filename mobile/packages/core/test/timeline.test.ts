@@ -73,6 +73,38 @@ describe('timeline from the channel fixture', () => {
     expect(entries.filter((e) => e.type === 'bar')).toHaveLength(2);
   });
 
+  it('keeps a live member in a single accessible thread before the assignment arrives', () => {
+    const data = structuredClone(input());
+    const worker = data.members.find((m: { name: string }) => m.name === 'implementer');
+    worker.live = true;
+    worker.seat_id = 'live-work';
+    data.thread.seats.push({
+      seat_id: worker.seat_id,
+      role: worker.name,
+      member: worker.name,
+      background: true,
+      origin: 'lead',
+      state: 'working',
+    });
+    const progress = {
+      ...data.thread.items[0],
+      kind: 'agent_message',
+      seat_id: worker.seat_id,
+      member: worker.name,
+      text: 'Compiling now',
+      at: Date.now(),
+      seq: 9987,
+    };
+    data.thread.items.push(progress);
+    const current = { ...data, said: [] };
+    const timeline = buildTimeline(current);
+    expect(timeline.filter((e) => e.type === 'bar' && e.bar.name === worker.name)).toHaveLength(1);
+    const detail = buildMemberThread({ ...current, name: worker.name });
+    expect(
+      detail.lines.find((l) => l.type === 'post' && l.voice.text === progress.text),
+    ).toMatchObject({ report: false });
+  });
+
   it('draws a completion turn as one reports line naming the members', () => {
     const line = entries.find((e) => e.type === 'reports');
     expect(line && line.type === 'reports' && line.names).toEqual(['implementer']);
@@ -389,12 +421,7 @@ describe('status and lists', () => {
     const projects = fixture('sidebar').projects ?? fixture('sidebar');
     const threads = projects.flatMap((p: any) => p.threads);
     const buckets = bucketize(threads);
-    expect(buckets.map((b) => b.name)).toEqual([
-      'Needs you',
-      'Working',
-      'In the background',
-      'Done',
-    ]);
+    expect(buckets.map((b) => b.name)).toEqual(['Needs you', 'Working', 'Team working', 'Done']);
     const pinned = structuredClone(projects);
     pinned[0].threads[1].pinned = true;
     const sections = listSections(pinned);

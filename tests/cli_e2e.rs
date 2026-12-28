@@ -2632,7 +2632,7 @@ fn helpers_a_lead_starts_report_back_to_it_as_one_turn_of_their_own() {
         "{started}\n{stderr}"
     );
     for expected in [
-        "2 background agents launched",
+        "2 team members launched",
         "spec (Research Agents API model support)",
         "explorer (Map generation request flow)",
         "⎿ spec finished",
@@ -2658,9 +2658,9 @@ fn helpers_a_lead_starts_report_back_to_it_as_one_turn_of_their_own() {
     let completions = std::fs::read_to_string(repo.join("completions.txt")).unwrap();
     assert_eq!(completions.matches("=====").count(), 1, "{completions}");
     for expected in [
-        "Background agent `spec` (Research Agents API model support) finished",
+        "Team member `spec` (Research Agents API model support) finished",
         "REPORT spec",
-        "Background agent `explorer` (Map generation request flow) finished",
+        "Team member `explorer` (Map generation request flow) finished",
         "REPORT explorer",
     ] {
         assert!(
@@ -5257,7 +5257,7 @@ fn a_routine_may_start_a_helper_that_only_reads_and_its_report_waits_for_the_ans
     );
     let completions = std::fs::read_to_string(repo.join("completions.txt")).unwrap_or_default();
     assert!(
-        completions.contains("Background agent `spec`"),
+        completions.contains("Team member `spec`"),
         "the helper's answer never came back: {completions}"
     );
     let turns: i64 = activity
@@ -7299,7 +7299,7 @@ fn a_lead_hires_a_lead_who_hires_an_engineer_and_the_work_merges_up_one_level_at
         .unwrap();
     assert_eq!(hired["started"], "eng", "{hired}");
     let heard = std::fs::read_to_string(root.join("heard.txt")).unwrap();
-    assert!(heard.contains("Background agent `eng`"), "{heard}");
+    assert!(heard.contains("Team member `eng`"), "{heard}");
     let integrated: serde_json::Value =
         serde_json::from_slice(&std::fs::read(root.join("integrated.txt")).unwrap()).unwrap();
     assert!(
@@ -7409,7 +7409,7 @@ fn a_lead_that_ends_before_its_reports_is_resumed_with_their_results_instead_of_
         )
     });
     assert!(resumed.contains("Your reports have finished"), "{resumed}");
-    assert!(resumed.contains("Background agent `eng`"), "{resumed}");
+    assert!(resumed.contains("Team member `eng`"), "{resumed}");
     let integrated: serde_json::Value =
         serde_json::from_slice(&std::fs::read(root.join("integrated.txt")).unwrap()).unwrap();
     assert!(
@@ -8154,7 +8154,7 @@ fn a_lead_merges_a_helpers_worktree_through_a_trial_and_an_apply_orochi_performs
     );
     let completions = std::fs::read_to_string(root.join("completions.txt")).unwrap();
     for expected in [
-        "Background agent `backend` (Implement the feature)",
+        "Team member `backend` (Implement the feature)",
         "Merge trial of `backend` (trial backend-1) finished: clean",
         "checks passed (smoke)",
         // The lead's own turn moved the tree after the trial, so the apply tried once more on
@@ -8272,7 +8272,7 @@ fn a_helpers_message_to_the_idle_lead_wakes_it() {
         "{completions}\n{stderr}"
     );
     assert!(
-        completions.contains("Background agent `spec` (Research the API) finished"),
+        completions.contains("Team member `spec` (Research the API) finished"),
         "the report and the message go back together: {completions}"
     );
     assert_eq!(completions.matches("=====").count(), 1, "{completions}");
@@ -8375,8 +8375,7 @@ fn an_apply_asked_for_inside_a_polling_turn_runs_before_the_lead_is_woken() {
         "the wake carries the apply: {completions}\n{stderr}"
     );
     assert!(
-        completions.contains("Background agent `backend`")
-            && completions.matches("=====").count() == 1,
+        completions.contains("Team member `backend`") && completions.matches("=====").count() == 1,
         "one wake carries the helper's report and the apply's outcome: {completions}"
     );
     assert_eq!(

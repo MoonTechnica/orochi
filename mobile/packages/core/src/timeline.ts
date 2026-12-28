@@ -340,6 +340,20 @@ export function buildTimeline(input: TimelineInput): Entry[] {
     spoken.filter((l) => l.via === 'handoff' && l.member).map((l) => lowered(l.member)),
   );
   const roles = new Map(said.map((l) => [l.who, l.role] as const).filter(([, r]) => r));
+  const working = new Set(
+    members
+      .filter(
+        (m) =>
+          m.live &&
+          thread.seats.some(
+            (s) => s.seat_id === m.seat_id && s.background && !s.origin?.startsWith('user-'),
+          ),
+      )
+      .map((m) => lowered(m.name)),
+  );
+  const latestAssignment = new Map(
+    spoken.filter((l) => l.via === 'handoff' && l.member).map((l) => [lowered(l.member), l]),
+  );
   const barred = new Set<string>();
   const bar = (name: string) => {
     if (barred.has(lowered(name))) return;
@@ -420,7 +434,11 @@ export function buildTimeline(input: TimelineInput): Entry[] {
         `s${item.seq}`,
       );
       voice = who;
-      if (key && (item.via === 'handoff' || !handedOff.has(key))) {
+      if (
+        key &&
+        (item.via === 'handoff' || !handedOff.has(key)) &&
+        (!working.has(key) || !handedOff.has(key) || latestAssignment.get(key) === item)
+      ) {
         bar(item.member!);
         voice = null;
       }
@@ -656,6 +674,8 @@ export function buildTimeline(input: TimelineInput): Entry[] {
     out.length = 0;
     out.push(...rest);
   }
+  // A live member can arrive before the handoff or outside the loaded page.
+  for (const m of members) if (working.has(lowered(m.name))) bar(m.name);
   const status = thread.thread.status;
   const starting = running || (status === 'queued' ? thread.items.at(-1)?.turn : null);
   const steps =
@@ -665,24 +685,25 @@ export function buildTimeline(input: TimelineInput): Entry[] {
     const room = thread.seats.filter(
       (s) => s.turn === running && !['done', 'failed', 'cancelled'].includes(s.state),
     );
-    const seat = room.length ? room.find((s) => !s.background) || room[0] : null;
-    out.push({
-      type: 'live',
-      key: 'live',
-      starting: !seat || first,
-      steps,
-      first,
-      seats: seat
-        ? [
-            {
-              role: seat.lead ? 'lead' : seat.role,
-              duty: seat.lead ? dutyOf(seat.role) : null,
-              member: seat.member,
-              what: seat.peer_status || seat.doing?.split('\n')[0] || seat.state,
-            },
-          ]
-        : [],
-    });
+    const seat = room.find((s) => !s.background);
+    if (seat || !room.length || first)
+      out.push({
+        type: 'live',
+        key: 'live',
+        starting: !seat || first,
+        steps,
+        first,
+        seats: seat
+          ? [
+              {
+                role: seat.lead ? 'lead' : seat.role,
+                duty: seat.lead ? dutyOf(seat.role) : null,
+                member: seat.member,
+                what: seat.peer_status || seat.doing?.split('\n')[0] || seat.state,
+              },
+            ]
+          : [],
+      });
   }
   out.push(...waiting);
   for (const p of (input.prompts ?? []).filter((p) => p.thread_id === thread.thread.id)) {
@@ -783,12 +804,14 @@ export function buildMemberThread(input: TimelineInput & { name: string }): {
   ].sort((a, b) => (a.at ?? 0) - (b.at ?? 0) || (a.seq ?? 0) - (b.seq ?? 0));
   const items = raw.filter((l): l is ItemRow & { k: 'item' } => l.k === 'item');
   const last = new Set<ItemRow>();
+  const liveIds = new Set(members.filter((m) => m.live).map((m) => m.seat_id));
   items.forEach((item, index) => {
     if (item.kind !== 'agent_message') return;
     const after = items
       .slice(index + 1)
       .find((x) => x.kind === 'route' || x.kind === 'agent_message');
-    if (!after || after.kind === 'route') last.add(item);
+    if ((!after || after.kind === 'route') && !(item.seat_id && liveIds.has(item.seat_id)))
+      last.add(item);
   });
 
   let pending: ItemRow[] = [];

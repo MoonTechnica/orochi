@@ -326,7 +326,7 @@ def silent_lead(request):
     if "The others are running right now" in text:
         complete("Review complete.")
         return
-    if "working in the background for" in text:
+    if "working in your team thread for" in text:
         name = re.search(r"You are `([a-z0-9-]+)`", text)[1]
         assert name in children and "Only change the assigned paths" in text
         assert "TRANSFER_ROOT" not in text
@@ -418,7 +418,7 @@ def silent_lead(request):
 def parallel_implementation(text, count):
     evidence = Path(os.environ["MOCK_BATCH_OUT"])
     deadline = time.monotonic() + 35
-    if "working in the background for" in text:
+    if "working in your team thread for" in text:
         name = re.search(r"You are `([a-z0-9-]+)`", text)[1]
         assert "Only change the assigned paths" in text
         assert "Cargo checks are centralized." in text
@@ -462,7 +462,7 @@ def parallel_implementation(text, count):
     if "Undelivered finish_team results:" in text:
         (evidence / "undelivered-prompt.txt").write_text(text)
         return
-    if "Background agent `" in text:
+    if "Team member `" in text:
         return
     if (evidence / "started.json").exists():
         return
@@ -590,7 +590,7 @@ def isolated_handoff(request):
     member = "handoff-worker"
     agent = os.environ["MOCK_HANDOFF_AGENT"]
     reply = "Assignment started."
-    if f"Background agent `{member}`" in text:
+    if f"Team member `{member}`" in text:
         (evidence / "report.txt").write_text(text, encoding="utf-8")
         if "Implementation delivered." in text:
             proc, tool = mailbox_tools()
@@ -600,7 +600,7 @@ def isolated_handoff(request):
             finally:
                 close_mailbox(proc)
         reply = "Assignment report received."
-    elif f"You are `{member}`, working in the background" in text:
+    elif f"You are `{member}`, working in your team thread" in text:
         answer = os.environ.get("MOCK_HANDOFF_ANSWER")
         surrenders = answer is not None and model == os.environ.get("MOCK_HANDOFF_MODEL", model)
         if surrenders and os.environ.get("MOCK_HANDOFF_CORRECTION"):
@@ -670,7 +670,7 @@ def delegate(request):
     if os.environ.get("MOCK_BATCH_COUNT"):
         return parallel_implementation(text, int(os.environ["MOCK_BATCH_COUNT"]))
     direct = "wrote this to you directly" in text
-    if "working in the background for" in text or direct:
+    if "working in your team thread for" in text or direct:
         name = re.search(r"You are `([a-z0-9-]+)`", text)[1]
         (root / f"helper-{name}.txt").write_text(text)
         if direct:
@@ -679,7 +679,7 @@ def delegate(request):
             send({"method": "session/update", "params": {"sessionId": session, "update": {
                 "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": f"ANSWER {name}: the cache is fine."}}}})
             return
-        lead = re.search(r"working in the background for `([^`]+)`", text)[1]
+        lead = re.search(r"working in your team thread for `([^`]+)`", text)[1]
         if name.split("-")[0] in os.environ.get("MOCK_WRITERS", "").split(",") and os.environ.get("MOCK_MERGE"):
             # A writable helper implements in its own worktree: `root` is that worktree.
             (root / "feature.txt").write_text(f"written by {name}\n")
@@ -735,7 +735,7 @@ def delegate(request):
         send({"method": "session/update", "params": {"sessionId": session, "update": {
             "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": report}}}})
         return
-    if any(marker in text for marker in ("Background agent `", "Merge trial of `", "Applied `", "Apply of `", "Message from `")):
+    if any(marker in text for marker in ("Team member `", "Merge trial of `", "Applied `", "Apply of `", "Message from `")):
         with open(root / "completions.txt", "a") as out:
             out.write(text + "\n=====\n")
         # A lead that gives out the next part once the first ones have reported, and by
@@ -750,7 +750,7 @@ def delegate(request):
         merging = os.environ.get("MOCK_MERGE")
         if merging and os.environ.get("MOCK_POLL"):
             merging = None
-        if merging and "Background agent `" in text and f"`{merging}`" in text:
+        if merging and "Team member `" in text and f"`{merging}`" in text:
             # The lead judges the helper's worktree worth merging and asks Orochi to try.
             _, tool = mailbox_tools()
             reply = tool("merge_trial", workspace=merging, resolve=bool(os.environ.get("MOCK_RESOLVE")))
@@ -863,7 +863,7 @@ def org_team(request):
     an engineer, the engineer writes a file, `api` merges it into its own worktree and reports,
     and the lead merges `api` into the user's tree."""
     text = request["params"]["prompt"][0]["text"]
-    if "working in the background for" in text:
+    if "working in your team thread for" in text:
         name = re.search(r"You are `([a-z0-9-]+)`", text)[1]
         (Path(os.environ["MOCK_OUT"]) / f"prompt-{name}.txt").write_text(text)
         if "Your reports have finished" in text:
@@ -891,7 +891,7 @@ def org_team(request):
                 return
             got = []
             deadline = time.time() + 40
-            while time.time() < deadline and not any("Background agent `eng`" in m["body"] for m in got):
+            while time.time() < deadline and not any("Team member `eng`" in m["body"] for m in got):
                 got += tool("read_messages", wait_seconds=10)["messages"]
             (Path(os.environ["MOCK_OUT"]) / "heard.txt").write_text(json.dumps(got))
             (Path(os.environ["MOCK_OUT"]) / "integrated.txt").write_text(json.dumps(tool("finish_workspace", name="eng", how="merge")))
@@ -903,7 +903,7 @@ def org_team(request):
             "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": f"REPORT {name}: done. "}}}})
         return
     proc, tool = mailbox_tools()
-    if "Background agent `api`" in text:
+    if "Team member `api`" in text:
         (root / "finished.txt").write_text(json.dumps(tool("finish_workspace", name="api", how="merge")))
         proc.terminate()
         return
