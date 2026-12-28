@@ -2030,7 +2030,7 @@ test("the status bar says what each account has left and how many conversations 
   assert.match(accounts, /codex[\s\S]*cooling 4m/, "an account cooling down says for how long");
   assert.doesNotMatch(accounts, /gemini/, "an account nothing is known about is left out");
   const counts = el("counts").render();
-  assert.match(counts, /1 in the background/);
+  assert.match(counts, /1 Team working/);
   assert.match(counts, /1 needs you/);
   assert.equal(el("activity-count").textContent, "1", "and the Activity entry carries what needs you");
 });
@@ -2125,7 +2125,7 @@ test("an agent a seat's CLI runs inside a Task is a row under that seat, in the 
   assert.match(inner.render(), /sub-agent[\s\S]*Audit the parser[\s\S]*src\/parser\.rs[\s\S]*2m/, "what it was asked, what it is doing, for how long");
   assert.doesNotMatch(inner.render(), /Task:/, "the Task's own word for itself is dropped");
   el("activity").dispatch("click");
-  const bucket = el("activity-page-body").querySelectorAll(".bucket").find((b) => b.dataset.bucket === "In the background");
+  const bucket = el("activity-page-body").querySelectorAll(".bucket").find((b) => b.dataset.bucket === "Team working");
   assert.match(bucket.render(), /spec[\s\S]*Research Agents API model support[\s\S]*sub-agent[\s\S]*Audit the parser/);
   unfold(el("timeline"));
   const timeline = el("timeline").render();
@@ -2144,7 +2144,7 @@ test("the Activity screen sorts every conversation by what it needs, and puts do
   const body = () => el("activity-page-body");
   const bucket = (name) => body().querySelectorAll(".bucket").find((b) => b.dataset.bucket === name);
   assert.match(bucket("Needs you").render(), new RegExp(asking.title));
-  assert.match(bucket("In the background").render(), new RegExp(background.title));
+  assert.match(bucket("Team working").render(), new RegExp(background.title));
   assert.ok(rest.every((th) => bucket("Done").render().includes(th.title)), bucket("Done").render());
 
   body().querySelectorAll("button").find((b) => b.textContent === "Clear done").dispatch("click");
@@ -2202,7 +2202,7 @@ test("Orochi's own wake and the status word a lead ends on are not shown as anyo
   assert.match(drawn, /The STATUS: done line is explained here/);
 });
 
-test("a conversation's helpers are listed where it is read, each with a way to stop it", async () => {
+test("a live member opens its work thread even before the handoff arrives, with a seat-specific stop", async () => {
   const thread = structuredClone(recorded.thread);
   const live_seats = [
     { seat_id: "s1", thread_id: thread.thread.id, project_id: "p", turn: "t", ordinal: 100, role: "spec", lead: false,
@@ -2211,13 +2211,16 @@ test("a conversation's helpers are listed where it is read, each with a way to s
   ];
   const { el, calls } = await open({ thread, live_seats });
   const drawn = el("timeline").render();
-  assert.match(drawn, /1 background agent[\s\S]*spec[\s\S]*Research Agents API model support/);
+  assert.doesNotMatch(drawn, /background agent/);
+  const [link] = el("timeline").querySelectorAll(".thread-bar");
+  assert.equal(link.dataset.member, "spec");
+  assert.match(link.render(), /spec[\s\S]*Assigned by[\s\S]*Research Agents API model support/);
   const buttons = el("timeline").querySelectorAll("button");
   buttons.find((b) => b.textContent === "Stop").dispatch("click");
-  buttons.find((b) => b.textContent === "Stop all").dispatch("click");
+
   await new Promise((resolve) => setTimeout(resolve, 20));
   const stops = calls.filter(([name]) => name === "stop_seat").map(([, args]) => args.seat);
-  assert.deepEqual(stops, ["s1", null], "one by its seat, then all of them");
+  assert.deepEqual(stops, ["s1"]);
 });
 
 test("stop everyone targets the displayed request without falling back", async () => {
@@ -4323,6 +4326,29 @@ const channel = () => ({
   team: structuredClone(recorded.channel.team),
 });
 const wait = (ms = 30) => new Promise((resolve) => setTimeout(resolve, ms));
+
+test("delegated work lives under its latest assignment and only nested Tasks go in the background", async () => {
+  const data = channel();
+  const m = data.members.find((m) => m.name === "implementer");
+  Object.assign(m, { display_name: "Kai", manager: "reviewer", live: true });
+  data.members.find((m) => m.name === "reviewer").display_name = "Mina";
+  const live = { thread_id: data.thread.thread.id, seat_id: m.seat_id, role: m.name, background: true,
+    title: "Check bool", doing: "Running tests", started_at: Date.now(), state: "working" };
+  const { el } = await open({ ...data, live_seats: [live], live_tasks: [
+    { seat_id: live.seat_id, started_at: Date.now(), title: "Task: Inspect coverage" },
+  ] });
+  const timeline = el("timeline");
+  const [work] = timeline.querySelectorAll(".member-work");
+  assert.match(work.render(), /Kai[\s\S]*Assigned by Mina[\s\S]*Check bool[\s\S]*Running tests/);
+  assert.equal(timeline.querySelectorAll(".thread-bar").filter((b) => b.dataset.member === m.name).length, 1);
+  const [children] = timeline.querySelectorAll(".seats-block");
+  assert.match(children.render(), /Kai[\s\S]*sub-agent[\s\S]*Inspect coverage/);
+  assert.doesNotMatch(children.render(), /Check bool/);
+  work.querySelectorAll(".thread-bar")[0].dispatch("click");
+  await wait();
+  assert.match(el("member-title").render(), /Kai/);
+  assert.match(el("member-body").render(), /Running tests/);
+});
 
 test("thread replies stay out of the body; assignments, posts to the channel and the person's own are in it", async () => {
   const { el } = await open(channel());

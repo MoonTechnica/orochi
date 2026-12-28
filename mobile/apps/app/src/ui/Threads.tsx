@@ -59,11 +59,19 @@ export function NeedsChip({ label }: { label: string }) {
  * "Last reply 4m ago", a chevron; the whole row opens the thread. Unread is a dot and bold text.
  */
 export const ThreadFooter = memo(function ThreadFooter({
+  member,
+  owner,
+  task,
+  progress,
   s,
   seenAt,
   onPress,
   now,
 }: {
+  member: string;
+  owner?: string;
+  task?: string | null;
+  progress?: string;
   s: ThreadSummary;
   seenAt: number | null | undefined;
   onPress: () => void;
@@ -71,7 +79,10 @@ export const ThreadFooter = memo(function ThreadFooter({
 }) {
   const { colors, t, lang } = usePrefs();
   const f = footerOf(s, seenAt);
-  const label = footerLabel(s, f, now, lang, t);
+  const by = owner ? t('Assigned by {name}').replace('{name}', owner) : null;
+  const label = [member, by, task, progress, footerLabel(s, f, now, lang, t)]
+    .filter(Boolean)
+    .join(', ');
   return (
     <Pressable
       onPress={onPress}
@@ -90,6 +101,18 @@ export const ThreadFooter = memo(function ThreadFooter({
         gap: 2,
       }}
     >
+      <Text style={{ color: colors.text, fontWeight: '700' }}>{member}</Text>
+      {by ? <Text style={{ color: colors.sub, fontSize: 12 }}>{by}</Text> : null}
+      {task ? (
+        <Text numberOfLines={2} style={{ color: colors.text }}>
+          {task}
+        </Text>
+      ) : null}
+      {progress && !f.caption?.includes(progress) ? (
+        <Text numberOfLines={2} style={{ color: colors.sub }}>
+          {progress}
+        </Text>
+      ) : null}
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
         {f.unread ? <Dot /> : null}
         <Stack s={s} size={20} />

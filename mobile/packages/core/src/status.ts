@@ -19,7 +19,7 @@ export function quotaWait(
 export const STATE_LABELS: Record<ThreadStatus, string> = {
   needs_you: 'Needs you',
   working: 'Working',
-  background: 'In the background',
+  background: 'Team working',
   queued: 'Queued',
   held: 'Waiting for a limit to lift',
   interrupted: 'Interrupted',
@@ -100,7 +100,7 @@ export const needsLabel = (needs: string | null | undefined, lang: Lang = 'en') 
 export const BUCKETS: [string, (th: ThreadRow) => boolean][] = [
   ['Needs you', (th) => th.status === 'needs_you'],
   ['Working', (th) => th.status === 'working' || th.status === 'queued'],
-  ['In the background', (th) => th.status === 'background'],
+  ['Team working', (th) => th.status === 'background'],
   ['Done', () => true],
 ];
 

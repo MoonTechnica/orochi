@@ -751,6 +751,8 @@ async fn an_agents_page_is_a_browser_the_person_uses_too_and_the_agent_waits_for
     let pane = json!({"watch": AGENT, "width": 1375, "height": 1215, "fit": true});
     let seen = answer(&window("view_frame", pane).await);
     assert_eq!(seen["page"], json!({"width": 390, "height": 700}), "{seen}");
+    // The fake browser logs resize asynchronously, just as for the desktop pane.
+    logged(dir.path(), |c| c["cmd"] == "resize" && c["width"] == 390).await;
     assert_eq!(sizes().len(), 2, "{:?}", sizes());
 
     // The person types into it with nothing to ask for. What the agent does waits until they

@@ -1309,18 +1309,18 @@ class BackgroundAgents(unittest.TestCase):
         try:
             c.type("Make the model selectable")
             c.key(b"\r")
-            c.wait("2 background agents launched")
-            c.wait("Waiting for 2 background agents to finish")
+            c.wait("2 team members launched")
+            c.wait("Waiting for 2 team members to finish")
             c.key(b"\x1b[B")
-            c.wait("Background agents")
+            c.wait("Team members")
             self.assertTrue(c.shown("x to stop"), c.rows())
             self.assertTrue(c.shown("spec") and c.shown("explorer"), c.rows())
             c.key(b"x")
             c.wait("stopped by the user")
             c.esc()
-            c.wait("Waiting for 1 background agent to finish")
+            c.wait("Waiting for 1 team member to finish")
             c.key(b"\x18\x0b")
-            c.wait("Press ctrl+x ctrl+k again to stop background agents")
+            c.wait("Press ctrl+x ctrl+k again to stop team members")
             c.key(b"\x18\x0b")
             c.wait("2 agents finished")
             # Stopped, they have nothing to report, and saying so is not worth a turn of its
@@ -1332,8 +1332,8 @@ class BackgroundAgents(unittest.TestCase):
             c.pump(TURN, until=lambda s: len(c.prompts()) >= 4)
             last = c.prompts()[-1]
             self.assertIn("What did they find?", last)
-            self.assertIn("Background agent `spec` (Research the API) was stopped by the user", last)
-            self.assertIn("Background agent `explorer` (Map the flow) was stopped by the user", last)
+            self.assertIn("Team member `spec` (Research the API) was stopped by the user", last)
+            self.assertIn("Team member `explorer` (Map the flow) was stopped by the user", last)
         finally:
             c.close()
 
@@ -1345,8 +1345,8 @@ class BackgroundAgents(unittest.TestCase):
         try:
             c.type("Make the model selectable")
             c.key(b"\r")
-            c.wait("2 background agents launched")
-            c.wait("Waiting for 2 background agents to finish")
+            c.wait("2 team members launched")
+            c.wait("Waiting for 2 team members to finish")
             # What the lead said to a member is one line in the channel, not the whole of it.
             self.assertTrue(c.shown("spec's thread") and c.shown("explorer's thread"), c.rows())
             # The members' threads have a row of their own above the input, at 80 columns too.
@@ -1381,7 +1381,7 @@ class BackgroundAgents(unittest.TestCase):
             c.wait("spec's thread")
             c.wait("handing back what spec reported")
             c.pump(10)
-            before = len([p for p in c.prompts() if "Background agent `" in p])
+            before = len([p for p in c.prompts() if "Team member `" in p])
             c.type("@spec also check the cache")
             c.key(b"\r")
             c.wait("spec is replying")
@@ -1397,7 +1397,7 @@ class BackgroundAgents(unittest.TestCase):
             c.wait("ANSWER spec: the cache is fine.")
             c.pump(5)
             self.assertEqual(
-                len([p for p in c.prompts() if "Background agent `" in p]), before,
+                len([p for p in c.prompts() if "Team member `" in p]), before,
                 "the lead is not woken to hand the answer back",
             )
             # The lead hears of it when it is next asked something.
@@ -1436,9 +1436,9 @@ class BackgroundAgents(unittest.TestCase):
         try:
             c.type("Make the model selectable")
             c.key(b"\r")
-            c.wait("Waiting for 1 background agent to finish")
+            c.wait("Waiting for 1 team member to finish")
             c.key(b"\x1b[B")
-            c.wait("Background agents")
+            c.wait("Team members")
             c.key(b"\r")
             c.type("use the cache")
             self.assertTrue(c.shown("reply ›") and c.shown("use the cache"), c.rows())
@@ -1464,7 +1464,7 @@ class BackgroundAgents(unittest.TestCase):
             c.wait("handing back what spec reported")
             c.pump(10)
             c.key(b"\x1b[B")
-            c.wait("Background agents")
+            c.wait("Team members")
             self.assertTrue(c.shown("spec") and c.shown("replies"), c.rows())
             c.key(b"\r")
             self.assertTrue(c.shown("done") and c.shown("reply ›"), c.rows())
@@ -1505,10 +1505,10 @@ class BackgroundAgents(unittest.TestCase):
         try:
             c.type("Make the model selectable")
             c.key(b"\r")
-            c.wait("Waiting for 1 background agent")
+            c.wait("Waiting for 1 team member")
             c.wait("· 1 sub-agent")
             c.key(b"\x1b[B")
-            c.wait("Background agents")
+            c.wait("Team members")
             self.assertTrue(c.shown("spec") and c.shown("Research the API"), c.rows())
             self.assertTrue(c.shown("⎿ sub-agent  Audit the parser"), c.rows())
             self.assertTrue(c.shown("src/parser.rs"), c.rows())

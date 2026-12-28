@@ -1222,7 +1222,7 @@ const WORDS = {
     "Work completed notifications": "作業完了の通知",
     "Needs you": "対応が必要",
     Working: "作業中",
-    "In the background": "バックグラウンドで作業中",
+    "Team working": "チームが作業中",
     Done: "完了",
     "Nothing here.": "ありません。",
     "Unread only": "未読のみ",
@@ -1235,7 +1235,6 @@ const WORDS = {
     now: "今",
     "working": "作業中",
     "needs you": "対応が必要",
-    "in the background": "バックグラウンド",
     "Worked for": "作業時間",
     waited: "開始待ち",
     Skip: "スキップ",
@@ -1269,8 +1268,7 @@ const WORDS = {
     "call inside": "回の呼び出しを内包",
     lines: "行",
     "calls inside": "回の呼び出しを内包",
-    "background agent": "件のバックグラウンドエージェント",
-    "background agents": "件のバックグラウンドエージェント",
+    "Assigned by {name}": "依頼元 · {name}",
     "Stop all": "すべて停止",
     "is replying…": "が返信中…",
     "No worktrees in this conversation.": "この会話に worktree はありません。",
@@ -2017,7 +2015,7 @@ call("agent_icons", {}).then((icons) => {
 const STATES = {
   needs_you: "Needs you",
   working: "Working",
-  background: "In the background",
+  background: "Team working",
   queued: "Queued",
   held: "Waiting for a limit to lift",
   interrupted: "Interrupted",
@@ -4252,11 +4250,24 @@ function drawTimelineIn(host, thread, said) {
     return role && leadRoles.has(role) ? "lead" : role || name;
   };
   const assigned = [...new Set(said.filter((l) => l.via === "handoff" && l.member).map((l) => l.member))];
+  // A delegated seat belongs to its member's thread, even when the lead has
+  // moved on. Anchor the live thread under the current assignment on a rehire.
+  const mine = state.live.filter((live) => live.thread_id === thread.thread.id);
+  const seatsById = new Map(thread.seats.map((s) => [s.seat_id, s]));
+  const working = new Map();
+  for (const live of mine) {
+    const seat = seatsById.get(live.seat_id);
+    if (!live.background || live.lead || seat?.origin?.startsWith("user-")) continue;
+    const name = seat?.member || live.role;
+    working.set(lowered(name), { name, live, seat });
+  }
+  const latestAssignment = new Map(spoken.filter((l) => l.via === "handoff" && l.member)
+    .map((l) => [lowered(l.member), l]));
   const barred = new Set();
   const bar = (name) => {
     if (barred.has(lowered(name))) return;
     barred.add(lowered(name));
-    turn.append(threadBar(thread, name, said));
+    turn.append(threadBar(thread, name, said, working.get(lowered(name))));
   };
   const stream = [...thread.items, ...spoken].sort(
     (a, b) => (a.at ?? 0) - (b.at ?? 0) || (a.seq ?? 0) - (b.seq ?? 0),
@@ -4290,7 +4301,8 @@ function drawTimelineIn(host, thread, said) {
       if (alsoTurn(item)) continue;
       const key = item.member ? lowered(item.member) : null;
       // A later assignment to a member that already has its thread continues that thread.
-      if (key && item.via === "handoff" && barred.has(key)) continue;
+      const assignment = key && item.via === "handoff";
+      if (assignment && barred.has(key)) continue;
       // A reply in a thread is the thread's. A member that was never handed anything has no
       // parent post, so its bar stands where it first appears.
       if (key && item.via !== "handoff" && !item.broadcast) {
@@ -4330,7 +4342,7 @@ function drawTimelineIn(host, thread, said) {
         ),
       );
       voice = who;
-      if (key && (item.via === "handoff" || !handedOff.has(key))) {
+      if (key && (assignment || !handedOff.has(key)) && (!working.has(key) || !handedOff.has(key) || latestAssignment.get(key) === item)) {
         bar(item.member);
         voice = null;
       }
@@ -4527,9 +4539,9 @@ function drawTimelineIn(host, thread, said) {
     // The one doing the work is the line that says the turn is under way; everyone else in the
     // room is in the team pane, and a team of a dozen is not a dozen lines above the composer.
     const room = thread.seats.filter((s) => s.turn === running && !["done", "failed", "cancelled"].includes(s.state));
-    const seats = room.length ? [room.find((s) => !s.background) || room[0]] : [];
+    const seats = room.filter((s) => !s.background).slice(0, 1);
     const live = frame("live", "live-turn");
-    if (!seats.length) {
+    if (!seats.length && !room.length) {
       // A stopped sandbox VM is most of the wait when there is one: the turn says so in a note
       // (`scheduler::SANDBOX_STARTING`), and the line says it in place of the generic one.
       const vm = thread.items.some((i) => i.turn === running && i.kind === "note" && i.text?.startsWith("starting the sandbox VM"));
@@ -4574,7 +4586,11 @@ function drawTimelineIn(host, thread, said) {
   const direct = new Map(
     thread.seats.filter((s) => s.origin === "user-channel" || s.origin === "user-thread").map((s) => [s.seat_id, s]),
   );
-  const mine = state.live.filter((live) => live.thread_id === thread.thread.id);
+  // Hosts may deliver a seat before its assignment, or after the assignment
+  // has scrolled out of the loaded history. Keep its thread reachable.
+  for (const work of working.values()) {
+    if (!barred.has(lowered(work.name))) page.append(threadBar(thread, work.name, said, work));
+  }
   // One that has the turn itself is on the live line already.
   for (const live of mine.filter((l) => l.background && direct.get(l.seat_id)?.origin === "user-channel")) {
     page.append(keptReplying(direct.get(live.seat_id), live, thread));
@@ -4593,15 +4609,31 @@ function drawTimelineIn(host, thread, said) {
       return stopRequest;
     }));
   }
-  // Helpers still working for this conversation, each with a way to stop it.
-  const helpers = mine.filter((live) => live.background && !direct.has(live.seat_id));
-  if (helpers.length) {
-    const rows = helpers.map((helper) => ({
-      seat: helper.seat_id, role: helper.role, title: helper.title, since: since(helper.started_at),
-      tasks: tasksOf(helper).map((item) => ({ title: item.title, since: since(item.started_at) })),
+  if (!requestTurn && working.size > 1) {
+    const id = thread.thread.id;
+    page.append(drawnFrom("stop-members", id, () => {
+      const stop = text("button", "link", t("Stop all"));
+      stop.type = "button";
+      stop.addEventListener("click", () => call("stop_seat", { thread: id, seat: null }));
+      return stop;
     }));
-    page.append(drawnFrom("helpers", rows, () => helpersBlock(thread.thread.id, rows)));
   }
+  // Only CLI child tasks are background agents. Always identify their parent.
+  const children = mine.flatMap((live) => tasksOf(live).map((task) => ({
+    owner: memberLabel(live.lead ? "lead" : seatsById.get(live.seat_id)?.member || live.role),
+    title: task.title?.replace(/^Task:\s*/, ""), doing: doingNow(task), since: since(task.started_at),
+  })));
+  if (children.length) page.append(drawnFrom("children", children, () => {
+    const block = text("div", "seats-block");
+    for (const task of children) {
+      const row = text("div", "row");
+      row.append(drawn("loader", "state"), text("span", "name", task.owner),
+        text("span", "title", [t("sub-agent"), task.title, task.doing].filter(Boolean).join(" · ")),
+        text("span", "since", task.since));
+      block.append(row);
+    }
+    return block;
+  }));
   for (const prompt of state.prompts.filter((p) => p.thread_id === thread.thread.id)) {
     const from = prompt.role ? seatLabel(threadRow(prompt.thread_id), prompt.role, prompt.lead) : null;
     page.append(drawnFrom(`ask\n${prompt.id}`, [prompt, from], () => askCard(prompt)));
@@ -4613,41 +4645,7 @@ function drawTimelineIn(host, thread, said) {
   follow(host, stick, newLine, opened);
 }
 
-/// Helpers still working for this conversation, each with a way to stop it.
-function helpersBlock(thread, rows) {
-  const block = text("div", "seats-block");
-  const head = text("div", "head");
-  head.append(text("span", null, `${rows.length} ${t(rows.length === 1 ? "background agent" : "background agents")}`));
-  const all = text("button", null, t("Stop all"));
-  all.type = "button";
-  all.addEventListener("click", () => call("stop_seat", { thread, seat: null }));
-  head.append(all);
-  block.append(head);
-  for (const helper of rows) {
-    const row = text("div", "row");
-    row.append(drawn("loader", "state"));
-    row.append(text("span", "name", helper.role));
-    if (helper.title) row.append(text("span", "title", helper.title));
-    row.append(text("span", "since", helper.since));
-    const stop = text("button", null, t("Stop"));
-    stop.type = "button";
-    stop.addEventListener("click", () => call("stop_seat", { thread, seat: helper.seat }));
-    row.append(stop);
-    block.append(row);
-    for (const item of helper.tasks) {
-      const inner = text("div", "row task");
-      inner.append(drawn("loader", "state"));
-      inner.append(text("span", "name", t("sub-agent")));
-      if (item.title) inner.append(text("span", "title", item.title.replace(/^Task:\s*/, "")));
-      inner.append(text("span", "since", item.since));
-      block.append(inner);
-    }
-  }
-  return block;
-}
-
-/// How long a finished turn took and when it ended, what it changed, and how much of the
-/// agent's context it left in use.
+/// Elapsed time, changes and context usage for a completed turn.
 function turnFoot(worked, files, context) {
   const foot = text("div", "turn-foot");
   foot.append(drawn("clock"), text("span", null, worked));
@@ -7450,7 +7448,7 @@ function drawStatus() {
   const needs = count("needs_you");
   for (const [status, label] of [
     ["working", "working"],
-    ["background", "in the background"],
+    ["background", "Team working"],
     ["needs_you", "needs you"],
   ]) {
     const n = count(status);
@@ -7470,7 +7468,7 @@ function drawStatus() {
 const BUCKETS = [
   ["Needs you", (th) => th.status === "needs_you"],
   ["Working", (th) => th.status === "working" || th.status === "queued"],
-  ["In the background", (th) => th.status === "background"],
+  ["Team working", (th) => th.status === "background"],
   [STATES.held, (th) => th.status === "held"],
   ["Done", () => true],
 ];
@@ -8441,12 +8439,12 @@ function memberState(m) {
 
 /// "reviewer is replying…": a member answering the person directly, while it works. Its face
 /// and name as its answer will carry them, and a quiet way to stop it.
-function replying(seat, live, thread) {
+function replying(seat, live, thread, what = t("is replying…")) {
   const row = text("div", "replying");
   const name = seat.member || seat.role;
   row.append(person({ role: name, agent: live.agent, provider: live.provider, model: live.model }));
   row.append(text("span", "name", memberLabel(name)));
-  row.append(text("span", "what", t("is replying…")));
+  row.append(text("span", "what", what));
   const stop = text("button", "link", t("Stop"));
   stop.type = "button";
   stop.addEventListener("click", () => call("stop_seat", { thread: thread.thread.id, seat: live.seat_id }));
@@ -8456,7 +8454,7 @@ function replying(seat, live, thread) {
 
 /// The bar under a member's assignment: who spoke in its thread, how many replies, when the
 /// last one came and where the member stands. Marked where something waits on the person.
-function threadBar(thread, name, said = state.said || []) {
+function threadBar(thread, name, said = state.said || [], work = null) {
   const key = lowered(name);
   const m = memberOf(name);
   const rows = said.filter((l) => l.kind === "message" && lowered(l.member) === key && l.via !== "handoff");
@@ -8464,8 +8462,30 @@ function threadBar(thread, name, said = state.said || []) {
   const replies = (m ? m.replies : rows.length) + asides.length;
   const last = Math.max(m?.last_reply_at ? m.last_reply_at * 1000 : rows.at(-1)?.at ?? 0, asides.at(-1)?.at ?? 0) || null;
   const faces = rows.map((row) => [row.role || row.who, row.agent, row.provider, row.model]);
-  return drawnFrom(`bar\n${lowered(name)}`, [name, m, needsLogin(m), faces, replies, last && since(last)],
-    () => makeThreadBar(name, m, rows, replies, last));
+  const live = work?.live;
+  const manager = m?.manager || "lead";
+  const owner = live && memberLabel(manager);
+  const progress = work?.seat?.peer_status || doingNow(live) || doingNow(work?.seat);
+  const id = thread.thread.id;
+  return drawnFrom(`bar\n${key}`, [id, name, m, needsLogin(m), faces, replies, last && since(last),
+    live?.seat_id, live?.title, work?.seat?.title, live?.state, live?.agent, live?.model, live?.provider, owner, progress, live && since(live.started_at)], () => {
+    if (!live) return makeThreadBar(name, m, rows, replies, last);
+    const current = { ...m, name, agent: live.agent || m?.agent, provider: live.provider || m?.provider, model: live.model || m?.model,
+      live: true, state: live.state, doing: null };
+    const row = text("div", "member-work");
+    const link = makeThreadBar(name, current, rows, replies, last);
+    link.append(text("span", "owner", t("Assigned by {name}").replace("{name}", owner)));
+    const title = live.title || work.seat?.title || m?.title;
+    if (title) link.append(text("span", "assignment", title));
+    if (progress && progress !== title) link.append(text("span", "progress", progress));
+    const stop = text("button", "link", t("Stop"));
+    stop.type = "button";
+    stop.title = memberLabel(name);
+    stop.setAttribute("aria-label", `${t("Stop")} · ${stop.title}`);
+    stop.addEventListener("click", () => call("stop_seat", { thread: id, seat: live.seat_id }));
+    row.append(link, text("span", "elapsed", since(live.started_at)), stop);
+    return row;
+  });
 }
 function makeThreadBar(name, m, rows, replies, last) {
   const node = text("button", "thread-bar");
@@ -8678,12 +8698,13 @@ function drawMemberIn(host, thread, { name, key, mine, m, said, team, stick }) {
   ].sort((a, b) => (a.at ?? 0) - (b.at ?? 0) || (a.seq ?? 0) - (b.seq ?? 0));
   const items = lines.filter((l) => l.k === "item");
   const logins = collectLogins(items);
+  const liveIds = new Set(state.live.filter((s) => s.thread_id === thread.thread.id).map((s) => s.seat_id));
   const lastMessage = new Set();
   // The last thing each seat said is its report: the one before the next seat begins.
   items.forEach((item, index) => {
     if (item.kind !== "agent_message") return;
     const after = items.slice(index + 1).find((x) => x.kind === "route" || x.kind === "agent_message");
-    if (!after || after.kind === "route") lastMessage.add(item);
+    if ((!after || after.kind === "route") && !liveIds.has(item.seat_id)) lastMessage.add(item);
   });
   const body = frame("lines", "thread-lines");
   let folds = 0;
@@ -8758,7 +8779,13 @@ function drawMemberIn(host, thread, { name, key, mine, m, said, team, stick }) {
   // Answering what the person wrote in this thread: said here, as in the channel.
   for (const live of (state.live || []).filter((l) => l.thread_id === thread.thread.id)) {
     const seat = thread.seats.find((s) => s.seat_id === live.seat_id);
-    if (seat?.origin === "user-thread" && lowered(seat.member) === key) body.append(keptReplying(seat, live, thread));
+    if (lowered(seat?.member || live.role) !== key) continue;
+    if (seat?.origin === "user-thread") body.append(keptReplying(seat, live, thread));
+    else if (live.background && seat?.origin !== "user-channel") {
+      const progress = seat?.peer_status || doingNow(live) || live.title || t("working");
+      body.append(drawnFrom(`active-member\n${live.seat_id}`, [progress, live.agent, live.provider, live.model],
+        () => replying(seat || live, live, thread, progress)));
+    }
   }
   page.append(body);
 

@@ -323,6 +323,16 @@ function ConversationBody({
         !thread.seats.some((s) => s.seat_id === seat.seat_id && inCharge(s)),
     );
   const [stoppingRequest, setStoppingRequest] = useState(false);
+  const stopMember = async (seatId: string) => {
+    if (!api || cached || data.error || connection !== 'open') return;
+    try {
+      await api.stopSeat(id, seatId);
+    } catch {
+      Alert.alert(t('Could not stop it.'));
+    } finally {
+      await Promise.allSettled([data.reload(), refresh()]);
+    }
+  };
   const stopRequest = async (turn: string) => {
     if (!api || stoppingRequest) return;
     setStoppingRequest(true);
@@ -402,13 +412,49 @@ function ConversationBody({
         return <DayRow at={item.at} />;
       case 'bar': {
         const s = summaries.find((x) => x.name.toLowerCase() === item.bar.name.toLowerCase());
+        const worker = members.find((m) => m.name.toLowerCase() === item.bar.name.toLowerCase());
+        const label = (key: string) => {
+          const given =
+            members.find((m) => m.name.toLowerCase() === key.toLowerCase())?.display_name ||
+            thread?.thread.names?.[key.toLowerCase()];
+          return [given, key === 'lead' ? t('lead') : key].filter(Boolean).join(' · ');
+        };
+        const seat = thread?.seats.find((row) => row.seat_id === worker?.seat_id);
+        const assigned = worker?.live && seat?.background && !seat.origin?.startsWith('user-');
+        const canStop =
+          assigned &&
+          !cached &&
+          !data.error &&
+          connection === 'open' &&
+          seats.some((live) => live.thread_id === id && live.seat_id === worker.seat_id);
         return s ? (
-          <ThreadFooter
-            s={s}
-            seenAt={seen[s.name.toLowerCase()]}
-            now={now}
-            onPress={() => member(s.name)}
-          />
+          <View>
+            <ThreadFooter
+              s={s}
+              member={label(s.name)}
+              owner={assigned ? label(worker.manager || 'lead') : undefined}
+              task={assigned ? worker.title : null}
+              progress={assigned ? seat.peer_status || worker.doing?.split('\n')[0] : undefined}
+              seenAt={seen[s.name.toLowerCase()]}
+              now={now}
+              onPress={() => member(s.name)}
+            />
+            {canStop ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t('Stop') + ' · ' + label(s.name)}
+                onPress={() => stopMember(worker.seat_id)}
+                style={{
+                  alignSelf: 'flex-end',
+                  minHeight: 44,
+                  paddingHorizontal: 16,
+                  justifyContent: 'center',
+                }}
+              >
+                <Text style={{ color: colors.sub }}>{t('Stop')}</Text>
+              </Pressable>
+            ) : null}
+          </View>
         ) : null;
       }
       case 'brain-check-report':

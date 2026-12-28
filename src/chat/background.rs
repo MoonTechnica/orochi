@@ -890,7 +890,7 @@ impl<'a> Background<'a> {
             )
             .collect();
         Some(format!(
-            "Background agents still running or queued: {}. Their results arrive as their own messages; do not start them again.",
+            "Team members still running or queued: {}. Their results arrive as their own messages; do not start them again.",
             names.join(", ")
         ))
     }
@@ -901,7 +901,7 @@ pub fn completion(finished: &[Finished]) -> String {
     finished
         .iter()
         .map(|f| {
-            let head = format!("Background agent `{}` ({})", f.name, f.title);
+            let head = format!("Team member `{}` ({})", f.name, f.title);
             let elapsed = super::span(f.elapsed);
             let mut text = match &f.ending {
                 Ending::Finished if f.result.is_empty() => {
@@ -1057,23 +1057,26 @@ fn prompt(
             "You are `{name}`. The user wrote this to you directly, as in a chat: answer it yourself, speaking to the user, and do what it asks. Your final reply is your answer and the user reads it where they wrote to you; `{lead}` does not relay it, so do not write about yourself in the third person or report to anyone else. {access}\n\n{role}{brief}{others}\n\nThe message:\n{task}"
         );
     }
+    let brief = format!(
+        "{brief}Your assignment and work are visible in your thread. Use set_status for meaningful progress and post in that thread for decisions or blockers. Mention @you for a user decision. Your final reply is shared automatically; do not post it twice.\n\n"
+    );
     if let Some(root) = workspace {
         return format!(
-            "You are `{name}`, working in the background for `{lead}` on one part of what the user asked: {title}.\n\n{role}{brief}Implement your task in your dedicated Git worktree at {}. Other agents work concurrently in their own directories. Keep edits inside this worktree; do not commit, merge or push — `{lead}` closes the worktree when your report is in, merging your changes. Stay on the assignment through implementation and checks. Do not hand unfinished steps back to the lead merely because you have inspected the code or completed one part. If another writer can continue but you cannot, end your report with OROCHI_HANDOFF on its own line before any edits, or OROCHI_CONTINUE after partial edits. Never use those signals for a user decision, permission, dependency, policy refusal or missing credentials. Report changed files, checks and remaining issues. {others}\n\nYour task:\n{task}",
+            "You are `{name}`, working in your team thread for `{lead}` on one part of what the user asked: {title}.\n\n{role}{brief}Implement your task in your dedicated Git worktree at {}. Other agents work concurrently in their own directories. Keep edits inside this worktree; do not commit, merge or push — `{lead}` closes the worktree when your report is in, merging your changes. Stay on the assignment through implementation and checks. Do not hand unfinished steps back to the lead merely because you have inspected the code or completed one part. If another writer can continue but you cannot, end your report with OROCHI_HANDOFF on its own line before any edits, or OROCHI_CONTINUE after partial edits. Never use those signals for a user decision, permission, dependency, policy refusal or missing credentials. Report changed files, checks and remaining issues. {others}\n\nYour task:\n{task}",
             root.display()
         );
     }
     if post.in_place {
         return format!(
-            "You are `{name}`, working in the background for `{lead}` on one part of what the user asked: {title}.\n\n{role}{brief}You work in the same folder as `{lead}`, with no copy of your own, so change only what your task names and leave the rest alone. Each change is asked of the user as in a conversation. Your final reply is what `{lead}` receives: say what you changed and what you found. {others}\n\nYour task:\n{task}"
+            "You are `{name}`, working in your team thread for `{lead}` on one part of what the user asked: {title}.\n\n{role}{brief}You work in the same folder as `{lead}`, with no copy of your own, so change only what your task names and leave the rest alone. Each change is asked of the user as in a conversation. Your final reply is what `{lead}` receives: say what you changed and what you found. {others}\n\nYour task:\n{task}"
         );
     }
     format!(
-        "You are `{name}`, working in the background for `{lead}` on one part of what the user \
+        "You are `{name}`, working in your team thread for `{lead}` on one part of what the user \
          asked: {title}.\n\n{role}{brief}You can read everything and change nothing: write tools are refused \
          for this session. `{lead}` is not waiting on you turn by turn; your final reply is what \
          it receives, so end with the result — what you found, where, and what it means — in a \
-         few short paragraphs. Use post (it is a reply in your thread) only for something `{lead}` \
+         few short paragraphs. Use post in your thread for anything `{lead}` \
          needs before you finish. When you need an answer from the user, post with @you in the \
          text and say plainly what you need from them: they are notified, and their reply \
          reaches you through read_messages. {others}\n\n\
