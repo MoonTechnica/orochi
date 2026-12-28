@@ -217,40 +217,48 @@ export interface TimelineInput {
 
 export const named = (line: { role?: string | null; who: string }) => line.role || line.who;
 
-/** What the lead said to `name` as it worked, as replies in that member's thread. */
-function asidesTo(name: string, thread: Thread, members: Member[]): Said[] {
-  const asides = asidesOf(thread, members);
-  return thread.items.flatMap((i) =>
-    (asides.get(i.seq)?.to ?? [])
-      .filter((a) => a.whom.includes(lowered(name)))
-      .map((a, n) => ({
-        // Two paragraphs of one message are two lines, each with a key of its own.
-        seq: i.seq + n / 100,
-        kind: 'message',
-        who: 'lead',
-        whom: null,
-        via: 'lead',
-        text: withoutStatus(a.text),
-        at: i.at,
-        role: 'lead',
-        model: i.model,
-        agent: i.agent,
-        provider: i.provider,
-        parent: null,
-        member: name,
-        mentions: a.whom,
-        broadcast: false,
-      })),
-  );
+/** Index once for all members. Number paragraphs separately for each recipient. */
+function addressed(thread: Thread, asides: ReturnType<typeof asidesOf>) {
+  const rows = new Map<string, Said[]>();
+  if (!asides.size) return rows;
+  for (const i of thread.items) {
+    const parts = asides.get(i.seq)?.to;
+    if (!parts) continue;
+    const count = new Map<string, number>();
+    for (const a of parts)
+      for (const name of new Set(a.whom)) {
+        const n = count.get(name) ?? 0;
+        count.set(name, n + 1);
+        let list = rows.get(name);
+        if (!list) rows.set(name, (list = []));
+        list.push({
+          seq: i.seq + n / 100,
+          kind: 'message',
+          who: 'lead',
+          whom: null,
+          via: 'lead',
+          text: withoutStatus(a.text),
+          at: i.at,
+          role: 'lead',
+          model: i.model,
+          agent: i.agent,
+          provider: i.provider,
+          parent: null,
+          member: name,
+          mentions: a.whom,
+          broadcast: false,
+        });
+      }
+  }
+  return rows;
 }
 
-function barFor(name: string, said: Said[], members: Member[], thread: Thread): BarData {
+function barFor(name: string, said: Said[], members: Member[], asides: Said[]): BarData {
   const key = lowered(name);
   const m = members.find((x) => lowered(x.name) === key);
   const rows = said.filter(
     (l) => l.kind === 'message' && lowered(l.member) === key && l.via !== 'handoff',
   );
-  const asides = asidesTo(name, thread, members);
   const faces: BarData['faces'] = [];
   const seen = new Set<string>();
   if (m?.agent) {
@@ -358,7 +366,11 @@ export function buildTimeline(input: TimelineInput): Entry[] {
   const bar = (name: string) => {
     if (barred.has(lowered(name))) return;
     barred.add(lowered(name));
-    push({ type: 'bar', key: `bar-${lowered(name)}`, bar: barFor(name, said, members, thread) });
+    push({
+      type: 'bar',
+      key: `bar-${lowered(name)}`,
+      bar: barFor(name, said, members, directed.get(lowered(name)) ?? []),
+    });
   };
 
   const stream = [...thread.items.map((i) => ({ ...i, k: 'item' as const })), ...spoken].sort(
@@ -370,16 +382,30 @@ export function buildTimeline(input: TimelineInput): Entry[] {
   );
   const reports = reportsOf(thread);
   const asides = asidesOf(thread, members);
+  const directed = addressed(thread, asides);
   const isOwn = turnsOwn(thread);
   let doing: string | null = null;
   let voice: string | null = null;
-  const lastSaid = Math.max(
-    0,
-    ...thread.items.filter((i) => i.kind === 'user_message').map((i) => i.seq),
-  );
-  // A surface is one thing however often it was updated: its newest row is the one drawn.
+  let lastSaid = 0;
   const shownAt = new Map<string, number>();
+  const media = new Map<string, string[]>();
+  const ends = new Map<string, { count: number; at: number }>();
+  const files = new Map<string, number>();
+  for (const f of thread.files) if (f.turn) files.set(f.turn, (files.get(f.turn) ?? 0) + 1);
   for (const item of thread.items) {
+    if (item.kind === 'user_message') lastSaid = Math.max(lastSaid, item.seq);
+    if (item.kind !== 'stage') {
+      const end = ends.get(item.turn);
+      if (end) {
+        end.count++;
+        end.at = item.at;
+      } else ends.set(item.turn, { count: 1, at: item.at });
+    }
+    if (item.kind === 'media' && typeof item.data?.name === 'string' && item.data.name) {
+      let list = media.get(item.turn);
+      if (!list) media.set(item.turn, (list = []));
+      list.push(item.data.name);
+    }
     const surface = surfaceOf(item);
     if (surface) shownAt.set(surface.surfaceId, item.seq);
   }
@@ -607,10 +633,7 @@ export function buildTimeline(input: TimelineInput): Entry[] {
           mentionsYou: false,
           thread: own ? item.member : null,
           // Only what it names, so a picture arriving draws no other post again.
-          shown: thread.items
-            .filter((i) => i.kind === 'media' && i.turn === item.turn)
-            .map((i) => i.data?.name as string | undefined)
-            .filter((name): name is string => Boolean(name && item.text.includes(name))),
+          shown: (media.get(item.turn) ?? []).filter((name) => item.text.includes(name)),
         },
         voice === who && doing === duty && !report,
         `m${item.seq}`,
@@ -638,34 +661,34 @@ export function buildTimeline(input: TimelineInput): Entry[] {
   // Regroup by turn (first appearance orders the turns; untagged entries stay with the turn
   // before them), then put each finished turn's footer under its own entries.
   let carry: string | null = null;
-  const eff = tags.map((t) => (t ? (carry = t) : carry));
-  const order: (string | null)[] = [];
-  for (const t of eff) if (!order.includes(t)) order.push(t);
-  const grouped: Entry[] = [];
+  const turns = new Map<string | null, Entry[]>();
+  out.forEach((entry, i) => {
+    carry = tags[i] || carry;
+    let entries = turns.get(carry);
+    if (!entries) turns.set(carry, (entries = []));
+    entries.push(entry);
+  });
+  out.length = 0;
   const running =
     thread.running_turn !== undefined
       ? thread.running_turn
       : thread.thread.status === 'working'
         ? thread.items.at(-1)?.turn
         : null;
-  for (const id of order) {
-    out.forEach((e, i) => {
-      if (eff[i] === id) grouped.push(e);
-    });
-    const first = id ? turnFirst.get(id) : null;
-    if (!id || !first || id === running) continue;
-    const own = thread.items.filter((i) => i.turn === id && i.kind !== 'stage');
-    if (own.length < 2) continue;
-    grouped.push({
+  for (const [id, entries] of turns) {
+    for (const entry of entries) out.push(entry);
+    if (!id || id === running) continue;
+    const first = turnFirst.get(id);
+    const end = ends.get(id);
+    if (!first || !end || end.count < 2) continue;
+    out.push({
       type: 'foot',
-      key: `ft${id}`,
-      ms: own.at(-1)!.at - first.at,
-      endedAt: own.at(-1)!.at,
-      files: thread.files.filter((f) => f.turn === id).length,
+      key: 'ft' + id,
+      ms: end.at - first.at,
+      endedAt: end.at,
+      files: files.get(id) ?? 0,
     });
   }
-  out.length = 0;
-  out.push(...grouped);
 
   // What waits is read after what is happening: the working line, then the messages behind it.
   const waiting = out.filter((e) => e.type === 'post' && e.voice.queued);
@@ -744,15 +767,38 @@ export type ThreadLine =
   | { type: 'day'; key: string; at: number }
   | { type: 'new'; key: string };
 
-export function buildMemberThread(input: TimelineInput & { name: string }): {
+/** Share the scans of the channel across all of its thread summaries. */
+export function memberIndex({ thread, said, members }: TimelineInput) {
+  function byMember<T extends { member?: string | null }>(rows: T[]) {
+    const result = new Map<string, T[]>();
+    for (const row of rows) {
+      if (!row.member) continue;
+      const key = lowered(row.member);
+      let list = result.get(key);
+      if (!list) result.set(key, (list = []));
+      list.push(row);
+    }
+    return result;
+  }
+  return {
+    items: byMember(thread.items),
+    messages: byMember(said.filter((l) => l.kind === 'message')),
+    directed: addressed(thread, asidesOf(thread, members)),
+  };
+}
+
+export function buildMemberThread(
+  input: TimelineInput & { name: string },
+  index = memberIndex(input),
+): {
   head: BarData;
   lines: ThreadLine[];
 } {
-  const { thread, said, members, name } = input;
+  const { thread, members, name } = input;
   const key = lowered(name);
-  const mine = (row: { member?: string | null }) => lowered(row.member) === key;
-  const messages = said.filter((l) => l.kind === 'message');
-  const handoffs = messages.filter((l) => l.via === 'handoff' && mine(l));
+  const messages = index.messages.get(key) ?? [];
+  const asides = index.directed.get(key) ?? [];
+  const handoffs = messages.filter((l) => l.via === 'handoff');
   const m = members.find((x) => lowered(x.name) === key);
   const lead = leadNow(thread.thread.agents);
   const asVoice = (l: Said, extra: Partial<Voice> = {}): Voice => ({
@@ -795,24 +841,22 @@ export function buildMemberThread(input: TimelineInput & { name: string }): {
 
   type Raw = (Said & { k: 'said' }) | (Said & { k: 'again' }) | (ItemRow & { k: 'item' });
   const raw: Raw[] = [
-    ...messages
-      .filter((l) => mine(l) && l.via !== 'handoff')
-      .map((l) => ({ ...l, k: 'said' as const })),
-    ...asidesTo(name, thread, members).map((l) => ({ ...l, k: 'said' as const })),
+    ...messages.filter((l) => l.via !== 'handoff').map((l) => ({ ...l, k: 'said' as const })),
+    ...asides.map((l) => ({ ...l, member: name, k: 'said' as const })),
     ...handoffs.slice(1).map((l) => ({ ...l, k: 'again' as const })),
-    ...thread.items.filter((i) => mine(i)).map((i) => ({ ...i, k: 'item' as const })),
+    ...(index.items.get(key) ?? []).map((i) => ({ ...i, k: 'item' as const })),
   ].sort((a, b) => (a.at ?? 0) - (b.at ?? 0) || (a.seq ?? 0) - (b.seq ?? 0));
   const items = raw.filter((l): l is ItemRow & { k: 'item' } => l.k === 'item');
   const last = new Set<ItemRow>();
   const liveIds = new Set(members.filter((m) => m.live).map((m) => m.seat_id));
-  items.forEach((item, index) => {
-    if (item.kind !== 'agent_message') return;
-    const after = items
-      .slice(index + 1)
-      .find((x) => x.kind === 'route' || x.kind === 'agent_message');
-    if ((!after || after.kind === 'route') && !(item.seat_id && liveIds.has(item.seat_id)))
-      last.add(item);
-  });
+  let final = true;
+  for (let i = items.length - 1; i >= 0; i--) {
+    const item = items[i]!;
+    if (item.kind === 'route') final = true;
+    if (item.kind !== 'agent_message') continue;
+    if (final && !(item.seat_id && liveIds.has(item.seat_id))) last.add(item);
+    final = false;
+  }
 
   let pending: ItemRow[] = [];
   let routed = false;
@@ -895,7 +939,7 @@ export function buildMemberThread(input: TimelineInput & { name: string }): {
     }
   }
   flush();
-  return { head: barFor(name, said, members, thread), lines };
+  return { head: barFor(name, messages, members, asides), lines };
 }
 
 /** Threads (members) that are running or have something waiting on the person. */

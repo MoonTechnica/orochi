@@ -140,17 +140,22 @@ export function packConversation(
   const calm = settled(data);
   for (const keep of KEEP_ITEMS) {
     const items = keep === Infinity ? calm.thread.items : calm.thread.items.slice(-keep);
-    const turns = new Set(items.map((item) => item.turn));
+    // A large log can exceed the cache budget in text alone. Avoid a
+    // multi-megabyte stringify on the UI thread when it cannot possibly fit.
+    let chars = 0;
+    for (const item of items) {
+      chars += item.text?.length ?? 0;
+      if (chars > limit) break;
+    }
+    if (chars > limit) continue;
+    const turns = keep === Infinity ? null : new Set(items.map((item) => item.turn));
     const text = JSON.stringify({
       v: VERSION,
       at: now,
       thread: {
         ...calm.thread,
         items,
-        files:
-          keep === Infinity
-            ? calm.thread.files
-            : calm.thread.files.filter((f) => turns.has(f.turn)),
+        files: !turns ? calm.thread.files : calm.thread.files.filter((f) => turns.has(f.turn)),
       },
       said: keep === Infinity ? calm.said : calm.said.slice(-keep),
       members: calm.members,

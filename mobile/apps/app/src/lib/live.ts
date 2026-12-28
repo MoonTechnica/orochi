@@ -1,4 +1,5 @@
-import { hasPage } from '@orochi/core';
+import { useVisibleScreen } from '../state/visible';
+import { hasPage, retainSnapshot } from '@orochi/core';
 import { Alert } from 'react-native';
 import { usePrefs } from '../state/prefs';
 import { useHiddenPages } from '../state/tabs';
@@ -17,17 +18,21 @@ const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
  *  what is read, so a different conversation starts afresh. */
 function usePoll<T>(key: string | null, read: () => Promise<T>, every: number): T | null {
   const [value, setValue] = useState<T | null>(null);
+  const visible = useVisibleScreen();
   const reader = useRef(read);
   reader.current = read;
   useEffect(() => {
     setValue(null);
-    if (key === null) return;
+  }, [key]);
+  useEffect(() => {
+    if (!visible || key === null) return;
     let alive = true;
     (async () => {
       while (alive) {
         try {
           const next = await reader.current();
-          if (alive) setValue(next);
+          if (alive)
+            setValue((old) => (key.startsWith('sims:') ? retainSnapshot(old, next) : next));
         } catch {
           /* the desktop may be older or asleep: the next round says */
         }
@@ -37,7 +42,7 @@ function usePoll<T>(key: string | null, read: () => Promise<T>, every: number): 
     return () => {
       alive = false;
     };
-  }, [key, every]);
+  }, [key, every, visible]);
   return value;
 }
 
@@ -123,12 +128,13 @@ export function useSimulators(thread: string, every = 4000, enabled = true) {
 /** The newest frame of an agent's page, as a data address, and its width / height. */
 export function useBrowserFrame(agent: string | null, width: number, height: number, every = 150) {
   const { api } = useSession();
+  const visible = useVisibleScreen();
   const [frame, setFrame] = useState<{ uri: string; ratio: number } | null>(null);
   const size = useRef({ width, height });
   size.current = { width, height };
   useEffect(() => {
     setFrame(null);
-    if (!api || !agent) return;
+    if (!visible || !api || !agent) return;
     let alive = true;
     let since: number | null = null;
     (async () => {
@@ -154,17 +160,18 @@ export function useBrowserFrame(agent: string | null, width: number, height: num
       alive = false;
       api.agentUnwatch(agent).catch(() => {});
     };
-  }, [api, agent, every]);
+  }, [api, agent, every, visible]);
   return frame;
 }
 
 /** Screenshots of a simulator, one as soon as the last arrived, at most every `every` ms. */
 export function useSimulatorFrame(device: string | null, every = 300) {
   const { api } = useSession();
+  const visible = useVisibleScreen();
   const [image, setImage] = useState<string | null>(null);
   useEffect(() => {
     setImage(null);
-    if (!api || !device) return;
+    if (!visible || !api || !device) return;
     let alive = true;
     (async () => {
       while (alive) {
@@ -180,7 +187,7 @@ export function useSimulatorFrame(device: string | null, every = 300) {
     return () => {
       alive = false;
     };
-  }, [api, device, every]);
+  }, [api, device, every, visible]);
   return image;
 }
 

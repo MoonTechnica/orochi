@@ -334,3 +334,40 @@ it('shows the project handoff after the assistant turn ends', () => {
     thread: 'assigned-thread',
   });
 });
+
+it('groups turns and summarizes many members without a full scan per turn or member', () => {
+  const f = input();
+  const members = Array.from({ length: 24 }, (_, n) => ({
+    ...f.members[n % 2],
+    name: 'helper-' + n,
+  }));
+  const items = Array.from({ length: 14 * 60 }, (_, n) => ({
+    ...f.thread.items[n % 14],
+    seq: n + 1,
+    turn: 'turn-' + Math.floor(n / 14),
+    at: 1000 + n,
+    member: n % 14 > 8 ? members[Math.floor(n / 14) % members.length]!.name : null,
+  }));
+  // Count reads instead of asserting a machine-specific wall-clock threshold.
+  let reads = 0;
+  const tracked = new Proxy(items, {
+    get(target, key, receiver) {
+      if (typeof key === 'string' && /^\d+$/.test(key)) reads++;
+      return Reflect.get(target, key, receiver);
+    },
+  });
+  const next = { ...f, thread: { ...f.thread, items: tracked }, members };
+  const all = summarizeThreads(next);
+  expect(reads).toBeLessThan(items.length * 6);
+  expect(all.length).toBeGreaterThanOrEqual(members.length);
+  for (const row of all) {
+    const { lines } = buildMemberThread({ ...next, name: row.name });
+    expect(row.replies).toBe(lines.filter((l) => l.type === 'post').length);
+  }
+  reads = 0;
+  const entries = buildTimeline(next);
+  expect(reads).toBeLessThan(items.length * 16);
+  const feet = entries.filter((e) => e.type === 'foot');
+  expect(feet.length).toBeGreaterThan(1);
+  expect(new Set(feet.map((e) => e.key)).size).toBe(feet.length);
+});

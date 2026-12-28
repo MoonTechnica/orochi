@@ -6,8 +6,9 @@ use anyhow::Result;
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
-    collections::{HashMap, VecDeque, hash_map::DefaultHasher},
+    collections::{BTreeMap, VecDeque, hash_map::DefaultHasher},
     hash::{Hash, Hasher},
+    sync::Arc,
 };
 
 /// What a folded row shows of a call. The rest is `item`, asked for when the row is opened.
@@ -17,9 +18,11 @@ const LABEL_CHARS: usize = 400;
 const VERSIONS: usize = 32;
 
 struct Version {
+    cursor: i64,
     thread: String,
     id: String,
-    items: HashMap<i64, u64>,
+    items: Arc<BTreeMap<i64, u64>>,
+    item_digest: u64,
     said: Vec<u64>,
     seats: u64,
     files: u64,
@@ -64,32 +67,8 @@ pub fn undrawn(kind: &str, data: &mut Value) {
     }
 }
 
-/// An item without what no phone draws: a call's raw input and output (its text and detail are
-/// drawn), and the list of an agent's own commands.
-fn slim(item: &mut Value) {
-    let kind = item["kind"].as_str().unwrap_or_default().to_owned();
-    undrawn(&kind, &mut item["data"]);
-    if !matches!(kind.as_str(), "tool_call" | "thought") {
-        return;
-    }
-    let mut clipped = false;
-    if let Some(Value::String(text)) = item.get_mut("text") {
-        clipped |= clip(text, OUTPUT_CHARS);
-    }
-    if let Some(Value::Object(data)) = item.get_mut("data") {
-        for key in ["title", "detail"] {
-            if let Some(Value::String(text)) = data.get_mut(key) {
-                clipped |= clip(text, LABEL_CHARS);
-            }
-        }
-    }
-    if clipped {
-        item["clipped"] = json!(true);
-    }
-}
-
-/// The same for the window, which keeps every row of the conversations it has open: a long one
-/// was 30 MB of tool output nobody had unfolded, and the page held it more than once.
+/// Clip before serialization for both the phone and the window. A long
+/// conversation can hold 30 MB of tool output nobody has unfolded.
 pub fn beginning(item: &mut orochi::activity::ItemRow) {
     if let Some(data) = &mut item.data {
         undrawn(&item.kind, data);
@@ -118,35 +97,73 @@ fn hash(value: &impl Serialize) -> Result<u64> {
 /// The conversation, or what changed in it since `have`. `base` names the version the answer
 /// builds on; without one it is the whole. A part that did not change is null.
 pub fn read(client: &Client, told: &mut Told, id: &str, have: Option<&str>) -> Result<Value> {
-    let Some(thread) = client.thread(id)? else {
+    let base = have.and_then(|have| told.0.iter().find(|v| v.thread == id && v.id == have));
+    // Use the same transactional change feed as the window. A missing row has
+    // no payload in that feed, so reconcile counts before reusing any hashes.
+    let Some(mut update) = client.thread_since(id, base.map(|b| b.cursor))? else {
         return Ok(Value::Null);
     };
+    if let Some(prior) = base.filter(|_| update.base.is_some()) {
+        let added = update
+            .thread
+            .items
+            .iter()
+            .filter(|i| !prior.items.contains_key(&i.seq))
+            .count();
+        if prior.items.len() + added != update.count as usize {
+            let Some(all) = client.thread_since(id, None)? else {
+                return Ok(Value::Null);
+            };
+            update = all;
+        }
+    }
+    // An unchanged poll shares both the index and its digest with the previous read.
+    let delta = base.filter(|_| update.base.is_some());
+    let mut hashes = delta.map(|v| Arc::clone(&v.items)).unwrap_or_default();
+    let thread = update.thread;
     let said = client.room(id)?;
     let members = client.members(id)?;
-    let mut items = Vec::with_capacity(thread.items.len());
-    for item in &thread.items {
+    let mut changed = Vec::new();
+    for item in thread.items {
+        let seq = item.seq;
+        let clipped = item.clipped.is_some();
         let mut value = serde_json::to_value(item)?;
-        slim(&mut value);
-        items.push((item.seq, hash(&value)?, value));
+        if clipped {
+            value["clipped"] = json!(true);
+        }
+        let digest = hash(&value)?;
+        if hashes.get(&seq) != Some(&digest) {
+            Arc::make_mut(&mut hashes).insert(seq, digest);
+        }
+        if base.is_none_or(|b| b.items.get(&seq) != Some(&digest)) {
+            changed.push(value);
+        }
     }
+    let item_digest = if let Some(v) = delta.filter(|v| Arc::ptr_eq(&v.items, &hashes)) {
+        v.item_digest
+    } else {
+        let mut hasher = DefaultHasher::new();
+        hashes.hash(&mut hasher);
+        hasher.finish()
+    };
     let mut now = Version {
+        item_digest,
+        cursor: update.cursor,
         thread: id.to_owned(),
         id: String::new(),
-        items: items.iter().map(|(seq, hash, _)| (*seq, *hash)).collect(),
+        items: hashes,
         said: said.iter().map(hash).collect::<Result<_>>()?,
         seats: hash(&thread.seats)?,
         files: hash(&thread.files)?,
         members: hash(&members)?,
     };
     let mut hasher = DefaultHasher::new();
-    items
-        .iter()
-        .for_each(|(seq, h, _)| (seq, h).hash(&mut hasher));
+    now.item_digest.hash(&mut hasher);
     (&now.said, now.seats, now.files, now.members).hash(&mut hasher);
     now.id = format!("{:016x}", hasher.finish());
 
-    let base = have.and_then(|have| told.0.iter().find(|v| v.thread == id && v.id == have));
     let gone: Vec<i64> = base
+        .filter(|_| delta.is_none())
         .iter()
         .flat_map(|b| b.items.keys())
         .filter(|seq| !now.items.contains_key(seq))
@@ -159,11 +176,6 @@ pub fn read(client: &Client, told: &mut Told, id: &str, have: Option<&str>) -> R
             .take_while(|(a, b)| a == b)
             .count()
     });
-    let changed: Vec<Value> = items
-        .into_iter()
-        .filter(|(seq, hash, _)| base.is_none_or(|b| b.items.get(seq) != Some(hash)))
-        .map(|(_, _, value)| value)
-        .collect();
     let answer = json!({
         "version": now.id,
         "base": base.map(|b| &b.id),

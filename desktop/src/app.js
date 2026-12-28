@@ -4290,10 +4290,23 @@ function drawTimelineIn(host, thread, said) {
     typed.some((i) => i.text?.trim() === item.text?.trim() && Math.abs((i.at ?? 0) - (item.at ?? 0)) < 120000);
   let voice = null;
   const turns = new Map();
-  const lastSaid = Math.max(0, ...thread.items.filter((i) => i.kind === "user_message").map((i) => i.seq));
-  // A surface is one thing however often it was updated: its newest row is the one drawn.
+  let lastSaid = 0;
   const surfaceAt = new Map();
+  const mediaByTurn = new Map();
+  const workByTurn = new Map();
+  const filesByTurn = new Map();
+  for (const file of thread.files) filesByTurn.set(file.turn, (filesByTurn.get(file.turn) || 0) + 1);
   for (const one of thread.items) {
+    if (one.kind === "user_message") lastSaid = Math.max(lastSaid, one.seq);
+    if (one.kind === "media" && one.data?.name) {
+      if (!mediaByTurn.has(one.turn)) mediaByTurn.set(one.turn, []);
+      mediaByTurn.get(one.turn).push(one.data.name);
+    }
+    if (isOwn(one) && one.kind !== "stage" &&
+      !(one.lane == null && (one.kind === "note" || one.kind === "unavailable"))) {
+      if (!workByTurn.has(one.turn)) workByTurn.set(one.turn, []);
+      workByTurn.get(one.turn).push(one);
+    }
     if (one.kind === "surface" && one.data?.surfaceId) surfaceAt.set(one.data.surfaceId, one.seq);
   }
   for (const item of stream) {
@@ -4469,7 +4482,7 @@ function drawTimelineIn(host, thread, said) {
           who, duty: work, model: item.model, at: item.at, text: report ? brief(withoutStatus(item.text)) : withoutStatus(split?.rest || item.text),
           agent: item.agent, provider: item.provider, openMember: report && item.member,
           // Only what it names: a picture arriving is no reason to draw the turn's other posts again.
-          shown: thread.items.filter((i) => i.kind === "media" && i.turn === item.turn && i.data?.name && item.text.includes(i.data.name)).map((i) => i.data.name),
+          shown: (mediaByTurn.get(item.turn) || []).filter((name) => item.text.includes(name)),
         },
         voice === who && doing === work && !report,
       );
@@ -4502,8 +4515,7 @@ function drawTimelineIn(host, thread, said) {
   for (const [id, node] of turns) {
     if (id === running) continue;
     // A member continued later sits under the turn it first ran in; its work is not that turn's.
-    const own = thread.items.filter((i) => i.turn === id && isOwn(i) &&
-      i.kind !== "stage" && !(i.lane == null && (i.kind === "note" || i.kind === "unavailable")));
+    const own = workByTurn.get(id) || [];
     if (own.length < 2) continue;
     const first = own[0].at;
     const last = own.at(-1).at;
@@ -4515,7 +4527,7 @@ function drawTimelineIn(host, thread, said) {
     const waitedFor = waited ? ` · ${t("waited")} ${span(waited)}` : "";
     const finish = logins.turns.has(id) ? hhmm(last) : `${t("done")} ${hhmm(last)}`;
     const worked = `${t("Worked for")} ${span(last - first - waited)}${waitedFor} · ${finish}`;
-    const files = thread.files.filter((f) => f.turn === id).length;
+    const files = filesByTurn.get(id) || 0;
     const context = own.filter((i) => i.kind === "context").at(-1)?.data;
     node.append(drawnFrom(`foot\n${id}`, [worked, files, context], () => turnFoot(worked, files, context)));
   }
@@ -8700,11 +8712,14 @@ function drawMemberIn(host, thread, { name, key, mine, m, said, team, stick }) {
   const liveIds = new Set(state.live.filter((s) => s.thread_id === thread.thread.id).map((s) => s.seat_id));
   const lastMessage = new Set();
   // The last thing each seat said is its report: the one before the next seat begins.
-  items.forEach((item, index) => {
-    if (item.kind !== "agent_message") return;
-    const after = items.slice(index + 1).find((x) => x.kind === "route" || x.kind === "agent_message");
-    if ((!after || after.kind === "route") && !liveIds.has(item.seat_id)) lastMessage.add(item);
-  });
+  let finalMessage = true;
+  for (let i = items.length - 1; i >= 0; i--) {
+    const item = items[i];
+    if (item.kind === "route") finalMessage = true;
+    if (item.kind !== "agent_message") continue;
+    if (finalMessage && !liveIds.has(item.seat_id)) lastMessage.add(item);
+    finalMessage = false;
+  }
   const body = frame("lines", "thread-lines");
   let folds = 0;
   const divider = (line, words) => drawnFrom(`divider\n${line.seq}`, words, () => text("div", "thread-divider", words));

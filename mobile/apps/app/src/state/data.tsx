@@ -19,8 +19,9 @@ import type {
   ResidentRow,
   ServerEvent,
 } from '@orochi/protocol';
-import { packLastKnown, unpackLastKnown } from '@orochi/core';
+import { retainSnapshot, packLastKnown, unpackLastKnown } from '@orochi/core';
 import { readLastKnown, writeLastKnown } from '../lib/cache';
+import { useVisibleScreen } from './visible';
 import { useSession } from './session';
 
 interface DataValue {
@@ -61,9 +62,9 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
   const [staleSince, setStaleSince] = useState<number | null>(null);
   const [seenAt, setSeenAt] = useState<number | null>(null);
   const answered = useRef(false);
-  const keep = useRef<{ timer: ReturnType<typeof setTimeout> | null; text: string | null }>({
+  const keep = useRef<{ timer: ReturnType<typeof setTimeout> | null; write: (() => void) | null }>({
     timer: null,
-    text: null,
+    write: null,
   });
   const [error, setError] = useState<string | null>(null);
   const listeners = useRef(new Set<(ids: string[]) => void>());
@@ -83,6 +84,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     listeners.current.forEach((notify) => notify([]));
   }, [repair, stream, error]);
 
+  const lastSeen = useRef(0);
   const refresh = useCallback((): Promise<void> => {
     if (!api || repair) return Promise.resolve();
     if (pendingRead.current) return pendingRead.current;
@@ -114,20 +116,28 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
         api.sidebar(),
         (value) => {
           answered.current = true;
-          setProjects(value);
+          setProjects((old) => retainSnapshot(old, value));
           setLoaded(true);
           setStaleSince(null);
-          setSeenAt(Date.now());
+          const now = Date.now();
+          if (now - lastSeen.current >= 15000) {
+            lastSeen.current = now;
+            setSeenAt(now);
+          }
           setError(null);
         },
         (e) => setError(String(e?.message ?? e)),
       ),
-      read(api.openPrompts(), setPrompts, () => setPrompts([])),
-      read(api.mentions(), setMentions),
-      read(api.liveSeats(), setSeats),
-      read(api.liveTasks(), setTasks),
+      read(
+        api.openPrompts(),
+        (rows) => setPrompts((old) => retainSnapshot(old, rows)),
+        () => setPrompts([]),
+      ),
+      read(api.mentions(), (rows) => setMentions((old) => retainSnapshot(old, rows))),
+      read(api.liveSeats(), (rows) => setSeats((old) => retainSnapshot(old, rows))),
+      read(api.liveTasks(), (rows) => setTasks((old) => retainSnapshot(old, rows))),
       read(api.residents(), (value) => {
-        if (Array.isArray(value)) setResidents(value);
+        if (Array.isArray(value)) setResidents((old) => retainSnapshot(old, value));
       }),
     ])
       .then(() => {})
@@ -142,6 +152,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     setLoaded(false);
     setError(null);
     answered.current = false;
+    lastSeen.current = 0;
     void refresh();
     return () => {
       generation.current++;
@@ -151,10 +162,14 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     if (!key || repair || !loaded || error || !seenAt) return;
-    keep.current.text = packLastKnown({ projects, residents, mentions }, seenAt);
+    keep.current.write = () => {
+      const text = packLastKnown({ projects, residents, mentions }, seenAt);
+      if (text) void writeLastKnown(key, text);
+    };
     keep.current.timer ??= setTimeout(() => {
       keep.current.timer = null;
-      if (keep.current.text) void writeLastKnown(key, keep.current.text);
+      keep.current.write?.();
+      keep.current.write = null;
     }, 3000);
   }, [key, repair, loaded, error, seenAt, projects, residents, mentions]);
 
@@ -163,6 +178,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     if (!key || repair) return;
     let live = true;
     readLastKnown(key).then((raw) => {
+      if (!live || answered.current) return;
       const last = unpackLastKnown(raw);
       if (!live || !last || answered.current) return;
       setProjects(last.projects);
@@ -176,7 +192,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
       live = false;
       if (pending.timer) clearTimeout(pending.timer);
       pending.timer = null;
-      pending.text = null;
+      pending.write = null;
     };
   }, [key, repair]);
 
@@ -198,12 +214,15 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
       }
       void refresh();
     };
+    let requestedAt = 0;
     const soon = (ids: string[]) => {
+      requestedAt = generation.current;
       listeners.current.forEach((l) => l(ids));
       if (timer) return;
       timer = setTimeout(() => {
         timer = null;
-        void update();
+        // A manual refresh started after the last notification already covers it.
+        if (requestedAt === generation.current) void update();
       }, 250);
     };
     const sub = client.subscribe(
@@ -302,4 +321,40 @@ export function useData(): DataValue {
   const v = useContext(Ctx);
   if (!v) throw new Error('DataProvider missing');
   return v;
+}
+
+/** Collapse bursts while a read is in flight, retaining one trailing refresh. */
+export function useThreadRefresh(id: string, load: () => Promise<unknown>) {
+  const { onChanged } = useData();
+  const visible = useVisibleScreen();
+  useEffect(() => {
+    if (!visible) return;
+    let live = true,
+      busy = false,
+      again = false;
+    const read = async () => {
+      if (busy) {
+        again = true;
+        return;
+      }
+      busy = true;
+      try {
+        await load();
+      } finally {
+        busy = false;
+        if (live && again) {
+          again = false;
+          void read();
+        }
+      }
+    };
+    void read();
+    const off = onChanged((ids) => {
+      if (!ids.length || ids.includes(id)) void read();
+    });
+    return () => {
+      live = false;
+      off();
+    };
+  }, [visible, id, onChanged, load]);
 }

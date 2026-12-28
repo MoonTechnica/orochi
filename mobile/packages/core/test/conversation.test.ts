@@ -52,6 +52,30 @@ describe('a conversation kept up with by what changed', () => {
     expect(next.members).toBe(first.members);
   });
 
+  it('skips identical snapshots but notices header-only changes with the same version', () => {
+    const held = applyUpdate(null, whole())!;
+    const empty = whole({
+      base: 'v1',
+      items: [],
+      said_kept: 2,
+      said: [],
+      seats: null,
+      files: null,
+      members: null,
+    });
+    expect(applyUpdate(held, empty)!.thread).toBe(held.thread);
+    for (const change of [
+      { running_turn: 't2' },
+      { level: 'full' },
+      { thread: { ...empty.thread, unread: 1 } },
+    ]) {
+      expect(applyUpdate(held, { ...empty, ...change })!.thread).not.toBe(held.thread);
+    }
+    const appended = applyUpdate(held, { ...empty, items: [item(4, 'new'), item(5)] })!;
+    expect(appended.thread.items.map((i) => i.text)).toEqual(['t1', 't2', 'new', 't5']);
+    expect(held.thread.items.at(-1)?.text).toBe('t4');
+  });
+
   it('keeps the very same lists when only the row changed', () => {
     const first = applyUpdate(null, whole())!;
     const next = applyUpdate(
