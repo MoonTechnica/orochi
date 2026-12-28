@@ -351,10 +351,11 @@ function MemberBody({ data }: { data: ThreadData }) {
             setAlso(false);
             setLastRead(null);
             stick.current = true;
-            await Promise.all([
-              api!.ensureHost(id).catch(() => {}),
-              api!.seeMentions(id).then(() => data.reload()),
-            ]);
+            void api!.ensureHost(id).catch(() => {});
+            void api!
+              .seeMentions(id)
+              .catch(() => {})
+              .then(() => data.reload());
           }}
         />
       )}
