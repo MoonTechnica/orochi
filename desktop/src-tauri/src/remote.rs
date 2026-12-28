@@ -102,6 +102,7 @@ const WRITES: &[&str] = &[
     "task_ask",
     "send",
     "keep_upload",
+    "reply",
     "say",
     "answer",
     "interrupt",
@@ -1582,6 +1583,7 @@ fn call(
             let files = uploads(client, &thread, args)?;
             value(client.send_with(&thread, &text(args, "text")?, &files))
         }
+        "reply" => value(client.reply(&thread()?, &text(args, "root")?, &text(args, "text")?)),
         "say" => {
             let thread = thread()?;
             let files = uploads(client, &thread, args)?;

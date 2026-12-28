@@ -3,6 +3,7 @@ import type { ItemRow, SeatRow } from '@orochi/protocol';
 import {
   appLink,
   buildMemberThread,
+  messageLines,
   buildTimeline,
   activeMembers,
   memberState,
@@ -590,4 +591,19 @@ describe('what the lead says to a member as it works', () => {
     const running = { ...data, thread: { ...thread, running_turn: base.turn } };
     expect(texts(buildTimeline(running))).not.toContain('@reviewer last words');
   });
+});
+
+it('separates replies to two different messages by the same user', () => {
+  const data = structuredClone(input());
+  const first = data.thread.items.find((i: ItemRow) => i.kind === 'user_message')!;
+  const root = 'i:' + first.seq;
+  data.thread.items.push(
+    { ...first, seq: 99871, text: 'reply A', reply_root: root },
+    { ...first, seq: 99872, text: 'reply B', reply_root: 'i:99870' },
+  );
+  const posts = buildTimeline(data).filter((e) => e.type === 'post');
+  expect(posts.some((e) => e.voice.text === 'reply A')).toBe(false);
+  expect(posts.find((e) => e.voice.root === root)?.voice.replyCount).toBe(1);
+  const lines = messageLines(data, root);
+  expect(lines.map((l) => 'voice' in l && l.voice.text)).toEqual([first.text, 'reply A']);
 });

@@ -699,6 +699,15 @@ fn chatter(open: State<'_, Open>, since: i64) -> Result<Vec<orochi_desktop::view
 /// Leaves a note in the room. It reaches the agents when they next read their messages; with
 /// a `member` it is a reply in that member's thread, and a mention reaches whoever it names.
 #[tauri::command(async)]
+fn reply(open: State<'_, Open>, thread: String, root: String, text: String) -> Result<(), String> {
+    open.0
+        .lock()
+        .unwrap()
+        .reply(&thread, &root, &text)
+        .map_err(fail)
+}
+
+#[tauri::command(async)]
 fn say(
     open: State<'_, Open>,
     thread: String,
@@ -2962,6 +2971,7 @@ fn main() {
             watch,
             room,
             chatter,
+            reply,
             say,
             agents,
             refresh_quota,

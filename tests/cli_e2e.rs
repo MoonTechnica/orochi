@@ -8645,3 +8645,85 @@ fn the_persistent_level_wakes_the_lead_until_its_plan_is_done() {
 fn profile_from(text: &str) -> orochi::profiles::Profile {
     toml::from_str(text).unwrap()
 }
+
+#[test]
+fn message_replies_return_to_the_selected_post_and_original_speaker() {
+    let mut w = Workspace::new();
+    w.config.mailbox.enabled = true;
+    w.config.activity.host_idle_secs = 60;
+    for (key, value) in [
+        ("MOCK_BEHAVIOR", "delegate"),
+        ("MOCK_HELPERS", "spec:Research the API"),
+    ] {
+        w.config.agents[0].env.insert(key.into(), value.into());
+    }
+    let thread = thread_in(&w);
+    success(&w.run(&["threads", "send", &thread, "Find out how the API is wired"]));
+    let db = orochi::activity::Activity::open(&w.dir.path().join("data"), 30).unwrap();
+    let items = || db.thread(&thread).unwrap().unwrap().items;
+    until("member and lead must both speak", || {
+        let rows = items();
+        [Some("spec"), None].into_iter().all(|member| {
+            rows.iter()
+                .any(|r| r.kind == "agent_message" && r.member.as_deref() == member)
+        })
+    });
+    for (member, body) in [
+        (Some("spec"), "look at code 418"),
+        (None, "explain the verdict"),
+    ] {
+        let rows = items();
+        let parent = rows
+            .iter()
+            .find(|r| {
+                r.kind == "agent_message" && r.member.as_deref() == member && r.reply_root.is_none()
+            })
+            .unwrap();
+        let root = format!("i:{}", parent.seq);
+        db.reply_to_message(&thread, &root, body).unwrap();
+        until("speaker did not answer under its own post", || {
+            items().iter().any(|r| {
+                r.kind == "agent_message"
+                    && r.reply_root.as_deref() == Some(&root)
+                    && r.member.as_deref() == member
+            })
+        });
+        if member.is_some() {
+            let prompt =
+                std::fs::read_to_string(w.dir.path().join("repo/helper-spec.txt")).unwrap();
+            assert!(
+                prompt.contains(body) && prompt.contains(&parent.text),
+                "{prompt}"
+            );
+        }
+    }
+    let before = items();
+    let parent = before
+        .iter()
+        .find(|i| i.kind == "agent_message" && i.member.as_deref() == Some("spec"))
+        .unwrap();
+    let seq = before.last().unwrap().seq;
+    db.reply_to_message(
+        &thread,
+        &format!("i:{}", parent.seq),
+        "share the decision with the team",
+    )
+    .unwrap();
+    until(
+        "the member could not move a team decision to the channel",
+        || {
+            let view = db.thread(&thread).unwrap().unwrap();
+            view.items.iter().any(|i| {
+                i.seq > seq
+                    && i.kind == "agent_message"
+                    && i.member.as_deref() == Some("spec")
+                    && i.reply_root.is_none()
+                    && view.seats.iter().any(|s| {
+                        Some(&s.seat_id) == i.seat_id.as_ref()
+                            && s.origin.as_deref() == Some("user-channel")
+                    })
+            })
+        },
+    );
+    success(&w.run(&["threads", "stop", &thread]));
+}

@@ -263,7 +263,8 @@ fn mcp_server_exposes_the_mailbox_tools_to_one_peer() {
             "react",
             "list_artifacts",
             "read_artifact",
-            "save_artifact"
+            "save_artifact",
+            "reply_in_channel"
         ]
     );
     let (error, peers) = server.tool("list_peers", json!({}));
@@ -3757,4 +3758,53 @@ fn another_conversations_assignment_does_not_capture_a_followup() {
         assert!(messages.iter().any(|p| p.id == here.id));
         assert!(!messages.iter().any(|p| p.id == elsewhere.id));
     }
+}
+
+#[test]
+fn a_message_reply_uses_the_sender_not_the_thread_owner_or_mentions() {
+    let t = team();
+    let m = &t.mailbox;
+    let parent = m
+        .post(
+            &t.reviewer,
+            "@implementer review the output",
+            Some("implementer"),
+            true,
+        )
+        .unwrap();
+    let root = format!("m:{}", parent.id);
+    t.activity
+        .reply_to_message(&t.thread, &root, "@implementer is this right?")
+        .unwrap();
+    let notes = t.activity.unheard_notes(&t.thread).unwrap();
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].1, "reviewer");
+    assert!(!notes[0].3);
+    assert_eq!(
+        t.activity.note_root(notes[0].0).unwrap().as_deref(),
+        Some(root.as_str())
+    );
+    assert!(
+        t.activity
+            .reply_to_message(&t.thread, &format!("m:{}", notes[0].0), "nested")
+            .is_err()
+    );
+    assert!(t.activity.reply_to_message(&t.thread, &root, " ").is_err());
+    let other = t
+        .activity
+        .create_thread(
+            "room",
+            t._dir.path(),
+            None,
+            "repo",
+            orochi::activity::Origin::Console,
+            &orochi::types::Overrides::default(),
+            "ask",
+        )
+        .unwrap();
+    assert!(
+        t.activity
+            .reply_to_message(&other, &root, "wrong conversation")
+            .is_err()
+    );
 }

@@ -1040,7 +1040,7 @@ fn prompt(
         "Never start another agent or another Orochi."
     };
     let others = format!(
-        "{others} Keep work updates and replies in your chat thread. Use post with thread set to `{name}` for material progress or blockers, and read_thread for earlier context. Read direct replies with read_messages. Only use also_channel for decisions affecting the team. Do not repost the final report."
+        "{others} Prefer your thread for related updates and follow-ups. Start new topics or team-wide decisions in the main chat with post(thread=channel). Use post with thread set to `{name}` for material progress or blockers, and read_thread for earlier context. Read direct replies with read_messages. Only use also_channel for decisions affecting the team. Do not repost the final report."
     );
     if post.check {
         return format!(
@@ -1057,7 +1057,7 @@ fn prompt(
             (None, false) => "You have read-only access.".to_owned(),
         };
         return format!(
-            "You are `{name}`. The user wrote this to you directly, as in a chat: answer it yourself, speaking to the user, and do what it asks. Your final reply is your answer and the user reads it where they wrote to you; `{lead}` does not relay it, so do not write about yourself in the third person or report to anyone else. {access}\n\n{role}{brief}{others}\n\nThe message:\n{task}"
+            "You are `{name}`. The user wrote this to you directly, as in a chat: answer it yourself, speaking to the user, and do what it asks. Your answer goes where the user wrote by default. For an independent topic or team decision, use the main chat as appropriate; `{lead}` does not relay it, so do not write about yourself in the third person or report to anyone else. {access}\n\n{role}{brief}{others}\n\nThe message:\n{task}"
         );
     }
     let brief = format!(

@@ -85,6 +85,7 @@ def mailbox_tools():
     sublead = ["start_agent", "finish_workspace", "start_team"]
     if names[:1] == ["list_peers"]:
         assert names[4:10] == ["post", "read_channel", "read_thread", "share_file", "show", "react"], names
+        assert names.pop(13) == "reply_in_channel"
         assert names[10:13] == ["list_artifacts", "read_artifact", "save_artifact"], names
     team = ["list_work", "stop_agent"]
     link = ["list_projects", "message_project"]
@@ -674,6 +675,10 @@ def delegate(request):
         name = re.search(r"You are `([a-z0-9-]+)`", text)[1]
         (root / f"helper-{name}.txt").write_text(text)
         if direct:
+            if "User reply: share the decision with the team" in text:
+                proc, tool = mailbox_tools()
+                tool("reply_in_channel")
+                proc.terminate()
             # A member the person spoke to answers them, in its own words.
             time.sleep(0.3)
             send({"method": "session/update", "params": {"sessionId": session, "update": {

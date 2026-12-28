@@ -17,6 +17,7 @@ pub mod board;
 mod development;
 pub mod names;
 pub mod reactions;
+mod replies;
 pub use board::{Board, Task, Ticket};
 pub use development::{DevelopmentTeam, TeamRoute};
 pub mod recorder;
@@ -587,6 +588,8 @@ pub struct ProjectRow {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ItemRow {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_root: Option<String>,
     pub seq: i64,
     pub turn: String,
     pub turn_ordinal: i64,
@@ -1774,7 +1777,11 @@ impl Activity {
                 "SELECT seq, turn_id, turn_ordinal, lane, role, agent, model, kind, status,
                         text, data, truncated, patches, created_at,
                         (SELECT a.outcome FROM attempts a WHERE a.id=attempt_id), turn_origin,
-                        provider, key, member, seat_id
+                        provider, key, member, seat_id,
+                        CASE WHEN kind='agent_message' AND seq >
+                             (SELECT channel_after FROM seats WHERE id=v_timeline.seat_id)
+                        THEN NULL ELSE COALESCE((SELECT reply_root FROM seats WHERE id=v_timeline.seat_id),
+                             (SELECT reply_root FROM turns WHERE id=v_timeline.turn_id)) END
                  FROM v_timeline WHERE thread_id=?1 {} ORDER BY seq",
                 match since {
                     Some(_) => format!("AND seq IN ({CHANGED_ITEMS})"),
@@ -1808,6 +1815,7 @@ impl Activity {
                     key: r.get(17)?,
                     member: r.get(18)?,
                     seat_id: r.get(19)?,
+                    reply_root: r.get(20)?,
                     clipped: None,
                 })
             })?
@@ -4564,6 +4572,10 @@ const ADDED: &[(&str, &str, &str)] = &[
     ("seats", "member", "TEXT"),
     ("seats", "continues", "TEXT"),
     ("seats", "continuation", "TEXT"),
+    ("messages", "reply_root", "TEXT"),
+    ("turns", "reply_root", "TEXT"),
+    ("seats", "reply_root", "TEXT"),
+    ("seats", "channel_after", "INTEGER"),
     ("messages", "parent", "INTEGER"),
     ("messages", "member", "TEXT"),
     ("messages", "mentions", "TEXT"),

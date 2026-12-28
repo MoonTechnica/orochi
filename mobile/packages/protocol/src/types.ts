@@ -90,6 +90,7 @@ export interface ProjectRow {
 }
 
 export interface ItemRow {
+  reply_root?: string | null;
   seq: number;
   turn: string;
   turn_ordinal: number;
@@ -187,6 +188,7 @@ export interface Thread {
 
 /** One line in the room (view.rs `Said`). */
 export interface Said {
+  reply_root?: string | null;
   seq: number;
   kind: string;
   who: string;

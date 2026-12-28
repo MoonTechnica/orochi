@@ -108,6 +108,8 @@ export const api = (c: RemoteClient) => ({
   /** `files` are paths `keepUpload` returned for this conversation; nothing else is accepted. */
   send: (thread: string, text: string, files: string[] = []) =>
     c.rpc<string>('send', files.length ? { thread, text, files } : { thread, text }),
+  reply: (thread: string, root: string, text: string) =>
+    c.rpc<null>('reply', { thread, root, text }),
   say: (
     thread: string,
     text: string,

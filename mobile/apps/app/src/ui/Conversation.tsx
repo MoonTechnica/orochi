@@ -404,6 +404,16 @@ function ConversationBody({
         ? thread.items.at(-1)?.turn
         : null;
 
+  const openReply = useCallback(
+    (voice: Voice) => {
+      if (voice.root)
+        router.push({
+          pathname: '/thread/[id]/member/[name]',
+          params: { id, name: voice.mine ? 'lead' : voice.who, root: voice.root },
+        });
+    },
+    [router, id],
+  );
   const member = useCallback(
     (name: string) => router.push({ pathname: '/thread/[id]/member/[name]', params: { id, name } }),
     [router, id],
@@ -433,6 +443,7 @@ function ConversationBody({
             ctx={ctx}
             brain={brain}
             onLongPress={setPressed}
+            onReply={openReply}
             onOpenThread={member}
             onOpenMedia={openMedia}
           />
@@ -960,9 +971,11 @@ function ConversationBody({
                     Clipboard.setStringAsync(pressed.text).catch(() => {});
                   },
                 },
-                ...(pressed.thread && summaries.some((x) => x.name === pressed.thread)
-                  ? [{ label: t('Reply in thread'), onPress: () => member(pressed.thread!) }]
-                  : []),
+                ...(pressed.root
+                  ? [{ label: t('Reply in thread'), onPress: () => openReply(pressed) }]
+                  : pressed.thread && summaries.some((x) => x.name === pressed.thread)
+                    ? [{ label: t('Reply in thread'), onPress: () => member(pressed.thread!) }]
+                    : []),
               ]
             : []
         }

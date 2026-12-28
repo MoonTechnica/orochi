@@ -9759,3 +9759,26 @@ test("Artifact uses project documents outside the checkout and opens Markdown sa
   assert.equal(host.querySelectorAll("script").length,0);
   assert.deepEqual(calls.filter(([n])=>n==="artifact").map(([,a])=>a.request.action),["list","read"]);
 });
+
+test("a message opens its own replies and keeps the draft separate from another post", async () => {
+  const data = channel();
+  const parent = data.thread.items.find((i) => i.kind === "user_message");
+  const root = `i:${parent.seq}`;
+  data.thread.items.push({ ...parent, seq: 982123, reply_root: root, text: "a private follow-up" });
+  const { el, calls } = await open(data);
+  const posts = el("timeline").querySelectorAll(".post").filter((p) => p.dataset.root);
+  const first = posts.find((p) => p.dataset.root === root);
+  assert.doesNotMatch(el("timeline").render(), /a private follow-up/);
+  first.dispatch("click");
+  assert.match(el("member-body").render(), /a private follow-up/);
+  el("member-reply").value = "reply here";
+  posts.find((p) => p !== first).dispatch("click");
+  assert.equal(el("member-reply").value, "");
+  assert.doesNotMatch(el("member-body").render(), /a private follow-up/);
+  first.dispatch("click");
+  assert.equal(el("member-reply").value, "reply here");
+  el("member-form").dispatch("submit");
+  await wait();
+  assert.equal(calls.findLast(([cmd]) => cmd === "reply")[1].root, root);
+  assert.equal(calls.some(([cmd]) => cmd === "say" || cmd === "send"), false);
+});

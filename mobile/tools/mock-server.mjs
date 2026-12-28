@@ -1009,7 +1009,15 @@ const rpc = {
     if (waiting.length === 1) next();
     return turn;
   },
-  say: ({ thread, to, text, member, also_channel }) => {
+  reply: ({ thread, root, text }) => {
+    const th = threads.get(thread);
+    const [kind, id] = root.split(':');
+    const parent = (kind === 'i' ? th?.items : room.get(thread))?.find((i) => i.seq === Number(id));
+    if (!parent || parent.reply_root) throw new Error('Unknown message');
+    rpc.say({ thread, text, member: null, reply_root: root });
+    return null;
+  },
+  say: ({ thread, to, text, member, also_channel, reply_root }) => {
     const list = room.get(thread) ?? [];
     const mentioned = [...String(text).matchAll(/@([\w.-]+)/g)].map((m) => m[1].toLowerCase());
     list.push({
@@ -1028,6 +1036,7 @@ const rpc = {
       member: member ?? null,
       mentions: mentioned,
       broadcast: Boolean(member && also_channel),
+      reply_root,
     });
     room.set(thread, list);
     changed(thread);

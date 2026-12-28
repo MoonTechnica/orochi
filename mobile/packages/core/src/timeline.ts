@@ -19,6 +19,8 @@ import { toMs } from './time';
 const lowered = (v: unknown) => String(v ?? '').toLowerCase();
 
 export interface Voice {
+  root?: string;
+  replyCount?: number;
   who: string;
   to: string | null;
   role: string | null;
@@ -306,7 +308,24 @@ export function reportNames(body: string, said: Said[], members: Member[]): stri
  * replies, one assignment per member with a bar under it, and what members posted to the channel.
  * A member's own work and replies belong to its thread and are not in the body.
  */
+function replyCounts(input: Pick<TimelineInput, 'thread' | 'said'>) {
+  const counts = new Map<string, number>();
+  for (const rows of [input.thread.items, input.said])
+    for (const row of rows) {
+      if (row.reply_root && ['user_message', 'agent_message', 'message'].includes(row.kind)) {
+        counts.set(row.reply_root, (counts.get(row.reply_root) ?? 0) + 1);
+      }
+    }
+  return counts;
+}
 export function buildTimeline(input: TimelineInput): Entry[] {
+  const counts = replyCounts(input);
+  if (counts.size)
+    input = {
+      ...input,
+      thread: { ...input.thread, items: input.thread.items.filter((i) => !i.reply_root) },
+      said: input.said.filter((i) => !i.reply_root),
+    };
   const { thread, said, members } = input;
   const out: Entry[] = [];
   // The turn each entry belongs to, parallel to `out`; turns that overlap in time are regrouped
@@ -378,7 +397,9 @@ export function buildTimeline(input: TimelineInput): Entry[] {
   );
 
   const repliesInChannel = new Set(
-    thread.seats.filter((s) => s.origin === 'user-channel').map((s) => `${s.turn}/${s.ordinal}`),
+    thread.seats
+      .filter((s) => s.origin === 'user-channel')
+      .flatMap((s) => [s.seat_id, `${s.turn}/${s.ordinal}`]),
   );
   const reports = reportsOf(thread);
   const asides = asidesOf(thread, members);
@@ -409,8 +430,16 @@ export function buildTimeline(input: TimelineInput): Entry[] {
     const surface = surfaceOf(item);
     if (surface) shownAt.set(surface.surfaceId, item.seq);
   }
-  const post = (v: Voice, run: boolean, key: string) =>
-    push({ type: 'post', key, voice: v, run, turn: tagNow });
+  const post = (v: Voice, run: boolean, key: string) => {
+    const root = (key.startsWith('s') ? 'm:' : 'i:') + key.slice(1);
+    push({
+      type: 'post',
+      key,
+      voice: { ...v, root, replyCount: counts.get(root) },
+      run,
+      turn: tagNow,
+    });
+  };
 
   for (const item of stream) {
     if (item.k === 'item') {
@@ -473,7 +502,7 @@ export function buildTimeline(input: TimelineInput): Entry[] {
     const directReply =
       item.kind === 'agent_message' &&
       item.member &&
-      repliesInChannel.has(`${item.turn}/${item.lane}`);
+      repliesInChannel.has(item.seat_id ?? `${item.turn}/${item.lane}`);
     const report = item.kind === 'agent_message' && reports.has(item.seq);
     if (!directReply && !report && !isOwn(item)) continue;
     // What the lead said to a member is a reply in that member's thread.
@@ -780,7 +809,13 @@ export function memberIndex({ thread, said, members }: TimelineInput) {
     }
     return result;
   }
+  const counts = replyCounts({ thread, said });
+  if (counts.size) {
+    thread = { ...thread, items: thread.items.filter((i) => !i.reply_root) };
+    said = said.filter((i) => !i.reply_root);
+  }
   return {
+    counts,
     items: byMember(thread.items),
     messages: byMember(said.filter((l) => l.kind === 'message')),
     directed: addressed(thread, asidesOf(thread, members)),
@@ -801,7 +836,9 @@ export function buildMemberThread(
   const handoffs = messages.filter((l) => l.via === 'handoff');
   const m = members.find((x) => lowered(x.name) === key);
   const lead = leadNow(thread.thread.agents);
+  const target = (root: string) => ({ root, replyCount: index.counts.get(root) });
   const asVoice = (l: Said, extra: Partial<Voice> = {}): Voice => ({
+    ...target(l.via === 'lead' ? 'i:' + Math.floor(l.seq) : 'm:' + l.seq),
     who: named(l),
     to: null,
     role: l.role,
@@ -920,6 +957,7 @@ export function buildMemberThread(
         type: 'post',
         key: `i${line.seq}`,
         voice: {
+          ...target('i:' + line.seq),
           who,
           to: null,
           role: line.role,
@@ -950,3 +988,49 @@ export function activeMembers(members: Member[]): Member[] {
 /** The agents a seat's own CLI runs inside its tool calls, as the activity tree draws them. */
 export const tasksOf = (seatId: string, tasks: LiveTask[]) =>
   tasks.filter((t) => t.seat_id === seatId);
+
+/** A single message, independent of other conversations with the same speaker. */
+export function messageLines({ thread, said }: TimelineInput, root: string): ThreadLine[] {
+  const seq = Number(root.slice(2));
+  const source = root.startsWith('i:')
+    ? thread.items.find((i) => i.seq === seq)
+    : said.find((i) => i.seq === seq && i.kind === 'message');
+  if (!source) return [];
+  const voice = (row: ItemRow | Said): Voice => {
+    const mine = 'via' in row ? row.via === 'user' : row.kind === 'user_message';
+    return {
+      mine,
+      who: mine ? 'you' : 'via' in row ? named(row) : row.member || 'lead',
+      text: row.text,
+      at: row.at,
+      role: row.role,
+      agent: row.agent,
+      model: row.model,
+      provider: row.provider,
+      to: null,
+      mentions: 'via' in row ? row.mentions : [],
+      mentionsYou: false,
+      ...('turn' in row && mine ? { files: sentFiles(row) } : {}),
+    };
+  };
+  const lines: ThreadLine[] = [{ type: 'parent', key: root, voice: voice(source) }];
+  const replies = [
+    ...thread.items.filter(
+      (i) =>
+        i.reply_root === root &&
+        (['user_message', 'agent_message'].includes(i.kind) ||
+          (i.kind === 'note' && i.status === 'failed')),
+    ),
+    ...said.filter((i) => i.reply_root === root),
+  ];
+  replies.sort((a, b) => (a.at ?? 0) - (b.at ?? 0) || a.seq - b.seq);
+  for (const row of replies)
+    lines.push({
+      type: 'post',
+      key: row.kind + row.seq,
+      voice: voice(row),
+      run: false,
+      report: false,
+    });
+  return lines;
+}

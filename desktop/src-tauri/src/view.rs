@@ -1085,6 +1085,8 @@ pub fn sandbox_job(
 /// One line in the room: an agent's message, a person's note, or someone arriving or leaving.
 #[derive(Debug, Clone, Serialize)]
 pub struct Said {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reply_root: Option<String>,
     pub seq: i64,
     pub kind: String,
     pub who: String,
@@ -1896,13 +1898,15 @@ impl Client {
         let connection = self.activity.connection();
         let mut statement = connection.prepare(
             "SELECT seq, kind, who, whom, via, text, at, role, model, agent, provider,
-                    parent, member, mentions, broadcast, reactions FROM v_room
+                    parent, member, mentions, broadcast, reactions,
+                    CASE WHEN kind='message' THEN (SELECT reply_root FROM messages WHERE id=v_room.seq) END FROM v_room
              WHERE project_id = (SELECT project_id FROM threads WHERE id=?1)
                AND (thread_id IS NULL OR thread_id=?1)
              ORDER BY at, seq",
         )?;
         let rows = statement.query_map([thread], |r| {
             Ok(Said {
+                reply_root: r.get(16)?,
                 seq: r.get(0)?,
                 kind: r.get(1)?,
                 who: r.get(2)?,
@@ -2070,6 +2074,10 @@ impl Client {
     }
 
     /// Leaves a note in the room, for one seat or for everyone.
+    pub fn reply(&self, thread: &str, root: &str, text: &str) -> Result<()> {
+        self.activity.reply_to_message(thread, root, text)
+    }
+
     pub fn say(&self, thread: &str, to: Option<&str>, text: &str) -> Result<()> {
         let project: String = self.activity.connection().query_row(
             "SELECT project_id FROM threads WHERE id=?1",
