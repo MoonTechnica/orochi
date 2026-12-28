@@ -9,7 +9,7 @@ import {
   type NativeSyntheticEvent,
 } from 'react-native';
 import { Text } from '../../../../../src/ui/Text';
-import { useLocalSearchParams } from 'expo-router';
+import { useLocalSearchParams, useRouter } from 'expo-router';
 import * as Clipboard from 'expo-clipboard';
 import {
   buildMemberThread,
@@ -19,6 +19,7 @@ import {
   needsLabel,
   plural,
   threadView,
+  messageLines,
   withNewThreadLine,
   type ThreadLine,
   type Voice,
@@ -54,14 +55,25 @@ export default function MemberThread() {
 }
 
 function MemberBody({ data }: { data: ThreadData }) {
-  const { id, name } = useLocalSearchParams<{ id: string; name: string }>();
+  const { id, name, root } = useLocalSearchParams<{ id: string; name: string; root?: string }>();
+  const seenKey = root ?? name;
+  const router = useRouter();
+  const openReply = root
+    ? undefined
+    : (voice: Voice) => {
+        if (voice.root)
+          router.push({
+            pathname: '/thread/[id]/member/[name]',
+            params: { id, name: voice.mine ? name : voice.who, root: voice.root },
+          });
+      };
   const { api, active } = useSession();
   const { colors, t, lang } = usePrefs();
   const { refresh } = useData();
   const insets = useSafeAreaInsets();
   const refreshControl = useRefresh(data.reload);
   const wide = useWide();
-  const readOnly = data.cachedAt !== null;
+  const readOnly = data.access === 'offline';
   const now = useNow();
   const [also, setAlso] = useState(false);
   const [renaming, setRenaming] = useState(false);
@@ -71,8 +83,13 @@ function MemberBody({ data }: { data: ThreadData }) {
   const member = people.member(name);
   const { seen, ready, mark } = useThreadSeen(id);
   const built = useMemo(
-    () => (thread ? buildMemberThread({ thread, said, members, name }) : null),
-    [thread, said, members, name],
+    () =>
+      thread
+        ? root
+          ? { lines: messageLines({ thread, said, members }, root), head: null }
+          : buildMemberThread({ thread, said, members, name })
+        : null,
+    [thread, said, members, name, root],
   );
   const view = useMemo(() => (built ? threadView(built.lines) : null), [built]);
   const known = useMemo(
@@ -115,9 +132,9 @@ function MemberBody({ data }: { data: ThreadData }) {
   // Opening: the first reply not seen yet (or the bottom), then everything counts as seen.
   useEffect(() => {
     if (!ready || !view || initialSeen.current !== undefined) return;
-    initialSeen.current = seen[name.toLowerCase()] ?? null;
+    initialSeen.current = seen[seenKey.toLowerCase()] ?? null;
     setLastRead(initialSeen.current);
-  }, [ready, view, seen, name]);
+  }, [ready, view, seen, seenKey]);
   useEffect(() => {
     if (done.current || !laidOut || !ready || !view || lastRead === undefined) return;
     done.current = true;
@@ -133,18 +150,18 @@ function MemberBody({ data }: { data: ThreadData }) {
       list.current?.scrollToEnd({ animated: false });
     }
     setAnchor(latest);
-    mark(name, latest);
+    mark(seenKey, latest);
     setAway(geo.current.content > 0 ? !atEnd() : !stick.current);
-  }, [laidOut, ready, view, replies, latest, mark, name, lastRead]);
+  }, [laidOut, ready, view, replies, latest, mark, seenKey, lastRead]);
 
   // New replies: follow them at the bottom, otherwise offer to jump.
   useEffect(() => {
     if (!done.current || latest === null) return;
     if (stick.current) {
       setAnchor(latest);
-      mark(name, latest);
+      mark(seenKey, latest);
     }
-  }, [latest, mark, name]);
+  }, [latest, mark, seenKey]);
   const pending = built && away ? newReplyCount(built.lines, anchor) : 0;
 
   const atEnd = () => geo.current.y + geo.current.view >= geo.current.content - 48;
@@ -161,10 +178,10 @@ function MemberBody({ data }: { data: ThreadData }) {
       setAway(!end);
       if (end && latest !== null) {
         setAnchor(latest);
-        mark(name, latest);
+        mark(seenKey, latest);
       }
     },
-    [latest, mark, name],
+    [latest, mark, seenKey],
   );
   const onContent = (_w: number, h: number) => {
     geo.current.content = h;
@@ -183,6 +200,7 @@ function MemberBody({ data }: { data: ThreadData }) {
             ctx={ctx}
             report={item.report}
             inThread
+            onReply={openReply}
             onLongPress={setPressed}
           />
         );
@@ -203,7 +221,14 @@ function MemberBody({ data }: { data: ThreadData }) {
   const head = (
     <View>
       {view?.parent ? (
-        <PostView voice={view.parent} run={false} ctx={ctx} inThread onLongPress={setPressed} />
+        <PostView
+          voice={view.parent}
+          run={false}
+          ctx={ctx}
+          inThread
+          onReply={openReply}
+          onLongPress={setPressed}
+        />
       ) : null}
       <View
         style={{
@@ -224,14 +249,14 @@ function MemberBody({ data }: { data: ThreadData }) {
   );
   const foot = <LiveLine name={name} />;
 
-  const needs = built?.head.needs;
+  const needs = built?.head?.needs;
   return (
     <AvoidKeyboard style={{ flex: 1, backgroundColor: colors.bg }}>
       <Header
-        title={people.label(name)}
-        subtitle={thread?.thread.title || t('New conversation')}
+        title={root ? t('Reply in thread') : people.label(name)}
+        subtitle={root ? people.label(name) : thread?.thread.title || t('New conversation')}
         right={
-          member ? (
+          member && !root ? (
             <HeaderButton
               icon="create-outline"
               label={t('Rename member')}
@@ -306,7 +331,7 @@ function MemberBody({ data }: { data: ThreadData }) {
               stick.current = true;
               setAway(false);
               setAnchor(latest);
-              mark(name, latest);
+              mark(seenKey, latest);
               list.current?.scrollToEnd({ animated: true });
             }}
             accessibilityRole="button"
@@ -337,17 +362,20 @@ function MemberBody({ data }: { data: ThreadData }) {
           onRetry={() => Promise.all([data.reload(), refresh()])}
         />
       ) : null}
-      {readOnly || !thread ? null : (
+      {readOnly || !thread || (root && !view?.parent) ? null : (
         <Composer
+          pending={data.access === 'pending'}
           placeholder={t('Reply…')}
-          draftKey={draftKey(active?.key, id, name)}
+          draftKey={draftKey(active?.key, id, seenKey)}
           candidates={(q) => mentionCandidates(q, members, thread)}
-          also={{ label: t('Also send to the channel'), value: also, onChange: setAlso }}
+          also={
+            root
+              ? undefined
+              : { label: t('Also send to the channel'), value: also, onChange: setAlso }
+          }
           onSend={async (text) => {
-            await api!.say(id, text, null, name);
-            if (also) {
-              await api!.send(id, `${name}: ${text}`);
-            }
+            if (root) await api!.reply(id, root, text);
+            else await api!.say(id, text, null, name, [], also);
             setAlso(false);
             setLastRead(null);
             stick.current = true;

@@ -1,8 +1,7 @@
 /**
  * Threads as Slack draws them, over the data model the desktop has: a thread is a member's
  * conversation hanging from the lead's assignment post (`Said` rows with `member`), a reply sent
- * "also to the channel" is a row with `broadcast`. Nothing here invents a thread on a message
- * that is not one; the person can only reply in an existing member thread. Pure.
+ * "also to the channel" is a row with `broadcast`. Individual posts use messageLines.
  */
 import type { Member } from '@orochi/protocol';
 import { memberState, type MemberState } from './status';

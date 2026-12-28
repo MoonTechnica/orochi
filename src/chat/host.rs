@@ -647,6 +647,7 @@ impl Drop for Release {
 /// Queued and restored requests use the same set of host-issued origins.
 pub(super) fn origin(source: Option<&str>) -> Option<&'static str> {
     [
+        "message_reply",
         "routine",
         "project_launch",
         "brain_dispatch",

@@ -1282,6 +1282,9 @@ impl<'a> Session<'a> {
     /// Runs a command straight away, or hands a plain message back to be executed.
     fn dispatch(&mut self, message: Message, running: bool) -> Option<Message> {
         self.seen_mention();
+        if message.origin == Some("message_reply") {
+            return Some(message);
+        }
         let Some((command, argument)) = command(&message.text) else {
             // A message that mentions a member is a note to it, not a turn for the lead.
             if steerable(&message)
@@ -1970,11 +1973,20 @@ impl<'a> Session<'a> {
             return;
         };
         let mut asked = false;
+        let mut pending_replies = std::collections::HashSet::new();
         for (id, member, body, in_channel) in notes {
+            // A continuation owns a seat. Leave the next request unread until
+            // this one has started, or the same member would be requested twice.
+            let Ok(root) = recorded.store().note_root(id) else {
+                continue;
+            };
+            if !pending_replies.insert(member.to_ascii_lowercase()) {
+                continue;
+            }
             let Ok(Some((seat, _))) = recorded.store().member_seat(&thread, &member) else {
                 continue;
             };
-            if self.background.helpers.iter().any(|h| h.name == member) {
+            if self.background.occupies_name(&member) {
                 continue;
             }
             let (title, write) = recorded
@@ -1983,7 +1995,15 @@ impl<'a> Session<'a> {
                 .unwrap_or((member.clone(), false));
             if feed
                 .mailbox
-                .request_continuation(&requester, &member, &title, &body, write, in_channel)
+                .request_message_continuation(
+                    &requester,
+                    &member,
+                    &title,
+                    &body,
+                    write,
+                    in_channel,
+                    root.as_deref(),
+                )
                 .is_ok()
             {
                 let _ = recorded.store().heard_note(id);
@@ -3146,7 +3166,9 @@ fn press(term: &mut Term, key: Key, root: &Path) -> Action {
             // the files it was sent with as pasted paths are.
             let mut prompt = Prompt::default();
             prompt.insert(&text);
-            resolve_references(&mut prompt, root);
+            if origin != Some("message_reply") {
+                resolve_references(&mut prompt, root);
+            }
             for file in &files {
                 if let Some(path) = file.to_str() {
                     prompt.insert(" ");
@@ -3886,9 +3908,10 @@ impl Session<'_> {
         // and the lead for the rest and for anything unsure. `Some(None)` is a new member.
         let mut given: Option<Option<String>> = None;
         // Who takes it is decided next and may take seconds with nothing to show for them.
+        let user_turn = matches!(message.origin, None | Some("message_reply"));
         let seen = |session: &Self, by: &str| {
             if let (Some(recorded), Some(turn)) = (&session.recorded, &message.queued)
-                && message.origin.is_none()
+                && user_turn
                 && !message.from_helpers
             {
                 recorded.store().seen(turn, by);
@@ -3914,6 +3937,15 @@ impl Session<'_> {
                     return Ok(());
                 }
             }
+        }
+        if message.origin == Some("message_reply")
+            && let (Some(recorded), Some(turn)) = (&self.recorded, &message.queued)
+        {
+            message.text = recorded
+                .store()
+                .lead_reply_prompt(turn, &message.text)
+                .unwrap_or_else(|_| message.text.clone());
+            message.origin = None;
         }
         // A bare "continue" is not a new small task. Restore the most recent substantive user
         // request before routing and prompting, including when the preceding turn was interrupted.
@@ -9478,6 +9510,7 @@ fn grant<'a>(
         } else {
             format!("The user wrote to you in your thread: {}", request.task)
         };
+        let reply_root = request.payload["reply_root"].as_str().filter(|_| by_user);
         let mut task = match (&previous, &resume) {
             (None, _) => request.task.clone(),
             (Some(_), Some(_)) => asked,
@@ -9494,6 +9527,17 @@ fn grant<'a>(
                 )
             }
         };
+        if let (Some(root), Some(record)) = (reply_root, recorded)
+            && let Some(thread) = record.thread.as_deref()
+        {
+            match record.store().reply_prompt(thread, root, &request.task) {
+                Ok(prompt) => task = prompt,
+                Err(error) => {
+                    refuse(&error.to_string());
+                    continue;
+                }
+            }
+        }
         let mut opened = None;
         // A member the person tells to change something works where they are talking to it,
         // as the lead does: in the worktree it still has open, else in the user's own tree,
@@ -9616,6 +9660,16 @@ fn grant<'a>(
         }
         // Where its answer is drawn: in the channel, or in its thread, where the person wrote.
         if reply_to_user && let Some(seat) = &seat {
+            if let Some(root) = reply_root
+                && let Err(error) = seat
+                    .store
+                    .lock()
+                    .expect("activity store")
+                    .set_seat_reply(&seat.seat, root)
+            {
+                refuse(&error.to_string());
+                continue;
+            }
             let _ = seat.store.lock().expect("activity store").seat_details(
                 &seat.seat,
                 Some(&request.title),

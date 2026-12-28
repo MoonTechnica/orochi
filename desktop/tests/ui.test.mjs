@@ -4575,7 +4575,9 @@ test("a reply in a thread is a note to that member, and also goes to the channel
   el("member-form").dispatch("submit");
   await wait();
   assert.equal(calls.findLast(([name]) => name === "say")[1].member, "implementer");
-  assert.equal(calls.findLast(([name]) => name === "send")[1].text, "implementer: and no mocks", "also to the channel, as a message naming the member");
+  assert.equal(calls.findLast(([name]) => name === "say")[1].alsoChannel, true);
+  assert.equal(calls.filter(([name]) => name === "say").length, 2);
+  assert.equal(calls.some(([name]) => name === "send"), false, "sharing a reply does not start another turn");
 });
 
 test("typing @ offers the lead, the members and @channel: running first, then recent, filtered by prefix", async () => {
@@ -9756,4 +9758,27 @@ test("Artifact uses project documents outside the checkout and opens Markdown sa
   assert.match(host.render(),/Team notes/);
   assert.equal(host.querySelectorAll("script").length,0);
   assert.deepEqual(calls.filter(([n])=>n==="artifact").map(([,a])=>a.request.action),["list","read"]);
+});
+
+test("a message opens its own replies and keeps the draft separate from another post", async () => {
+  const data = channel();
+  const parent = data.thread.items.find((i) => i.kind === "user_message");
+  const root = `i:${parent.seq}`;
+  data.thread.items.push({ ...parent, seq: 982123, reply_root: root, text: "a private follow-up" });
+  const { el, calls } = await open(data);
+  const posts = el("timeline").querySelectorAll(".post").filter((p) => p.dataset.root);
+  const first = posts.find((p) => p.dataset.root === root);
+  assert.doesNotMatch(el("timeline").render(), /a private follow-up/);
+  first.dispatch("click");
+  assert.match(el("member-body").render(), /a private follow-up/);
+  el("member-reply").value = "reply here";
+  posts.find((p) => p !== first).dispatch("click");
+  assert.equal(el("member-reply").value, "");
+  assert.doesNotMatch(el("member-body").render(), /a private follow-up/);
+  first.dispatch("click");
+  assert.equal(el("member-reply").value, "reply here");
+  el("member-form").dispatch("submit");
+  await wait();
+  assert.equal(calls.findLast(([cmd]) => cmd === "reply")[1].root, root);
+  assert.equal(calls.some(([cmd]) => cmd === "say" || cmd === "send"), false);
 });

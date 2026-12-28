@@ -48,6 +48,7 @@ export const PostView = memo(function PostView({
   report,
   inThread,
   onLongPress,
+  onReply,
   onOpenThread,
   onOpenMedia,
   brain = false,
@@ -61,6 +62,7 @@ export const PostView = memo(function PostView({
   inThread?: boolean;
   onLongPress?: (voice: Voice) => void;
   /** In the channel: opens the thread a broadcast reply belongs to. */
+  onReply?: (voice: Voice) => void;
   onOpenThread?: (member: string) => void;
   /** Opens one of the files sent with it, by its place in the gallery. */
   onOpenMedia?: (id: string) => void;
@@ -77,8 +79,12 @@ export const PostView = memo(function PostView({
   const alsoSent = inThread && voice.broadcast;
   return (
     <Pressable
-      accessibilityRole="text"
-      onPress={() => !tapClosedKeyboard() && setTimed(!timed)}
+      accessibilityRole={onReply && voice.root ? 'button' : 'text'}
+      accessibilityHint={onReply && voice.root ? t('Reply in thread') : undefined}
+      onPress={() => {
+        if (onReply && voice.root) onReply(voice);
+        else if (!tapClosedKeyboard()) setTimed(!timed);
+      }}
       onLongPress={
         onLongPress
           ? () => {
@@ -181,6 +187,11 @@ export const PostView = memo(function PostView({
             <SentFiles files={voice.files} thread={ctx.thread} onOpen={onOpenMedia} />
           ) : null}
         </View>
+        {voice.replyCount ? (
+          <Text style={{ color: colors.primary, fontSize: 13, fontWeight: '600', marginTop: 5 }}>
+            ↳ {voice.replyCount} {t(voice.replyCount === 1 ? 'reply' : 'replies')}
+          </Text>
+        ) : null}
         {voice.queued ? (
           <View
             testID="post-queued"

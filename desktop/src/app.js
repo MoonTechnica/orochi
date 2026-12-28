@@ -2795,6 +2795,7 @@ function sidebarMenu() {
 function messageMenu(voice) {
   return [
     { key: "copy", label: "Copy message", icon: "copy", run: () => copyText(voice.text) },
+    ...(voice.root ? [{ key: "reply", label: "Reply in thread", icon: "message", run: () => showMessage(voice) }] : []),
     ...(voice.mine
       ? [{
           key: "again", label: "Put in the message box", icon: "pencil",
@@ -4145,7 +4146,22 @@ function conversationBasis(thread) {
     (state.members || []).map((m) => [m.name, m.display_name, m.org_role]),
   ]);
 }
+function replyCounts(thread, said) {
+  const counts = new Map();
+  for (const rows of [thread.items, said]) for (const row of rows) {
+    if (row.reply_root && ["agent_message", "user_message", "message"].includes(row.kind)) {
+      counts.set(row.reply_root, (counts.get(row.reply_root) || 0) + 1);
+    }
+  }
+  return counts;
+}
 function drawTimelineIn(host, thread, said) {
+  const counts = replyCounts(thread, said);
+  const target = (root) => ({ root, count: counts.get(root) || 0 });
+  if (counts.size) {
+    thread = { ...thread, items: thread.items.filter((row) => !row.reply_root) };
+    said = said.filter((row) => !row.reply_root);
+  }
   const logins = collectLogins(thread.items);
   state.conversationLogins = logins;
   const lastTurn = thread.items.at(-1)?.turn;
@@ -4350,6 +4366,7 @@ function drawTimelineIn(host, thread, said) {
           {
             who, to, model: item.model, at: item.at, text: item.text, mine: item.via === "user",
             agent: item.agent, provider: item.provider, mentions: item.mentions, reactions: item.reactions,
+            ...target(`m:${item.seq}`), openMember: item.broadcast && !assignment && item.member,
           },
           voice === who && item.via !== "handoff",
         ),
@@ -4408,7 +4425,7 @@ function drawTimelineIn(host, thread, said) {
       const who = brainHandoff ? "Orochi Brain" : "you";
       turn.append(
         // A press of a surface's button is the person's message with the action under it.
-        keptPost(`asked\n${item.seq}`, { who, at: item.at, text: A2UI.spoken(item.text), mine: who === "you", files: sentFiles(item), reactions: item.data?.reactions }, false),
+        keptPost(`asked\n${item.seq}`, { ...target(`i:${item.seq}`), who, at: item.at, text: A2UI.spoken(item.text), mine: who === "you", files: sentFiles(item), reactions: item.data?.reactions }, false),
       );
       voice = who;
       continue;
@@ -4479,7 +4496,7 @@ function drawTimelineIn(host, thread, said) {
       const node = keptPost(
         `reply\n${item.seq}`,
         {
-          who, duty: work, model: item.model, at: item.at, text: report ? brief(withoutStatus(item.text)) : withoutStatus(split?.rest || item.text),
+          ...target(`i:${item.seq}`), who, duty: work, model: item.model, at: item.at, text: report ? brief(withoutStatus(item.text)) : withoutStatus(split?.rest || item.text),
           agent: item.agent, provider: item.provider, openMember: report && item.member,
           // Only what it names: a picture arriving is no reason to draw the turn's other posts again.
           shown: (mediaByTurn.get(item.turn) || []).filter((name) => item.text.includes(name)),
@@ -4995,6 +5012,21 @@ function post(voice, run) {
   node.append(body);
   if (voice.reactions?.length) node.append(reactionsRow(voice.reactions));
   if ((voice.mentions || []).includes("you")) node.dataset.mentionsYou = "true";
+  if (voice.root) {
+    node.dataset.root = voice.root;
+    const button = text("button", "message-reply", voice.count ? `${voice.count} ${t(voice.count === 1 ? "reply" : "replies")}` : "");
+    button.type = "button";
+    if (voice.count) button.dataset.count = "true";
+    button.title = t("Reply in thread");
+    button.setAttribute("aria-label", button.title);
+    button.append(drawn("message"));
+    button.addEventListener("click", (event) => { event.stopPropagation(); showMessage(voice); });
+    node.append(button);
+    node.addEventListener("click", (event) => {
+      if (event.target?.closest?.("button,a,input,textarea,video,audio,summary,.can-open,[role=button],[role=link]") || window.getSelection?.()?.toString()) return;
+      showMessage(voice);
+    });
+  }
   if (voice.text) menuOn(node, () => messageMenu(voice), { selectable: true });
   return node;
 }
@@ -8623,7 +8655,57 @@ function reportsLine(origin, body, thread, said) {
 }
 
 /// The thread panel ----------------------------------------------------------
+const threadDrafts = new Map();
+function selectReplyTarget(next) {
+  const box = el("member-reply");
+  if (state.replyDraft && box.value) threadDrafts.set(state.replyDraft, box.value);
+  else threadDrafts.delete(state.replyDraft);
+  state.replyDraft = next && JSON.stringify([state.thread, next]);
+  box.value = threadDrafts.get(state.replyDraft) || "";
+  box.style.height = "auto";
+  el("member-also-box").checked = false;
+}
+function showMessage(voice) {
+  selectReplyTarget(voice.root);
+  state.replyParent = voice;
+  state.member = voice.mine ? "lead" : voice.who;
+  el("member-col").hidden = false;
+  el("member-also").hidden = true;
+  el("threads-menu").hidden = true;
+  el("threads-ctl").setAttribute("aria-expanded", "false");
+  if (state.view) void drawMember(state.view);
+  el("member-reply").focus?.();
+}
+
+function drawMessageReplies(thread, parent) {
+  const host = el("member-body");
+  const opened = state.memberThread !== state.replyDraft;
+  state.memberThread = state.replyDraft;
+  const stick = opened || host.scrollTop + host.clientHeight >= host.scrollHeight - 40;
+  const rows = [...thread.items.filter((i) => i.reply_root === parent.root && (["user_message", "agent_message"].includes(i.kind) || (i.kind === "note" && i.status === "failed"))),
+    ...(state.said || []).filter((i) => i.reply_root === parent.root)];
+  rows.sort((a,b) => a.at - b.at || a.seq - b.seq);
+  el("member-title").replaceChildren(text("span", "name", t("Reply in thread")), text("span", "route-name", memberLabel(state.member)));
+  redraw(host, conversationBasis(thread), () => {
+    const page = new Frame(host);
+    page.append(keptPost("parent", {...parent, root: null, openMember: null}, false));
+    page.append(text("div", "thread-divider", `${rows.length} ${t(rows.length === 1 ? "reply" : "replies")}`));
+    for (const row of rows) {
+      const mine = row.via === "user" || row.kind === "user_message";
+      page.append(keptPost(`${row.kind}:${row.seq}`, {
+        who: mine ? "you" : row.member || "lead", mine, text: row.text, at: row.at,
+        agent: row.agent, provider: row.provider, model: row.model,
+      }, false));
+    }
+    page.settle();
+  }, opened);
+  follow(host, stick);
+}
+
 async function showMember(name) {
+  selectReplyTarget(`member:${name}`);
+  state.replyParent = null;
+  el("member-also").hidden = false;
   state.member = name;
   // One thread column at a time, beside the body; the side pane is not touched.
   el("member-col").hidden = false;
@@ -8634,6 +8716,8 @@ async function showMember(name) {
 
 function closeMember() {
   if (!state.member) return;
+  selectReplyTarget(null);
+  state.replyParent = null;
   state.member = null;
   el("member-col").hidden = true;
   closeMentions();
@@ -8641,6 +8725,7 @@ function closeMember() {
 el("member-close").addEventListener("click", closeMember);
 
 async function drawMember(thread, snapshot) {
+  if (state.replyParent) return drawMessageReplies(thread, state.replyParent);
   const name = state.member;
   const selected = state.thread;
   if (!name) return;
@@ -8677,7 +8762,7 @@ async function drawMember(thread, snapshot) {
   const said = (state.said || []).filter((l) => l.kind === "message");
   const team = snapshot || (await call("team", { thread: thread.thread.id })) || {};
   // Another thread may have been opened, or this one closed, while the team was read.
-  if (state.member !== name || state.thread !== selected) return;
+  if (state.replyParent || state.member !== name || state.thread !== selected) return;
   const host = el("member-body");
   const opened = state.memberThread !== `${thread.thread.id}:${name}`;
   state.memberThread = `${thread.thread.id}:${name}`;
@@ -8688,13 +8773,17 @@ async function drawMember(thread, snapshot) {
 function drawMemberIn(host, thread, { name, key, mine, m, said, team, stick }) {
   const page = new Frame(host);
 
+  const counts = replyCounts(thread, said);
+  const target = (root) => ({root, count: counts.get(root) || 0});
+  said = said.filter((row) => !row.reply_root);
+  thread = {...thread, items: thread.items.filter((row) => !row.reply_root)};
   // The parent: what the lead asked of the member.
   const handoffs = said.filter((l) => l.via === "handoff" && mine(l));
   const parent = handoffs[0];
   const lead = leadOf(thread);
   const top = frame("parent", "thread-parent");
   if (parent) {
-    top.append(keptPost("assignment", { who: named(parent), at: parent.at, text: parent.text, agent: parent.agent || lead.agent, provider: parent.provider || lead.provider, mentions: parent.mentions }, false));
+    top.append(keptPost("assignment", { ...target(`m:${parent.seq}`), who: named(parent), at: parent.at, text: parent.text, agent: parent.agent || lead.agent, provider: parent.provider || lead.provider, mentions: parent.mentions }, false));
   } else if (m?.title) {
     top.append(keptPost("assignment", { who: lead.name, text: `@${name} ${m.title}`, agent: lead.agent, provider: lead.provider }, false));
   }
@@ -8735,7 +8824,7 @@ function drawMemberIn(host, thread, { name, key, mine, m, said, team, stick }) {
     if (line.k === "again") {
       flush();
       body.append(divider(line, `${t("continued at")} ${hhmm(line.at)}`));
-      body.append(keptPost(`again\n${line.seq}`, { who: named(line), at: line.at, text: line.text, agent: line.agent || lead.agent, provider: line.provider || lead.provider, mentions: line.mentions }, false));
+      body.append(keptPost(`again\n${line.seq}`, { ...target(`m:${line.seq}`), who: named(line), at: line.at, text: line.text, agent: line.agent || lead.agent, provider: line.provider || lead.provider, mentions: line.mentions }, false));
       againAt = line.at;
       voice = null;
       continue;
@@ -8743,7 +8832,7 @@ function drawMemberIn(host, thread, { name, key, mine, m, said, team, stick }) {
     if (line.k === "said") {
       flush();
       const who = named(line);
-      body.append(keptPost(`said\n${line.seq}`, { who, at: line.at, text: line.text, mine: line.via === "user", agent: line.agent, provider: line.provider, model: line.model, mentions: line.mentions, reactions: line.reactions }, voice === who));
+      body.append(keptPost(`said\n${line.seq}`, { ...target(`${line.via === "lead" ? "i" : "m"}:${line.seq}`), who, at: line.at, text: line.text, mine: line.via === "user", agent: line.agent, provider: line.provider, model: line.model, mentions: line.mentions, reactions: line.reactions }, voice === who));
       voice = who;
       continue;
     }
@@ -8768,7 +8857,7 @@ function drawMemberIn(host, thread, { name, key, mine, m, said, team, stick }) {
       routed = true;
     } else if (line.kind === "agent_message") {
       const who = line.role || name;
-      const said = { who, at: line.at, text: line.text, agent: line.agent, provider: line.provider, model: line.model };
+      const said = { ...target(`i:${line.seq}`), who, at: line.at, text: line.text, agent: line.agent, provider: line.provider, model: line.model };
       const run = voice === who;
       const last = lastMessage.has(line);
       body.append(drawnFrom(`reply\n${line.seq}`, [said, run, last], () => {
@@ -8827,17 +8916,30 @@ el("member-form").addEventListener("submit", async (event) => {
   if (!value || !state.thread || !state.member) return;
   const member = memberOf(state.member)?.name || state.member;
   const also = el("member-also-box").checked;
+  const root = state.replyParent?.root;
+  const thread = state.thread;
+  const draft = state.replyDraft;
   box.value = "";
   box.style.height = "auto";
   closeMentions();
+  if (root) {
+    try {
+      await call("reply", { thread, root, text: value });
+    } catch (error) {
+      if (state.replyDraft === draft) box.value = [value, box.value].filter(Boolean).join("\n");
+      else threadDrafts.set(draft, value);
+      throw error;
+    }
+    await call("ensure_host", { thread });
+    await refresh(true);
+    return;
+  }
   if (/^\/login(?:\s|$)/.test(value)) {
     await startLogin(value.slice(6).trim() || null);
     return;
   }
-  await call("say", { thread: state.thread, to: null, text: value, member });
-  if (also) {
-    await call("send", { thread: state.thread, text: `${member}: ${value}` });
-  }
+  await call("say", { thread: state.thread, to: null, text: value, member, alsoChannel: also });
+  el("member-also-box").checked = false;
   await call("ensure_host", { thread: state.thread });
   await call("see_mentions", { thread: state.thread });
   await refresh(true);

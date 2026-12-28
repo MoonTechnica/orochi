@@ -8,6 +8,7 @@ import {
   dropConversationsOf,
   keepConversation,
   linkNotice,
+  conversationAccess,
   packConversation,
   packLastKnown,
   quotaWait,
@@ -209,5 +210,18 @@ describe('a conversation kept for reading offline', () => {
     expect(gone.dropped).toHaveLength(CONVERSATIONS_KEPT - 1);
     expect(unpackConversationIndex(JSON.stringify(more.index))).toEqual(more.index);
     expect(unpackConversationIndex('nope')).toEqual([]);
+  });
+});
+
+describe('opening a chat', () => {
+  it('keeps the draft mounted while awaiting fresh messages, even when the cache wins', () => {
+    expect(conversationAccess(null, false, false, true)).toBe('pending');
+    expect(conversationAccess(100, true, false, true)).toBe('pending');
+    expect(conversationAccess(null, true, false, true)).toBe('live');
+  });
+  it('shows read-only on a failed cached read and clears it after recovery', () => {
+    expect(conversationAccess(100, true, true, true)).toBe('offline');
+    expect(conversationAccess(100, true, false, false)).toBe('offline');
+    expect(conversationAccess(null, true, false, true)).toBe('live');
   });
 });

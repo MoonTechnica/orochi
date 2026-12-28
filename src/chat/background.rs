@@ -1039,6 +1039,9 @@ fn prompt(
     } else {
         "Never start another agent or another Orochi."
     };
+    let others = format!(
+        "{others} Prefer your thread for related updates and follow-ups. Start new topics or team-wide decisions in the main chat with post(thread=channel). Use post with thread set to `{name}` for material progress or blockers, and read_thread for earlier context. Read direct replies with read_messages. Only use also_channel for decisions affecting the team. Do not repost the final report."
+    );
     if post.check {
         return format!(
             "You are `{name}`, looking over work that `{lead}` is doing right now on a long request. You have read-only access; `{lead}` keeps working and does not wait for you.\n\n{task}\n\nLook at what has actually been done — the files, not only the plan — and judge one thing: is this heading where the request asks? If it is, say nothing to anyone. If something is going wrong — a requirement misread, an approach that will cost hours, work nobody asked for, a part being skipped, or a plan that no longer says where the work stands — tell `{lead}` once with send_message: what is wrong and what to do instead, concretely and briefly. It reaches `{lead}` while it works. Send no praise, no summary and no remarks on style: a message costs `{lead}` its attention. {others}\n\nEnd your reply with one line: `CHECK: on course`, or `CHECK: corrected — <what you told {lead}>`."
@@ -1054,7 +1057,7 @@ fn prompt(
             (None, false) => "You have read-only access.".to_owned(),
         };
         return format!(
-            "You are `{name}`. The user wrote this to you directly, as in a chat: answer it yourself, speaking to the user, and do what it asks. Your final reply is your answer and the user reads it where they wrote to you; `{lead}` does not relay it, so do not write about yourself in the third person or report to anyone else. {access}\n\n{role}{brief}{others}\n\nThe message:\n{task}"
+            "You are `{name}`. The user wrote this to you directly, as in a chat: answer it yourself, speaking to the user, and do what it asks. Your answer goes where the user wrote by default. For an independent topic or team decision, use the main chat as appropriate; `{lead}` does not relay it, so do not write about yourself in the third person or report to anyone else. {access}\n\n{role}{brief}{others}\n\nThe message:\n{task}"
         );
     }
     let brief = format!(

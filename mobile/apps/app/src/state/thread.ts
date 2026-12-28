@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { RemoteError, type Api, type Member, type Said, type Thread } from '@orochi/protocol';
 import {
   applyUpdate,
+  conversationAccess,
   packConversation,
   unpackConversation,
   type HeldConversation,
@@ -22,6 +23,7 @@ export interface ThreadData {
    * desktop has not confirmed: read it, do not act on it.
    */
   cachedAt: number | null;
+  access: ReturnType<typeof conversationAccess>;
   reload(): Promise<void>;
 }
 
@@ -205,5 +207,6 @@ export function useThreadData(id: string): ThreadData {
     };
   }, [onChanged, id, reload, focused, state]);
 
-  return { thread, said, members, loading, error, cachedAt, reload };
+  const access = conversationAccess(cachedAt, !!thread, error !== null, !!api);
+  return { thread, said, members, loading, error, cachedAt, access, reload };
 }

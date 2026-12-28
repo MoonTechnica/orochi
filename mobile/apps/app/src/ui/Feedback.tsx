@@ -220,14 +220,14 @@ export function ConnectionBanner() {
   });
   const [shown, setShown] = useState<typeof notice>(null);
   useEffect(() => {
-    if (!notice || notice === 'offline') {
+    if (!notice) {
       setShown(notice);
       return;
     }
     const timer = setTimeout(() => setShown(notice), 1200);
     return () => clearTimeout(timer);
   }, [notice]);
-  if (!shown) return null;
+  if (!shown || shown !== notice) return null;
   const has = loaded || staleSince !== null || projects.length > 0;
   const text =
     shown === 'offline'

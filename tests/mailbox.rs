@@ -263,7 +263,8 @@ fn mcp_server_exposes_the_mailbox_tools_to_one_peer() {
             "react",
             "list_artifacts",
             "read_artifact",
-            "save_artifact"
+            "save_artifact",
+            "reply_in_channel"
         ]
     );
     let (error, peers) = server.tool("list_peers", json!({}));
@@ -3656,4 +3657,154 @@ fn artifact_tools_allow_project_writers_to_publish_and_reviewers_to_read() {
     assert!(!failed);
     assert_eq!(rows[0]["title"], "Decision");
     assert!(rows[0]["body"].is_null());
+}
+
+#[test]
+fn lead_followups_and_shared_user_replies_stay_in_the_assigned_thread() {
+    let t = team();
+    let m = &t.mailbox;
+    let reply = m
+        .post(&t.lead, "@implementer check unicode", None, false)
+        .unwrap();
+    assert_eq!(reply.thread.as_deref(), Some("implementer"));
+    assert!(m.read_channel(&t.reviewer, None, 20).unwrap().is_empty());
+    let explicit = m
+        .post(
+            &t.lead,
+            "@implementer shared deadline",
+            Some("channel"),
+            false,
+        )
+        .unwrap();
+    assert!(explicit.thread.is_none());
+    let group = m
+        .post(
+            &t.lead,
+            "@reviewer @implementer agree on the interface",
+            None,
+            false,
+        )
+        .unwrap();
+    assert!(group.thread.is_none());
+    let shared = m
+        .speak_with_visibility(
+            "room",
+            None,
+            "test it",
+            Some(&t.thread),
+            Some("implementer"),
+            true,
+        )
+        .unwrap();
+    assert!(shared.broadcast);
+    let replies = m.read_thread(&t.helper, "implementer", 20).unwrap();
+    assert_eq!(replies.iter().filter(|p| p.body == "test it").count(), 1);
+    let posts = m.read_channel(&t.reviewer, None, 20).unwrap();
+    assert_eq!(posts.iter().filter(|p| p.body == "test it").count(), 1);
+    assert_eq!(
+        m.read(&t.helper, 20)
+            .unwrap()
+            .iter()
+            .filter(|p| p.body == "test it")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn another_conversations_assignment_does_not_capture_a_followup() {
+    let t = team();
+    let other = t
+        .activity
+        .create_thread(
+            "room",
+            t._dir.path(),
+            None,
+            "repo",
+            orochi::activity::Origin::Console,
+            &orochi::types::Overrides::default(),
+            "ask",
+        )
+        .unwrap();
+    let m = &t.mailbox;
+    let assign = |thread: &str| {
+        m.assign(
+            "room",
+            Some(thread),
+            (&t.lead, "lead"),
+            "implementer",
+            "check",
+        )
+        .unwrap()
+    };
+    let here = assign(&t.thread);
+    let elsewhere = assign(&other);
+    let reply = m
+        .post(&t.lead, "@implementer follow up", None, false)
+        .unwrap();
+    let parent: i64 = t
+        .activity
+        .connection()
+        .query_row("SELECT parent FROM messages WHERE id=?1", [reply.id], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(parent, here.id);
+    for messages in [
+        m.read_thread(&t.helper, "implementer", 20).unwrap(),
+        m.read_channel(&t.reviewer, None, 20).unwrap(),
+        m.read(&t.helper, 20).unwrap(),
+    ] {
+        assert!(messages.iter().any(|p| p.id == here.id));
+        assert!(!messages.iter().any(|p| p.id == elsewhere.id));
+    }
+}
+
+#[test]
+fn a_message_reply_uses_the_sender_not_the_thread_owner_or_mentions() {
+    let t = team();
+    let m = &t.mailbox;
+    let parent = m
+        .post(
+            &t.reviewer,
+            "@implementer review the output",
+            Some("implementer"),
+            true,
+        )
+        .unwrap();
+    let root = format!("m:{}", parent.id);
+    t.activity
+        .reply_to_message(&t.thread, &root, "@implementer is this right?")
+        .unwrap();
+    let notes = t.activity.unheard_notes(&t.thread).unwrap();
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].1, "reviewer");
+    assert!(!notes[0].3);
+    assert_eq!(
+        t.activity.note_root(notes[0].0).unwrap().as_deref(),
+        Some(root.as_str())
+    );
+    assert!(
+        t.activity
+            .reply_to_message(&t.thread, &format!("m:{}", notes[0].0), "nested")
+            .is_err()
+    );
+    assert!(t.activity.reply_to_message(&t.thread, &root, " ").is_err());
+    let other = t
+        .activity
+        .create_thread(
+            "room",
+            t._dir.path(),
+            None,
+            "repo",
+            orochi::activity::Origin::Console,
+            &orochi::types::Overrides::default(),
+            "ask",
+        )
+        .unwrap();
+    assert!(
+        t.activity
+            .reply_to_message(&other, &root, "wrong conversation")
+            .is_err()
+    );
 }

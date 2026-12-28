@@ -2114,3 +2114,63 @@ async fn paired_phone_drives_test_simulator() {
     assert_eq!(released.status, 200);
     assert!(lease::person_driving(&door.data, &device).is_none());
 }
+
+#[tokio::test]
+async fn sharing_a_mobile_reply_keeps_one_message_in_the_member_thread() {
+    let door = door().await;
+    let token = paired(&door).await;
+    let reply = rpc(
+        &door,
+        &token,
+        "say",
+        json!({"thread":door.thread,"member":"implementer","text":"just one","also_channel":true}),
+    )
+    .await;
+    assert_eq!(reply.status, 200);
+    let room = rpc(&door, &token, "room", json!({"thread":door.thread}))
+        .await
+        .json();
+    let messages: Vec<_> = room
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["text"] == "just one")
+        .collect();
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0]["member"], "implementer");
+    assert_eq!(messages[0]["broadcast"], true);
+}
+
+#[tokio::test]
+async fn a_phone_can_reply_to_one_message_without_naming_a_recipient() {
+    let door = door().await;
+    let token = paired(&door).await;
+    let db = orochi::activity::Activity::attach(&door.data, 30).unwrap();
+    db.queue_turn(&door.thread, "first topic", &[], "auto", "desktop")
+        .unwrap();
+    let parent = db
+        .thread(&door.thread)
+        .unwrap()
+        .unwrap()
+        .items
+        .pop()
+        .unwrap();
+    let root = format!("i:{}", parent.seq);
+    let response = rpc(
+        &door,
+        &token,
+        "reply",
+        json!({"thread":door.thread,"root":root,"text":"follow up"}),
+    )
+    .await;
+    assert_eq!(response.status, 200);
+    let last = db
+        .thread(&door.thread)
+        .unwrap()
+        .unwrap()
+        .items
+        .pop()
+        .unwrap();
+    assert_eq!(last.text, "follow up");
+    assert_eq!(last.reply_root.as_deref(), Some(root.as_str()));
+}

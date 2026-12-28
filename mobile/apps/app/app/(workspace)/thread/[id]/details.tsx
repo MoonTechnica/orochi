@@ -28,7 +28,7 @@ import { TextPrompt } from '../../../../src/ui/Sheet';
 /** A conversation's details, as a chat app's channel details: what it is, who is in it, and what can be done to it. */
 export default function ConversationDetails() {
   const { id } = useLocalSearchParams<{ id: string }>();
-  const { thread, members, error, loading, reload, cachedAt } = useThreadData(id);
+  const { thread, members, error, loading, reload, cachedAt, access } = useThreadData(id);
   const { api } = useSession();
   const { refresh } = useData();
   const { colors, t, lang } = usePrefs();
@@ -83,7 +83,11 @@ export default function ConversationDetails() {
               <Text style={{ color: colors.sub, fontSize: 13 }}>⎇ {row.branch}</Text>
             ) : null}
             <Text style={{ color: colors.sub, fontSize: 13 }}>
-              {cachedAt !== null ? t('Last known') : t(STATE_LABELS[row.status])}
+              {access === 'offline'
+                ? t('Last known')
+                : access === 'pending'
+                  ? null
+                  : t(STATE_LABELS[row.status])}
             </Text>
           </View>
           <DrawerSection title={t('Members')}>
@@ -140,7 +144,7 @@ export default function ConversationDetails() {
               />
             ) : null}
           </DrawerSection>
-          {cachedAt !== null ? (
+          {access === 'pending' ? null : cachedAt !== null ? (
             <Text style={{ color: colors.sub, fontSize: 13, padding: 18 }}>
               {t('Pin, rename and archive work again once this desktop answers.')}
             </Text>
