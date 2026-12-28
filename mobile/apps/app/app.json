@@ -27,6 +27,12 @@
     "android": {
       "versionCode": 42,
       "package": "dev.orochi.mobile",
+      "blockedPermissions": [
+        "android.permission.READ_MEDIA_IMAGES",
+        "android.permission.READ_MEDIA_VIDEO",
+        "android.permission.READ_MEDIA_AUDIO",
+        "android.permission.READ_MEDIA_VISUAL_USER_SELECTED"
+      ],
       "usesCleartextTraffic": true,
       "adaptiveIcon": {
         "foregroundImage": "./assets/icon/adaptive-foreground.png",
@@ -126,7 +132,8 @@
         {
           "photosPermission": "Orochi sends the photos you choose to a conversation, and saves images and videos from one to your library.",
           "savePhotosPermission": "Orochi saves images and videos you choose to your library.",
-          "isAccessMediaLocationEnabled": false
+          "isAccessMediaLocationEnabled": false,
+          "granularPermissions": []
         }
       ],
       [

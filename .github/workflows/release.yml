@@ -244,7 +244,7 @@ jobs:
           # The bundler takes the API key as a path. The secret may hold the PEM or its base64.
           if [ -n "${APPLE_API_KEY_P8:-}" ]; then
             p8="$RUNNER_TEMP/AuthKey.p8"
-            if printf '%s' "$APPLE_API_KEY_P8" | grep -q "BEGIN PRIVATE KEY"; then
+            if [[ "$APPLE_API_KEY_P8" == *"BEGIN PRIVATE KEY"* ]]; then
               printf '%s' "$APPLE_API_KEY_P8" > "$p8"
             else
               printf '%s' "$APPLE_API_KEY_P8" | base64 --decode > "$p8"
@@ -282,7 +282,12 @@ jobs:
             rm -f "$RUNNER_TEMP/cert.p12"
             security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keypass" "$keychain" >/dev/null
             # codesign finds an identity only in a keychain on the search list, as the bundler's.
-            security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+            search_list=$(security list-keychains -d user)
+            keychains=()
+            while IFS='"' read -r _ path _; do
+              [ -z "$path" ] || keychains+=("$path")
+            done <<< "$search_list"
+            security list-keychains -d user -s "$keychain" "${keychains[@]}"
             security find-identity -v -p codesigning "$keychain"
             identity=$(security find-identity -v -p codesigning "$keychain" |
               awk '/Developer ID Application/ { print $2; exit }')
@@ -315,6 +320,24 @@ jobs:
             codesign --verify "$dmg"
           fi
           hdiutil verify "$dmg"
+          # Tauri notarizes the app bundle. Submit the hand-built download separately
+          # so the disk image also has an offline Gatekeeper ticket.
+          if [ -n "${APPLE_CERTIFICATE:-}" ]; then
+            if [ -n "${APPLE_API_KEY_PATH:-}" ] && [ -n "${APPLE_API_KEY:-}" ] && [ -n "${APPLE_API_ISSUER:-}" ]; then
+              notary_auth=(--key "$APPLE_API_KEY_PATH" --key-id "$APPLE_API_KEY" --issuer "$APPLE_API_ISSUER")
+            elif [ -n "${APPLE_ID:-}" ] && [ -n "${APPLE_PASSWORD:-}" ] && [ -n "${APPLE_TEAM_ID:-}" ]; then
+              notary_auth=(--apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID")
+            else
+              if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+                echo "A release DMG needs Apple notarization credentials" >&2
+                exit 1
+              fi
+              exit 0
+            fi
+            xcrun notarytool submit "$dmg" "${notary_auth[@]}" --wait --timeout 30m
+            xcrun stapler staple "$dmg"
+            xcrun stapler validate "$dmg"
+          fi
         working-directory: desktop/src-tauri
       - name: Gather what was bundled
         shell: bash
