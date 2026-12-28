@@ -77,6 +77,33 @@ export function useBrowserTabs(
 }
 
 export function BrowserTabs({ tabs, current, show, close }: ReturnType<typeof useBrowserTabs>) {
+  return (
+    <ToolTabStrip
+      tabs={tabs}
+      current={current}
+      show={show}
+      close={close}
+      create={() => show(newToolId('web'))}
+      icon="globe-outline"
+    />
+  );
+}
+
+export function ToolTabStrip({
+  tabs,
+  current,
+  show,
+  close,
+  create,
+  icon,
+}: {
+  tabs: { id: string; label: string }[];
+  current: string;
+  show: (id: string) => void;
+  close: (id: string) => void;
+  create: () => void;
+  icon: 'globe-outline' | 'phone-portrait-outline';
+}) {
   const { colors, t } = usePrefs();
   const scroll = useRef<React.ElementRef<typeof ScrollView>>(null);
   return (
@@ -132,7 +159,7 @@ export function BrowserTabs({ tabs, current, show, close }: ReturnType<typeof us
                   paddingLeft: 10,
                 }}
               >
-                <Icon name="globe-outline" size={14} color={selected ? colors.text : colors.sub} />
+                <Icon name={icon} size={14} color={selected ? colors.text : colors.sub} />
                 <Text
                   numberOfLines={1}
                   style={{
@@ -159,7 +186,7 @@ export function BrowserTabs({ tabs, current, show, close }: ReturnType<typeof us
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={t('New tab')}
-        onPress={() => show(newToolId('web'))}
+        onPress={create}
         style={{ width: 44, height: 44, alignItems: 'center', justifyContent: 'center' }}
       >
         <Icon name="add" color={colors.text} />

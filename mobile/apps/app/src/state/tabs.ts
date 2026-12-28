@@ -46,7 +46,9 @@ async function load(machine: string) {
   const threads = threadsOf(machine);
   for (const [thread, tabs] of kept) {
     let next = threads.get(thread) ?? [];
-    for (const tab of tabs) if (!next.some((t) => t.id === tab.id)) next = withTab(next, tab);
+    // Simulator tabs are now derived from booted devices, never stale snapshots.
+    for (const tab of tabs)
+      if (tab.kind !== 'simulator' && !next.some((t) => t.id === tab.id)) next = withTab(next, tab);
     threads.set(thread, next);
   }
   tell();
@@ -106,7 +108,7 @@ export async function forgetTabs(machine: string) {
 const hiddenPages = new Map<string, readonly string[]>();
 const previewSlot = (machine: string) => 'orochi.previews.' + machine;
 const emptyPages: readonly string[] = [];
-export function useHiddenPages(thread: string) {
+export function useHiddenPages(thread: string, kind: 'page' | 'simulator' = 'page') {
   const machine = useSession().active?.key;
   const read = () => (machine ? (hiddenPages.get(machine) ?? emptyPages) : emptyPages);
   const pages = useSyncExternalStore(subscribe, read, read);
@@ -129,7 +131,8 @@ export function useHiddenPages(thread: string) {
       live = false;
     };
   }, [machine]);
-  const key = (agent: string) => JSON.stringify([thread, agent]);
+  const key = (agent: string) =>
+    JSON.stringify(kind === 'page' ? [thread, agent] : [thread, kind, agent]);
   return {
     hidden: (agent: string) => pages.includes(key(agent)),
     hide: (agent: string, hide: boolean) => {

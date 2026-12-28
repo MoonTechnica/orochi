@@ -1598,6 +1598,14 @@ async fn a_phone_sees_what_agents_drive_through_the_windows_own_settings() {
     // A Mac whose simulator tools cannot be run says so, rather than failing the door.
     let devices = rpc(&door, &token, "simulators", json!({})).await;
     assert_eq!(devices.status, 400);
+    for args in [
+        json!({"device":"X","input":{"kind":"home"}}),
+        json!({"thread":thread,"device":"X","input":{"kind":"home"}}),
+        json!({"thread":thread,"device":"X","input":{"kind":"shell"}}),
+    ] {
+        let denied = rpc(&door, &token, "simulator_input", args).await;
+        assert_eq!(denied.status, 400);
+    }
     let shot = rpc(&door, &token, "simulator_frame", json!({"device": "X"})).await;
     assert_eq!(shot.status, 400);
     // The person's own tab is the phone's to open, in a conversation that exists, and only
@@ -2041,4 +2049,63 @@ async fn a_phone_finds_what_a_reply_names_and_gets_a_small_copy_for_its_tile() {
         assert_eq!(whole.header("content-type"), Some("image/png"));
         assert_eq!(whole.body, std::fs::read(door.repo.join("a.png")).unwrap());
     }
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+#[ignore = "requires an isolated booted simulator and serve-sim"]
+async fn paired_phone_drives_test_simulator() {
+    use orochi::simulator::lease;
+    let door = door().await;
+    let token = paired(&door).await;
+    let device = std::env::var("OROCHI_TEST_SIMULATOR").unwrap();
+    let mut settings = orochi::config::Config::default();
+    settings.simulator.serve_sim = Some(std::env::var_os("OROCHI_SERVE_SIM").unwrap().into());
+    settings.android.enabled = false;
+    settings.save(&door.data.join("config.toml")).unwrap();
+    let request = |input: Value| json!({"thread":door.thread,"device":device,"input":input});
+    let home = request(json!({"kind":"home"}));
+    assert_eq!(
+        rpc(&door, &token, "simulator_input", home.clone())
+            .await
+            .status,
+        400
+    );
+    let _agent = lease::take(
+        &door.data,
+        &device,
+        &format!("test\n{}", door.repo.display()),
+    )
+    .unwrap();
+    let devices = rpc(&door, &token, "simulators", json!({"thread":door.thread}))
+        .await
+        .json();
+    assert_eq!(devices[0]["interactive"], true, "{devices}");
+    for args in [
+        request(json!({"kind":"gesture","from":[0.5,0.72],"to":[0.5,0.3],"ms":280})),
+        home,
+        request(json!({"kind":"gesture","from":[0.5,0.4],"to":[0.5,0.75],"ms":310})),
+        request(json!({"kind":"text","text":"Orochi"})),
+        request(json!({"kind":"copy","text":"オロチ"})),
+        request(json!({"kind":"gesture","from":[0.44,0.935],"to":[0.44,0.935],"ms":720})),
+    ] {
+        let reply = rpc(&door, &token, "simulator_input", args).await;
+        assert_eq!(
+            reply.status,
+            200,
+            "{}",
+            String::from_utf8_lossy(&reply.body)
+        );
+        assert!(lease::person_driving(&door.data, &device).is_some());
+        tokio::time::sleep(std::time::Duration::from_millis(850)).await;
+    }
+    let released = rpc(
+        &door,
+        &token,
+        "simulator_input",
+        request(json!({"kind":"release"})),
+    )
+    .await;
+    assert_eq!(released.status, 200);
+    assert!(lease::person_driving(&door.data, &device).is_none());
 }

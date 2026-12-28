@@ -19,9 +19,17 @@ const clamp = (n: number) => Math.min(1, Math.max(0, n));
 
 // The overlay's parent is the timeline only. The keyboard, composer and header
 // can resize it without displacing a message or covering a control.
-export function LiveScreens({ thread, away }: { thread: string; away: boolean }) {
+export function LiveScreens({
+  thread,
+  away,
+  sims,
+}: {
+  sims: ReturnType<typeof useSimulators>;
+  thread: string;
+  away: boolean;
+}) {
   const { pages } = usePages(thread, 3000);
-  const devices = useSimulators(thread, 5000);
+  const devices = sims.open;
   const [selection, setSelection] = useState('');
   const screens = [
     ...(pages ?? []).map((page) => ({ key: 'page:' + page.scope, page, device: null })),
@@ -244,11 +252,13 @@ export function LiveScreens({ thread, away }: { thread: string; away: boolean })
                 </Pressable>
               </View>
             ) : null}
-            {!small && page ? (
+            {!small && (page || device) ? (
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel={t('Close {name}').replace('{name}', title)}
-                onPress={() => void closePage(page.scope)}
+                onPress={() =>
+                  page ? void closePage(page.scope) : device && sims.hide(device.udid, true)
+                }
                 hitSlop={5}
                 style={[
                   styles.control,

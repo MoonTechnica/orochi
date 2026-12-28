@@ -43,6 +43,7 @@ import { usePrefs } from '../state/prefs';
 import { useSession } from '../state/session';
 import { useThreadData, type ThreadData } from '../state/thread';
 import { BRAIN, BrainPortrait, brainSpeakerPortrait, isBrain } from './BrainPortrait';
+import { useSimulators } from '../lib/live';
 import { LiveScreens } from './LiveScreens';
 import { Composer } from './Composer';
 import { bytesOf } from '../lib/attach';
@@ -137,6 +138,7 @@ function ConversationBody({
   const [levels, setLevels] = useState(false);
   // What was just chosen, until the thread read back says so.
   const [chosenLevel, setChosenLevel] = useState<string | null>(null);
+  const sims = useSimulators(id, 5000, focused && !readOnly);
   const openTabs = useTabs(useTabScope(id));
   const [pressed, setPressed] = useState<Voice | null>(null);
   const { thread, said, members } = data;
@@ -646,7 +648,7 @@ function ConversationBody({
         titleHint={t('Conversation details')}
         right={
           <TabsBadge
-            count={openTabs.length}
+            count={openTabs.length + sims.open.length}
             testID="conversation-menu"
             onPress={() => setMenu(true)}
           />
@@ -723,7 +725,7 @@ function ConversationBody({
             ) : undefined
           }
         />
-        {focused && !readOnly ? <LiveScreens key={id} thread={id} away={away} /> : null}
+        {focused && !readOnly ? <LiveScreens sims={sims} key={id} thread={id} away={away} /> : null}
         {away ? (
           <Pressable
             onPress={toLatest}

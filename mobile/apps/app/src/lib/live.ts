@@ -102,10 +102,22 @@ export function usePages(thread: string, every = 2000) {
 }
 
 /** The booted simulators this conversation's agents drive. */
-export function useSimulators(thread: string, every = 4000) {
+export function useSimulators(thread: string, every = 4000, enabled = true) {
   const { api } = useSession();
-  const all = usePoll(api ? `sims:${thread}` : null, () => api!.simulators(thread), every);
-  return all ? all.filter((d: Simulator) => d.state === 'Booted') : null;
+  const { hidden, hide } = useHiddenPages(thread, 'simulator');
+  const all = usePoll(
+    api && enabled ? `sims:${thread}` : null,
+    () => api!.simulators(thread),
+    every,
+  );
+  const devices = all
+    ? [
+        ...new Map(
+          all.filter((d: Simulator) => d.state === 'Booted').map((d) => [d.udid, d]),
+        ).values(),
+      ]
+    : null;
+  return { devices, open: devices?.filter((d) => !hidden(d.udid)) ?? [], hide };
 }
 
 /** The newest frame of an agent's page, as a data address, and its width / height. */
@@ -158,7 +170,7 @@ export function useSimulatorFrame(device: string | null, every = 300) {
       while (alive) {
         try {
           const r = await api.simulatorFrame(device);
-          if (alive && r?.image) setImage(r.image);
+          if (alive) setImage(r?.image || null);
         } catch {
           await pause(1500);
         }

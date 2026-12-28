@@ -10,6 +10,7 @@ pub mod ctl;
 pub mod helper;
 pub mod lease;
 pub mod net;
+pub mod phone;
 pub mod remote;
 pub mod tools;
 
