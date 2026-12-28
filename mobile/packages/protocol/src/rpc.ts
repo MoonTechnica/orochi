@@ -154,6 +154,8 @@ export const api = (c: RemoteClient) => ({
       : c.rpc<OwnTab>('browser', { thread, tool, args }, timeout ?? 30_000),
   /** This Mac's iOS simulators, and a screenshot of a booted one. */
   simulators: (thread?: string) => c.rpc<Simulator[]>('simulators', thread ? { thread } : {}),
+  simulatorInput: (thread: string, device: string, input: SimulatorInput) =>
+    c.rpc<null>('simulator_input', { thread, device, input }, 30000),
   simulatorFrame: (device: string) =>
     c.rpc<{ image: string }>('simulator_frame', { device }, 30_000),
   answer: async (prompt: string, option: string | null, thread?: string) => {
@@ -249,7 +251,13 @@ export interface OwnTab {
   loading?: boolean;
   dialog?: { type: 'alert' | 'confirm' | 'prompt' | string; message: string } | null;
 }
+export type SimulatorInput =
+  | { kind: 'gesture'; from: [number, number]; to: [number, number]; ms: number }
+  | { kind: 'text' | 'copy'; text: string }
+  | { kind: 'home' | 'release' };
+
 export interface Simulator {
+  interactive?: boolean;
   udid: string;
   name: string;
   state: string;

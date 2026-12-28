@@ -112,6 +112,18 @@ const ja: Record<string, string> = {
   'No agent in this conversation has a page open now.':
     'この会話のエージェントは、今ページを開いていません。',
   Yours: '自分のページ',
+  'Copy to device': '端末にコピー',
+  'Long press the field and choose Paste.':
+    '端末の入力欄を長押しして「ペースト」を選んでください。',
+  'Use the emulator keyboard for this text.':
+    'この文字はエミュレーターのキーボードで入力してください。',
+  'Control device': '端末を操作',
+  'Zoom mode': '拡大表示',
+  'Type on device': '端末に文字を入力',
+  'Waiting for the screen…': '端末の画面を待っています…',
+  'View only. Check the desktop version and simulator setup.':
+    '閲覧のみ。デスクトップのバージョンとシミュレーターの設定をご確認ください。',
+  Interactive: '操作可能',
   'view only': '見るだけ',
   'an agent uses it too': 'エージェントも使用',
   'The AI is using this page': 'AI が操作しています',

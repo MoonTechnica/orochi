@@ -71,12 +71,25 @@ export function TabsBadge({
 }
 
 /** The badge with its drawer, for a screen that is itself one of the tabs. */
-export function TabsButton({ thread, current }: { thread: string; current: Current }) {
+export function TabsButton({
+  thread,
+  current,
+  simulatorCount,
+}: {
+  thread: string;
+  current: Current;
+  simulatorCount?: number;
+}) {
   const [open, setOpen] = useState(false);
   const tabs = useTabs(useTabScope(thread));
+  const sims = useSimulators(thread, 5000, simulatorCount === undefined);
   return (
     <>
-      <TabsBadge count={tabs.length} onPress={() => setOpen(true)} testID="tabs-button" />
+      <TabsBadge
+        count={tabs.length + (simulatorCount ?? sims.open.length)}
+        onPress={() => setOpen(true)}
+        testID="tabs-button"
+      />
       <TabsDrawer visible={open} onClose={() => setOpen(false)} thread={thread} current={current} />
     </>
   );
@@ -187,7 +200,7 @@ export function TabsDrawer({
       key: 'simulator',
       icon: 'phone-portrait-outline' as const,
       label: t('Simulator'),
-      onPress: () => go('/viewer/simulator', { tab: newToolId('sim') }),
+      onPress: () => go('/viewer/simulator', {}),
     },
   ];
 
@@ -417,8 +430,7 @@ function Live({
   const router = useRouter();
   const closePage = useClosePage(thread);
   const { pages, closed, hide } = usePages(thread, 3000);
-  const simulators = useSimulators(thread, 5000);
-  const tabs = useTabs(useTabScope(thread));
+  const { open: simulators, hide: hideSimulator } = useSimulators(thread, 5000);
   return (
     <>
       {(pages ?? []).map((page) => (
@@ -439,23 +451,26 @@ function Live({
           }}
         />
       ))}
-      {simulators?.length ? (
-        <DrawerSection title={t('Running now')}>
-          {(simulators ?? []).map((device) => (
-            <TabRow
-              key={device.udid}
-              icon={device.platform === 'android' ? 'logo-android' : 'phone-portrait-outline'}
-              label={device.name}
-              detail={[device.runtime, t('view only')].filter(Boolean).join(' · ')}
-              selected={tabs.some((t) => t.id === current && t.device === device.udid)}
-              onPress={() => {
-                const tab = tabs.find((t) => t.kind === 'simulator' && t.device === device.udid);
-                go('/viewer/simulator', { device: device.udid, tab: tab?.id ?? newToolId('sim') });
-              }}
-            />
-          ))}
-        </DrawerSection>
-      ) : null}
+      {simulators.map((device) => (
+        <TabRow
+          key={'simulator:' + device.udid}
+          icon={device.platform === 'android' ? 'logo-android' : 'phone-portrait-outline'}
+          label={device.name}
+          detail={[device.runtime, t(device.interactive ? 'Interactive' : 'view only')]
+            .filter(Boolean)
+            .join(' · ')}
+          selected={current === 'simulator:' + device.udid}
+          onPress={() =>
+            current === 'simulator:' + device.udid
+              ? onClose()
+              : go('/viewer/simulator', { device: device.udid })
+          }
+          onClose={() => {
+            hideSimulator(device.udid, true);
+            if (current === 'simulator:' + device.udid) onClose();
+          }}
+        />
+      ))}
       {closed.length ? (
         <DrawerSection title={t('Closed previews')}>
           {closed.map((page) => (

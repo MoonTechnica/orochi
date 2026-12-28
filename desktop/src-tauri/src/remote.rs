@@ -132,6 +132,7 @@ const WRITES: &[&str] = &[
     "browser_tab",
     // Using the page an agent of a conversation has open, as the window does.
     "agent_act",
+    "simulator_input",
 ];
 
 fn known_folder(client: &Client, root: &str) -> Result<Folder, Failure> {
@@ -532,6 +533,8 @@ pub struct Status {
 // ---- the server --------------------------------------------------------------------------
 
 struct Shared {
+    #[cfg(unix)]
+    simulator_input: Mutex<()>,
     data: PathBuf,
     binary: PathBuf,
     client: Arc<Mutex<Client>>,
@@ -605,6 +608,8 @@ impl Remote {
     pub fn new(data: &Path, client: Arc<Mutex<Client>>, binary: PathBuf) -> Self {
         Self {
             shared: Arc::new(Shared {
+                #[cfg(unix)]
+                simulator_input: Mutex::new(()),
                 data: data.to_path_buf(),
                 binary,
                 client,
@@ -1715,9 +1720,9 @@ async fn rpc(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    if authenticate(&app, &headers, None).is_none() {
+    let Some(phone) = authenticate(&app, &headers, None) else {
         return unauthorized();
-    }
+    };
     if !whitelisted(&command) {
         return failure(StatusCode::NOT_FOUND, "unknown command");
     }
@@ -1729,7 +1734,7 @@ async fn rpc(
             _ => return failure(StatusCode::BAD_REQUEST, "the body must be a JSON object"),
         }
     };
-    match call_rpc(app.shared.clone(), &command, args).await {
+    match call_rpc(app.shared.clone(), &command, args, phone.id).await {
         Ok(result) => {
             if command == "answer" {
                 let _ = app
@@ -1743,7 +1748,12 @@ async fn rpc(
     }
 }
 
-async fn call_rpc(shared: Arc<Shared>, name: &str, args: Value) -> Result<Value, Failure> {
+async fn call_rpc(
+    shared: Arc<Shared>,
+    name: &str,
+    args: Value,
+    phone: String,
+) -> Result<Value, Failure> {
     use orochi::github::templates;
     // Network operations stay off the window's connection while they run.
     match name {
@@ -1791,9 +1801,9 @@ async fn call_rpc(shared: Arc<Shared>, name: &str, args: Value) -> Result<Value,
                 })?
         }
         "agent_pages" | "agent_frame" | "agent_act" | "agent_unwatch" | "simulators"
-        | "simulator_frame" => {
+        | "simulator_frame" | "simulator_input" => {
             let name = name.to_owned();
-            tokio::task::spawn_blocking(move || watching(&shared, &name, &args))
+            tokio::task::spawn_blocking(move || watching(&shared, &name, &args, &phone))
                 .await
                 .map_err(|_| {
                     Failure(
@@ -1860,13 +1870,12 @@ async fn call_rpc(shared: Arc<Shared>, name: &str, args: Value) -> Result<Value,
 }
 // ---- what agents drive, seen from the phone --------------------------------------------------
 // The window's Agents' browser and Simulator tabs, for the phone: the pages agents' browsers
-// are on and frames of them, and screenshots of this Mac's simulators. Looking only: nothing
-// here types, clicks or touches.
+// are on and frames of them, and screenshots of this Mac's simulators. Input requires a conversation.
 
 /// The phone's own scope at the broker, beside the window's `user:<thread>:<tab>` ones.
 const PHONE_SCOPE: &str = "user:phone:watch";
 
-fn watching(shared: &Shared, name: &str, args: &Value) -> Result<Value, Failure> {
+fn watching(shared: &Shared, name: &str, args: &Value, _phone: &str) -> Result<Value, Failure> {
     let (config_path, root) = {
         let client = locked(&shared.client);
         let root = match maybe(args, "thread") {
@@ -1889,8 +1898,41 @@ fn watching(shared: &Shared, name: &str, args: &Value) -> Result<Value, Failure>
             let mut devices: Vec<Value> = listed.as_array().cloned().unwrap_or_default();
             if root.is_some() {
                 devices.retain(|d| d["mine"].as_bool() == Some(true));
+                #[cfg(unix)]
+                for device in &mut devices {
+                    device["interactive"] = json!(if device["platform"] == "android" {
+                        config.android.enabled
+                    } else {
+                        config.simulator.enabled
+                            && orochi::simulator::find_serve_sim(&config.simulator, &shared.data)
+                                .is_some()
+                    });
+                }
             }
             Ok(Value::Array(devices))
+        }
+        #[cfg(unix)]
+        "simulator_input" => {
+            let root = root.ok_or_else(|| Failure::bad("name a conversation"))?;
+            let device = text(args, "device")?;
+            let input = serde_json::from_value(args["input"].clone())
+                .map_err(|_| Failure::bad("invalid simulator input"))?;
+            let _guard = locked(&shared.simulator_input);
+            let listed = crate::view::simulators_for(&config_path, &shared.data, Some(&root))
+                .map_err(|e| Failure::bad(e.to_string()))?;
+            if !listed.as_array().is_some_and(|all| {
+                all.iter()
+                    .any(|d| d["mine"] == true && d["state"] == "Booted" && d["udid"] == device)
+            }) {
+                return Err(Failure::bad("device unavailable in this conversation"));
+            }
+            value(orochi::simulator::phone::apply(
+                &config,
+                &shared.data,
+                &device,
+                _phone,
+                input,
+            ))
         }
         "simulator_frame" => {
             let device = text(args, "device")?;
