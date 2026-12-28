@@ -4622,6 +4622,7 @@ const ADDED_TABLES: &[(&str, &str)] = &[
     // words, so here only.
     ("tasks", board::SCHEMA),
     ("artifacts", artifacts::SCHEMA),
+    ("artifact_plan_imports", artifacts::PLAN_IMPORTS),
     // Work the lead gave out while every member was busy (`docs/org-design.md` §11).
     ("waiting", board::WAITING),
     (
@@ -4927,6 +4928,7 @@ fn added(connection: &Connection) -> Result<()> {
         .filter(|(table, ..)| table.is_empty())
         .map(|(_, _, sql)| *sql)
         .collect();
+    let import_plans = made.contains(&artifacts::PLAN_IMPORTS);
     for (table, column, definition) in todo {
         let created = format!("CREATE TABLE IF NOT EXISTS {table} ");
         if !table.is_empty() && made.iter().any(|sql| sql.contains(&created)) {
@@ -4942,6 +4944,9 @@ fn added(connection: &Connection) -> Result<()> {
         }
     }
     transaction.execute_batch(&sql)?;
+    if import_plans {
+        artifacts::import_old_plans(&transaction)?;
+    }
     transaction.commit()?;
     Ok(())
 }

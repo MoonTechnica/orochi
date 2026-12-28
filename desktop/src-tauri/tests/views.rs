@@ -2933,7 +2933,37 @@ fn artifacts_use_the_project_of_the_open_thread_or_checkout() {
     use orochi::activity::artifacts::Action::*;
     let dir = tempfile::tempdir().unwrap();
     let (thread, _) = fixture(dir.path());
+    let db = Activity::open(dir.path(), 30).unwrap();
+
+    db.project("other", std::path::Path::new("/tmp/orochi-other"))
+        .unwrap();
+    let other = db
+        .create_thread(
+            "other",
+            std::path::Path::new("/tmp/orochi-other"),
+            None,
+            "other-repo",
+            Origin::Console,
+            &Overrides::default(),
+            "ask",
+        )
+        .unwrap();
     let client = Client::open(dir.path()).unwrap();
+    for (thread, body) in [
+        (&thread, "Keep the old lexer"),
+        (&other, "Other project only"),
+    ] {
+        client
+            .artifact(
+                thread,
+                Create {
+                    title: body.into(),
+                    format: "text".into(),
+                    body: body.into(),
+                },
+            )
+            .unwrap();
+    }
     let saved = client
         .artifact(
             &thread,
@@ -2954,6 +2984,66 @@ fn artifacts_use_the_project_of_the_open_thread_or_checkout() {
         .unwrap();
     assert_eq!(doc["body"], "# Handoff");
     assert!(doc["targets"].is_array());
+    let list = client.artifact(&thread, List).unwrap();
+    let decision = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|doc| doc["title"] == "Keep the old lexer")
+        .unwrap();
+    let decision_id = decision["id"].as_str().unwrap().to_owned();
+    let read = client
+        .artifact(
+            "ws:proj",
+            Read {
+                id: decision_id.clone(),
+            },
+        )
+        .unwrap();
+    assert_eq!(read["body"], "Keep the old lexer");
+    assert!(
+        client
+            .artifact(
+                &other,
+                Read {
+                    id: decision_id.clone()
+                }
+            )
+            .is_err()
+    );
+    client
+        .artifact(
+            &thread,
+            Share {
+                id: decision_id.clone(),
+                revision: 1,
+                project: "other".into(),
+                enabled: true,
+            },
+        )
+        .unwrap();
+    let shared = client
+        .artifact(
+            &other,
+            Read {
+                id: decision_id.clone(),
+            },
+        )
+        .unwrap();
+    assert_eq!(shared["owned"], false);
+    assert_eq!(shared["body"], "Keep the old lexer");
+    client
+        .artifact(
+            &thread,
+            Delete {
+                id: decision_id.clone(),
+                revision: 2,
+            },
+        )
+        .unwrap();
+    assert!(client.artifact(&other, Read { id: decision_id }).is_err());
+    let other_list = client.artifact(&other, List).unwrap();
+    assert_eq!(other_list.as_array().unwrap().len(), 1);
     assert!(client.artifact("ws:missing", List).is_err());
     assert!(client.artifact("unknown", List).is_err());
 }

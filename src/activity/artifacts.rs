@@ -1,9 +1,10 @@
 //! Project documents live independently of threads and Git worktrees.
-//! A share grants read access to one project. Only the desktop manages grants.
+//! A share grants read access to one project.
 use anyhow::{Result, ensure};
 use rusqlite::{Connection, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 pub(super) const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS artifacts (
@@ -19,6 +20,82 @@ CREATE TABLE IF NOT EXISTS artifact_shares (
 );
 CREATE INDEX IF NOT EXISTS artifact_reader ON artifact_shares(project);
 "#;
+
+// Deduplicate decisions found in multiple old plans during the migration.
+pub(super) const PLAN_IMPORTS: &str = r#"
+CREATE TABLE IF NOT EXISTS artifact_plan_imports (
+ project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+ digest BLOB NOT NULL,
+ PRIMARY KEY(project_id,digest)
+);
+"#;
+
+fn save_decisions(db: &Connection, project: &str, decisions: &[Value], updated: i64) -> Result<()> {
+    for body in decisions.iter().filter_map(Value::as_str).map(str::trim) {
+        if body.is_empty() || body.len() > 1024 * 1024 {
+            continue;
+        }
+        let digest = Sha256::digest(body.as_bytes());
+        let inserted = db.execute(
+            "INSERT OR IGNORE INTO artifact_plan_imports(project_id,digest) VALUES(?1,?2)",
+            params![project, &digest[..]],
+        )?;
+        if inserted == 1 {
+            let title: String = body
+                .lines()
+                .next()
+                .unwrap_or(body)
+                .trim()
+                .chars()
+                .take(180)
+                .collect();
+            insert(db, project, "Orochi", &title, "text", body, updated)?;
+        }
+    }
+    Ok(())
+}
+
+/// One-time import of decisions already saved by a previous version.
+pub(super) fn import_old_plans(db: &Connection) -> Result<()> {
+    fn import(db: &Connection, sql: &str, full_plan: bool) -> Result<()> {
+        let mut stmt = db.prepare(sql)?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let project: String = row.get(0)?;
+            let source: String = row.get(1)?;
+            let Ok(parsed) = serde_json::from_str::<Value>(&source) else {
+                continue;
+            };
+            let list = if full_plan {
+                &parsed["decisions"]
+            } else {
+                &parsed
+            };
+            if let Some(decisions) = list.as_array() {
+                save_decisions(db, &project, decisions, row.get(2)?)?;
+            }
+        }
+        Ok(())
+    }
+
+    import(
+        db,
+        "SELECT project_id,management,updated_at FROM threads WHERE management IS NOT NULL ORDER BY updated_at DESC",
+        true,
+    )?;
+    let archived: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='artifact_decisions')",
+        [], |row| row.get(0),
+    )?;
+    if archived {
+        import(
+            db,
+            "SELECT project_id,decisions,updated FROM artifact_decisions ORDER BY updated DESC",
+            false,
+        )?;
+    }
+    Ok(())
+}
 
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
@@ -37,6 +114,12 @@ pub enum Action {
         revision: i64,
         title: String,
         format: String,
+        body: String,
+    },
+    #[serde(skip_deserializing)]
+    Append {
+        id: String,
+        revision: i64,
         body: String,
     },
     Share {
@@ -67,6 +150,23 @@ fn validate(title: &str, format: &str, body: &str) -> Result<()> {
     Ok(())
 }
 
+fn insert(
+    db: &Connection,
+    project: &str,
+    author: &str,
+    title: &str,
+    format: &str,
+    body: &str,
+    updated: i64,
+) -> Result<String> {
+    let id = uuid::Uuid::new_v4().to_string();
+    db.execute(
+        "INSERT INTO artifacts(id,project_id,title,format,body,author,updated) VALUES(?1,?2,?3,?4,?5,?6,?7)",
+        params![id,project,title,format,body,author,updated],
+    )?;
+    Ok(id)
+}
+
 pub(crate) fn run(
     db: &Connection,
     project: &str,
@@ -76,8 +176,8 @@ pub(crate) fn run(
     use Action::*;
     if agent.is_some() {
         ensure!(
-            matches!(action, List | Read { .. } | Create { .. }),
-            "Authors manage documents in the desktop app"
+            matches!(action, List | Read { .. } | Create { .. } | Append { .. }),
+            "Only the user can replace, share or delete saved documents"
         );
     }
     let current = |count| {
@@ -126,9 +226,15 @@ pub(crate) fn run(
             body,
         } => {
             validate(&title, &format, &body)?;
-            let id = uuid::Uuid::new_v4().to_string();
-            db.execute("INSERT INTO artifacts(id,project_id,title,format,body,author,updated) VALUES(?1,?2,?3,?4,?5,?6,?7)",
-                params![id,project,title.trim(),format,body,agent.unwrap_or("You"),super::millis()])?;
+            let id = insert(
+                db,
+                project,
+                agent.unwrap_or("You"),
+                title.trim(),
+                &format,
+                &body,
+                super::millis(),
+            )?;
             Ok(json!({"id":id}))
         }
         Update {
@@ -142,6 +248,25 @@ pub(crate) fn run(
             current(db.execute("UPDATE artifacts SET title=?4,format=?5,body=?6,updated=?7,revision=revision+1 WHERE id=?1 AND project_id=?2 AND revision=?3",
                 params![id,project,revision,title.trim(),format,body,super::millis()])?)?;
             Ok(json!({"id":id}))
+        }
+        Append { id, revision, body } => {
+            let body = body.trim();
+            ensure!(
+                !body.is_empty() && body.len() <= 1024 * 1024,
+                "Provide content up to 1 MiB"
+            );
+            let addition = format!("\n\n{body}");
+            let count = db.execute(
+                "UPDATE artifacts SET body=body || ?4, updated=?5, revision=revision+1
+                 WHERE id=?1 AND project_id=?2 AND revision=?3
+                   AND length(CAST(body AS BLOB)) + length(CAST(?4 AS BLOB)) <= 1048576",
+                params![id, project, revision, addition, super::millis()],
+            )?;
+            ensure!(
+                count == 1,
+                "Document unavailable, changed, or would exceed 1 MiB. Read it again."
+            );
+            Ok(json!({"id":id,"revision":revision+1}))
         }
         Share {
             id,
@@ -176,5 +301,131 @@ pub(crate) fn run(
 impl super::Activity {
     pub fn artifact(&self, project: &str, action: Action) -> Result<Value> {
         run(self.connection(), project, None, action)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        activity::{Activity, Origin},
+        types::Overrides,
+    };
+
+    #[test]
+    fn a_peer_can_add_to_a_project_document_without_replacing_it() {
+        use Action::*;
+        let dir = tempfile::tempdir().unwrap();
+        let db = Activity::open(dir.path(), 0).unwrap();
+        db.project("owner", dir.path()).unwrap();
+        db.project("reader", &dir.path().join("reader")).unwrap();
+        let saved = db
+            .artifact(
+                "owner",
+                Create {
+                    title: "Parser decisions".into(),
+                    format: "markdown".into(),
+                    body: "Keep the lexer.".into(),
+                },
+            )
+            .unwrap();
+        let id = saved["id"].as_str().unwrap().to_owned();
+        db.artifact(
+            "owner",
+            Share {
+                id: id.clone(),
+                revision: 1,
+                project: "reader".into(),
+                enabled: true,
+            },
+        )
+        .unwrap();
+        let append = |revision| Append {
+            id: id.clone(),
+            revision,
+            body: "Add fixtures.".into(),
+        };
+        assert!(run(db.connection(), "reader", Some("lead"), append(2)).is_err());
+        assert!(run(db.connection(), "owner", Some("lead"), append(1)).is_err());
+        let updated = run(db.connection(), "owner", Some("lead"), append(2)).unwrap();
+        assert_eq!(updated["revision"], 3);
+        assert!(run(db.connection(), "owner", Some("lead"), append(2)).is_err());
+        let doc = db.artifact("reader", Read { id }).unwrap();
+        assert_eq!(doc["body"], "Keep the lexer.\n\nAdd fixtures.");
+        assert_eq!(doc["title"], "Parser decisions");
+        assert_eq!(doc["author"], "You");
+    }
+
+    #[test]
+    fn old_decisions_are_imported_once_and_new_plans_do_not_create_documents() {
+        use Action::*;
+        let dir = tempfile::tempdir().unwrap();
+        let db = Activity::open(dir.path(), 30).unwrap();
+        db.project("project", dir.path()).unwrap();
+        let thread = db
+            .create_thread(
+                "project",
+                dir.path(),
+                None,
+                "repo",
+                Origin::Console,
+                &Overrides::default(),
+                "ask",
+            )
+            .unwrap();
+        let plan = r#"{"decisions":["Keep the old lexer"]}"#;
+        db.connection()
+            .execute(
+                "UPDATE threads SET management=?2 WHERE id=?1",
+                params![thread, plan],
+            )
+            .unwrap();
+        db.connection()
+            .execute_batch(
+                r#"DROP TABLE artifact_plan_imports;
+             CREATE TABLE artifact_decisions(project_id TEXT,decisions TEXT,updated INTEGER);
+             INSERT INTO artifact_decisions VALUES ('project','["Add fixtures"]',0);"#,
+            )
+            .unwrap();
+        drop(db);
+
+        let db = Activity::open(dir.path(), 30).unwrap();
+        let list = db.artifact("project", List).unwrap();
+        let items = list.as_array().unwrap();
+        assert_eq!(items.len(), 2);
+        let legacy = items
+            .iter()
+            .find(|doc| doc["title"] == "Keep the old lexer")
+            .unwrap();
+        assert!(items.iter().any(|doc| doc["title"] == "Add fixtures"));
+        let id = legacy["id"].as_str().unwrap().to_owned();
+        db.artifact(
+            "project",
+            Update {
+                id: id.clone(),
+                revision: 1,
+                title: "Lexer compatibility".into(),
+                format: "markdown".into(),
+                body: "Keep it until the next release.".into(),
+            },
+        )
+        .unwrap();
+        db.clear_management(&thread).unwrap();
+        db.set_management(&thread, plan).unwrap();
+        let doc = db.artifact("project", Read { id: id.clone() }).unwrap();
+        assert_eq!(doc["title"], "Lexer compatibility");
+        assert_eq!(doc["body"], "Keep it until the next release.");
+        db.artifact("project", Delete { id, revision: 2 }).unwrap();
+
+        db.set_management(
+            &thread,
+            r#"{"decisions":["Keep the old lexer","Add fixtures","Preserve test output"]}"#,
+        )
+        .unwrap();
+        db.delete_thread(&thread).unwrap();
+        let list = db.artifact("project", List).unwrap();
+        let items = list.as_array().unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["title"], "Add fixtures");
     }
 }

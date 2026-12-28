@@ -785,3 +785,26 @@ export interface WorkPage {
   total: number;
   rows: WorkEntry[];
 }
+export type ArtifactFormat = 'markdown' | 'text' | 'html';
+
+export interface ArtifactDraft {
+  title: string;
+  format: ArtifactFormat;
+  body: string;
+}
+
+export interface ArtifactSummary {
+  id: string;
+  revision: number;
+  title: string;
+  format: ArtifactFormat;
+  project: string;
+  author: string;
+  updated: number;
+  owned: boolean;
+}
+
+export interface ArtifactDocument extends ArtifactSummary {
+  body: string;
+  targets?: { id: string; name: string; enabled: boolean }[];
+}
