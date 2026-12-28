@@ -207,12 +207,12 @@ function ConversationBody({
   ]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const drawn = useRef<Entry[]>([]);
-  const entries = useMemo(() => {
-    const next = thread
-      ? withNewLine(withDays(buildTimeline({ thread, said, members, prompts })), since)
-      : [];
+  // Dismissing the unread marker on send must not rebuild a long conversation.
+  const timeline = useMemo(() => {
+    const next = thread ? withDays(buildTimeline({ thread, said, members, prompts })) : [];
     return (drawn.current = keepRows(drawn.current, next));
-  }, [thread, said, members, prompts, since]);
+  }, [thread, said, members, prompts]);
+  const entries = useMemo(() => withNewLine(timeline, since), [timeline, since]);
   // The list is drawn upside down, so the newest end, offset 0, is the bottom of the screen.
   const rows = useMemo(() => [...entries].reverse(), [entries]);
 
@@ -898,11 +898,12 @@ function ConversationBody({
             const kept: string[] = [];
             for (const file of files)
               kept.push(await api!.keepUpload(id, file.name, await bytesOf(file)));
-            // Writing reads everything above it: the line goes, and the view goes to the bottom.
+            await api!.send(id, text, kept);
+            // The desktop accepted it. Synchronization can finish independently.
             setSince(null);
             toLatest();
-            await api!.send(id, text, kept);
-            await Promise.all([api!.ensureHost(id).catch(() => {}), data.reload()]);
+            void api!.ensureHost(id).catch(() => {});
+            void data.reload();
           }}
         />
       )}

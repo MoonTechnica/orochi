@@ -85,6 +85,7 @@ export function Composer({
     if (typed.current || value) setDraft(draftKey, value);
   }, [draftKey, value]);
   const [busy, setBusy] = useState(false);
+  const sending = useRef(false);
   // A message that did not go stays in the field, with why and a way to send it again.
   const [failed, setFailed] = useState<unknown>(null);
   // What was just sent went behind a running turn: said for a moment, then the timeline has it.
@@ -151,24 +152,25 @@ export function Composer({
   const hits = useMemo(() => (q ? candidates(q.query).slice(0, 8) : []), [q, candidates]);
 
   const send = async () => {
-    const text = value.trim();
-    if (!ready || busy) return;
-    dictation.stop();
+    if (!ready || busy || sending.current) return;
+    sending.current = true;
     setBusy(true);
     setFailed(null);
     const behind = !!working;
     try {
-      await onSend(text, files);
       haptic.tap();
+      dictation.stop();
+      await onSend(value.trim(), files);
       typed.current = true;
-      setValue('');
-      setCaret(0);
-      setFiles([]);
+      // A draft edited while the network was busy belongs to the next send.
+      setValue((current) => (current === value ? '' : current));
+      setFiles((current) => current.filter((file) => !files.includes(file)));
       setQueued(behind);
     } catch (e) {
       haptic.error();
       setFailed(e ?? new Error(''));
     } finally {
+      sending.current = false;
       setBusy(false);
     }
   };
@@ -244,14 +246,23 @@ export function Composer({
       hitSlop={4}
       style={{ ...round(40), backgroundColor: ready ? colors.primary : colors.raised }}
     >
-      {busy ? (
-        <ActivityIndicator size="small" color={ready ? colors.onPrimary : colors.sub} />
-      ) : (
-        <Icon
-          name={working ? 'time' : 'arrow-up'}
-          size={22}
-          color={ready ? colors.onPrimary : colors.sub}
-        />
+      {/* Native press feedback starts on touch down. Only a completed tap sends. */}
+      {({ pressed }) => (
+        <View pointerEvents="none">
+          {busy || (pressed && ready) ? (
+            <ActivityIndicator
+              testID="composer-progress"
+              size="small"
+              color={ready ? colors.onPrimary : colors.sub}
+            />
+          ) : (
+            <Icon
+              name={working ? 'time' : 'arrow-up'}
+              size={22}
+              color={ready ? colors.onPrimary : colors.sub}
+            />
+          )}
+        </View>
       )}
     </Pressable>
   );
