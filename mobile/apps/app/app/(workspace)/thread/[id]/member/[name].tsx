@@ -61,7 +61,7 @@ function MemberBody({ data }: { data: ThreadData }) {
   const insets = useSafeAreaInsets();
   const refreshControl = useRefresh(data.reload);
   const wide = useWide();
-  const readOnly = data.cachedAt !== null;
+  const readOnly = data.access === 'offline';
   const now = useNow();
   const [also, setAlso] = useState(false);
   const [renaming, setRenaming] = useState(false);
@@ -339,6 +339,7 @@ function MemberBody({ data }: { data: ThreadData }) {
       ) : null}
       {readOnly || !thread ? null : (
         <Composer
+          pending={data.access === 'pending'}
           placeholder={t('Reply…')}
           draftKey={draftKey(active?.key, id, name)}
           candidates={(q) => mentionCandidates(q, members, thread)}

@@ -43,6 +43,7 @@ export function Composer({
   focus,
   initial,
   draftKey,
+  pending = false,
   attach = false,
 }: {
   placeholder: string;
@@ -59,6 +60,8 @@ export function Composer({
   draftKey?: string;
   /** Offer photos and files to send with the message. */
   attach?: boolean;
+  /** Keep the draft editable while waiting for the first live snapshot. */
+  pending?: boolean;
 }) {
   const { colors, t, lang } = usePrefs();
   const people = usePeople();
@@ -133,7 +136,7 @@ export function Composer({
     }, 400);
   };
   const login = isDesktopLogin(value);
-  const ready = !login && Boolean(value.trim() || files.length);
+  const ready = !pending && !login && Boolean(value.trim() || files.length);
   const input = useRef<React.ElementRef<typeof TextInput>>(null);
   useEffect(() => {
     if (!focus) return;
@@ -188,7 +191,7 @@ export function Composer({
   const plus = attach ? (
     <Pressable
       onPress={() => setChoosing(true)}
-      disabled={busy || files.length >= MAX_OUTGOING_FILES}
+      disabled={pending || busy || files.length >= MAX_OUTGOING_FILES}
       accessibilityRole="button"
       accessibilityLabel={t('Attach')}
       testID="composer-attach"

@@ -255,3 +255,16 @@ export function linkNotice(link: {
   if (link.loaded) return 'reconnecting';
   return link.stale ? 'connecting' : null;
 }
+
+/** Cached messages can arrive before the first HTTP response. They never
+ * authorize a send, and their presence alone says nothing about connectivity. */
+export function conversationAccess(
+  cachedAt: number | null,
+  hasThread: boolean,
+  failed: boolean,
+  paired: boolean,
+) {
+  if (cachedAt !== null && (failed || !paired)) return 'offline';
+  if (cachedAt !== null || !hasThread || !paired) return 'pending';
+  return 'live';
+}

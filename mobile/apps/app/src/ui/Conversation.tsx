@@ -125,7 +125,8 @@ function ConversationBody({
   // answered or gone, so none is drawn, and nothing is sent until its desktop answers again.
   const cached = data.cachedAt !== null;
   const prompts = useMemo(() => (cached ? [] : openPrompts), [cached, openPrompts]);
-  const readOnly = cached;
+  const readOnly = data.access === 'offline';
+  const pending = data.access === 'pending';
   // The list's own row names the conversation while its messages are still on their way.
   const listed = useMemo(
     () => projects.flatMap((p) => p.threads).find((th) => th.id === id)?.title,
@@ -140,7 +141,7 @@ function ConversationBody({
   const [levels, setLevels] = useState(false);
   // What was just chosen, until the thread read back says so.
   const [chosenLevel, setChosenLevel] = useState<string | null>(null);
-  const sims = useSimulators(id, 5000, focused && !readOnly);
+  const sims = useSimulators(id, 5000, focused && !cached);
   const openTabs = useTabs(useTabScope(id));
   const [pressed, setPressed] = useState<Voice | null>(null);
   const { thread, said, members } = data;
@@ -660,7 +661,11 @@ function ConversationBody({
               ? [
                   active ? titleOf(active) : null,
                   thread.thread.project,
-                  cached ? t('Last known') : t(STATE_LABELS[thread.thread.status]),
+                  readOnly
+                    ? t('Last known')
+                    : pending
+                      ? null
+                      : t(STATE_LABELS[thread.thread.status]),
                 ]
                   .filter(Boolean)
                   .join(' · ')
@@ -751,7 +756,7 @@ function ConversationBody({
             ) : undefined
           }
         />
-        {focused && !readOnly ? <LiveScreens sims={sims} key={id} thread={id} away={away} /> : null}
+        {focused && !cached ? <LiveScreens sims={sims} key={id} thread={id} away={away} /> : null}
         {away ? (
           <Pressable
             onPress={toLatest}
@@ -841,6 +846,7 @@ function ConversationBody({
             accessibilityLabel={`${t('How far should Orochi take each request?')} ${
               levelOf(chosenLevel ?? thread?.level).name[lang]
             }`}
+            disabled={pending}
             testID="composer-level"
             hitSlop={6}
             style={{
@@ -909,6 +915,7 @@ function ConversationBody({
           // One draft per conversation: what was being written is there on coming back.
           key={`${active?.key}/${id}`}
           draftKey={draftKey(active?.key, id)}
+          pending={pending}
           safeArea={false}
           placeholder={t(brain ? 'Message Orochi Brain…' : 'Message…')}
           focus={Boolean(reply)}
