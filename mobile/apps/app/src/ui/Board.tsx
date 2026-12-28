@@ -237,28 +237,21 @@ export function Board({
         </>
       ) : null}
 
-      {(
-        [
-          ['Open questions', board.open_questions],
-          ['Decisions', board.decisions],
-        ] as const
-      ).map(([label, lines]) =>
-        lines.length ? (
-          <View key={label} style={{ gap: 6 }}>
-            <Text
-              accessibilityRole="header"
-              style={{ color: colors.text, fontSize: 14, fontWeight: '700' }}
-            >
-              {t(label)}
+      {board.open_questions.length ? (
+        <View style={{ gap: 6 }}>
+          <Text
+            accessibilityRole="header"
+            style={{ color: colors.text, fontSize: 14, fontWeight: '700' }}
+          >
+            {t('Open questions')}
+          </Text>
+          {board.open_questions.map((line, i) => (
+            <Text key={i} style={{ color: colors.sub, fontSize: 14, lineHeight: 20 }}>
+              · {line}
             </Text>
-            {lines.map((line, i) => (
-              <Text key={i} style={{ color: colors.sub, fontSize: 14, lineHeight: 20 }}>
-                · {line}
-              </Text>
-            ))}
-          </View>
-        ) : null,
-      )}
+          ))}
+        </View>
+      ) : null}
 
       {tools.sheet}
       {menu && selection ? (

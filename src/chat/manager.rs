@@ -359,7 +359,14 @@ impl<'a> Manager<'a> {
         let plan = Plan {
             plan: steps,
             status,
-            decisions: lines(&arguments["decisions"]),
+            decisions: match arguments.get("decisions") {
+                Some(decisions) => lines(decisions),
+                None => self
+                    .plan
+                    .as_ref()
+                    .map(|plan| plan.decisions.clone())
+                    .unwrap_or_default(),
+            },
             open_questions: lines(&arguments["open_questions"]),
             next_step: match &arguments["next_step"] {
                 Value::String(text) => text.trim().to_owned(),

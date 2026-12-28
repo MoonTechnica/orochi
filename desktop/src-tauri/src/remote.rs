@@ -96,6 +96,7 @@ const READS: &[&str] = &[
     "simulator_frame",
 ];
 const WRITES: &[&str] = &[
+    "artifact",
     "task_add",
     "task_set",
     "task_delete",
@@ -1477,6 +1478,11 @@ fn call(
             flag(args, "archived"),
         )),
         "thread" => value(client.thread(&text(args, "id")?)),
+        "artifact" => {
+            let request = serde_json::from_value(args["request"].clone())
+                .map_err(|error| Failure::bad(error.to_string()))?;
+            value(client.artifact(&thread()?, request))
+        }
         "conversation" => value(crate::conversation::read(
             client,
             &mut locked(&shared.told),

@@ -9458,9 +9458,10 @@ test("the board is the team's tickets in four lanes, drawn while it is looked at
   await showBoard(el);
   assert.deepEqual(lanes(el), { todo: ["c"], doing: ["b"], blocked: ["d"], done: ["a"] });
   const drawn = el("pane-board").render();
-  for (const said of ["merge the parser", "1 / 4", "reading lexer.rs", "2/5", "needs the signing key", "Which key signs it?", "Keep the old lexer", "3m"]) {
+  for (const said of ["merge the parser", "1 / 4", "reading lexer.rs", "2/5", "needs the signing key", "Which key signs it?", "3m"]) {
     assert.ok(drawn.includes(said), said);
   }
+  assert.ok(!drawn.includes("Keep the old lexer"));
   assert.ok(card(el, "b").querySelectorAll(".face").length, "the member doing it is seen on it");
   assert.equal(card(el, "b").querySelectorAll(".avatar").length, 1);
   assert.equal(card(el, "a").querySelectorAll(".avatar").length, 1, "implicit lead");

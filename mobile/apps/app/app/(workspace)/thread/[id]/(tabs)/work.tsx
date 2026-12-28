@@ -14,10 +14,12 @@ import { SkeletonCards } from '../../../../../src/ui/Skeleton';
 import { useRefresh } from '../../../../../src/ui/useOverviewRefresh';
 import { SandboxPanel } from '../../../../../src/ui/SandboxPanel';
 import { PeopleProvider } from '../../../../../src/ui/people/People';
+import { Artifacts } from '../../../../../src/ui/Artifacts';
 import { Board } from '../../../../../src/ui/Board';
 
 const sections = [
   ['board', 'Kanban'],
+  ['artifact', 'Artifact'],
   ['workspaces', 'Worktrees'],
   ['history', 'Work history'],
 ] as const;
@@ -31,7 +33,7 @@ function WorkTabs({ id }: { id: string }) {
   const { colors, t } = usePrefs();
   const { projects } = useData();
   const conversation = projects.flatMap((p) => p.threads).find((th) => th.id === id);
-  const [section, select] = useState<'board' | WorkSection>('board');
+  const [section, select] = useState<'board' | 'artifact' | WorkSection>('board');
   const [pages, setPages] = useState({ workspaces: 1, history: 1 });
   const wide = useWide();
   return (
@@ -80,7 +82,10 @@ function WorkTabs({ id }: { id: string }) {
       <View style={{ flex: 1, display: section === 'board' ? 'flex' : 'none' }}>
         <BoardTab id={id} active={section === 'board'} />
       </View>
-      {section !== 'board' ? (
+      <View style={{ flex: 1, display: section === 'artifact' ? 'flex' : 'none' }}>
+        <Artifacts thread={id} active={section === 'artifact'} />
+      </View>
+      {section === 'workspaces' || section === 'history' ? (
         <WorkList
           key={section + pages[section]}
           conversation={conversation}

@@ -1,4 +1,7 @@
 import type {
+  ArtifactDocument,
+  ArtifactDraft,
+  ArtifactSummary,
   AgentRow,
   Browse,
   ConversationUpdate,
@@ -97,6 +100,34 @@ export const api = (c: RemoteClient) => ({
   gitOverview: (thread: string) => c.rpc<GitOverview>('git_overview', { thread }),
   gitShow: (thread: string, hash: string) => c.rpc<string>('git_show', { thread, hash }),
   board: (thread: string) => c.rpc<BoardPart[]>('board', { thread }),
+  artifacts: (thread: string) =>
+    c.rpc<ArtifactSummary[]>('artifact', { thread, request: { action: 'list' } }),
+  artifact: (thread: string, id: string) =>
+    c.rpc<ArtifactDocument>('artifact', { thread, request: { action: 'read', id } }),
+  saveArtifact: (
+    thread: string,
+    draft: ArtifactDraft,
+    document?: Pick<ArtifactSummary, 'id' | 'revision'>,
+  ) =>
+    c.rpc<{ id: string }>('artifact', {
+      thread,
+      request: document
+        ? { action: 'update', ...document, ...draft }
+        : { action: 'create', ...draft },
+    }),
+  shareArtifact: (
+    thread: string,
+    id: string,
+    revision: number,
+    project: string,
+    enabled: boolean,
+  ) =>
+    c.rpc<{ id: string }>('artifact', {
+      thread,
+      request: { action: 'share', id, revision, project, enabled },
+    }),
+  deleteArtifact: (thread: string, id: string, revision: number) =>
+    c.rpc<null>('artifact', { thread, request: { action: 'delete', id, revision } }),
   /** The person's own tasks on the board; an agent's ticket is the agent's to move. */
   taskAdd: (thread: string, title: string) => c.rpc<number>('task_add', { thread, title }),
   taskSet: (thread: string, n: number, change: { title?: string; status?: string }) =>

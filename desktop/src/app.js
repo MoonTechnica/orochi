@@ -9988,12 +9988,11 @@ function boardMoves(frame, data) {
   }));
 }
 
-/// What the lead left open and what it settled: read as often as the tickets are.
+/// What the lead left open.
 function boardNotes(frame, data) {
   const sections = [];
   for (const [key, label, lines, open] of [
     ["questions", "Open questions", data.open_questions || [], true],
-    ["decisions", "Decisions", data.decisions || [], false],
   ]) {
     if (!lines.length) continue;
     let section = frame.lists[key];
@@ -13359,7 +13358,7 @@ function openArtifacts() {
   const area = text("div", "artifact-body");
   const toolbar = text("div", "artifact-bar");
   host.replaceChildren(toolbar, error, area);
-  if (PEER || !thread) { area.append(text("p","empty",t("Open a local project to use Artifact."))); return; }
+  if (!thread) { area.append(text("p","empty",t("Open a local project to use Artifact."))); return; }
   const render = (...nodes) => {
     toolbar.replaceChildren(...nodes);
     area.replaceChildren();
