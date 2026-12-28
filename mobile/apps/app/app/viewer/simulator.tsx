@@ -7,24 +7,44 @@ import { usePrefs } from '../../src/state/prefs';
 import { SafeEdges } from '../../src/ui/keyboard';
 import { Empty, Header } from '../../src/ui/Screen';
 import { ZoomableImage } from '../../src/ui/Zoomable';
+import { availableSimulator, newToolId } from '@orochi/core';
+import { tabsOf, openTab, useTabScope } from '../../src/state/tabs';
 import { TabsButton } from '../../src/ui/Tabs';
 
 /** One simulator, on its own: the window's Simulator tab, to look at. Pinch to zoom. */
 export default function SimulatorViewer() {
-  const { thread, device } = useLocalSearchParams<{ thread: string; device?: string }>();
+  const { thread, device, tab } = useLocalSearchParams<{
+    thread: string;
+    device?: string;
+    tab?: string;
+  }>();
+  const [made] = useState(() => newToolId('sim'));
+  const id = tab || made;
+  return <SimulatorTab key={id} id={id} thread={thread} device={device} />;
+}
+
+function SimulatorTab({ id, thread, device }: { id: string; thread: string; device?: string }) {
+  const scope = useTabScope(thread);
   const { t, colors } = usePrefs();
   const { width, height } = useWindowDimensions();
   const devices = useSimulators(thread);
   const [chosen, setChosen] = useState<string | null>(device ?? null);
-  // Another device chosen from the tabs arrives as this screen's own address changing.
   useEffect(() => {
-    if (device) setChosen(device);
-  }, [device]);
-  useEffect(() => {
-    if (devices && !devices.some((d) => d.udid === chosen)) setChosen(devices[0]?.udid ?? null);
-  }, [devices, chosen]);
-  const image = useSimulatorFrame(chosen);
+    if (scope && devices?.length && !chosen)
+      setChosen(availableSimulator(tabsOf(scope), devices) ?? null);
+  }, [devices, chosen, scope]);
   const here = devices?.find((d) => d.udid === chosen);
+  const image = useSimulatorFrame(here?.udid ?? null);
+  useEffect(() => {
+    if (scope)
+      openTab(scope, {
+        id,
+        kind: 'simulator',
+        device: chosen ?? undefined,
+        title: here?.name || t('Simulator'),
+        detail: here?.runtime || chosen || undefined,
+      });
+  }, [scope, id, chosen, here?.name, here?.runtime, t]);
   const body = !devices ? (
     <Empty text={t('Loading…')} />
   ) : !devices.length ? (
@@ -33,7 +53,7 @@ export default function SimulatorViewer() {
     />
   ) : (
     <View style={{ flex: 1 }}>
-      {devices.length > 1 ? (
+      {devices.length > 1 || !here ? (
         <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flexGrow: 0 }}>
           <View style={{ flexDirection: 'row', gap: 6, paddingHorizontal: 12, paddingBottom: 8 }}>
             {devices.map((d) => (
@@ -57,7 +77,11 @@ export default function SimulatorViewer() {
         </ScrollView>
       ) : null}
       <View style={{ flex: 1 }}>
-        {image ? <ZoomableImage url={image} width={width} height={height - 180} /> : null}
+        {!here ? (
+          <Empty text={t('Simulator unavailable')} />
+        ) : image ? (
+          <ZoomableImage url={image} width={width} height={height - 180} />
+        ) : null}
       </View>
     </View>
   );
@@ -65,7 +89,7 @@ export default function SimulatorViewer() {
     <View style={{ flex: 1, backgroundColor: colors.bg }}>
       <Header
         title={here?.name ?? t('Simulator')}
-        right={<TabsButton thread={thread} current={`simulator:${chosen ?? ''}`} />}
+        right={<TabsButton thread={thread} current={id} />}
         subtitle={
           here?.platform === 'android'
             ? `${t('Android emulator')} · ${here.runtime ?? ''}`

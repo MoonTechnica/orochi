@@ -57,11 +57,11 @@ function MemberBody({ data }: { data: ThreadData }) {
   const { id, name } = useLocalSearchParams<{ id: string; name: string }>();
   const { api, active } = useSession();
   const { colors, t, lang } = usePrefs();
-  const { connection, refresh } = useData();
+  const { refresh } = useData();
   const insets = useSafeAreaInsets();
   const refreshControl = useRefresh(data.reload);
   const wide = useWide();
-  const readOnly = data.cachedAt !== null && (connection !== 'open' || !!data.error);
+  const readOnly = data.cachedAt !== null;
   const now = useNow();
   const [also, setAlso] = useState(false);
   const [renaming, setRenaming] = useState(false);

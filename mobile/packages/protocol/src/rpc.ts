@@ -147,7 +147,11 @@ export const api = (c: RemoteClient) => ({
     tool: OwnTabTool,
     args: Record<string, unknown> = {},
     timeout?: number,
-  ) => c.rpc<OwnTab>('browser', { thread, tool, args }, timeout ?? 30_000),
+    tab?: string,
+  ) =>
+    tab && tab !== 'browser'
+      ? c.rpc<OwnTab>('browser_tab', { thread, tool, args, tab }, timeout ?? 30_000)
+      : c.rpc<OwnTab>('browser', { thread, tool, args }, timeout ?? 30_000),
   /** This Mac's iOS simulators, and a screenshot of a booted one. */
   simulators: (thread?: string) => c.rpc<Simulator[]>('simulators', thread ? { thread } : {}),
   simulatorFrame: (device: string) =>

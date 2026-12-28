@@ -129,6 +129,7 @@ const WRITES: &[&str] = &[
     "resident_action",
     // The person's own browser tab, opened from the phone (`own_tab`).
     "browser",
+    "browser_tab",
     // Using the page an agent of a conversation has open, as the window does.
     "agent_act",
 ];
@@ -1776,14 +1777,19 @@ async fn call_rpc(shared: Arc<Shared>, name: &str, args: Value) -> Result<Value,
             let id = locked(&shared.client).add_project(&root)?;
             Ok(json!({ "id": id, "root": root, "name": name }))
         }
-        "browser" => tokio::task::spawn_blocking(move || own_tab(&shared, &args))
-            .await
-            .map_err(|_| {
-                Failure(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "the command failed".into(),
-                )
-            })?,
+        "browser" | "browser_tab" => {
+            let tab = (name == "browser_tab")
+                .then(|| text(&args, "tab"))
+                .transpose()?;
+            tokio::task::spawn_blocking(move || own_tab(&shared, &args, tab.as_deref()))
+                .await
+                .map_err(|_| {
+                    Failure(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "the command failed".into(),
+                    )
+                })?
+        }
         "agent_pages" | "agent_frame" | "agent_act" | "agent_unwatch" | "simulators"
         | "simulator_frame" => {
             let name = name.to_owned();
@@ -2007,10 +2013,34 @@ const OWN_TAB: &[&str] = &[
     "view_close",
 ];
 
-/// The person's own browser tab, opened from the phone: one per conversation, scope
-/// `user:<thread>:phone` beside the window's `user:<thread>:<tab>`, so it has its own context and
-/// is the person's as the window's tab is — any web address, input, dialogs.
-fn own_tab(shared: &Shared, args: &Value) -> Result<Value, Failure> {
+// Old phones have one tab. New phones use a separate command so an older
+// desktop cannot silently route every tab to the same page.
+fn phone_tab_scope(thread: &str, tab: Option<&str>) -> Result<String, Failure> {
+    match tab {
+        None => Ok(format!("user:{thread}:phone")),
+        Some(id)
+            if id.starts_with("web-")
+                && (5..=64).contains(&id.len())
+                && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') =>
+        {
+            Ok(format!("user:{thread}:phone-{id}"))
+        }
+        _ => Err(Failure::bad("Invalid browser tab id")),
+    }
+}
+
+#[test]
+fn phone_tabs_have_distinct_scopes_within_and_across_threads() {
+    let scope = |thread: &str, tab: Option<&str>| phone_tab_scope(thread, tab).ok().unwrap();
+    let first = scope("one", Some("web-first"));
+    assert_eq!(scope("one", None), "user:one:phone");
+    assert_ne!(first, scope("one", None));
+    assert_ne!(first, scope("two", Some("web-first")));
+    assert_ne!(first, scope("one", Some("web-second")));
+    assert_eq!(first, scope("one", Some("web-first")));
+}
+
+fn own_tab(shared: &Shared, args: &Value, tab: Option<&str>) -> Result<Value, Failure> {
     let tool = text(args, "tool")?;
     if !OWN_TAB.contains(&tool.as_str()) || args.get("watch").is_some() {
         return Err(Failure::bad(format!(
@@ -2018,6 +2048,7 @@ fn own_tab(shared: &Shared, args: &Value) -> Result<Value, Failure> {
         )));
     }
     let thread = text(args, "thread")?;
+    let scope = phone_tab_scope(&thread, tab)?;
     let config_path = {
         let client = locked(&shared.client);
         client
@@ -2046,7 +2077,7 @@ fn own_tab(shared: &Shared, args: &Value) -> Result<Value, Failure> {
             .map_err(|e| Failure::bad(format!("{e:#}")))?;
         let reply = client
             .call(&orochi::browser::broker::Request {
-                scope: format!("user:{thread}:phone"),
+                scope,
                 tool,
                 args: given,
                 read_only: false,
@@ -2061,7 +2092,7 @@ fn own_tab(shared: &Shared, args: &Value) -> Result<Value, Failure> {
     }
     #[cfg(not(unix))]
     {
-        let _ = config;
+        let _ = (config, scope);
         Ok(json!({ "off": true }))
     }
 }

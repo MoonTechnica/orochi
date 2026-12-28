@@ -1,5 +1,7 @@
 import { expect, test } from 'vitest';
 import {
+  availableSimulator,
+  newToolId,
   BROWSER_TAB,
   FILE_TABS,
   TAB_THREADS,
@@ -71,4 +73,28 @@ test('only the most recently used conversations are remembered', () => {
   expect(kept.size).toBe(TAB_THREADS);
   expect(kept.has('t0')).toBe(false);
   expect(kept.has(`t${TAB_THREADS + 2}`)).toBe(true);
+});
+
+test('two tabs per tool can switch and close independently, and simulator choices survive a restart', () => {
+  const first = newToolId('web');
+  const second = newToolId('web');
+  const devices = [{ udid: 'a' }, { udid: 'b' }];
+  let tabs: Tab[] = [shell(1), shell(2)];
+  for (const id of [first, second]) tabs = withTab(tabs, { ...browser, id });
+  for (const id of ['sim-a', 'sim-b'])
+    tabs = withTab(tabs, {
+      id,
+      kind: 'simulator',
+      title: 'Phone',
+      device: availableSimulator(tabs, devices),
+      at: 4,
+    });
+  expect(tabs.map((t) => t.id)).toEqual(['term-1', 'term-2', first, second, 'sim-a', 'sim-b']);
+  tabs = withTab(tabs, { ...browser, id: first, title: 'Page A', at: 7 });
+  expect(tabs[2]?.n).toBe(1);
+  expect(tabs[3]?.title).toBe('Example');
+  const restored = unpackTabs(packTabs(new Map([['room', withoutTab(tabs, first)]]))).get('room')!;
+  expect(restored.map((t) => t.id)).toEqual([second, 'sim-a', 'sim-b']);
+  expect(restored.slice(1).map((t) => t.device)).toEqual(['a', 'b']);
+  expect(restored[0]?.n).toBe(2);
 });

@@ -1626,6 +1626,24 @@ async fn a_phone_sees_what_agents_drive_through_the_windows_own_settings() {
         json!({"off": true}),
         "a browser turned off is said to be"
     );
+    for (tab, expected) in [
+        ("web-one", 200),
+        ("web-two", 200),
+        ("web-x:other", 400),
+        ("", 400),
+    ] {
+        assert_eq!(
+            rpc(
+                &door,
+                &token,
+                "browser_tab",
+                json!({"thread": thread, "tab": tab, "tool":"view_open"})
+            )
+            .await
+            .status,
+            expected
+        );
+    }
     for refused in [
         json!({"thread": thread, "tool": "view_preview", "args": {"path": "/"}}),
         json!({"thread": thread, "tool": "view_agents"}),

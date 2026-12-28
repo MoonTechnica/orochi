@@ -7,6 +7,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { RemoteClient, api, baseUrl } from '@orochi/protocol';
 import { ago, dismissMention, STATE_LABELS, type NeedItem } from '@orochi/core';
 import { useNow } from '../../src/state/now';
+import { useData } from '../../src/state/data';
 import { useAttention } from '../../src/state/attention';
 import { useOpenThread } from '../../src/state/open';
 import { usePrefs } from '../../src/state/prefs';
@@ -150,6 +151,7 @@ export default function Home() {
   const now = useNow();
   const { machines, switchTo } = useSession();
   const { home, refreshAll } = useAttention();
+  const { reconnectIfNeeded } = useData();
   const open = useOpenThread();
   const router = useRouter();
   const insets = useSafeAreaInsets();
@@ -221,14 +223,20 @@ export default function Home() {
   return (
     <View style={{ flex: 1, backgroundColor: colors.bg }}>
       <ScrollView
+        alwaysBounceVertical
         contentContainerStyle={{ paddingTop: insets.top + 8, paddingBottom: 36 }}
         refreshControl={
           <RefreshControl
+            testID="home-refresh"
+            progressViewOffset={insets.top}
+            colors={[colors.primary]}
             refreshing={refreshing}
             tintColor={colors.text}
             onRefresh={async () => {
+              if (refreshing) return;
               setRefreshing(true);
               try {
+                reconnectIfNeeded();
                 await refreshAll();
               } finally {
                 setRefreshing(false);

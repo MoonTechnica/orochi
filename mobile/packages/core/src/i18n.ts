@@ -98,6 +98,13 @@ const ja: Record<string, string> = {
   Settings: '設定',
   Gallery: 'ギャラリー',
   Browser: 'ブラウザ',
+  'Update Orochi on the desktop to open multiple browser tabs.':
+    'ブラウザを複数開くにはデスクトップ版Orochiを更新してください。',
+  'Open link': 'リンクを開く',
+  'System browser': 'システムブラウザ',
+  'Orochi browser': 'Orochi内ブラウザ',
+  'Open a new tab on the connected desktop': '接続先のデスクトップで新しいタブを開きます',
+  'Simulator unavailable': 'この端末は現在利用できません',
   'Loading…': '読み込んでいます…',
   Simulator: 'シミュレーター',
   'The browser is off in the desktop settings.':

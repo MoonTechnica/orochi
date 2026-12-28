@@ -1,5 +1,6 @@
 import React, { useMemo } from 'react';
-import { Linking, Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { useWebLink } from './WebLink';
+import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { Text } from './Text';
 import { useRouter } from 'expo-router';
 import {
@@ -24,6 +25,7 @@ export interface MdContext {
   mentions?: string[];
   /** What a name is shown as: an assistant's lead is shown by the assistant's own name. */
   rename?: Record<string, string>;
+  askWeb?: (url: string) => void;
 }
 
 export function Markdown({
@@ -35,12 +37,15 @@ export function Markdown({
   ctx: MdContext;
   size?: number;
 }) {
+  const { ask, chooser } = useWebLink(ctx.thread);
+  const linked = { ...ctx, askWeb: ask };
   const blocks = useMemo(() => parseMarkdown(text, ctx.known), [text, ctx.known]);
   return (
     <View style={{ gap: 6 }}>
       {blocks.map((b, i) => (
-        <BlockView key={i} block={b} ctx={ctx} size={size} />
+        <BlockView key={i} block={b} ctx={linked} size={size} />
       ))}
+      {chooser}
     </View>
   );
 }
@@ -276,7 +281,8 @@ function Inlines({
                 <Text
                   key={i}
                   style={{ color: colors.text, textDecorationLine: 'underline' }}
-                  onPress={() => Linking.openURL(url).catch(() => {})}
+                  accessibilityRole="link"
+                  onPress={() => ctx.askWeb?.(url)}
                 >
                   {r.label}
                 </Text>

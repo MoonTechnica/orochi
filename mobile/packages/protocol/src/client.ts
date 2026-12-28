@@ -24,6 +24,7 @@ export interface ClientOptions {
 export type ConnectionState = 'connecting' | 'open' | 'closed';
 
 export interface EventSubscription {
+  reconnect(): void;
   close(): void;
 }
 
@@ -61,15 +62,29 @@ export class RemoteClient {
     if (init.body) headers['Content-Type'] = 'application/json';
     if (auth && this.token) headers.Authorization = `Bearer ${this.token}`;
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    // Some mobile transports resolve fetch at the headers and stall while
+    // reading the body. Bound both phases even if native abort is delayed.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        reject(new RemoteError('timed out', 0));
+        controller.abort();
+      }, timeoutMs);
+    });
     let response: Response;
+    let raw: string;
     try {
-      response = await this.fetchImpl(`${this.base}${path}`, {
-        ...init,
-        headers: { ...headers, ...(init.headers as Record<string, string> | undefined) },
-        signal: controller.signal,
-      });
+      response = await Promise.race([
+        this.fetchImpl(`${this.base}${path}`, {
+          ...init,
+          headers: { ...headers, ...(init.headers as Record<string, string> | undefined) },
+          signal: controller.signal,
+        }),
+        deadline,
+      ]);
+      raw = await Promise.race([response.text(), deadline]);
     } catch (error) {
+      if (error instanceof RemoteError) throw error;
       throw new RemoteError(
         (error as Error)?.name === 'AbortError'
           ? 'timed out'
@@ -79,7 +94,6 @@ export class RemoteClient {
     } finally {
       clearTimeout(timer);
     }
-    const raw = await response.text();
     let body: any = null;
     if (raw) {
       try {
@@ -228,20 +242,37 @@ export class RemoteClient {
     let socket: any = null;
     let attempt = 0;
     let timer: ReturnType<typeof setTimeout> | null = null;
+    const clearTimer = () => {
+      if (timer) clearTimeout(timer);
+      timer = null;
+    };
     const open = () => {
       if (closed) return;
       onState?.('connecting');
       try {
         socket = new this.WS(this.eventsUrl());
       } catch {
+        onState?.('closed');
         schedule();
         return;
       }
-      socket.onopen = () => {
+      const current = socket;
+      // A route change can leave the native socket connecting without onclose.
+      const retry = () => {
+        if (current !== socket) return;
+        disconnect();
+        onState?.('closed');
+        schedule();
+      };
+      timer = setTimeout(retry, 10000);
+      current.onopen = () => {
+        if (current !== socket) return;
+        clearTimer();
         attempt = 0;
         onState?.('open');
       };
-      socket.onmessage = (message: { data: unknown }) => {
+      current.onmessage = (message: { data: unknown }) => {
+        if (current !== socket) return;
         try {
           const event = JSON.parse(String(message.data)) as ServerEvent;
           if (event && typeof event.type === 'string') onEvent(event);
@@ -249,17 +280,19 @@ export class RemoteClient {
           /* a frame that is not ours */
         }
       };
-      socket.onclose = (event: { code?: number }) => {
+      current.onclose = (event: { code?: number }) => {
+        if (current !== socket) return;
+        clearTimer();
+        socket = null;
         onState?.('closed');
         if (event?.code === 4401 || event?.code === 1008) onUnauthorized?.();
         schedule();
       };
-      socket.onerror = () => {
-        try {
-          socket?.close();
-        } catch {
-          /* already closed */
-        }
+      current.onerror = () => {
+        if (current !== socket) return;
+        // Allow the following close frame to report an authorization error.
+        clearTimer();
+        timer = setTimeout(retry, 1000);
       };
     };
     const schedule = () => {
@@ -270,16 +303,28 @@ export class RemoteClient {
         open();
       }, wait);
     };
+    const disconnect = () => {
+      clearTimer();
+      // Invalidate the old socket first. Its close can arrive after the next open.
+      const previous = socket;
+      socket = null;
+      try {
+        previous?.close();
+      } catch {
+        /* already closed */
+      }
+    };
     open();
     return {
+      reconnect() {
+        if (closed) return;
+        disconnect();
+        attempt = 0;
+        open();
+      },
       close() {
         closed = true;
-        if (timer) clearTimeout(timer);
-        try {
-          socket?.close();
-        } catch {
-          /* ignore */
-        }
+        disconnect();
       },
     };
   }

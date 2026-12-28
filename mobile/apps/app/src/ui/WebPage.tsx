@@ -41,10 +41,12 @@ const KEYS: { key: string; vk: number; icon: IconName; label: string }[] = [
 export function WebPage({
   thread,
   agent = null,
+  tab = BROWSER_TAB,
   asked,
 }: {
   thread: string;
   agent?: string | null;
+  tab?: string;
   asked?: string;
 }) {
   const { t, colors } = usePrefs();
@@ -70,7 +72,7 @@ export function WebPage({
       try {
         const r: AgentFrame & { left?: boolean } = agent
           ? await api.agentAct(thread, agent, tool, args)
-          : await api.browser(thread, tool as OwnTabTool, args);
+          : await api.browser(thread, tool as OwnTabTool, args, undefined, tab);
         setError(null);
         return r;
       } catch (e) {
@@ -78,7 +80,7 @@ export function WebPage({
         return null;
       }
     },
-    [api, thread, agent],
+    [api, thread, agent, tab],
   );
 
   // Input is sent one event at a time, in order: a press must not overtake its release.
@@ -151,11 +153,17 @@ export function WebPage({
                 asks.current.height,
                 true,
               )
-            : await api.browser(thread, 'view_frame', {
-                since: since.current,
-                width: size.width * 2,
-                height: size.height * 2,
-              });
+            : await api.browser(
+                thread,
+                'view_frame',
+                {
+                  since: since.current,
+                  width: size.width * 2,
+                  height: size.height * 2,
+                },
+                undefined,
+                tab,
+              );
           if (!alive) break;
           setError(null);
           if (r.off) {
@@ -181,12 +189,15 @@ export function WebPage({
     })();
     return () => {
       alive = false;
-      (agent ? api.agentUnwatch(agent) : api.browser(thread, 'view_unwatch')).catch(() => {});
+      (agent
+        ? api.agentUnwatch(agent)
+        : api.browser(thread, 'view_unwatch', {}, undefined, tab)
+      ).catch(() => {});
     };
-  }, [api, box, thread, agent]);
+  }, [api, box, thread, agent, tab]);
 
   useEffect(() => {
-    if (!editing && state?.url) setAddress(state.url);
+    if (!editing && state?.url) setAddress(state.url === 'about:blank' ? '' : state.url);
   }, [state?.url, editing]);
 
   const go = () => {
@@ -257,15 +268,14 @@ export function WebPage({
   const scope = useTabScope(thread);
   const off = Boolean(state?.off);
   const title = state?.title ?? '';
-  const where = readableUrl(state?.url);
+  const where = state?.url === 'about:blank' ? '' : readableUrl(state?.url);
   useEffect(() => {
-    if (scope && !off && !agent)
-      openTab(scope, { id: BROWSER_TAB, kind: 'browser', title, detail: where });
-  }, [scope, off, title, where, agent]);
+    if (scope && !off && !agent) openTab(scope, { id: tab, kind: 'browser', title, detail: where });
+  }, [scope, off, title, where, agent, tab]);
 
   const close = async () => {
     await call('view_close');
-    if (scope) closeTab(scope, BROWSER_TAB);
+    if (scope) closeTab(scope, tab);
     if (router.canGoBack()) router.back();
   };
 
@@ -302,13 +312,13 @@ export function WebPage({
     <View style={{ flex: 1, backgroundColor: colors.bg }}>
       <Header
         title={state?.title || t('Browser')}
-        subtitle={readableUrl(state?.url)}
+        subtitle={where}
         right={
           <>
             {agent ? null : (
               <HeaderButton icon="close" label={t('Close the tab')} onPress={close} />
             )}
-            <TabsButton thread={thread} current={agent ? `page:${agent}` : BROWSER_TAB} />
+            <TabsButton thread={thread} current={agent ? `page:${agent}` : tab} />
           </>
         }
       />
@@ -320,6 +330,7 @@ export function WebPage({
             <BrowserTabs
               thread={thread}
               current={agent}
+              tab={tab}
               onMine={() => {
                 if (agent) router.replace({ pathname: '/viewer/web', params: { thread } });
               }}
@@ -372,7 +383,9 @@ export function WebPage({
             </KeepKeyboard>
             {error ? (
               <Text style={{ color: colors.dangerInk, padding: 10 }} numberOfLines={3}>
-                {error}
+                {!agent && /unknown command/i.test(error)
+                  ? t('Update Orochi on the desktop to open multiple browser tabs.')
+                  : error}
               </Text>
             ) : null}
             {state?.handoff ? (

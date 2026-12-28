@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Pressable, View } from 'react-native';
 import { useRouter } from 'expo-router';
-import { BROWSER_TAB, nextTerminal, type Tab } from '@orochi/core';
+import { newToolId, nextTerminal, type Tab } from '@orochi/core';
 import { pageName, readableUrl, usePages, useSimulators } from '../lib/live';
 import { haptic } from '../lib/haptics';
 import { usePrefs } from '../state/prefs';
@@ -22,8 +22,6 @@ export interface Tool {
 
 /** `chat`, a tab's id, or `page:<scope>` / `simulator:<udid>` for an agent's screen. */
 export type Current = string;
-
-const newShell = () => `term-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 
 /**
  * The header's way into a conversation's tabs: a square holding how many are open, as a
@@ -86,7 +84,7 @@ export function TabsButton({ thread, current }: { thread: string; current: Curre
 
 /**
  * Everything open in one conversation, from the right edge: the chat, the person's own tabs
- * (shells, their browser page, the files, pictures and recordings being looked at) each with a
+ * (shells, browser pages, simulators, the files, pictures and recordings being looked at) each with a
  * cross, and what the agents have on a screen
  * now. New tabs start from the bottom, where the thumb is. It is the same list on every screen
  * of the conversation, so going from a shell to a page does not pass through the chat.
@@ -126,7 +124,9 @@ export function TabsDrawer({
   const show = (tab: Tab) => {
     if (tab.id === current) return onClose();
     if (tab.kind === 'terminal') go('/viewer/terminal', { tab: tab.id });
-    else if (tab.kind === 'browser') go('/viewer/web', {});
+    else if (tab.kind === 'browser') go('/viewer/web', { tab: tab.id });
+    else if (tab.kind === 'simulator')
+      go('/viewer/simulator', { tab: tab.id, ...(tab.device ? { device: tab.device } : {}) });
     else if (tab.kind === 'media') go('/viewer/media', { id: tab.media ?? '' });
     else go('/viewer/file', { path: tab.path ?? tab.title });
   };
@@ -134,7 +134,8 @@ export function TabsDrawer({
     if (!scope) return;
     haptic.tap();
     if (tab.kind === 'terminal') endShell(tab.id);
-    if (tab.kind === 'browser') api?.browser(thread, 'view_close').catch(() => {});
+    if (tab.kind === 'browser')
+      api?.browser(thread, 'view_close', {}, undefined, tab.id).catch(() => {});
     closeTab(scope, tab.id);
     // The screen being looked at is gone with its tab.
     if (tab.id === current) {
@@ -146,8 +147,10 @@ export function TabsDrawer({
     tab.kind === 'terminal'
       ? `${t('Terminal')} ${tab.n ?? ''}`.trim()
       : tab.kind === 'browser'
-        ? tab.title || t('Browser')
-        : tab.title;
+        ? [tab.title || t('Browser'), tab.n].filter(Boolean).join(' · ')
+        : tab.kind === 'simulator'
+          ? [tab.title || t('Simulator'), tab.n].filter(Boolean).join(' · ')
+          : tab.title;
   const detail = (tab: Tab) => {
     if (tab.kind !== 'terminal') return tab.detail;
     const phase = phases[tab.id]?.kind;
@@ -168,7 +171,7 @@ export function TabsDrawer({
       label: t('Terminal'),
       onPress: () => {
         if (!scope) return;
-        const id = newShell();
+        const id = newToolId('term');
         openTab(scope, { id, kind: 'terminal', title: '', n: nextTerminal(tabsOf(scope)) });
         go('/viewer/terminal', { tab: id });
       },
@@ -177,14 +180,14 @@ export function TabsDrawer({
       key: 'browser',
       icon: 'globe-outline' as const,
       label: t('Browser'),
-      onPress: () => (current === BROWSER_TAB ? onClose() : go('/viewer/web', {})),
+      onPress: () => go('/viewer/web', { tab: newToolId('web') }),
     },
     // Looked at whether or not an agent drives one now: the screen says which there are.
     {
       key: 'simulator',
       icon: 'phone-portrait-outline' as const,
       label: t('Simulator'),
-      onPress: () => (current.startsWith('simulator:') ? onClose() : go('/viewer/simulator', {})),
+      onPress: () => go('/viewer/simulator', { tab: newToolId('sim') }),
     },
   ];
 
@@ -277,13 +280,15 @@ export function TabsDrawer({
                 ? 'terminal-outline'
                 : tab.kind === 'browser'
                   ? 'globe-outline'
-                  : tab.shows === 'image'
-                    ? 'image-outline'
-                    : tab.shows === 'video'
-                      ? 'videocam-outline'
-                      : tab.shows === 'audio'
-                        ? 'musical-notes-outline'
-                        : 'document-text-outline'
+                  : tab.kind === 'simulator'
+                    ? 'phone-portrait-outline'
+                    : tab.shows === 'image'
+                      ? 'image-outline'
+                      : tab.shows === 'video'
+                        ? 'videocam-outline'
+                        : tab.shows === 'audio'
+                          ? 'musical-notes-outline'
+                          : 'document-text-outline'
             }
             label={label(tab)}
             detail={detail(tab)}
@@ -409,6 +414,7 @@ function Live({
   const { t } = usePrefs();
   const { pages } = usePages(thread, 3000);
   const simulators = useSimulators(thread, 5000);
+  const tabs = useTabs(useTabScope(thread));
   if (!pages?.length && !simulators?.length) return null;
   return (
     <DrawerSection title={t('Running now')}>
@@ -428,8 +434,11 @@ function Live({
           icon={device.platform === 'android' ? 'logo-android' : 'phone-portrait-outline'}
           label={device.name}
           detail={[device.runtime, t('view only')].filter(Boolean).join(' · ')}
-          selected={current === `simulator:${device.udid}`}
-          onPress={() => go('/viewer/simulator', { device: device.udid })}
+          selected={tabs.some((t) => t.id === current && t.device === device.udid)}
+          onPress={() => {
+            const tab = tabs.find((t) => t.kind === 'simulator' && t.device === device.udid);
+            go('/viewer/simulator', { device: device.udid, tab: tab?.id ?? newToolId('sim') });
+          }}
         />
       ))}
     </DrawerSection>

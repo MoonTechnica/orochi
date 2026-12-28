@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { Alert, Linking, Pressable } from 'react-native';
+import { useWebLink } from './WebLink';
+import { Pressable } from 'react-native';
 import type { BoardIssues, Ticket } from '@orochi/protocol';
 import { useSession } from '../state/session';
 import { usePrefs } from '../state/prefs';
@@ -33,12 +34,22 @@ function useIssues(thread: string, link?: string) {
   return { data, error, refresh: () => reload((v) => v + 1) };
 }
 
-export function IssueStatus({ thread, url }: { thread: string; url: string }) {
+export function IssueStatus({
+  thread,
+  url,
+  onClose,
+}: {
+  thread: string;
+  url: string;
+  onClose: () => void;
+}) {
+  const { ask, chooser } = useWebLink(thread, onClose);
   const { colors, t } = usePrefs();
   const { data, error, refresh } = useIssues(thread, url);
   const issue = data?.issues[0];
   return (
     <>
+      {chooser}
       <Text style={{ color: colors.text }} selectable>
         {issue && data
           ? [
@@ -64,7 +75,7 @@ export function IssueStatus({ thread, url }: { thread: string; url: string }) {
       /^https:\/\/github\.[a-z0-9.-]+\/[\w.-]+\/[\w.-]+\/issues\/[1-9]\d*$/i.test(url) ? (
         <Pressable
           accessibilityRole="link"
-          onPress={() => Linking.openURL(url).catch((e) => Alert.alert(String(e)))}
+          onPress={() => ask(url)}
           style={{ minHeight: 44, justifyContent: 'center' }}
         >
           <Text style={{ color: colors.text }}>{t('Open on GitHub')}</Text>

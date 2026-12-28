@@ -27,6 +27,31 @@ const reply = (body: unknown, status = 200) =>
   new Response(typeof body === 'string' ? body : JSON.stringify(body), { status });
 
 describe('RemoteClient', () => {
+  it.each(['headers', 'body'])(
+    'times out stalled %s even when native abort is ignored',
+    async (phase) => {
+      vi.useFakeTimers();
+      try {
+        const stalled = new Promise<never>(() => {});
+        const response = reply({});
+        vi.spyOn(response, 'text').mockReturnValue(stalled);
+        const fetch = vi.fn(async (_url: string, _init?: RequestInit) =>
+          phase === 'headers' ? stalled : response,
+        );
+        const c = new RemoteClient({ base: 'http://h:1', fetch: fetch as any, timeoutMs: 100 });
+        const result = expect(c.health()).rejects.toMatchObject({
+          status: 0,
+          message: 'timed out',
+        });
+        await vi.advanceTimersByTimeAsync(100);
+        await result;
+        expect(fetch.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it('reads GitHub issues in the conversation repository', async () => {
     const fetchMock = vi.fn(async (_url: string, _init: RequestInit) => reply({ issues: [] }));
     const client = new RemoteClient({ base: 'http://h:1', token: 'tok', fetch: fetchMock as any });
@@ -160,6 +185,59 @@ class FakeSocket {
 }
 
 describe('events', () => {
+  it('recovers from a silent handshake or an error without a close frame', async () => {
+    vi.useFakeTimers();
+    try {
+      FakeSocket.all = [];
+      const client = new RemoteClient({ base: 'http://h:1', token: 't', WebSocket: FakeSocket });
+      const sub = client.subscribe(vi.fn());
+      await vi.advanceTimersByTimeAsync(11000);
+      expect(FakeSocket.all).toHaveLength(2);
+      FakeSocket.all[1]!.onopen!();
+      await vi.advanceTimersByTimeAsync(30000);
+      expect(FakeSocket.all).toHaveLength(2);
+      FakeSocket.all[1]!.onerror!();
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(FakeSocket.all).toHaveLength(3);
+      sub.close();
+      await vi.advanceTimersByTimeAsync(30000);
+      expect(FakeSocket.all).toHaveLength(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('manual refresh bypasses backoff and ignores late events from replaced sockets', async () => {
+    vi.useFakeTimers();
+    try {
+      FakeSocket.all = [];
+      const received = vi.fn();
+      const revoked = vi.fn();
+      const states: string[] = [];
+      const c = new RemoteClient({ base: 'http://h:1', token: 't', WebSocket: FakeSocket });
+      const sub = c.subscribe(received, (state) => states.push(state), revoked);
+      FakeSocket.all[0]!.onclose!({ code: 1006 });
+      sub.reconnect();
+      expect(FakeSocket.all).toHaveLength(2);
+      const pending = FakeSocket.all[1]!;
+      sub.reconnect();
+      FakeSocket.all[2]!.onopen!();
+      pending.onmessage!({ data: '{"type":"hello"}' });
+      pending.onerror!();
+      pending.onclose!({ code: 4401 });
+      expect(revoked).not.toHaveBeenCalled();
+      expect(received).not.toHaveBeenCalled();
+      expect(states.at(-1)).toBe('open');
+      await vi.advanceTimersByTimeAsync(20000);
+      expect(FakeSocket.all).toHaveLength(3);
+      sub.close();
+      sub.reconnect();
+      expect(FakeSocket.all).toHaveLength(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('delivers events and reconnects with backoff', async () => {
     vi.useFakeTimers();
     FakeSocket.all = [];
@@ -207,4 +285,21 @@ describe('machine scoping of urls', () => {
       parsePairingLink('orochi://pair?host=1.2.3.4&port=5&code=c&id=bad id!')?.id,
     ).toBeUndefined();
   });
+});
+
+it('routes frames, navigation and close to a particular phone tab, keeping the old tab separate', async () => {
+  const send = vi.fn(async (_url: string, _init: RequestInit) => reply({}));
+  const remote = api(new RemoteClient({ base: 'http://h:1', token: 'tok', fetch: send as any }));
+  await remote.browser('room', 'view_open', { url: 'https://example.org' }, undefined, 'web-a');
+  await remote.browser('room', 'view_frame', {}, undefined, 'web-b');
+  await remote.browser('room', 'view_close', {}, undefined, 'web-a');
+  await remote.browser('room', 'view_close', {}, undefined, 'browser');
+  expect(
+    send.mock.calls.map(([url, init]) => [url.split('/').pop(), JSON.parse(String(init.body)).tab]),
+  ).toEqual([
+    ['browser_tab', 'web-a'],
+    ['browser_tab', 'web-b'],
+    ['browser_tab', 'web-a'],
+    ['browser', undefined],
+  ]);
 });
