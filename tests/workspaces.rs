@@ -972,3 +972,37 @@ mod thread_worktrees {
         assert!(!listed(&root).contains("fix"));
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn an_individual_close_can_retry_after_a_patch_write_fails() {
+    let repo = repository();
+    let root = repo.path().canonicalize().unwrap();
+    let dir = directory(&Default::default(), &root, "one");
+    let mut state = Workspaces::open(&root, &dir).unwrap();
+    let worker = state.create("worker").unwrap();
+    std::fs::write(worker.join("draft.txt"), "unsaved draft").unwrap();
+    let patch = dir.join("worker.patch");
+    std::os::unix::fs::symlink(dir.join("missing/file"), &patch).unwrap();
+    assert!(
+        state
+            .close("worker", Finish::Discard, &Tools::default(), "")
+            .is_err()
+    );
+    assert_eq!(
+        std::fs::read_to_string(worker.join("draft.txt")).unwrap(),
+        "unsaved draft"
+    );
+    std::fs::remove_file(&patch).unwrap();
+    let mut reopened = Workspaces::open(&root, &dir).unwrap();
+    let result = reopened
+        .close("worker", Finish::Discard, &Tools::default(), "")
+        .unwrap();
+    assert_eq!(result.patch.as_ref(), Some(&patch));
+    assert!(
+        std::fs::read_to_string(patch)
+            .unwrap()
+            .contains("unsaved draft")
+    );
+    assert!(!worker.exists());
+}

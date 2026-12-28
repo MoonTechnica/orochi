@@ -582,8 +582,8 @@ impl Workspaces {
         self.directory.join(&workspace.name)
     }
 
-    /// Closes one worktree: what it changed goes where `how` says, and the worktree goes
-    /// whatever happens. `title` names the commit and the pull request.
+    /// Closes one worktree: what it changed goes where `how` says, and the worktree stays
+    /// open if a fallback patch cannot be saved. `title` names the commit and the pull request.
     pub fn close(&mut self, name: &str, how: Finish, tools: &Tools, title: &str) -> Result<Closed> {
         self.close_inner(name, how, tools, title, false)
     }
@@ -598,7 +598,7 @@ impl Workspaces {
         how: Finish,
         tools: &Tools,
         title: &str,
-        preserve_on_patch_failure: bool,
+        report_cleanup_errors: bool,
     ) -> Result<Closed> {
         let index = self
             .workspaces
@@ -678,15 +678,21 @@ impl Workspaces {
                 }
             }
         }
-        if preserve_on_patch_failure
+        if closed.branch.is_none()
             && closed.patch.is_none()
             && (closed.error.is_some() || !closed.conflicts.is_empty())
         {
+            if !report_cleanup_errors {
+                bail!(
+                    "could not save patch for `{name}`; worktree kept open: {}",
+                    closed.error.as_deref().unwrap_or("unresolved conflicts")
+                );
+            }
             closed.how = "retained".into();
             return Ok(closed);
         }
         if let Err(error) = self.remove(name) {
-            if !preserve_on_patch_failure {
+            if !report_cleanup_errors {
                 return Err(error);
             }
             // Keep the merge and patch details even if workspace cleanup fails.
