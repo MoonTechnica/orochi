@@ -697,6 +697,9 @@ const ja: Record<string, string> = {
   'Update the desktop to close this tab everywhere. The preview is hidden here.':
     'この端末では非表示にしました。タブ自体を閉じるにはデスクトップ版を更新してください。',
   'Could not close tab': 'タブを閉じられませんでした',
+  'Minimize preview': 'プレビューを最小化',
+  'Restore preview': 'プレビューを元に戻す',
+  'Next preview': '次のプレビュー',
   'Closed previews': '閉じたプレビュー',
   'Reopen preview': 'プレビューを再表示',
   'Running now': '動いているもの',

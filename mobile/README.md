@@ -652,3 +652,8 @@ Members can list the same conversation's open mobile and desktop browser pages w
 policy and read-only permissions still apply. File previews and other conversations stay
 outside the list. Closing a member's tab closes its current page. On older desktop builds
 that lack this operation the phone explains that only its local preview was hidden.
+
+On mobile the live preview floats over the conversation. Drag to reposition, minimize to
+stop requesting frames, or open the page to interact with it. The browser strip has a close
+button per page. Closing the current page selects its neighbor or returns to chat. Empty
+address fields are temporary and blank sessions do not appear as shared tabs.

@@ -10,14 +10,13 @@ import {
   type LayoutChangeEvent,
 } from 'react-native';
 import { Text, TextInput } from './Text';
-import { useRouter } from 'expo-router';
-import { BROWSER_TAB, addressOf, pagePoint } from '@orochi/core';
+import { hasPage, BROWSER_TAB, addressOf, pagePoint } from '@orochi/core';
 import type { AgentFrame, OwnTabTool } from '@orochi/protocol';
 import { readableUrl } from '../lib/live';
 import { usePrefs } from '../state/prefs';
 import { useSession } from '../state/session';
 import { Icon, type IconName } from './Icon';
-import { BrowserTabs } from './BrowserTabs';
+import { BrowserTabs, useBrowserTabs } from './BrowserTabs';
 import { AvoidKeyboard, KeepKeyboard, SafeEdges } from './keyboard';
 import { Empty, Header, HeaderButton } from './Screen';
 import { paper } from './theme';
@@ -52,7 +51,6 @@ export function WebPage({
 }) {
   const { t, colors } = usePrefs();
   const { api } = useSession();
-  const router = useRouter();
   const [box, setBox] = useState<{ width: number; height: number } | null>(null);
   const [state, setState] = useState<AgentFrame | null>(null);
   const [frame, setFrame] = useState<{ uri: string } | null>(null);
@@ -101,6 +99,18 @@ export function WebPage({
   );
 
   // The page takes the size of the pane it is drawn in, then the address asked for, if any.
+  const closing = useRef(false);
+  const unused = useRef(false);
+  // A new address field never visited is disposable. An unavailable desktop
+  // or an in-flight navigation is not evidence that a saved page is empty.
+  useEffect(
+    () => () => {
+      if (!agent && !closing.current && unused.current) {
+        void api?.browser(thread, 'view_close', {}, undefined, tab).catch(() => {});
+      }
+    },
+    [api, agent, thread, tab],
+  );
   const opened = useRef(false);
   useEffect(() => {
     if (!box || !api) return;
@@ -140,6 +150,10 @@ export function WebPage({
     let alive = true;
     (async () => {
       while (alive) {
+        if (closing.current) {
+          await pause(100);
+          continue;
+        }
         const size = page.current;
         if (!size) {
           await pause(200);
@@ -166,6 +180,8 @@ export function WebPage({
                 tab,
               );
           if (!alive) break;
+          if (closing.current) continue;
+          if (r.url !== undefined && !r.loading) unused.current = !hasPage(r.url);
           setError(null);
           if (r.off) {
             setState({ off: true });
@@ -190,6 +206,7 @@ export function WebPage({
     })();
     return () => {
       alive = false;
+      if ((closing.current || unused.current) && !agent) return;
       (agent
         ? api.agentUnwatch(agent)
         : api.browser(thread, 'view_unwatch', {}, undefined, tab)
@@ -205,6 +222,7 @@ export function WebPage({
     const url = addressOf(address);
     setEditing(false);
     if (!url) return;
+    unused.current = false;
     setAddress(url);
     call(opened.current ? 'view_navigate' : 'view_open', { url });
     opened.current = true;
@@ -271,19 +289,20 @@ export function WebPage({
   const title = state?.title ?? '';
   const where = state?.url === 'about:blank' ? '' : readableUrl(state?.url);
   useEffect(() => {
-    if (scope && !off && !agent) openTab(scope, { id: tab, kind: 'browser', title, detail: where });
-  }, [scope, off, title, where, agent, tab]);
+    if (!scope || agent || closing.current) return;
+    if (off || (state?.url !== undefined && !hasPage(state.url))) closeTab(scope, tab);
+    else if (hasPage(state?.url))
+      openTab(scope, { id: tab, kind: 'browser', title, detail: where });
+  }, [scope, off, title, where, agent, tab, state?.url]);
 
   const closePage = useClosePage(thread);
-  const close = async () => {
-    if (agent) {
-      if (!(await closePage(agent))) return;
-    } else {
-      if (!(await call('view_close'))) return;
-      if (scope) closeTab(scope, tab);
-    }
-    if (router.canGoBack()) router.back();
-  };
+  const strip = useBrowserTabs(thread, tab, agent, async () => {
+    closing.current = true;
+    const ok = agent ? await closePage(agent) : off || Boolean(await call('view_close')) || !where;
+    closing.current = ok;
+    if (ok && scope && !agent) closeTab(scope, tab);
+    return ok;
+  });
 
   const bar = (icon: IconName, label: string, onPress: () => void, disabled = false) => (
     <Pressable
@@ -321,7 +340,11 @@ export function WebPage({
         subtitle={where}
         right={
           <>
-            <HeaderButton icon="close" label={t('Close the tab')} onPress={close} />
+            <HeaderButton
+              icon="close"
+              label={t('Close the tab')}
+              onPress={() => void strip.close(strip.current)}
+            />
             <TabsButton thread={thread} current={agent ? `page:${agent}` : tab} />
           </>
         }
@@ -331,17 +354,7 @@ export function WebPage({
       ) : (
         <AvoidKeyboard style={{ flex: 1 }}>
           <SafeEdges style={{ backgroundColor: colors.card }}>
-            <BrowserTabs
-              thread={thread}
-              current={agent}
-              tab={tab}
-              onMine={() => {
-                if (agent) router.replace({ pathname: '/viewer/web', params: { thread } });
-              }}
-              onAgent={(other) =>
-                router.replace({ pathname: '/viewer/browser', params: { thread, agent: other } })
-              }
-            />
+            <BrowserTabs {...strip} />
             <KeepKeyboard
               style={{
                 flexDirection: 'row',

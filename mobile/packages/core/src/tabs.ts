@@ -107,7 +107,8 @@ export function unpackTabs(text: string | null): Map<string, Tab[]> {
           typeof t.id === 'string' &&
           (t.kind === 'browser' || t.kind === 'simulator' || looked(t)) &&
           typeof t.title === 'string' &&
-          typeof t.at === 'number',
+          typeof t.at === 'number' &&
+          (t.kind !== 'browser' || hasPage(t.detail) || hasPage(t.title)),
       );
       if (good.length) out.set(thread, orderTabs(good));
     }
@@ -118,3 +119,12 @@ export function unpackTabs(text: string | null): Map<string, Tab[]> {
 }
 
 export const tabsSlot = (machineKey: string) => `tabs:${machineKey}`;
+
+/** Prefer the next page, then the preceding page when closing the last one. */
+export function adjacentTab(ids: readonly string[], active: string): string | undefined {
+  const index = ids.indexOf(active);
+  return ids[index + 1] ?? ids[index - 1];
+}
+export function hasPage(url?: string) {
+  return Boolean(url?.trim() && !/^about:(blank|srcdoc)(?:[?#]|$)/i.test(url.trim()));
+}
