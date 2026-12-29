@@ -225,6 +225,7 @@ const AT = {
   choosing: "choosing an agent…",
   starting: "starting up…",
   working: "working…",
+  checking: "Running checks",
   asking: "waiting for your answer",
   done: "done",
   failed: "failed",
@@ -816,8 +817,16 @@ const WORDS = {
     "choosing an agent…": "エージェントを選んでいます…",
     "starting up…": "起動しています…",
     "working…": "作業しています…",
-    "no output for": "出力なし",
-    "last output": "最後の出力",
+    "Running checks": "自動検証中",
+    "Tests": "テスト",
+    "Type check": "型チェック",
+    "Lint": "Lint",
+    "Build": "ビルド",
+    "Working-tree diff": "作業ツリーの差分",
+    "Staged diff": "ステージ済みの差分",
+    "Check elapsed: {time}": "検証開始から {time}",
+    "Check time limit: {time}": "この検証の制限時間 {time}",
+    "Last update {time} ago": "前回の更新から {time}",
     "ago": "前",
     "waiting for your answer": "あなたの返答を待っています",
     done: "完了",
@@ -4587,12 +4596,11 @@ function drawTimelineIn(host, thread, said) {
       setText(words, vm ? t("Starting the sandbox VM…") : now ? `${t(now.label)}…` : t("Starting the agent…"));
       live.append(carried("starting-mark", () => drawn("loader", "state")), words);
     } else {
-      // Whether anything is happening is the question this line answers, so it moves: a
-      // spinner, how long the turn has run, the call being made now, and how long since the
-      // agent last said or did anything — which turns into a warning when that is long.
+      // A quiet chat can still have a tool or a check running. Only show the age of the
+      // last update when no such activity explains the wait.
       const said = thread.items.filter((i) => i.turn === running && i.at);
       const first = said[0]?.at;
-      const last = said.at(-1)?.at;
+      const last = said.findLast((i) => i.kind !== "user_message")?.at;
       for (const seat of seats) {
         const name = memberLabel(seat.member || (seat.lead ? "lead" : seat.role));
         const work = seat.lead && !seat.member ? duty(seat.role) : "";
@@ -4605,11 +4613,21 @@ function drawTimelineIn(host, thread, said) {
           made.append(made.what, made.clock);
           return made;
         });
-        const doing = seat.doing?.split("\n")[0];
-        setText(row.what, seat.peer_status || doing || t(AT[seat.state] || seat.state));
-        if (first) row.clock.dataset.since = String(first);
-        if (last) row.clock.dataset.last = String(last);
-        row.clock.dataset.busy = String(Boolean(doing));
+        const checking = seat.state === "checking";
+        const check = checking ? said.findLast((i) => i.kind === "stage" && i.text === "checking" && i.seat_id === seat.seat_id) : null;
+        const doing = !checking && seat.doing?.split("\n")[0];
+        if (checking) {
+          const { name: checkName, index, total, timeout_secs: limit } = check?.data || {};
+          const label = CHECK_LABELS.get(checkName);
+          setText(row.what, [t(AT.checking), label ? t(label) : checkName, total > 1 && `${index}/${total}`].filter(Boolean).join(" · "));
+          row.clock.title = limit > 0 ? t("Check time limit: {time}").replace("{time}", span(limit * 1000)) : "";
+        } else {
+          setText(row.what, seat.peer_status || doing || t(AT[seat.state] || seat.state));
+          row.clock.title = "";
+        }
+        row.clock.dataset.since = first ? String(first) : "";
+        row.clock.dataset.last = !checking && !doing && last ? String(last) : "";
+        row.clock.dataset.checkSince = check?.at ? String(check.at) : "";
         liveClock(row.clock);
         live.append(row);
         if (doing && seat.peer_status) live.append(drawnFrom("now", doing, () => text("div", "now", `${t("now")}: ${doing}`)));
@@ -4708,9 +4726,12 @@ const keptSurface = (item, live) =>
 const keptReplying = (seat, live, thread) =>
   drawnFrom(`replying\n${live.seat_id}`, [seat.member || seat.role, live.agent, live.provider, live.model], () => replying(seat, live, thread));
 
-/// Past this long without a word or a call from the agent, and with no call under way, the
-/// live line says so: a turn that is stuck and one that is thinking look the same otherwise.
-const QUIET_MS = 2 * 60 * 1000;
+/// Brief pauses need only the elapsed time. A long pause merits the time of the last update.
+const UPDATE_AGE_MS = 2 * 60 * 1000;
+const CHECK_LABELS = new Map([
+  ["tests", "Tests"], ["test", "Tests"], ["typecheck", "Type check"], ["lint", "Lint"],
+  ["build", "Build"], ["git_diff", "Working-tree diff"], ["git_staged_diff", "Staged diff"],
+]);
 
 /// What a turn waits for before its agent says anything, in the order it happens. `sandbox` is
 /// listed only once it has begun: most conversations have none.
@@ -4741,7 +4762,7 @@ function turnsOwn(thread) {
 /// ended in trouble). Each step ends where the next began. The phone's copy is `startSteps` in
 /// `mobile/packages/core/src/timeline.ts`; keep them alike.
 function startSteps(thread, turn) {
-  if (thread.seats.some((s) => s.turn === turn && (s.lead || inCharge(s)) && (s.doing || s.peer_status))) return null;
+  if (thread.seats.some((s) => s.turn === turn && (s.lead || inCharge(s)) && (s.doing || s.peer_status || s.state === "checking"))) return null;
   const own = turnsOwn(thread);
   const items = thread.items.filter((i) => i.turn === turn && own(i));
   const asked = items.find((i) => i.kind === "user_message")?.at;
@@ -4789,18 +4810,19 @@ function stepRows(steps) {
 /// are made before there is a conversation to record them in.
 const openedWith = new Map();
 
-/// The live line's clock, from the times it carries: how long the turn has run and how long
-/// since the agent last showed anything. Touched every second, without redrawing the turn.
+/// Update the live clock without redrawing the turn or moving focus.
 function liveClock(node) {
   const now = Date.now();
+  if (node.dataset.checkSince) {
+    node.textContent = t("Check elapsed: {time}").replace("{time}", span(now - Number(node.dataset.checkSince)));
+    return;
+  }
   const parts = [];
   if (node.dataset.since) parts.push(span(now - Number(node.dataset.since)));
-  const quiet = node.dataset.last ? now - Number(node.dataset.last) : 0;
-  const stale = node.dataset.busy !== "true" && quiet >= QUIET_MS;
-  if (node.dataset.last) {
-    parts.push(stale ? `${t("no output for")} ${span(quiet)}` : `${t("last output")} ${span(quiet)} ${t("ago")}`);
+  const age = node.dataset.last ? now - Number(node.dataset.last) : 0;
+  if (age >= UPDATE_AGE_MS) {
+    parts.push(t("Last update {time} ago").replace("{time}", span(age)));
   }
-  node.dataset.quiet = String(stale);
   node.textContent = parts.join(" · ");
 }
 

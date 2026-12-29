@@ -13089,7 +13089,7 @@ impl<'v> Screen<'v> {
                 self.phase = "Waiting for free memory".into();
             }
             Progress::Stage(_) => self.phase = "Working".into(),
-            Progress::Checking => self.phase = "Running checks".into(),
+            Progress::Checking { .. } => self.phase = "Running checks".into(),
             // The console shows the agent's own mode on its status row and has no room for a
             // context gauge, a command list or a title it did not ask for; they are recorded
             // for a client that does have room.

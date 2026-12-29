@@ -165,7 +165,7 @@ export function turnsOwn(thread: Thread) {
 export function startSteps(thread: Thread, turn: string): StartStep[] {
   if (
     thread.seats.some(
-      (s) => s.turn === turn && (s.lead || inCharge(s)) && (s.doing || s.peer_status),
+      (s) => s.turn === turn && (s.lead || inCharge(s)) && (s.doing || s.peer_status || s.state === 'checking'),
     )
   )
     return [];

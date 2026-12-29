@@ -610,7 +610,13 @@ pub enum Progress {
     /// What a turn is doing before its agent can say anything begins now, and what was being
     /// done before it is over.
     Stage(Stage),
-    Checking,
+    /// An evaluator command started. Only its display name is recorded, never its arguments.
+    Checking {
+        name: String,
+        index: usize,
+        total: usize,
+        timeout_secs: u64,
+    },
     Attempt {
         outcome: crate::types::Outcome,
         checks: Vec<crate::types::CheckResult>,

@@ -221,7 +221,22 @@ impl Recorder {
             Progress::Stage(stage) => {
                 self.item(db, ItemKind::Stage, None, None, stage.key(), None)?;
             }
-            Progress::Checking => self.seat_state(db, SeatState::Checking)?,
+            Progress::Checking {
+                name,
+                index,
+                total,
+                timeout_secs,
+            } => {
+                self.item(
+                    db,
+                    ItemKind::Stage,
+                    None,
+                    None,
+                    "checking",
+                    Some(&json!({"name": name, "index": index, "total": total, "timeout_secs": timeout_secs})),
+                )?;
+                self.seat_state(db, SeatState::Checking)?;
+            }
             Progress::Attempt {
                 outcome,
                 checks,
