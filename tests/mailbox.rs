@@ -3644,19 +3644,35 @@ fn artifact_tools_allow_project_writers_to_publish_and_reviewers_to_read() {
     let team = team();
     let mut writer = Server::start(team._dir.path(), &team.helper);
     let mut reviewer = Server::start(team._dir.path(), &team.reviewer);
-    let args = json!({"title":"Decision","format":"markdown","body":"# Use a queue"});
+    let args = json!({"title":"Queue investigation","format":"markdown","body":"# Finding\nA bounded queue absorbs short bursts."});
     let (failed, saved) = writer.tool("save_artifact", args.clone());
     assert!(!failed, "{saved}");
     assert!(reviewer.tool("save_artifact", args).0);
-    let (failed, doc) = reviewer.tool("read_artifact", saved);
+    let (failed, doc) = reviewer.tool("read_artifact", saved.clone());
     assert!(!failed, "{doc}");
-    assert_eq!(doc["body"], "# Use a queue");
+    assert_eq!(
+        doc["body"],
+        "# Finding\nA bounded queue absorbs short bursts."
+    );
     assert_eq!(doc["author"], "implementer");
     assert!(doc.get("targets").is_none());
     let (failed, rows) = reviewer.tool("list_artifacts", json!({}));
     assert!(!failed);
-    assert_eq!(rows[0]["title"], "Decision");
+    assert_eq!(rows[0]["title"], "Queue investigation");
     assert!(rows[0]["body"].is_null());
+
+    let report = "## Verification\nThe burst test passed.";
+    let addition = json!({"id":saved["id"], "revision":doc["revision"], "body":report});
+    assert!(reviewer.tool("append_artifact", addition.clone()).0);
+    let (failed, updated) = writer.tool("append_artifact", addition.clone());
+    assert!(!failed, "{updated}");
+    assert!(writer.tool("append_artifact", addition).0);
+    let (failed, doc) = reviewer.tool("read_artifact", saved);
+    assert!(!failed, "{doc}");
+    assert_eq!(
+        doc["body"],
+        format!("# Finding\nA bounded queue absorbs short bursts.\n\n{report}")
+    );
 }
 
 #[test]
