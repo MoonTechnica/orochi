@@ -4,13 +4,11 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#0b0b0c">
-  <meta name="description" content="Orochiは、Codex、Claude Code、OpenCodeなどを束ねるオープンソースのハーネス。実装・レビュー・テストを、ひとつのワークスペースから依頼できます。">
-  <title>Orochi — AIチームを束ねるハーネス</title>
+  <meta name="description" content="OrochiはCodex、Claude Code、OpenCodeを束ねるオープンソースのAIコーディングエージェント管理ツール。タスクの振り分けとコードの差分確認をひとつの画面で。">
+  <title>Orochi — オープンソースのAIコーディングエージェント管理ツール</title>
   <link rel="icon" href="assets/orochi.png">
   <link rel="stylesheet" href="styles.css">
-  <link rel="alternate" hreflang="en" href="./">
-  <link rel="alternate" hreflang="ja" href="ja.html">
-  <link rel="alternate" hreflang="x-default" href="./">
+  <!-- Search metadata -->
   <script src="site.js" defer></script>
   <script src="run.js" defer></script>
 </head>
@@ -90,7 +88,7 @@
       </div>
     </section>
 
-    <section class="routing section" aria-labelledby="routing-title">
+    <section class="routing section" id="routing" aria-labelledby="routing-title">
       <div class="shell routing-grid">
         <div>
           <p class="kicker">Routing</p>
@@ -172,10 +170,40 @@
         </article>
       </div>
     </section>
+
+    <section class="shell section faq" id="faq" aria-labelledby="faq-title">
+      <h2 id="faq-title">よくある質問</h2>
+      <div class="faq-list">
+        <details id="what-is-orochi">
+          <summary>Orochiとは何ですか？</summary>
+          <p>Orochiは、AIコーディングエージェントを連携させるオープンソースのデスクトップアプリとCLIです。使い慣れた開発ツールをひとつのワークスペースで動かし、タスクの振り分けからコードの差分確認まで行えます。</p>
+        </details>
+        <details id="supported-agents">
+          <summary>どのコーディングエージェントに対応していますか？</summary>
+          <p>Codex、Claude Code、OpenCode、Antigravity、Grok Build、Cursorに対応しています。Agent Client Protocol（ACP）に対応するツールも追加できます。<a href="https://github.com/MoonTechnica/orochi/blob/main/docs/harness-management.md">ハーネス追加のガイド（英語）</a>を参照してください。</p>
+        </details>
+        <details id="task-routing">
+          <summary>Orochiはどうやって担当エージェントを選びますか？</summary>
+          <p>依頼の内容、利用枠、実行設定に応じて、設定済みのエージェント、モデル、推論の深さを選びます。作業が途中で止まった場合は、続行できる別のエージェントに依頼内容と進捗を渡せます。<a href="#routing">振り分けの例</a>や<a href="https://github.com/MoonTechnica/orochi/blob/main/docs/agent-recovery.md">引き継ぎのガイド（英語）</a>を確認できます。</p>
+        </details>
+        <details id="accounts-and-limits">
+          <summary>契約中のアカウントやサブスクリプションは使えますか？</summary>
+          <p>各コーディングツールの認証方法で、既存のアカウントにサインインできます。料金や利用上限は各サービスの条件が適用されます。<a href="https://github.com/MoonTechnica/orochi/blob/main/docs/agent-sign-in.md">サインインガイド（英語）</a>も参照できます。</p>
+        </details>
+        <details id="desktop-and-cli">
+          <summary>Orochiはどこからダウンロードできますか？</summary>
+          <p><a href="#download">デスクトップ版</a>はmacOS、Windows、Linuxに対応しています。CLIはmacOSとLinux向けの<a href="https://github.com/MoonTechnica/orochi#command-line-tool">インストール手順（英語）</a>があります。どちらも<a href="https://github.com/MoonTechnica/orochi/blob/main/LICENSE">MITライセンス</a>で公開しています。</p>
+        </details>
+        <details id="mobile-requirements">
+          <summary>Orochiのモバイル版はどう使いますか？</summary>
+          <p>デスクトップ版に表示されるQRコードを読み取り、スマートフォンとペアリングします。両方の端末を同じTailscaleネットワークに接続してください。エージェントはデスクトップ側で動きます。iPhone、iPad、Androidの配布状況は<a href="#mobile">モバイル欄</a>で確認できます。</p>
+        </details>
+      </div>
+    </section>
   </main>
   <footer class="shell footer">
     <a class="brand" href="ja.html"><img src="assets/orochi.png" alt="" width="28" height="28">Orochi</a>
-    <div><a href="https://github.com/MoonTechnica/orochi/issues"><svg class="icon" aria-hidden="true" focusable="false"><use href="assets/icons.svg#issue-opened"></use></svg> サポート <svg class="icon" aria-hidden="true" focusable="false"><use href="assets/icons.svg#link-external"></use></svg></a><span>© Moon Technica</span></div>
+    <div><a href="https://github.com/MoonTechnica/orochi/issues"><svg class="icon" aria-hidden="true" focusable="false"><use href="assets/icons.svg#issue-opened"></use></svg> サポート <svg class="icon" aria-hidden="true" focusable="false"><use href="assets/icons.svg#link-external"></use></svg></a><a href="#faq">よくある質問</a><span>© Moon Technica</span></div>
   </footer>
 </body>
 </html>

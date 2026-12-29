@@ -4,13 +4,11 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#0b0b0c">
-  <meta name="description" content="Orochi is the open-source harness for Codex, Claude Code, OpenCode, and more. Route coding tasks, review changes, and track your agents in one workspace.">
-  <title>Orochi — A harness for your AI agents</title>
+  <meta name="description" content="Orochi is an open-source AI coding agent orchestrator. Run Codex, Claude Code, and OpenCode in one workspace, route tasks, and review code changes.">
+  <title>Orochi — Open-source AI coding agent orchestrator</title>
   <link rel="icon" href="assets/orochi.png">
   <link rel="stylesheet" href="styles.css">
-  <link rel="alternate" hreflang="en" href="./">
-  <link rel="alternate" hreflang="ja" href="ja.html">
-  <link rel="alternate" hreflang="x-default" href="./">
+  <!-- Search metadata -->
   <script src="site.js" defer></script>
   <script src="run.js" defer></script>
 </head>
@@ -90,7 +88,7 @@
       </div>
     </section>
 
-    <section class="routing section" aria-labelledby="routing-title">
+    <section class="routing section" id="routing" aria-labelledby="routing-title">
       <div class="shell routing-grid">
         <div>
           <p class="kicker">Routing</p>
@@ -172,10 +170,40 @@
         </article>
       </div>
     </section>
+
+    <section class="shell section faq" id="faq" aria-labelledby="faq-title">
+      <h2 id="faq-title">Frequently asked questions</h2>
+      <div class="faq-list">
+        <details id="what-is-orochi">
+          <summary>What is Orochi?</summary>
+          <p>Orochi is an open-source desktop app and CLI for coordinating AI coding agents. It connects coding tools in one workspace, assigns tasks, and lets you review the resulting code changes.</p>
+        </details>
+        <details id="supported-agents">
+          <summary>Which coding agents work with Orochi?</summary>
+          <p>Orochi supports Codex, Claude Code, OpenCode, Antigravity, Grok Build, and Cursor. You can add other tools that speak the Agent Client Protocol (ACP). <a href="https://github.com/MoonTechnica/orochi/blob/main/docs/harness-management.md">See how to add a harness</a>.</p>
+        </details>
+        <details id="task-routing">
+          <summary>How does Orochi choose a coding agent?</summary>
+          <p>Orochi chooses among your configured agents, models, and reasoning levels based on the work requested, available usage, and your execution settings. If an agent stops mid-task, Orochi can pass the current task and progress to another eligible agent. <a href="#routing">See the routing examples</a> or read the <a href="https://github.com/MoonTechnica/orochi/blob/main/docs/agent-recovery.md">agent recovery guide</a>.</p>
+        </details>
+        <details id="accounts-and-limits">
+          <summary>Can I use my existing accounts and subscriptions?</summary>
+          <p>Yes. Sign in through each coding tool using its own authentication. Your provider’s pricing and usage limits still apply. <a href="https://github.com/MoonTechnica/orochi/blob/main/docs/agent-sign-in.md">Read the agent sign-in guide</a>.</p>
+        </details>
+        <details id="desktop-and-cli">
+          <summary>Where can I download Orochi?</summary>
+          <p>The <a href="#download">desktop app</a> is available for macOS, Windows, and Linux. The <a href="https://github.com/MoonTechnica/orochi#command-line-tool">CLI installation instructions</a> cover macOS and Linux. Both are open source under the <a href="https://github.com/MoonTechnica/orochi/blob/main/LICENSE">MIT license</a>.</p>
+        </details>
+        <details id="mobile-requirements">
+          <summary>How does the Orochi mobile app work?</summary>
+          <p>Orochi Mobile pairs with Orochi Desktop using a QR code. Both devices must be on the same Tailscale network, and agents run on the paired desktop. The <a href="#mobile">mobile section</a> shows availability for iPhone, iPad, and Android.</p>
+        </details>
+      </div>
+    </section>
   </main>
   <footer class="shell footer">
     <a class="brand" href="./"><img src="assets/orochi.png" alt="" width="28" height="28">Orochi</a>
-    <div><a href="https://github.com/MoonTechnica/orochi/issues"><svg class="icon" aria-hidden="true" focusable="false"><use href="assets/icons.svg#issue-opened"></use></svg> Support <svg class="icon" aria-hidden="true" focusable="false"><use href="assets/icons.svg#link-external"></use></svg></a><span>© Moon Technica</span></div>
+    <div><a href="https://github.com/MoonTechnica/orochi/issues"><svg class="icon" aria-hidden="true" focusable="false"><use href="assets/icons.svg#issue-opened"></use></svg> Support <svg class="icon" aria-hidden="true" focusable="false"><use href="assets/icons.svg#link-external"></use></svg></a><a href="#faq">FAQ</a><span>© Moon Technica</span></div>
   </footer>
 </body>
 </html>

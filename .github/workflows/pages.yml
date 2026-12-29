@@ -24,6 +24,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: actions/configure-pages@v5
+        id: pages
+      - name: Generate search metadata
+        env:
+          PAGES_BASE_URL: ${{ steps.pages.outputs.base_url }}
+        run: python3 scripts/build-landing-seo.py --base-url "$PAGES_BASE_URL"
       - uses: actions/upload-pages-artifact@v4
         with:
           path: site
