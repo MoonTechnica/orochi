@@ -107,6 +107,14 @@ h1 em span { color: var(--accent); }
 [data-store="android"] .store-badge img { height: 60px; }
 .footer { border-top: 1px solid var(--line); padding-block: 23px; }
 
+.faq { border-top: 1px solid var(--line); }
+.faq-list { max-width: 760px; margin-top: 24px; }
+.faq-list details { border-bottom: 1px solid var(--line); }
+.faq-list summary { cursor: pointer; padding-block: 16px; font-weight: 650; }
+.faq-list summary::marker { color: var(--accent); }
+.faq-list p { max-width: 68ch; padding-bottom: 20px; color: var(--muted); line-height: 1.7; }
+.faq-list a { text-decoration: underline; text-underline-offset: .2em; }
+
 @media (max-width: 920px) {
   .tool-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .hero-grid { gap: 22px; }

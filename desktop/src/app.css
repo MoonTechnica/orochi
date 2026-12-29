@@ -1670,6 +1670,7 @@ audio.attachment-media { display: block; width: min(420px, 100%); }
 #activity-page-body > * { max-width: 920px; margin-left: auto; margin-right: auto; }
 #activity-page-body > .activity-tools { max-width: none; margin-left: calc(-1 * var(--gutter)); margin-right: calc(-1 * var(--gutter)); }
 #settings { grid-column: 2 / 4; display: grid; grid-template-columns: 190px minmax(0, 1fr); min-height: 0; }
+#settings[data-surface="mobile"] { grid-template-columns: minmax(0, 1fr); }
 #settings-nav { overflow-y: auto; min-height: 0; display: flex; flex-direction: column; gap: 2px; padding: 12px 8px; border-right: 1px solid var(--line); }
 #settings-nav button { text-align: left; border: 0; background: none; color: var(--muted); padding: 7px 10px; border-radius: 6px; font: inherit; cursor: pointer; }
 #settings-nav button:hover { color: var(--text); }
@@ -2242,7 +2243,13 @@ table.data .n { color: var(--muted); text-align: right; cursor: default; }
 
 /* Settings, Mobile: the QR is drawn on white whatever the theme, since a scanner needs the
    contrast; the code under it is read aloud or typed. */
-#settings-body .mobile-status label.row { display: flex; gap: 8px; align-items: center; }
+#settings-body :is(.mobile-status, .mobile-options) label.row { display: flex; gap: 8px; align-items: center; }
+[data-surface="mobile"] .mobile-content { max-width: 620px; margin-inline: auto; }
+.mobile-store-links { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(165px, 100%), 1fr)); gap: 8px; }
+.mobile-store { display: grid; justify-items: start; align-content: start; gap: 4px; padding: 10px; border: 1px solid var(--line); border-radius: var(--radius); }
+.mobile-platform { font-weight: 600; }
+#settings-body .mobile-store-button { display: inline-flex; align-items: center; gap: 6px; margin-top: 2px; }
+.mobile-store-button svg { width: 14px; height: 14px; }
 #settings-body .mobile-pair img.qr { display: block; width: 240px; height: 240px; background: #fff; border-radius: 6px; margin: 8px 0; }
 #settings-body .mobile-pair .code { font: 600 22px/1.2 ui-monospace, monospace; letter-spacing: 0.12em; margin: 4px 0; }
 #settings-body .mobile-pair .url { font-family: ui-monospace, monospace; overflow-wrap: anywhere; }

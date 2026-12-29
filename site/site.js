@@ -69,6 +69,14 @@ document.querySelector('.locale')?.addEventListener('click', (event) => {
   if (location.hash) event.currentTarget.hash = location.hash;
 });
 
+function revealLinkedAnswer() {
+  const target = document.getElementById(location.hash.slice(1));
+  if (target?.matches('.faq details')) target.open = true;
+}
+
+revealLinkedAnswer();
+window.addEventListener('hashchange', revealLinkedAnswer);
+
 // Let narrow screens inspect the full-resolution desktop examples.
 const viewer = document.createElement('dialog');
 const closeViewer = document.createElement('button');
