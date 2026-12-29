@@ -119,6 +119,7 @@ const did = async (name, args) => {
 const state = {
   // The settings page that is open, or null while the conversation is in its place.
   settings: null,
+  mobilePage: false,
   // The office overview is the window's home: it holds the main area until a conversation is chosen.
   office: true,
   officeSig: "",
@@ -233,6 +234,7 @@ const LABELS = {
   "office-btn": "Office",
   "assistant-btn": "Orochi Brain",
   activity: "Activity",
+  "mobile-btn": "Mobile",
   "new-thread": "New thread",
   "settings-btn": "Settings",
   "projects-label": "Projects",
@@ -881,6 +883,12 @@ const WORDS = {
     "Add computer": "コンピューターを追加",
     "Remove? It has to be connected again": "削除しますか？使うには連携し直す必要があります",
     "Smartphone": "スマートフォン",
+    "Mobile": "モバイル",
+    "Download Orochi Mobile": "Orochiモバイル版をダウンロード",
+    "Coming soon": "配布準備中",
+    "Connect your phone": "スマートフォンを連携",
+    "Connect both devices to the same Tailscale network, then scan the pairing QR code in Orochi Mobile.": "両方の端末を同じTailscaleネットワークに接続し、Orochiモバイル版でペアリング用のQRコードを読み取ってください。",
+    "Mobile connection settings": "モバイル接続の設定",
     "Without the app: see browser tabs in the phone's browser": "アプリを使わず、スマホのブラウザでブラウザタブを見る",
     "Computers you can open here": "ここから開けるコンピューター",
     "Computers that can open this one": "このコンピューターを開けるコンピューター",
@@ -7639,6 +7647,7 @@ function paletteCommands() {
     !PEER && ["add-project", "Add a project", "plus", null, () => addProject()],
     ["office", "Office", "building", null, () => press(el("office-btn"))],
     ["activity", "Activity", "activity", null, () => openActivity()],
+    !PEER && ["mobile", "Mobile", "phone", null, () => press(el("mobile-btn"))],
     ["brain", "Orochi Brain", "sparkles", null, () => press(el("assistant-btn"))],
     !PEER && ["settings", "Settings", "settings", `${MOD},`, () => openPanel("settings")],
     ["shortcuts", "Keyboard shortcuts", "square", `${MOD}/`, () => openShortcuts()],
@@ -11248,14 +11257,15 @@ const SETTINGS_PAGES = [
   ["setup", "Setup"],
 ];
 
-async function openSettings(page) {
+async function openSettings(page, { fromMobile = false } = {}) {
   // The two phone pages are one; a window may remember the other.
   if (page === "phone") page = "mobile";
   state.settings = page;
+  state.mobilePage = fromMobile;
   closeActivity();
   closeAssistant();
   closeIssues();
-  remember("settings-page", page);
+  if (!fromMobile) remember("settings-page", page);
   el("thread").hidden = true;
   el("side").hidden = true;
   el("office").hidden = true;
@@ -11282,6 +11292,7 @@ function closeSettings() {
 }
 
 el("settings-close").addEventListener("click", closeSettings);
+el("mobile-btn").addEventListener("click", () => openSettings("mobile", { fromMobile: true }));
 document.addEventListener("keydown", (event) => {
   if (event.key === "Escape" && state.settings && !el("panel").open && !el("confirm").open) {
     closeSettings();
@@ -11290,6 +11301,8 @@ document.addEventListener("keydown", (event) => {
 
 async function drawSettings() {
   const nav = el("settings-nav");
+  nav.hidden = state.mobilePage;
+  el("settings").dataset.surface = state.mobilePage ? "mobile" : "";
   nav.replaceChildren();
   for (const [page, label] of SETTINGS_PAGES) {
     if (page === "sep") {
@@ -11304,7 +11317,7 @@ async function drawSettings() {
     row.addEventListener("click", () => (page === "setup" ? openSetup() : openSettings(page)));
     nav.append(row);
   }
-  el("settings-title").textContent =
+  el("settings-title").textContent = state.mobilePage ? t("Mobile") :
     t(SETTINGS_PAGES.find(([p]) => p === state.settings)?.[1] || "Settings");
   const host = el("settings-body");
   if (["roles", "profiles"].includes(state.settings) && host.dataset.page === state.settings && host.children?.length) return;
@@ -12305,7 +12318,34 @@ async function setPlace(place, path) {
 // carries a single-use code, and a phone that has paired is listed and can be signed out.
 const PAIRING_MS = 5 * 60 * 1000;
 
+// Configure a store once its listing is public. Keep in sync with storeUrls in site/site.js.
+const MOBILE_STORES = [
+  { platform: "iPhone / iPad", store: "App Store", url: "" },
+  { platform: "Android", store: "Google Play", url: "" },
+];
+
+function drawMobileDownloads(host) {
+  const card = text("section", "card mobile-downloads");
+  card.append(text("h3", null, t("Download Orochi Mobile")));
+  const stores = text("div", "mobile-store-links");
+  for (const { platform, store, url } of MOBILE_STORES) {
+    const item = text("div", "mobile-store");
+    const link = text("button", "mobile-store-button");
+    link.type = "button";
+    link.disabled = !url;
+    link.append(drawn("download"), text("span", null, store));
+    if (url) link.addEventListener("click", () => call("open_web", { url }));
+    item.append(text("span", "mobile-platform", platform), link);
+    if (!url) item.append(text("span", "note", t("Coming soon")));
+    stores.append(item);
+  }
+  card.append(stores);
+  host.append(card);
+}
+
 async function drawMobile(host) {
+  const standalone = state.mobilePage;
+  drawMobileDownloads(host);
   const status = await call("remote_status", {});
   if (!status) return;
   const devices = (await call("remote_devices", {})) || [];
@@ -12316,6 +12356,12 @@ async function drawMobile(host) {
 
   const card = text("div", "card mobile-status");
   card.dataset.name = "mobile-status";
+  const options = standalone ? text("div", "card mobile-options") : card;
+  if (standalone) {
+    card.append(text("h3", null, t("Connect your phone")));
+    card.append(text("p", "note", t("Connect both devices to the same Tailscale network, then scan the pairing QR code in Orochi Mobile.")));
+    options.append(text("h3", null, t("Mobile connection settings")));
+  }
   const on = document.createElement("input");
   on.type = "checkbox";
   on.checked = status.enabled;
@@ -12342,8 +12388,8 @@ async function drawMobile(host) {
     const loginLabel = document.createElement("label");
     loginLabel.className = "row";
     loginLabel.append(login, text("span", null, t("Start mobile server at login")));
-    card.append(loginLabel);
-    card.append(text("p", "note", t("After you log in to this Mac, paired phones can connect over Tailscale while the Orochi window is closed.")));
+    options.append(loginLabel);
+    options.append(text("p", "note", t("After you log in to this Mac, paired phones can connect over Tailscale while the Orochi window is closed.")));
   }
   const shell = document.createElement("input");
   shell.type = "checkbox";
@@ -12357,8 +12403,8 @@ async function drawMobile(host) {
   shellLabel.className = "row";
   shellLabel.dataset.name = "mobile-terminal";
   shellLabel.append(shell, text("span", null, t("Let a paired phone open a terminal")));
-  card.append(shellLabel);
-  card.append(text("p", "note", t("A phone's terminal is a shell on this Mac in the conversation's folder, as the window's terminal tab is. Turning this off ends any a phone has open.")));
+  options.append(shellLabel);
+  options.append(text("p", "note", t("A phone's terminal is a shell on this Mac in the conversation's folder, as the window's terminal tab is. Turning this off ends any a phone has open.")));
   card.append(
     text(
       "div",
@@ -12390,7 +12436,7 @@ async function drawMobile(host) {
     if (done) await drawScreen();
   });
   nameRow.append(nameLabel, nameSave);
-  card.append(nameRow);
+  options.append(nameRow);
   // Where a phone's "clone a repository" puts it; unset, it cannot, and nothing else is written.
   const cloneRow = text("div", "row mobile-clone");
   cloneRow.dataset.name = "mobile-clone";
@@ -12418,8 +12464,8 @@ async function drawMobile(host) {
     });
     cloneRow.append(cloneClear);
   }
-  card.append(cloneRow);
-  if (status.id) card.append(text("div", "note machine-id", `${t("Machine id")} ${status.id}`));
+  options.append(cloneRow);
+  if (status.id) options.append(text("div", "note machine-id", `${t("Machine id")} ${status.id}`));
   if (status.error) card.append(text("div", "note error", status.error));
   card.append(
     text(
@@ -12517,6 +12563,7 @@ async function drawMobile(host) {
     list.append(deviceRow(device));
   }
   host.append(list);
+  if (standalone) host.append(options);
 }
 
 function deviceRow(device) {
@@ -13217,13 +13264,17 @@ async function drawSettingsPage(page, host) {
     return;
   }
   if (page === "mobile") {
-    host.append(text("h3", null, t("Orochi mobile app")));
-    await drawMobile(host);
+    const standalone = state.mobilePage;
+    const mobile = text("div", "mobile-content");
+    host.append(mobile);
+    if (!standalone) mobile.append(text("h3", null, t("Orochi mobile app")));
+    await drawMobile(mobile);
+    if (standalone) return;
     // The other way in: no app, the phone's own browser, and only the browser tabs.
     const web = text("details", "phone-web");
     web.append(text("summary", null, t("Without the app: see browser tabs in the phone's browser")));
     await drawPhone(web);
-    host.append(web);
+    mobile.append(web);
     return;
   } else if (page === "computers") {
     await drawPeers(host);
@@ -16721,13 +16772,13 @@ function markPages() {
     brainBadge.setAttribute("aria-label", `${t("Unread notifications")} ${count}`);
   }
   const assistant = state.residents.some((resident) => resident.thread_id === state.thread);
-  const open = state.settings ? "settings-btn"
+  const open = state.settings ? (state.mobilePage ? "mobile-btn" : "settings-btn")
     : state.panel === "issues" ? null
     : state.panel === "activity" ? "activity"
     : state.panel === "assistant" ? "assistant-btn"
     : state.office ? "office-btn"
     : assistant ? "assistant-btn" : null;
-  for (const id of ["assistant-btn", "office-btn", "activity", "settings-btn"]) {
+  for (const id of ["assistant-btn", "office-btn", "activity", "mobile-btn", "settings-btn"]) {
     const row = el(id);
     row.setAttribute("aria-current", id === open ? "page" : "false");
   }
@@ -19058,6 +19109,7 @@ el("thread-head").prepend(brainPortrait("brain-header-face"));
 for (const [id, icon] of Object.entries({
   "office-btn": "building",
   activity: "activity",
+  "mobile-btn": "phone",
   "new-thread": "square-pen",
   "settings-btn": "settings",
 })) {
@@ -19108,7 +19160,7 @@ async function drawComputers() {
 
 if (PEER) {
   el("app").dataset.peer = "true";
-  for (const id of ["settings-btn", "add-project"]) el(id).hidden = true;
+  for (const id of ["settings-btn", "add-project", "mobile-btn"]) el(id).hidden = true;
 }
 
 applyTheme();

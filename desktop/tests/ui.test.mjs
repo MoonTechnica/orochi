@@ -53,7 +53,7 @@ async function open(answers = {}, { prompt, pick, language, stored = {}, setup }
     "tabs", "pane-team", "pane-work", "work", "pane-changes", "pane-board", "pane-artifact", "pane-git",
     "roster", "room", "say-form", "say", "say-hint",
     "scopes", "files", "review-form", "review-list", "review-send",
-    "notice", "settings-btn", "brand", "brand-mark", "brand-name",
+    "notice", "settings-btn", "mobile-btn", "brand", "brand-mark", "brand-name",
     "panel", "panel-head", "panel-title", "panel-close", "panel-body", "activity-page", "activity-page-title", "activity-page-close", "activity-page-body", "issues-page",
     "settings", "settings-nav", "settings-main", "settings-head", "settings-title", "settings-close", "settings-body",
     "setup", "setup-head", "setup-title", "setup-close", "setup-body", "setup-foot", "setup-details", "setup-cancel", "setup-later", "setup-go",
@@ -7003,6 +7003,30 @@ const PAIRING = {
   port: 47821,
   name: "mac",
 };
+
+test("the sidebar Mobile tab shows store availability and opens the pairing flow", async () => {
+  const { el, calls } = await open({ remote_status: REMOTE_ON, remote_devices: [], remote_pair: PAIRING });
+  el("mobile-btn").dispatch("click");
+  await settle();
+  const body = el("settings-body");
+  assert.equal(el("mobile-btn").getAttribute("aria-current"), "page");
+  assert.equal(el("settings-title").textContent, "Mobile");
+  assert.equal(el("settings-nav").hidden, true);
+  assert.match(body.render(), /Download Orochi Mobile/);
+  assert.deepEqual(body.querySelectorAll(".mobile-store-button").map((button) => button.textContent), ["App Store", "Google Play"]);
+  assert.ok(body.querySelectorAll(".mobile-store-button").every((button) => button.disabled));
+  assert.ok(!calls.some(([name]) => name === "remote_enable" || name === "remote_pair"));
+
+  body.querySelectorAll("button").find((b) => b.textContent === "Show QR code").dispatch("click");
+  await settle();
+  assert.ok(calls.some(([name]) => name === "remote_pair"));
+  assert.match(body.render(), /1234 5678/);
+
+  el("settings-btn").dispatch("click");
+  await settle();
+  assert.equal(el("settings-nav").hidden, false);
+  assert.equal(el("settings-btn").getAttribute("aria-current"), "page");
+});
 
 test("the mobile page is off until it is switched on, and says nothing is listening", async () => {
   let status = REMOTE_OFF;
