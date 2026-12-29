@@ -34,6 +34,8 @@ for (const group of document.querySelectorAll('[data-tabs]')) {
 
 // Add the public storefront URL when each listing is live.
 const storeUrls = { ios: '', android: '' };
+// Use the localized artwork supplied by Apple and Google as-is.
+const badgeLocale = document.documentElement.lang === 'ja' ? 'ja' : 'en';
 
 for (const card of document.querySelectorAll('[data-store]')) {
   const platform = card.dataset.store;
@@ -52,9 +54,14 @@ for (const card of document.querySelectorAll('[data-store]')) {
   if (!valid) continue;
 
   const link = document.createElement('a');
-  link.className = 'button installer';
+  link.className = 'store-badge';
   link.href = url.href;
-  link.textContent = card.dataset.storeLabel;
+  const badge = document.createElement('img');
+  badge.src = platform === 'ios'
+    ? `assets/app-store-${badgeLocale}.svg`
+    : `assets/google-play-${badgeLocale}.png`;
+  badge.alt = card.dataset.storeLabel;
+  link.append(badge);
   card.querySelector('.store-status').replaceWith(link);
 }
 

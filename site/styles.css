@@ -30,7 +30,10 @@ img { display: block; }
 .brand { display: inline-flex; align-items: center; gap: 9px; font: 750 1.25rem/1 system-ui, sans-serif; letter-spacing: -.015em; }
 .brand img { border-radius: 8px; }
 nav { display: flex; align-items: center; gap: 23px; font-size: .84rem; font-weight: 600; }
-nav span, .text-link span { color: var(--accent); margin-left: 3px; }
+.icon { width: 1em; height: 1em; flex: none; fill: currentColor; }
+nav a, .text-link, .download-meta a, .footer div a, .build h3 { display: inline-flex; align-items: center; gap: .5em; }
+.nav-download .icon, .text-link .icon, .installer .icon,
+.download-meta .icon:last-child, .footer div a .icon:last-child { color: var(--accent); }
 .nav-download { border: 1px solid var(--line); border-radius: 6px; padding: 9px 12px; }
 .locale { color: var(--muted); }
 .locale:hover { color: var(--accent); }
@@ -44,6 +47,7 @@ h1 { margin-top: 20px; font-size: clamp(3rem, 5vw, 4.4rem); line-height: 1.02; l
 h1 em { display: block; font-style: normal; }
 h1 em span { color: var(--accent); }
 .lede { color: var(--muted); font-size: clamp(.98rem, 1.45vw, 1.13rem); line-height: 1.7; max-width: 40ch; margin-top: 23px; }
+.lede strong { display: block; color: var(--fg); font-weight: 650; margin-bottom: 5px; }
 .hero-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 20px; margin-top: 26px; }
 .button { display: inline-flex; justify-content: space-between; align-items: center; gap: 13px; padding: 12px 14px; min-height: 44px; border-radius: 6px; font-size: .86rem; font-weight: 700; }
 .primary { background: var(--accent); color: #180b08; border: 1px solid var(--accent); }
@@ -86,7 +90,6 @@ h1 em span { color: var(--accent); }
 .build h3 { font-size: 1.35rem; margin-bottom: 5px; }
 .installer { width: 100%; margin-top: 13px; background: var(--panel-high); border: 1px solid #57403a; }
 .installer:hover { background: #342323; border-color: var(--accent); }
-.installer span[aria-hidden] { color: var(--accent); }
 .alternate { display: inline-block; padding: 12px 0 0; }
 .alternate, .download-meta, .footer div { font-size: .81rem; color: var(--muted); }
 .download-meta, .footer div { display: flex; gap: 18px; flex-wrap: wrap; }
@@ -94,12 +97,14 @@ h1 em span { color: var(--accent); }
 .download-meta a, .alternate { text-decoration: underline; text-underline-offset: .22em; }
 
 .stores { display: grid; gap: 10px; }
-.store { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.store { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; }
 .store h3 { font-size: 1.08rem; }
 .store p { margin-top: 4px; color: var(--muted); font-size: .82rem; }
 .store-status, .mobile-requirement { color: var(--muted); font-size: .84rem; }
 .mobile-requirement { margin-top: 14px; line-height: 1.55; }
-.store .installer { width: auto; margin-top: 0; }
+.store-badge { display: inline-flex; align-items: center; min-height: 44px; }
+.store-badge img { height: 44px; width: auto; }
+[data-store="android"] .store-badge img { height: 60px; }
 .footer { border-top: 1px solid var(--line); padding-block: 23px; }
 
 @media (max-width: 920px) {
@@ -113,7 +118,9 @@ h1 em span { color: var(--accent); }
   .brand { font-size: 1.05rem; gap: 6px; }
   .brand img { width: 28px; height: 28px; }
   nav { gap: 11px; font-size: .76rem; }
-  .nav-product, .nav-github { display: none; }
+  .nav-product { display: none; }
+  .nav-github { justify-content: center; width: 44px; height: 44px; font-size: 1.125rem; }
+  .nav-github .nav-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .nav-download { padding: 8px; }
   .hero-grid, .routing-grid, .mobile, .builds, .demo-copy { grid-template-columns: 1fr; }
   .hero-grid { padding-block: 46px; gap: 28px; }
@@ -211,7 +218,7 @@ dialog button { position: sticky; left: 0; top: 0; background: var(--panel-high)
   .agents span { margin-top: 2px; }
   .prompt { gap: 5px; font-size: clamp(.63rem, 3.7cqi, .9rem); }
 }
-@media (max-width: 390px) {
+@media (max-width: 440px) {
   .nav-download { display: none; }
   .hero-actions { gap: 8px 12px; }
   .hero-actions a { font-size: .78rem; }
@@ -286,8 +293,8 @@ dialog button { position: sticky; left: 0; top: 0; background: var(--panel-high)
   .demo-panel:not([hidden]) img { animation: focus-shot .5s cubic-bezier(.2,.75,.2,1); }
   .zoom { overflow: hidden; }
   dialog[open] { animation: enter .22s ease-out; }
-  .button span[aria-hidden] { transition: transform .22s; }
-  .button:hover span[aria-hidden] { transform: translateY(3px); }
+  .hero-actions .primary .icon, .installer .icon { transition: transform .22s; }
+  .hero-actions .primary:hover .icon, .installer:hover .icon { transform: translateY(3px); }
   @supports (animation-timeline: view()) {
     .demo {
       transform-origin: center top;
