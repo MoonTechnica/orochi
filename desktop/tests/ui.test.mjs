@@ -1052,8 +1052,7 @@ test("a message that has been sent says so, from the moment it is sent", async (
   assert.match(live, /span\.name lead/, "who is at work, by the name the conversation calls the lead, whatever its phase");
   assert.match(live, /reading tests\/mailbox\.rs/, "and what they are doing");
 
-  // The line moves: how long the turn has run and how long since the agent last showed
-  // anything, which turns into a warning when nothing is under way and nothing has come for long.
+  // Old updates do not raise an alarm. A known active tool or check explains the wait.
   const ago = (ms) => Date.now() - ms;
   const timed = structuredClone(thread);
   timed.items = [
@@ -1061,13 +1060,28 @@ test("a message that has been sent says so, from the moment it is sent", async (
     { seq: 2, turn: "t1", turn_ordinal: 1, lane: 0, role: null, agent: null, model: null, kind: "agent_message", status: null, text: "on it", data: null, truncated: false, patches: 0, at: ago(5 * 60 * 1000) },
   ];
   timed.seats = [{ ...thread.seats[0], doing: null, peer_status: "building the web app" }];
-  const stalled = (await open({ thread: timed, room: [] })).el("timeline").querySelectorAll(".clock")[0];
-  assert.match(stalled.textContent, /^10m \d+s · no output for 5m \d+s$/, stalled.textContent);
-  assert.equal(stalled.dataset.quiet, "true");
+  timed.items.push({ ...timed.items[0], seq: 3, at: ago(1000), text: "any update?" });
+  const waitingForUpdate = (await open({ thread: timed, room: [] })).el("timeline").querySelectorAll(".clock")[0];
+  assert.match(waitingForUpdate.textContent, /^10m \d+s · Last update 5m \d+s ago$/);
   timed.seats = [{ ...thread.seats[0], doing: "Bash: devenv up", peer_status: "building the web app" }];
   const busy = (await open({ thread: timed, room: [] })).el("timeline");
-  assert.equal(busy.querySelectorAll(".clock")[0].dataset.quiet, "false", "a call under way is not silence");
+  assert.match(busy.querySelectorAll(".clock")[0].textContent, /^10m \d+s$/, "show elapsed time while a call is running");
   assert.match(busy.render(), /now: Bash: devenv up/, "the call shows beside the seat's own account of its work");
+
+  timed.seats = [{ ...timed.seats[0], state: "checking" }];
+  const olderHost = (await open({ thread: timed, room: [] })).el("timeline");
+  assert.match(olderHost.render(), /Running checks/);
+  assert.doesNotMatch(olderHost.render(), /Last update|Bash: devenv up/);
+  timed.items.splice(2, 0,
+    { ...timed.items[1], seq: 3, kind: "stage", text: "checking", seat_id: "s1", at: ago(4 * 60 * 1000), data: { name: "tests", index: 1, total: 3, timeout_secs: 600 } },
+    { ...timed.items[1], seq: 4, kind: "stage", text: "checking", seat_id: "another-seat", at: ago(3 * 60 * 1000), data: { name: "lint", index: 2, total: 2 } },
+  );
+  timed.items.at(-1).seq = 5;
+  const checking = (await open({ thread: timed, room: [] }, { language: "ja-JP" })).el("timeline");
+  assert.match(checking.render(), /自動検証中 · テスト · 1\/3/);
+  const checkClock = checking.querySelectorAll(".clock")[0];
+  assert.match(checkClock.textContent, /^検証開始から 4m \d+s$/);
+  assert.equal(checkClock.title, "この検証の制限時間 10m 0s");
 
   // A team at work is one line above the composer, the lead's; the rest are in the team pane.
   thread.seats = [

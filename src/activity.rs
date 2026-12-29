@@ -407,7 +407,7 @@ pub enum ItemKind {
     Media,
     /// An interface an agent composed from the catalog (`surface.rs`), as checked.
     Surface,
-    /// What a turn was waiting for before its agent began (`acp::Stage`), from when.
+    /// A step in the turn's preparation or verification, and when it started.
     Stage,
 }
 impl ItemKind {

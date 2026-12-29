@@ -122,9 +122,21 @@ pub async fn detailed_in(
     announce: bool,
     sandbox: Option<(&crate::config::SandboxConfig, &crate::sandbox::Placement)>,
 ) -> (Vec<CheckResult>, Output) {
+    detailed_with_progress(config, root, announce, sandbox, |_, _, _| {}).await
+}
+
+pub(crate) async fn detailed_with_progress(
+    config: &EvaluatorConfig,
+    root: &Path,
+    announce: bool,
+    sandbox: Option<(&crate::config::SandboxConfig, &crate::sandbox::Placement)>,
+    mut started: impl FnMut(&str, usize, usize),
+) -> (Vec<CheckResult>, Output) {
     let mut results = Vec::new();
     let mut output = Output::default();
-    for check in checks(config, root) {
+    let commands = checks(config, root);
+    let total = commands.len();
+    for (index, check) in commands.into_iter().enumerate() {
         let start = Instant::now();
         if announce {
             eprintln!("  check: {}", check.name);
@@ -191,6 +203,7 @@ pub async fn detailed_in(
         let (passed, exit_code, timed_out) = match command.spawn() {
             Ok(mut child) => {
                 let _guard = ProcessGuard(child.id());
+                started(&check.name, index + 1, total);
                 let _held = child.stdin.take();
                 let mut out = child.stdout.take().map(|o| BufReader::new(o).lines());
                 let mut err = child.stderr.take().map(|e| BufReader::new(e).lines());
@@ -260,5 +273,38 @@ pub fn outcome(completed: bool, checks: &[CheckResult]) -> Outcome {
         Outcome::Success
     } else {
         Outcome::PartialSuccess
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn reports_only_checks_that_start_with_their_position_in_the_suite() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = EvaluatorConfig {
+            checks: vec![
+                CheckCommand {
+                    name: "missing".into(),
+                    command: dir.path().join("missing-program").display().to_string(),
+                    args: vec![],
+                },
+                CheckCommand {
+                    name: "tests".into(),
+                    command: "sh".into(),
+                    args: vec!["-c".into(), "exit 0".into()],
+                },
+            ],
+            ..Default::default()
+        };
+        let mut progress = Vec::new();
+        let (results, _) =
+            detailed_with_progress(&config, dir.path(), false, None, |name, index, total| {
+                progress.push((name.to_owned(), index, total));
+            })
+            .await;
+        assert!(results[0].unavailable && results[1].passed);
+        assert_eq!(progress, vec![("tests".to_owned(), 2, 2)]);
     }
 }

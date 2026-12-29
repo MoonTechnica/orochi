@@ -1921,15 +1921,23 @@ async fn run_recorded(
                     || initial_tree.is_some() && initial_tree == context::tree_fingerprint(root);
                 owed = *completed && options.verify && !unchanged();
                 if owed {
-                    if !loud && !evaluator::checks(&config.evaluator, root).is_empty() {
-                        report(Progress::Checking);
-                    }
                     let placement =
                         crate::sandbox::placement_for(store.data_dir(), root, &config.sandbox)
                             .ok()
                             .flatten();
                     (checks, check_output) = tokio::select! {
-                        result = evaluator::detailed_in(&config.evaluator, root, loud, placement.as_ref().map(|p| (&config.sandbox, p))) => result,
+                        result = evaluator::detailed_with_progress(
+                            &config.evaluator,
+                            root,
+                            loud,
+                            placement.as_ref().map(|p| (&config.sandbox, p)),
+                            |name, index, total| report(Progress::Checking {
+                                name: name.to_owned(),
+                                index,
+                                total,
+                                timeout_secs: config.evaluator.timeout_secs,
+                            }),
+                        ) => result,
                         _ = since.wait() => {
                             store.record(&make_record(&task_id, &repository_id, &descriptor, candidate.clone(), clients[index].usage(), clock.elapsed(), attempt, Outcome::Cancelled, vec![], Some("cancelled".into()), started, "execution"))?;
                             return Ok(130);
