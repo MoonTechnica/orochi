@@ -1,6 +1,6 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import { useWebLink } from './WebLink';
-import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
 import { Text } from './Text';
 import { useRouter } from 'expo-router';
 import {
@@ -16,7 +16,7 @@ import { useFollow } from '../state/open';
 import { usePrefs } from '../state/prefs';
 import { CodeBlock } from './Code';
 import { MediaThumb } from './MediaThumb';
-import { mono } from './theme';
+import { mono, scaleCap } from './theme';
 
 export interface MdContext {
   thread: string | null;
@@ -129,38 +129,66 @@ function BlockView({ block, ctx, size }: { block: Block; ctx: MdContext; size: n
           }}
         />
       );
-    case 'table': {
-      const media: Resolved[] = [];
-      const row = (cells: Inline[][], head: boolean, k: number) => (
-        <View key={k} style={{ flexDirection: 'row' }}>
-          {cells.map((c, i) => (
-            <Text
-              key={i}
-              style={{
-                minWidth: 90,
-                padding: 6,
-                color: colors.text,
-                fontWeight: head ? '700' : '400',
-                fontSize: size - 1,
-                borderWidth: StyleSheet.hairlineWidth,
-                borderColor: colors.line,
-              }}
-            >
-              <Inlines nodes={c} ctx={ctx} size={size} media={media} />
-            </Text>
-          ))}
-        </View>
-      );
-      return (
-        <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-          <View>
-            {row(block.head, true, -1)}
-            {block.rows.map((r, i) => row(r, false, i))}
-          </View>
-        </ScrollView>
-      );
-    }
+    case 'table':
+      return <MarkdownTable block={block} ctx={ctx} size={size} />;
   }
+}
+
+function MarkdownTable({
+  block,
+  ctx,
+  size,
+}: {
+  block: Extract<Block, { t: 'table' }>;
+  ctx: MdContext;
+  size: number;
+}) {
+  const { colors } = usePrefs();
+  const { fontScale } = useWindowDimensions();
+  const [availableWidth, setAvailableWidth] = useState(0);
+  const columnCount = block.rows.reduce(
+    (count, row) => Math.max(count, row.length),
+    block.head.length,
+  );
+  const minimumWidth = 80 * Math.max(1, Math.min(fontScale, scaleCap.body));
+  const tableWidth = Math.max(availableWidth, columnCount * minimumWidth);
+  const scrolls = tableWidth > availableWidth;
+  const media: Resolved[] = [];
+  const row = (cells: Inline[][], head: boolean, k: number) => (
+    <View key={k} style={{ flexDirection: 'row' }}>
+      {Array.from({ length: columnCount }, (_, i) => (
+        <Text
+          key={i}
+          style={{
+            flex: 1,
+            minWidth: 0,
+            padding: 6,
+            color: colors.text,
+            fontWeight: head ? '700' : '400',
+            fontSize: size - 1,
+            borderWidth: StyleSheet.hairlineWidth,
+            borderColor: colors.line,
+          }}
+        >
+          <Inlines nodes={cells[i] ?? []} ctx={ctx} size={size - 1} media={media} />
+        </Text>
+      ))}
+    </View>
+  );
+  return (
+    <ScrollView
+      horizontal
+      nestedScrollEnabled
+      onLayout={({ nativeEvent }) => setAvailableWidth(nativeEvent.layout.width)}
+      scrollEnabled={scrolls}
+      showsHorizontalScrollIndicator={scrolls}
+    >
+      <View style={{ width: tableWidth }}>
+        {row(block.head, true, -1)}
+        {block.rows.map((cells, i) => row(cells, false, i))}
+      </View>
+    </ScrollView>
+  );
 }
 
 function Inlines({
