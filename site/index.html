@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#0b0b0c">
-  <meta name="description" content="Run Codex, Claude Code, OpenCode, and more in one workspace. Route coding tasks, review changes, and track your agents with Orochi for macOS, Windows, and Linux.">
-  <title>Orochi — Build your own AI dream team</title>
+  <meta name="description" content="Orochi is the open-source harness for Codex, Claude Code, OpenCode, and more. Route coding tasks, review changes, and track your agents in one workspace.">
+  <title>Orochi — A harness for your AI agents</title>
   <link rel="icon" href="assets/orochi.png">
   <link rel="stylesheet" href="styles.css">
   <link rel="alternate" hreflang="en" href="./">
@@ -20,9 +20,9 @@
     <a class="brand" href="./"><img src="assets/orochi.png" alt="" width="34" height="34">Orochi</a>
     <nav aria-label="Main navigation">
       <a class="nav-product" href="#product">Features</a>
-      <a href="#mobile">Mobile</a>
-      <a class="nav-github" href="https://github.com/MoonTechnica/orochi">GitHub <span aria-hidden="true">↗</span></a>
-      <a class="nav-download" href="#download">Download <span aria-hidden="true">↓</span></a>
+      <a href="#mobile"><svg class="icon" aria-hidden="true" focusable="false"><use href="assets/icons.svg#device-mobile"></use></svg> Mobile</a>
+      <a class="nav-github" href="https://github.com/MoonTechnica/orochi"><svg class="icon" aria-hidden="true" focusable="false"><use href="assets/icons.svg#mark-github"></use></svg> <span class="nav-label">GitHub</span></a>
+      <a class="nav-download" href="#download">Download <svg class="icon" aria-hidden="true" focusable="false"><use href="assets/icons.svg#download"></use></svg></a>
       <a class="locale" href="ja.html" lang="ja" hreflang="ja" aria-label="日本語">日本語</a>
     </nav>
   </header>
@@ -31,11 +31,11 @@
       <div class="shell hero-grid">
         <div class="hero-copy">
           <p class="kicker">Open-source agent orchestration</p>
-          <h1 id="hero-title">Build your own <em>AI dream team<span>.</span></em></h1>
-          <p class="lede">Give Orochi a task. It picks from the coding agents you already use, coordinates their work, and checks the result with your tests.</p>
+          <h1 id="hero-title">A harness for <em>your AI agents<span>.</span></em></h1>
+          <p class="lede"><strong>Build your own AI dream team.</strong> Orochi connects coding harnesses like Codex, Claude Code, and OpenCode and routes tasks across them from one workspace.</p>
           <div class="hero-actions">
-            <a class="button primary" href="#download">Download for desktop <span aria-hidden="true">↓</span></a>
-            <a class="text-link" href="#product">See it in action <span aria-hidden="true">↘</span></a>
+            <a class="button primary" href="#download">Download for desktop <svg class="icon" aria-hidden="true" focusable="false"><use href="assets/icons.svg#download"></use></svg></a>
+            <a class="text-link" href="#product">See it in action <svg class="icon" aria-hidden="true" focusable="false"><use href="assets/icons.svg#arrow-down-right"></use></svg></a>
           </div>
           <p class="platforms">macOS <span>·</span> Windows <span>·</span> Linux</p>
         </div>
@@ -94,8 +94,8 @@
       <div class="shell routing-grid">
         <div>
           <p class="kicker">Routing</p>
-          <h2 id="routing-title">How Orochi picks an agent.</h2>
-          <p class="section-note">Orochi chooses an agent, model, and reasoning level based on the task and available capacity. Pick an example to see how routing works.</p>
+          <h2 id="routing-title">One team, many harnesses.</h2>
+          <p class="section-note">Orochi picks the harness, model, and reasoning level for the task. If an agent hits a rate limit, another eligible agent can take over. Pick an example to see the steps.</p>
         </div>
         <div class="route-demo" data-tabs>
           <div class="tab-list" role="tablist" aria-label="Routing examples" hidden>
@@ -134,23 +134,23 @@
         <p class="section-note">Pick your operating system. Orochi guides you through agent setup on first launch.</p>
         <div class="builds">
           <article class="build">
-            <h3>macOS</h3><p>Apple Silicon / Intel · macOS 10.15+</p>
-            <a class="button installer" href="https://github.com/MoonTechnica/orochi/releases/latest/download/Orochi-macos-universal.dmg">Download DMG<span class="sr-only"> for macOS</span> <span aria-hidden="true">↓</span></a>
+            <h3><svg class="icon" aria-hidden="true" focusable="false"><use href="assets/icons.svg#device-desktop"></use></svg> macOS</h3><p>Apple Silicon / Intel · macOS 10.15+</p>
+            <a class="button installer" href="https://github.com/MoonTechnica/orochi/releases/latest/download/Orochi-macos-universal.dmg">Download DMG<span class="sr-only"> for macOS</span> <svg class="icon" aria-hidden="true" focusable="false"><use href="assets/icons.svg#download"></use></svg></a>
           </article>
           <article class="build">
-            <h3>Windows</h3><p>x64</p>
-            <a class="button installer" href="https://github.com/MoonTechnica/orochi/releases/latest/download/Orochi-windows-x64-setup.exe">Download EXE<span class="sr-only"> for Windows</span> <span aria-hidden="true">↓</span></a>
+            <h3><svg class="icon" aria-hidden="true" focusable="false"><use href="assets/icons.svg#windows"></use></svg> Windows</h3><p>x64</p>
+            <a class="button installer" href="https://github.com/MoonTechnica/orochi/releases/latest/download/Orochi-windows-x64-setup.exe">Download EXE<span class="sr-only"> for Windows</span> <svg class="icon" aria-hidden="true" focusable="false"><use href="assets/icons.svg#download"></use></svg></a>
             <a class="alternate" href="https://github.com/MoonTechnica/orochi/releases/latest/download/Orochi-windows-x64.msi">Download MSI</a>
           </article>
           <article class="build">
-            <h3>Linux</h3><p>x86_64 · glibc 2.35+</p>
-            <a class="button installer" href="https://github.com/MoonTechnica/orochi/releases/latest/download/Orochi-linux-x86_64.AppImage">Download AppImage<span class="sr-only"> for Linux</span> <span aria-hidden="true">↓</span></a>
+            <h3><svg class="icon" aria-hidden="true" focusable="false"><use href="assets/icons.svg#linux"></use></svg> Linux</h3><p>x86_64 · glibc 2.35+</p>
+            <a class="button installer" href="https://github.com/MoonTechnica/orochi/releases/latest/download/Orochi-linux-x86_64.AppImage">Download AppImage<span class="sr-only"> for Linux</span> <svg class="icon" aria-hidden="true" focusable="false"><use href="assets/icons.svg#download"></use></svg></a>
             <a class="alternate" href="https://github.com/MoonTechnica/orochi/releases/latest/download/Orochi-linux-amd64.deb">Download DEB</a>
           </article>
         </div>
         <div class="download-meta">
-          <a href="https://github.com/MoonTechnica/orochi/releases/latest">Release notes ↗</a>
-          <a href="https://github.com/MoonTechnica/orochi#command-line-tool">Install the CLI ↗</a>
+          <a href="https://github.com/MoonTechnica/orochi/releases/latest"><svg class="icon" aria-hidden="true" focusable="false"><use href="assets/icons.svg#versions"></use></svg> Release notes <svg class="icon" aria-hidden="true" focusable="false"><use href="assets/icons.svg#link-external"></use></svg></a>
+          <a href="https://github.com/MoonTechnica/orochi#command-line-tool"><svg class="icon" aria-hidden="true" focusable="false"><use href="assets/icons.svg#terminal"></use></svg> Install the CLI <svg class="icon" aria-hidden="true" focusable="false"><use href="assets/icons.svg#link-external"></use></svg></a>
         </div>
       </div>
     </section>
@@ -175,7 +175,7 @@
   </main>
   <footer class="shell footer">
     <a class="brand" href="./"><img src="assets/orochi.png" alt="" width="28" height="28">Orochi</a>
-    <div><a href="https://github.com/MoonTechnica/orochi/issues">Support ↗</a><span>© Moon Technica</span></div>
+    <div><a href="https://github.com/MoonTechnica/orochi/issues"><svg class="icon" aria-hidden="true" focusable="false"><use href="assets/icons.svg#issue-opened"></use></svg> Support <svg class="icon" aria-hidden="true" focusable="false"><use href="assets/icons.svg#link-external"></use></svg></a><span>© Moon Technica</span></div>
   </footer>
 </body>
 </html>
