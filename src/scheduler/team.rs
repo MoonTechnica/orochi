@@ -53,6 +53,24 @@ pub(super) fn incomplete(
     ended && start.is_some() && surrendered(&answer()) && start == clean_head(root).as_deref()
 }
 
+/// What a writing helper is asked when its turn ended and its worktree is as it began. Read
+/// from the user's store 2026-12-30: of 28 such endings 22 had given the work up within
+/// three minutes in words no list had (one for a tool it never looked for), and six had
+/// written their result elsewhere, so the reply is not judged: the helper is asked.
+pub(super) const UNTOUCHED: &str = "Your worktree is exactly as it was when you began: nothing \
+    has been written for this assignment, and your reply would be handed to your lead as its \
+    result. You may read and write here and run commands; where a tool you looked for is not \
+    in your list, work without it. Do the assignment now and report what you changed and \
+    checked. If the assignment itself asked for nothing to be changed in this worktree, say in \
+    one line where its result is. If you cannot do it, say what stops you and end with a line \
+    OROCHI_HANDOFF.";
+
+/// A clean checkout at the commit the helper began on, and a reply that does not already
+/// hand the work on.
+pub(super) fn untouched(root: &Path, start: Option<&str>, answer: impl FnOnce() -> String) -> bool {
+    start.is_some() && start == clean_head(root).as_deref() && !surrendered(&answer())
+}
+
 /// A handoff cannot confer permission or answer a question for the user. Check
 /// for both the prerequisite and the wait in one sentence, so a task about a
 /// login form or a permission editor can still be reassigned.

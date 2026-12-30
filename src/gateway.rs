@@ -282,7 +282,7 @@ fn update_of(progress: &Progress, seen: &mut BTreeSet<String>) -> Option<Session
         Progress::Unavailable { agent, error } => {
             thought(format!("{agent} is unavailable: {error}\n"))
         }
-        Progress::Note(note) => thought(format!("{note}\n")),
+        Progress::Note(note) | Progress::Again(note) => thought(format!("{note}\n")),
         _ => None,
     }
 }

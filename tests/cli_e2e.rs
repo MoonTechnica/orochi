@@ -1329,10 +1329,10 @@ fn a_staged_discussion_continues_with_its_panel_after_review() {
     let followup = prompts.last().unwrap();
     assert!(followup.contains("keep talking"));
     assert!(
-        followup.contains("you are peer \"facilitator\""),
+        followup.contains("You are peer \"facilitator\""),
         "{followup}"
     );
-    assert!(!followup.contains("you are peer \"implementer\""));
+    assert!(!followup.contains("You are peer \"implementer\""));
 }
 
 /// The design step may divide the work into parts for Orochi to order. That answer is for
@@ -2970,6 +2970,36 @@ fn a_remembered_note_opens_each_fresh_session_once() {
     assert!(heard(&prompts[2].2), "a new conversation starts without it");
     // Standing notes come before the task and never pretend to be part of it.
     assert!(prompts[0].2.find("What Orochi remembers") < prompts[0].2.find("First"));
+}
+
+/// Codex shows its model no MCP tool, only that the servers exist: three of four helpers never
+/// found the mailbox, and one gave up its work saying it had none (2026-12-30). How the tools
+/// are reached there is the harness's to say, ahead of Orochi's own note.
+#[test]
+fn an_agent_whose_harness_hides_its_mcp_tools_is_told_first_how_to_reach_them() {
+    let mut w = Workspace::new();
+    let harnesses = w.dir.path().join("data/harnesses");
+    std::fs::create_dir_all(&harnesses).unwrap();
+    std::fs::write(
+        harnesses.join("hinted.toml"),
+        format!(
+            "id = \"hinted\"\nprovider = \"{}\"\ncommand = \"hinted-acp\"\n\
+             mcp_hint = \"Call a tool that is not listed as tools.mcp__server__tool.\"\n",
+            w.config.agents[0].provider
+        ),
+    )
+    .unwrap();
+    w.config.agents[0].harness = Some("hinted".into());
+    success(&chat(&w, "First\n"));
+    let prompts = session_requests(&w);
+    let prompt = &prompts.iter().find(|r| r.0 == "session/prompt").unwrap().2;
+    let hint = prompt.find("tools.mcp__server__tool");
+    assert!(hint.is_some(), "{prompt}");
+    assert!(hint < prompt.find("You are peer"), "{prompt}");
+
+    let codex = orochi::harness::Set::bundled().get("codex").unwrap();
+    let said = codex.mcp_hint.as_deref().unwrap_or_default();
+    assert!(said.contains("tools.mcp__orochi_mailbox__"), "{said}");
 }
 
 /// A turn nothing verified is labeled by what the user does next, and only then: carrying on

@@ -218,8 +218,9 @@ phone ask what changed since the last `seq` they drew.
   only what differs from what it was given, so an old session cannot undo a newer one).
   Measured: two sessions signing in together and ending one after the other both reach a
   third. `browser.share_logins = false` turns it off. **What it costs and what it does not
-  do:** the agents now act with the person's sign-ins, bounded only by `browser.allow` (a
-  host not named there is unreachable whoever is signed in); cookies only, so a site that
+  do:** the agents now act with the person's sign-ins, on any web address since 2026-12-30
+  unless `browser.allow` names hosts (then a host not named there is unreachable whoever is
+  signed in) and never on one in `browser.deny`; cookies only, so a site that
   keeps its sign-in in `localStorage` asks again; a cookie the site removes (a sign-out) is
   not removed from the file, so the next engine is given a dead cookie the site refuses;
   nothing is shared with a Chrome session.
