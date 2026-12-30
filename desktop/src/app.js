@@ -966,6 +966,10 @@ const WORDS = {
     "The server listens only on this machine's Tailscale address, so only devices on your tailnet can reach it, and each phone needs the code shown here once.":
       "サーバーはこのマシンの Tailscale アドレスでのみ待ち受けるため、tailnet 内の端末だけが接続でき、各スマートフォンはここに表示するコードを一度入力する必要があります。",
     "Pair a phone": "スマートフォンをペアリング",
+    "Set up private HTTPS": "プライベート HTTPS を設定",
+    "Copy setup command": "設定コマンドをコピー",
+    "Run this command on this desktop once, approve Tailscale’s HTTPS setup if prompted, then show the QR code. Use a signed-in Tailscale device to scan it.": "このデスクトップで一度だけ以下のコマンドを実行し、求められた場合は Tailscale の HTTPS 設定を承認してください。その後 QR コードを表示し、Tailscale にサインインしたスマートフォンで読み取ってください。",
+    "Phones connect through private Tailscale HTTPS and pair with a one-time code.": "スマートフォンは Tailscale のプライベート HTTPS に接続し、使い切りのコードでペアリングします。",
     "QR code for pairing": "ペアリング用の QR コード",
     "Valid once, until": "一度だけ有効、期限",
     "Scan the QR from the Orochi app on your phone.": "スマートフォンの Orochi アプリで QR を読み取ってください。",
@@ -12493,7 +12497,7 @@ async function drawMobile(host) {
     text(
       "p",
       "caveat",
-      t("The server listens only on this machine's Tailscale address, so only devices on your tailnet can reach it, and each phone needs the code shown here once."),
+      t("Phones connect through private Tailscale HTTPS and pair with a one-time code."),
     ),
   );
   host.append(card);
@@ -12513,6 +12517,19 @@ async function drawMobile(host) {
     const pair = text("div", "card mobile-pair");
     pair.dataset.name = "mobile-pair";
     pair.append(text("div", "where", t("Pair a phone")));
+    const setup = document.createElement("details");
+    setup.append(text("summary", null, t("Set up private HTTPS")));
+    setup.append(text("p", "note", t("Run this command on this desktop once, approve Tailscale’s HTTPS setup if prompted, then show the QR code. Use a signed-in Tailscale device to scan it.")));
+    const command = "tailscale serve --bg --https=47822 http://127.0.0.1:47821";
+    setup.append(text("code", null, command));
+    const copySetup = text("button", "copy-link", t("Copy setup command"));
+    copySetup.type = "button";
+    copySetup.addEventListener("click", async () => {
+      await copyText(command);
+      copySetup.textContent = t("Copied");
+    });
+    setup.append(copySetup);
+    pair.append(setup);
     const shown = state.remotePairing;
     if (shown) {
       const img = document.createElement("img");
@@ -12567,10 +12584,18 @@ async function drawMobile(host) {
     make.type = "button";
     make.textContent = shown ? t("New code") : t("Show QR code");
     make.addEventListener("click", async () => {
-      const made = await call("remote_pair", {});
-      if (!made) return;
-      state.remotePairing = { ...made, devices: devices.length };
-      await drawScreen();
+      make.disabled = true;
+      try {
+        const made = await call("remote_pair", { secure: true });
+        if (made) {
+          state.remotePairing = { ...made, devices: devices.length };
+          await drawScreen();
+        } else {
+          setup.open = true;
+        }
+      } finally {
+        make.disabled = false;
+      }
     });
     pair.append(make);
     host.append(pair);

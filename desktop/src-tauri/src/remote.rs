@@ -1,6 +1,6 @@
 //! The phone's door (`docs/mobile-remote-design.md`).
 //!
-//! An HTTP + WebSocket server bound to the machine's Tailscale address and nothing else. It is
+//! An HTTP + WebSocket server on the machine's Tailscale address and behind a loopback TLS proxy. It is
 //! a library module so it is tested without a webview: every route ends in a call the window
 //! already makes on `view::Client`, behind a whitelist, after a device token has been checked.
 //! Off until the user turns it on in Settings → Smartphone.
@@ -33,6 +33,8 @@ use std::{
 use tokio::sync::{broadcast, watch};
 
 pub const DEFAULT_PORT: u16 = 47821;
+pub(crate) const MOBILE_HTTPS_PORT: u16 = 47822;
+pub(crate) const MOBILE_PROXY_TARGET: &str = "http://127.0.0.1:47821";
 const CODE_TTL_MS: i64 = 5 * 60 * 1000;
 /// How long a computer asking to be let in waits for the person here.
 const ASK_TTL_MS: i64 = 3 * 60 * 1000;
@@ -559,9 +561,11 @@ struct App {
 
 struct Running {
     addr: SocketAddr,
+    mobile_proxy: bool,
     stop: watch::Sender<bool>,
     poller: Arc<AtomicBool>,
     task: tokio::task::JoinHandle<()>,
+    proxy_task: Option<tokio::task::JoinHandle<()>>,
 }
 
 /// The remote server of one window: its devices and pairing outlive the server being turned
@@ -797,23 +801,54 @@ impl Remote {
             .route("/term", get(terminal))
             .route("/media/{thread}/{sha}", get(media))
             .route("/file", get(file))
-            .with_state(app)
-            .into_make_service_with_connect_info::<SocketAddr>();
+            .with_state(app);
+        let proxy_task = if std::env::var_os("OROCHI_REMOTE_BIND").is_none() {
+            match tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, DEFAULT_PORT)).await {
+                Ok(listener) => {
+                    let proxy = router
+                        .clone()
+                        .layer(axum::middleware::from_fn(require_tailnet_user));
+                    let mut wait = stopped.clone();
+                    Some(tokio::spawn(async move {
+                        let _ = axum::serve(
+                            listener,
+                            proxy.into_make_service_with_connect_info::<SocketAddr>(),
+                        )
+                        .with_graceful_shutdown(async move {
+                            let _ = wait.wait_for(|stop| *stop).await;
+                        })
+                        .await;
+                    }))
+                }
+                Err(error) => {
+                    *locked(&self.error) =
+                        Some(format!("Cannot start the secure mobile proxy: {error}"));
+                    None
+                }
+            }
+        } else {
+            None
+        };
         let mut wait = stopped;
         let task = tokio::spawn(async move {
-            let _ = axum::serve(listener, router)
-                .with_graceful_shutdown(async move {
-                    let _ = wait.wait_for(|stop| *stop).await;
-                })
-                .await;
+            let _ = axum::serve(
+                listener,
+                router.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .with_graceful_shutdown(async move {
+                let _ = wait.wait_for(|stop| *stop).await;
+            })
+            .await;
         });
         let poller = Arc::new(AtomicBool::new(false));
         poll(self.shared.clone(), poller.clone());
         *locked(&self.running) = Some(Running {
             addr,
+            mobile_proxy: proxy_task.is_some(),
             stop,
             poller,
             task,
+            proxy_task,
         });
         Ok(())
     }
@@ -823,6 +858,9 @@ impl Remote {
         if let Some(running) = running {
             running.poller.store(true, Ordering::SeqCst);
             let _ = running.stop.send(true);
+            if let Some(task) = running.proxy_task {
+                task.abort();
+            }
             let mut task = running.task;
             if tokio::time::timeout(Duration::from_secs(3), &mut task)
                 .await
@@ -894,6 +932,27 @@ impl Remote {
         let addr = self
             .address()
             .context("Mobile access is off, or has no Tailscale address")?;
+        self.pair_at(addr.ip().to_string(), addr.port())
+    }
+
+    pub async fn pair_securely(&self) -> Result<Pairing> {
+        if !locked(&self.running)
+            .as_ref()
+            .is_some_and(|running| running.mobile_proxy)
+        {
+            bail!("The secure mobile proxy is unavailable. Check the status in Mobile settings.");
+        }
+        let host = crate::tailnet::secure_mobile_host().await?;
+        if !locked(&self.running)
+            .as_ref()
+            .is_some_and(|running| running.mobile_proxy)
+        {
+            bail!("Mobile access was turned off.");
+        }
+        self.pair_at(host, MOBILE_HTTPS_PORT)
+    }
+
+    fn pair_at(&self, host: String, port: u16) -> Result<Pairing> {
         let mut digits = [0u8; 8];
         random(&mut digits);
         let code: String = digits.iter().map(|b| char::from(b'0' + (b % 10))).collect();
@@ -905,8 +964,8 @@ impl Remote {
         });
         let url = format!(
             "orochi://pair?host={}&port={}&code={}&name={}&id={}",
-            addr.ip(),
-            addr.port(),
+            host,
+            port,
             code,
             encode(&self.name()),
             self.shared.id
@@ -923,8 +982,8 @@ impl Remote {
             code,
             expires_at,
             url,
-            host: addr.ip().to_string(),
-            port: addr.port(),
+            host,
+            port,
             name: self.name(),
             id: self.shared.id.clone(),
         })
@@ -1087,6 +1146,22 @@ struct PairBody {
     /// The phone's push id, when it has notifications on.
     #[serde(default)]
     push_id: Option<String>,
+}
+
+// Serve strips incoming identity headers and sets its own for authenticated tailnet users.
+// Requests from the public internet won't have this header, even if Funnel is later enabled.
+async fn require_tailnet_user(
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    if !request
+        .headers()
+        .get("tailscale-user-login")
+        .is_some_and(|login| !login.is_empty())
+    {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    next.run(request).await
 }
 
 async fn pair(State(app): State<App>, body: Bytes) -> Response {

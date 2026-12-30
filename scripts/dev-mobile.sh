@@ -132,12 +132,12 @@ app="$root/mobile/apps/app"
 [ -d "$root/mobile/node_modules" ] || (cd "$root/mobile" && npm ci)
 # The native side is built again whenever what it is made from changed (a new native module
 # makes the old build fail at its first import), or when it is not on this simulator.
-native="$(cat "$app/package.json" "$app/app.json" "$root/mobile/package-lock.json" | shasum | cut -c1-16)-$udid"
+native="$(cat "$app/package.json" "$app/app.json" "$app/app.config.js" "$root/mobile/package-lock.json" | shasum | cut -c1-16)-$udid"
 stamp="$home/app-build.stamp"
 if [ -n "$rebuild" ] || [ "$(cat "$stamp" 2>/dev/null)" != "$native" ] \
 	|| ! xcrun simctl listapps "$udid" 2>/dev/null | grep -q dev.orochi.mobile; then
 	echo "· building the app's development build for the simulator (a few minutes)"
-	(cd "$app" && npx expo run:ios --device "$udid" --no-bundler) > "$logs/app-build.log" 2>&1 \
+	(cd "$app" && OROCHI_ONESIGNAL_MODE=development OROCHI_MOBILE_DEV_NETWORK=1 npx expo run:ios --device "$udid" --no-bundler) > "$logs/app-build.log" 2>&1 \
 		|| { echo "the app did not build; see $logs/app-build.log" >&2; exit 1; }
 	echo "$native" > "$stamp"
 fi
