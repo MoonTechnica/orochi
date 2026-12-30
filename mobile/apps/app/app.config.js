@@ -15,14 +15,13 @@ module.exports = ({ config }) => {
     extra: { ...config.extra, oneSignalAppId: appId },
     ios: {
       ...config.ios,
-      ...(localDevelopment
-        ? {
-            infoPlist: {
-              ...config.ios.infoPlist,
-              NSAppTransportSecurity: { NSAllowsLocalNetworking: true },
-            },
-          }
-        : {}),
+      infoPlist: {
+        ...config.ios.infoPlist,
+        NSAppTransportSecurity: {
+          NSAllowsArbitraryLoads: false,
+          NSAllowsLocalNetworking: localDevelopment,
+        },
+      },
     },
     android: { ...config.android, ...(googleServicesFile ? { googleServicesFile } : {}) },
     plugins: config.plugins.map((plugin) => {
