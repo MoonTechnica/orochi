@@ -41,6 +41,12 @@ export default function Settings() {
           footer={t('Tap a desktop to switch to it.')}
         >
           <MachineList grouped />
+          <Separator inset={ICON_INSET} />
+          <Row
+            icon="flask-outline"
+            label={t('Try a sample workspace')}
+            onPress={() => router.push('/demo')}
+          />
         </Section>
 
         <Section
@@ -120,6 +126,14 @@ export default function Settings() {
               { value: 'en', label: 'English' },
               { value: 'ja', label: '日本語' },
             ]}
+          />
+        </Section>
+
+        <Section title={t('Privacy')}>
+          <Row
+            icon="shield-checkmark-outline"
+            label={t('Privacy policy')}
+            onPress={() => router.push('/privacy')}
           />
         </Section>
 

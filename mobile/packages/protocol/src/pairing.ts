@@ -23,5 +23,38 @@ export function parsePairingLink(input: string): PairingLink | null {
   return { host, port, code, name: params.get('name') ?? host, ...(id ? { id } : {}) };
 }
 
-export const baseUrl = (host: string, port: number) =>
-  `http://${host.includes(':') && !host.startsWith('[') ? `[${host}]` : host}:${port}`;
+/** A machine's fully qualified MagicDNS name, for which Tailscale Serve issues TLS certificates. */
+export function isTailnetDnsName(host: string): boolean {
+  const labels = host.toLowerCase().split('.');
+  return (
+    host.length <= 253 &&
+    labels.length === 4 &&
+    labels[2] === 'ts' &&
+    labels[3] === 'net' &&
+    labels.slice(0, 2).every((label) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))
+  );
+}
+
+export const baseUrl = (host: string, port: number) => {
+  const authority = host.includes(':') && !host.startsWith('[') ? `[${host}]` : host;
+  return `${isTailnetDnsName(host) ? 'https' : 'http'}://${authority}:${port}`;
+};
+
+/** Recognize the addresses used by development builds that connect directly to the tailnet. */
+export function isTailnetAddress(host: string): boolean {
+  const ipv4 = /^100\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (ipv4) {
+    const octets = ipv4.slice(1).map(Number);
+    return (
+      octets.every((value, index) => value <= 255 && String(value) === ipv4[index + 1]) &&
+      octets[0] >= 64 &&
+      octets[0] <= 127
+    );
+  }
+  if (!host.includes(':') || !/^[\da-f:]+$/i.test(host)) return false;
+  try {
+    return new URL(`http://[${host}]`).hostname.startsWith('[fd7a:115c:a1e0:');
+  } catch {
+    return false;
+  }
+}

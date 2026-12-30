@@ -975,6 +975,10 @@ impl<'a> Background<'a> {
                 helper.tasks.clear();
                 helper.route = Some(format!("{agent} · {model}"));
             }
+            ExecutionEvent::Progress(crate::acp::Progress::Again(_)) => {
+                // What it ended on before being asked again is not its report.
+                helper.reply.clear();
+            }
             ExecutionEvent::Progress(crate::acp::Progress::Tool(update)) => {
                 if reads_outside(update) {
                     helper.untrusted = true;

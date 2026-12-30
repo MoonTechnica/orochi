@@ -14,7 +14,12 @@ unattended_mode = "bypassPermissions"
 # With many MCP servers configured it lists none of their tools and loads one only when the
 # model asks for it by this name (measured 2026-12-31: asked for `orochi_workspace`, a Haiku
 # found nothing, and did a team's work itself).
-mcp_tool = "mcp__{server}__{tool}"
+mcp_hint = """
+Your MCP tools are given to you but may not be in your tool list: Claude Code loads them on demand. \
+A tool named here that is not listed is held back, not missing: load it by its full name, \
+`mcp__<server>__<tool>` (for example `mcp__orochi-mailbox__list_peers`), and never do without it \
+or do another's work in its place.
+"""
 sources = [
     "https://code.claude.com/docs/en/setup",
     "https://code.claude.com/docs/en/iam",

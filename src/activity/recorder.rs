@@ -188,7 +188,7 @@ impl Recorder {
                     Some(&json!({ "agent": agent })),
                 )?;
             }
-            Progress::Note(text) => {
+            Progress::Note(text) | Progress::Again(text) => {
                 self.item(db, ItemKind::Note, None, None, text, None)?;
             }
             // The person's words, said into the turn that was running: theirs, where they

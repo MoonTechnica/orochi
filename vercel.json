@@ -1,0 +1,7 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "installCommand": "",
+  "buildCommand": "python3 scripts/build-landing-seo.py --base-url \"https://${VERCEL_PROJECT_PRODUCTION_URL:?Vercel production URL is missing}\"",
+  "outputDirectory": "site"
+}

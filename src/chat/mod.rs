@@ -6258,7 +6258,9 @@ impl Session<'_> {
     /// session is a seat of the pane while it does.
     fn team_event(&mut self, event: ExecutionEvent) {
         match event {
-            ExecutionEvent::Progress(Progress::Note(note)) => self.view.note(&note),
+            ExecutionEvent::Progress(Progress::Note(note) | Progress::Again(note)) => {
+                self.view.note(&note)
+            }
             ExecutionEvent::Progress(Progress::Member {
                 name,
                 agent,
@@ -13554,7 +13556,7 @@ impl<'v> Screen<'v> {
                     self.result(WARN, &format!("⚠ {agent} unavailable: {error}"));
                 }
             }
-            Progress::Note(text) => {
+            Progress::Note(text) | Progress::Again(text) => {
                 if self.view.warned.insert(text.clone()) {
                     self.result(MUTED, &text);
                 }

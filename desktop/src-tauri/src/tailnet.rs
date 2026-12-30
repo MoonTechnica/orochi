@@ -56,6 +56,74 @@ async fn asked(args: Vec<String>) -> Result<Value> {
     serde_json::from_slice(&said).context("Tailscale's answer could not be read")
 }
 
+pub(crate) async fn secure_mobile_host() -> Result<String> {
+    let args = |words: &[&str]| words.iter().map(|word| (*word).to_owned()).collect();
+    let (status, serve) = tokio::try_join!(
+        asked(args(&["status", "--json", "--peers=false"])),
+        asked(args(&["serve", "status", "--json"])),
+    )?;
+    mobile_host(&status, &serve)
+}
+
+fn mobile_host(status: &Value, serve: &Value) -> Result<String> {
+    use crate::remote::{MOBILE_HTTPS_PORT, MOBILE_PROXY_TARGET};
+    let host = status["Self"]["DNSName"]
+        .as_str()
+        .filter(|_| status["BackendState"] == "Running")
+        .context("Tailscale is offline or this desktop has no MagicDNS name.")?
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    let labels: Vec<_> = host.split('.').collect();
+    if labels.len() != 4
+        || labels[2..] != ["ts", "net"]
+        || !labels[..2].iter().all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+    {
+        bail!("This desktop does not have a Tailscale HTTPS name.");
+    }
+    let authority = format!("{host}:{MOBILE_HTTPS_PORT}");
+    if serve["AllowFunnel"][&authority] == true {
+        bail!("Disable Tailscale Funnel on port {MOBILE_HTTPS_PORT} before pairing a phone.");
+    }
+    if serve["TCP"][MOBILE_HTTPS_PORT.to_string()]["HTTPS"] != true
+        || serve["Web"][&authority]["Handlers"]["/"]["Proxy"] != MOBILE_PROXY_TARGET
+    {
+        bail!("Set up private Tailscale HTTPS in Mobile settings, then try again.");
+    }
+    Ok(host)
+}
+
+#[test]
+fn mobile_pairing_requires_the_private_https_reverse_proxy() {
+    let status = serde_json::json!({
+        "BackendState": "Running", "Self": { "DNSName": "desk.example-tailnet.ts.net." },
+    });
+    let secure = serde_json::json!({
+        "TCP": { "47822": { "HTTPS": true } },
+        "Web": { "desk.example-tailnet.ts.net:47822": {
+            "Handlers": { "/": { "Proxy": "http://127.0.0.1:47821" } }
+        } },
+    });
+    assert_eq!(
+        mobile_host(&status, &secure).unwrap(),
+        "desk.example-tailnet.ts.net"
+    );
+    let mut public = secure.clone();
+    public["AllowFunnel"] = serde_json::json!({ "desk.example-tailnet.ts.net:47822": true });
+    assert!(mobile_host(&status, &public).is_err());
+    let mut another_service = secure;
+    another_service["Web"]["desk.example-tailnet.ts.net:47822"]["Handlers"]["/"]["Proxy"] =
+        serde_json::json!("http://127.0.0.1:8080");
+    assert!(mobile_host(&status, &another_service).is_err());
+}
+
 fn tagged(node: &Value) -> bool {
     node["Tags"].as_array().is_some_and(|tags| !tags.is_empty())
 }

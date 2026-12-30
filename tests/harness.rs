@@ -1446,11 +1446,13 @@ fn what_a_harness_keeps_on_a_machine_is_in_its_descriptor_and_the_sandbox_image_
         Some("bypassPermissions")
     );
     // Claude Code holds MCP tools back until one is asked for by this name.
-    assert_eq!(
-        set.get("claude").unwrap().mcp_tool.as_deref(),
-        Some("mcp__{server}__{tool}")
+    assert!(
+        set.get("claude")
+            .unwrap()
+            .mcp_hint
+            .as_deref()
+            .is_some_and(|hint| hint.contains("mcp__orochi-mailbox__list_peers"))
     );
-    assert_eq!(set.get("codex").unwrap().mcp_tool, None);
     assert_eq!(
         set.get("claude").unwrap().skills.as_deref(),
         Some(".claude/skills")

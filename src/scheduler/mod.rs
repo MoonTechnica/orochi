@@ -1817,14 +1817,41 @@ async fn run_recorded(
                 let timeout = config.scheduler.persist_total_secs.max(idle);
                 clients[index].steering = options.steering.clone();
                 clients[index].interrupt = since;
-                clients[index]
+                let first = clients[index]
                     .prompt_at(
                         text,
                         &options.attachments,
                         Duration::from_secs(timeout),
                         options.seat.as_ref().filter(|_| !options.background),
                     )
-                    .await
+                    .await;
+                // A helper given a worktree to write in that ends with it untouched is asked
+                // once more, in the session it has, before its reply is anyone's report.
+                if matches!(first, Ok(true))
+                    && options.background
+                    && !since.interrupted()
+                    && team::untouched(root, initial_head.as_deref(), || {
+                        clients[index].answer_tail()
+                    })
+                {
+                    report(Progress::Again(format!(
+                        "{} ended without changing its worktree · asked once more in the same session",
+                        clients[index].config.id
+                    )));
+                    clients[index].again = true;
+                    let second = clients[index]
+                        .prompt_at(
+                            team::UNTOUCHED.to_owned(),
+                            &[],
+                            Duration::from_secs(timeout),
+                            None,
+                        )
+                        .await;
+                    clients[index].again = false;
+                    second
+                } else {
+                    first
+                }
             }
             Err(error) => Err(error),
         };

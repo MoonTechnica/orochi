@@ -24,6 +24,7 @@ fn hub(data: &Path, engine: BrowserEngine, servo: Option<PathBuf>) -> Arc<Hub> {
     let config = BrowserConfig {
         engine,
         servo,
+        allow: vec!["localhost".into(), "127.0.0.1".into()],
         ..BrowserConfig::default()
     };
     Arc::new(Hub::new(

@@ -1,10 +1,9 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { haptic } from '../../src/lib/haptics';
 import { Pressable, RefreshControl, ScrollView, View } from 'react-native';
 import { Text } from '../../src/ui/Text';
 import { useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { RemoteClient, api, baseUrl } from '@orochi/protocol';
 import { ago, dismissMention, STATE_LABELS, type NeedItem } from '@orochi/core';
 import { useNow } from '../../src/state/now';
 import { useData } from '../../src/state/data';
@@ -26,9 +25,9 @@ function Guide() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const steps = [
-    t('On your Mac, open Orochi: Settings → Mobile and turn it on.'),
-    t('Put this phone and the Mac on the same Tailscale network.'),
-    t('Scan the QR code the Mac shows.'),
+    t('Enable secure pairing in Orochi Desktop → Settings → Mobile.'),
+    t('Connect both devices to the same Tailscale network.'),
+    t('Scan the QR code on your desktop.'),
   ];
   const button = (label: string, onPress: () => void, primary = false) => (
     <Pressable
@@ -119,6 +118,7 @@ function Guide() {
         true,
       )}
       {button(t('Paste a link or enter details'), () => router.push('/pair'))}
+      {button(t('Try a sample workspace'), () => router.push('/demo'))}
     </ScrollView>
   );
 }
@@ -149,7 +149,7 @@ function Label({ children }: { children: string }) {
 export default function Home() {
   const { colors, t, lang } = usePrefs();
   const now = useNow();
-  const { machines, switchTo } = useSession();
+  const { machines, switchTo, apiFor: clientFor } = useSession();
   const { home, refreshAll } = useAttention();
   const { reconnectIfNeeded } = useData();
   const open = useOpenThread();
@@ -181,13 +181,6 @@ export default function Home() {
       ? t('Not reachable now')
       : t('Last seen {when}').replace('{when}', ago(at, now, lang, true));
 
-  const clientFor = useCallback(
-    (key: string) => {
-      const m = machines.find((x) => x.key === key);
-      return m ? api(new RemoteClient({ base: baseUrl(m.host, m.port), token: m.token })) : null;
-    },
-    [machines],
-  );
   const answer = async (n: NeedItem, option: string | null) => {
     const c = clientFor(n.machineKey);
     if (!c || !n.prompt) throw new Error('no desktop');

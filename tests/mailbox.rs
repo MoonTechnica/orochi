@@ -421,6 +421,18 @@ fn only_a_lead_may_ask_for_a_helper_and_its_console_answers_it_once() {
     );
 }
 
+/// Nothing of the machine the test runs on reaches a run: its plugins bring real MCP servers
+/// (two were found offered to the fixture agent, 2026-12-30), and a sign-in opens its browser.
+fn apart(config: &mut Config) {
+    config.extensions.machine = false;
+    config.mcp.sign_in = false;
+    config.mcp.keychain = false;
+    config.research.enabled = false;
+    config.discovery.detect = false;
+    config.notify.mac = false;
+    config.notify.keychain = false;
+}
+
 fn fixture_config(dir: &Path, role: &str, peer: &str, shared: bool) -> std::path::PathBuf {
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mock_acp.py");
     let mut agent = AgentConfig::preset("test", Provider::OPENAI, "python3", &[]);
@@ -438,6 +450,7 @@ fn fixture_config(dir: &Path, role: &str, peer: &str, shared: bool) -> std::path
         dir.join(format!("{role}.jsonl")).display().to_string(),
     );
     let mut config = Config::default();
+    apart(&mut config);
     config.discovery.auto_add = false;
     config.evaluator.auto = false;
     config.classifier.enabled = false;
@@ -894,6 +907,7 @@ fn a_chat_turn_is_labelled_by_the_classifier_and_its_mate_is_seated_when_asked_f
         dir.path().join("agent.jsonl").display().to_string(),
     );
     let mut config = Config::default();
+    apart(&mut config);
     config.discovery.auto_add = false;
     config.evaluator.auto = false;
     config.scheduler.discovery_timeout_secs = 10;
@@ -1041,6 +1055,7 @@ fn a_session_is_looked_back_over_once_at_its_end() {
         dir.path().join("agent.jsonl").display().to_string(),
     );
     let mut config = Config::default();
+    apart(&mut config);
     config.discovery.auto_add = false;
     config.evaluator.auto = false;
     config.scheduler.discovery_timeout_secs = 10;
@@ -1141,6 +1156,7 @@ fn a_skill_is_learned_only_from_a_turn_whose_checks_passed() {
             dir.path().join("agent.jsonl").display().to_string(),
         );
         let mut config = Config::default();
+        apart(&mut config);
         config.discovery.auto_add = false;
         config.evaluator.auto = false;
         config.evaluator.checks = vec![orochi::config::CheckCommand {
@@ -4539,19 +4555,35 @@ fn artifact_tools_allow_project_writers_to_publish_and_reviewers_to_read() {
     let team = team();
     let mut writer = Server::start(team._dir.path(), &team.helper);
     let mut reviewer = Server::start(team._dir.path(), &team.reviewer);
-    let args = json!({"title":"Decision","format":"markdown","body":"# Use a queue"});
+    let args = json!({"title":"Queue investigation","format":"markdown","body":"# Finding\nA bounded queue absorbs short bursts."});
     let (failed, saved) = writer.tool("save_artifact", args.clone());
     assert!(!failed, "{saved}");
     assert!(reviewer.tool("save_artifact", args).0);
-    let (failed, doc) = reviewer.tool("read_artifact", saved);
+    let (failed, doc) = reviewer.tool("read_artifact", saved.clone());
     assert!(!failed, "{doc}");
-    assert_eq!(doc["body"], "# Use a queue");
+    assert_eq!(
+        doc["body"],
+        "# Finding\nA bounded queue absorbs short bursts."
+    );
     assert_eq!(doc["author"], "implementer");
     assert!(doc.get("targets").is_none());
     let (failed, rows) = reviewer.tool("list_artifacts", json!({}));
     assert!(!failed);
-    assert_eq!(rows[0]["title"], "Decision");
+    assert_eq!(rows[0]["title"], "Queue investigation");
     assert!(rows[0]["body"].is_null());
+
+    let report = "## Verification\nThe burst test passed.";
+    let addition = json!({"id":saved["id"], "revision":doc["revision"], "body":report});
+    assert!(reviewer.tool("append_artifact", addition.clone()).0);
+    let (failed, updated) = writer.tool("append_artifact", addition.clone());
+    assert!(!failed, "{updated}");
+    assert!(writer.tool("append_artifact", addition).0);
+    let (failed, doc) = reviewer.tool("read_artifact", saved);
+    assert!(!failed, "{doc}");
+    assert_eq!(
+        doc["body"],
+        format!("# Finding\nA bounded queue absorbs short bursts.\n\n{report}")
+    );
 }
 
 #[test]

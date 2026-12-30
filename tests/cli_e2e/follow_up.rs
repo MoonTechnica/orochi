@@ -326,8 +326,13 @@ fn a_message_waits_while_other_agents_hold_the_memory_and_then_runs() {
             .first()
             .is_some_and(|t| t.1 != "running" && t.1 != "queued")
     });
-    // The checks of the turn are a stage of their own after it.
-    assert!(stages().iter().any(|s| s == "agents"), "{:?}", stages());
+    // The checks that follow the agent's turn are a stage too; the waits end with the agents.
+    let waits: Vec<String> = stages().into_iter().filter(|s| s != "checking").collect();
+    assert_eq!(
+        waits.last().map(String::as_str),
+        Some("agents"),
+        "{waits:?}"
+    );
     success(&w.run(&["threads", "interrupt", &thread]));
 }
 

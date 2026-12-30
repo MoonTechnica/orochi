@@ -352,3 +352,21 @@ dialog button { position: sticky; left: 0; top: 0; background: var(--panel-high)
   from { box-shadow: 0 0 0 0 #ff654eaa; }
   to { box-shadow: 0 0 0 10px #ff654e00; }
 }
+
+.privacy {
+  width: min(720px, calc(100% - 40px));
+  margin: 0 auto;
+  padding: clamp(40px, 8vw, 90px) 0;
+  line-height: 1.75;
+}
+.privacy h1 {
+  margin-bottom: 20px;
+  font-size: clamp(2rem, 5vw, 3.5rem);
+  line-height: 1.15;
+  overflow-wrap: anywhere;
+}
+.privacy h2 { margin: 32px 0 8px; font-size: 1.25rem; }
+.privacy p + p { margin-top: 12px; }
+.privacy p { color: var(--muted); }
+.privacy a { color: var(--fg); text-decoration: underline; text-underline-offset: .18em; }
+.privacy a:hover { color: var(--accent); }

@@ -22,9 +22,11 @@ fn fake() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake_chrome.py")
 }
 
+/// Kept to this machine, as a person who names hosts keeps it: what the tests below refuse.
 fn config() -> BrowserConfig {
     BrowserConfig {
         enabled: true,
+        allow: vec!["localhost".into(), "127.0.0.1".into()],
         chrome: Some(fake()),
         engine: orochi::config::BrowserEngine::Chromium,
         ..BrowserConfig::default()
@@ -77,28 +79,57 @@ fn failed(result: &Value) -> bool {
 }
 
 #[test]
-fn the_policy_allows_loopback_by_default_lets_deny_win_and_opens_only_web_addresses() {
-    let policy = Policy::new(&BrowserConfig::default());
-    for ok in [
-        "http://localhost:5173/x",
-        "http://127.0.0.1:3000",
-        "http://[::1]:8080/",
-        "http://app.localhost/",
-        "about:blank",
-    ] {
-        assert!(policy.check(ok).is_ok(), "{ok}");
+fn the_policy_opens_any_web_address_unless_hosts_are_named_lets_deny_win_and_opens_nothing_else() {
+    let open = Policy::new(&BrowserConfig::default());
+    let once = Policy::new(&BrowserConfig {
+        allow: ["localhost", "127.0.0.1", "[::1]", "*.localhost"]
+            .map(String::from)
+            .to_vec(),
+        ..BrowserConfig::default()
+    });
+    for policy in [&open, &once] {
+        for ok in [
+            "http://localhost:5173/x",
+            "http://127.0.0.1:3000",
+            "http://[::1]:8080/",
+            "http://app.localhost/",
+            "https://dash.cloudflare.com/login",
+            "https://example.com/",
+            "about:blank",
+        ] {
+            assert!(policy.check(ok).is_ok(), "{ok}");
+        }
+        for (bad, why) in [
+            ("file:///etc/passwd", "file"),
+            ("chrome://settings", "chrome"),
+            ("javascript:alert(1)", "javascript"),
+            ("data:text/html,<script>1</script>", "data"),
+            ("not an address", "address"),
+        ] {
+            let refusal = policy.check(bad).unwrap_err().to_string();
+            assert!(refusal.contains(why), "{bad}: {refusal}");
+        }
     }
-    for (bad, why) in [
-        ("https://example.com/", "browser.allow"),
-        ("file:///etc/passwd", "file"),
-        ("chrome://settings", "chrome"),
-        ("javascript:alert(1)", "javascript"),
-        ("data:text/html,<script>1</script>", "data"),
-        ("http://localhost.evil.example/", "browser.allow"),
-        ("not an address", "address"),
-    ] {
-        let refusal = policy.check(bad).unwrap_err().to_string();
-        assert!(refusal.contains(why), "{bad}: {refusal}");
+    let denied = Policy::new(&BrowserConfig {
+        deny: vec!["example.com".into()],
+        ..BrowserConfig::default()
+    });
+    assert!(denied.check("https://example.org/").is_ok());
+    assert!(
+        denied
+            .check("https://example.com/")
+            .unwrap_err()
+            .to_string()
+            .contains("browser.deny")
+    );
+    let named = Policy::new(&BrowserConfig {
+        allow: vec!["localhost".into()],
+        ..BrowserConfig::default()
+    });
+    assert!(named.check("http://localhost:5173/").is_ok());
+    for bad in ["https://example.com/", "http://localhost.evil.example/"] {
+        let refusal = named.check(bad).unwrap_err().to_string();
+        assert!(refusal.contains("browser.allow"), "{bad}: {refusal}");
     }
     let custom = Policy::new(&BrowserConfig {
         allow: vec!["*.example.com".into(), "docs.rs".into()],
@@ -120,7 +151,7 @@ fn the_policy_allows_loopback_by_default_lets_deny_win_and_opens_only_web_addres
     );
     assert!(
         custom.check("https://localhost/").is_err(),
-        "an allow list replaces the default"
+        "only the hosts named"
     );
 }
 

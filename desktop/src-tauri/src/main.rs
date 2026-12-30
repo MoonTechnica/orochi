@@ -2421,8 +2421,17 @@ async fn remote_decide(
 }
 
 #[tauri::command]
-async fn remote_pair(mobile: State<'_, Mobile>) -> Result<serde_json::Value, String> {
-    mobile.command(MobileCommand::Pair).await
+async fn remote_pair(
+    mobile: State<'_, Mobile>,
+    secure: Option<bool>,
+) -> Result<serde_json::Value, String> {
+    mobile
+        .command(if secure.unwrap_or(false) {
+            MobileCommand::PairSecurely
+        } else {
+            MobileCommand::Pair
+        })
+        .await
 }
 
 #[tauri::command]

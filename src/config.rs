@@ -478,8 +478,8 @@ pub struct BrowserConfig {
     /// Chrome or Chromium is on this machine. The browser itself starts the first time a tool
     /// is used and stops when it has been idle.
     pub enabled: bool,
-    /// Hosts an agent may navigate to: exact names, or `*.example.com` for its subdomains.
-    /// Loopback only by default, which is the dev-server case.
+    /// Empty: an agent may navigate to any web address. Otherwise only to these hosts: exact
+    /// names, or `*.example.com` for its subdomains.
     pub allow: Vec<String>,
     /// Hosts it may not, whatever `allow` says.
     pub deny: Vec<String>,
@@ -487,8 +487,8 @@ pub struct BrowserConfig {
     pub idle_secs: u64,
     /// The Chrome or Chromium to run, when not the one found on this machine.
     pub chrome: Option<std::path::PathBuf>,
-    /// Lets an agent run its own script in a page. Off: a script can reach any address, which
-    /// the host lists above then no longer bound.
+    /// Lets an agent run its own script in a page. Off: a script can reach any address,
+    /// whatever the host lists above say.
     pub agent_evaluate: bool,
     /// What draws the person's own tab (`docs/servo-browser-design.md`): Chrome, Servo, or
     /// Servo where an `orochi-servo` is found and Chrome otherwise. Agents' tools use Chrome
@@ -549,9 +549,7 @@ impl Default for BrowserConfig {
     fn default() -> Self {
         Self {
             enabled: true,
-            allow: ["localhost", "127.0.0.1", "[::1]", "*.localhost"]
-                .map(String::from)
-                .to_vec(),
+            allow: vec![],
             deny: vec![],
             idle_secs: 600,
             chrome: None,

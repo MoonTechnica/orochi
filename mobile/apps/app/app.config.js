@@ -2,15 +2,36 @@ const { withAppBuildGradle } = require('expo/config-plugins');
 
 module.exports = ({ config }) => {
   const appId = process.env.OROCHI_ONESIGNAL_APP_ID?.trim() || config.extra.oneSignalAppId;
-  const mode = process.env.EAS_BUILD_PROFILE === 'production' ? 'production' : 'development';
+  // EAS resolves the update fingerprint before EAS_BUILD_PROFILE is available.
+  const mode = process.env.OROCHI_ONESIGNAL_MODE === 'development' ? 'development' : 'production';
+  const localDevelopment = process.env.OROCHI_MOBILE_DEV_NETWORK === '1';
+  if (localDevelopment && process.env.EAS_BUILD_PROFILE === 'production') {
+    throw new Error('The store build requires HTTPS for desktop connections.');
+  }
   const googleServicesFile =
     process.env.OROCHI_GOOGLE_SERVICES_JSON?.trim() || config.android?.googleServicesFile;
   const app = {
     ...config,
     extra: { ...config.extra, oneSignalAppId: appId },
+    ios: {
+      ...config.ios,
+      infoPlist: {
+        ...config.ios.infoPlist,
+        NSAppTransportSecurity: {
+          NSAllowsArbitraryLoads: false,
+          NSAllowsLocalNetworking: localDevelopment,
+        },
+      },
+    },
     android: { ...config.android, ...(googleServicesFile ? { googleServicesFile } : {}) },
-    plugins: config.plugins.map((plugin) =>
-      Array.isArray(plugin) && plugin[0] === 'onesignal-expo-plugin'
+    plugins: config.plugins.map((plugin) => {
+      if (Array.isArray(plugin) && plugin[0] === 'expo-build-properties' && localDevelopment) {
+        return [
+          plugin[0],
+          { ...plugin[1], android: { ...plugin[1].android, usesCleartextTraffic: true } },
+        ];
+      }
+      return Array.isArray(plugin) && plugin[0] === 'onesignal-expo-plugin'
         ? [
             plugin[0],
             {
@@ -19,8 +40,8 @@ module.exports = ({ config }) => {
               ...(googleServicesFile ? { enableFirebaseInstallationId: true } : {}),
             },
           ]
-        : plugin,
-    ),
+        : plugin;
+    }),
   };
   if (!googleServicesFile) return app;
 

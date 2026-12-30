@@ -293,9 +293,8 @@ no mock had shown, and each was fixed where it was:
 
 1. **Brain never found its tools.** With many MCP servers configured Claude Code lists none
    of their tools and loads one only by its full name; asked for `orochi_workspace`, a Haiku
-   found nothing and did both teams' work itself. The harness descriptor now says how the
-   CLI spells an MCP tool (`mcp_tool = "mcp__{server}__{tool}"`) and `Client::peer_note`
-   tells the agent that name and that a tool not listed is held back, not missing.
+   found nothing and did both teams' work itself. Claude Code's descriptor now has an `mcp_hint`, as Codex's has for the same reason:
+   the full name a tool is loaded by, and that a tool not listed is held back, not missing.
 2. **A query of several words found no project.** `orochi_workspace("api web projects")`
    matched the whole string against each name. Any word of the query that names a project
    now finds it.

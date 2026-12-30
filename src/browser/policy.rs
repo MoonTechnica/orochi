@@ -1,7 +1,9 @@
 //! Where an agent may take the browser (`docs/conversation-tabs-design.md` §3.5.6).
 //!
-//! `deny` wins over `allow`; a pattern is a host or `*.host` for its subdomains (the apex is
-//! its own entry, as VS Code's lists have it); only `http` and `https` are ever navigated to,
+//! Any web address unless `allow` names hosts, and then only those (the user's word 2026-12-30:
+//! an agent stopped at a sign-in page and asked for a configuration edit). `deny` wins over
+//! `allow`; a pattern is a host or `*.host` for its subdomains (the apex is its own entry, as
+//! VS Code's lists have it); only `http` and `https` are ever navigated to,
 //! and `about:blank` is the empty page. Anything else — `file:`, `chrome:`, `javascript:`,
 //! `data:` — is refused whoever asks, because it is how a page would read the disk or run as
 //! something it is not.
@@ -30,7 +32,7 @@ impl std::fmt::Display for Refusal {
             Self::Denied(h) => write!(f, "{h} is in browser.deny"),
             Self::NotAllowed(h) => write!(
                 f,
-                "{h} is not in browser.allow; the person can add it to the configuration"
+                "{h} is not in browser.allow, which the person set to these hosts only"
             ),
             Self::Unreadable => write!(f, "that is not an address the browser can open"),
         }
@@ -44,11 +46,23 @@ fn matches(pattern: &str, host: &str) -> bool {
     }
 }
 
+/// The default until 2026-12-30. The window saves the configuration whole, so every file it
+/// wrote names these four; read as a restriction they would keep every agent on loopback.
+const ONCE_DEFAULT: [&str; 4] = ["localhost", "127.0.0.1", "[::1]", "*.localhost"];
+
 impl Policy {
     pub fn new(config: &BrowserConfig) -> Self {
-        let lower = |list: &[String]| list.iter().map(|p| p.trim().to_ascii_lowercase()).collect();
+        let lower = |list: &[String]| -> Vec<String> {
+            list.iter().map(|p| p.trim().to_ascii_lowercase()).collect()
+        };
+        let mut allow = lower(&config.allow);
+        if allow.len() == ONCE_DEFAULT.len()
+            && ONCE_DEFAULT.iter().all(|h| allow.iter().any(|a| a == h))
+        {
+            allow.clear();
+        }
         Self {
-            allow: lower(&config.allow),
+            allow,
             deny: lower(&config.deny),
         }
     }
@@ -81,7 +95,7 @@ impl Policy {
         if self.deny.iter().any(|p| matches(p, &host)) {
             return Err(Refusal::Denied(host));
         }
-        if self.allow.iter().any(|p| matches(p, &host)) {
+        if self.allow.is_empty() || self.allow.iter().any(|p| matches(p, &host)) {
             Ok(())
         } else {
             Err(Refusal::NotAllowed(host))
