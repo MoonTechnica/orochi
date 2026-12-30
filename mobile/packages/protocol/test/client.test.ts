@@ -1,5 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
-import { RemoteClient, RemoteError, parsePairingLink, baseUrl, api } from '../src';
+import {
+  RemoteClient,
+  RemoteError,
+  parsePairingLink,
+  baseUrl,
+  isTailnetDnsName,
+  isTailnetAddress,
+  api,
+} from '../src';
 
 describe('pairing link', () => {
   it('parses a full link', () => {
@@ -18,8 +26,39 @@ describe('pairing link', () => {
     expect(parsePairingLink('orochi://pair?host=1.2.3.4&port=80')).toBeNull();
     expect(parsePairingLink('orochi://pair?host=a b&port=80&code=x')).toBeNull();
   });
-  it('brackets an IPv6 host', () => {
+  it('uses HTTPS for MagicDNS hosts and brackets local IPv6 addresses', () => {
     expect(baseUrl('fd7a::1', 80)).toBe('http://[fd7a::1]:80');
+    expect(baseUrl('workstation.example-tailnet.ts.net', 47822)).toBe(
+      'https://workstation.example-tailnet.ts.net:47822',
+    );
+    expect(isTailnetDnsName('workstation.example-tailnet.ts.net.attacker.example')).toBe(false);
+    expect(isTailnetDnsName('one.ts.net')).toBe(false);
+    expect(isTailnetDnsName('100.64.1.2')).toBe(false);
+  });
+
+  it('recognizes literal Tailscale IPv4 and IPv6 ranges for development', () => {
+    for (const address of [
+      '100.64.0.1',
+      '100.127.255.254',
+      'fd7a:115c:a1e0::1',
+      'FD7A:115C:A1E0:0::27',
+    ]) {
+      expect(isTailnetAddress(address), address).toBe(true);
+    }
+    for (const address of [
+      '100.63.1.1',
+      '100.128.1.1',
+      '100.64.256.1',
+      '100.064.1.1',
+      '8.8.8.8',
+      '192.168.1.2',
+      '127.0.0.1',
+      'desktop.example.com',
+      'fd7a:115c:a1e1::1',
+      'fd7a:115c:a1e0:bad',
+    ]) {
+      expect(isTailnetAddress(address), address).toBe(false);
+    }
   });
 });
 
@@ -27,6 +66,18 @@ const reply = (body: unknown, status = 200) =>
   new Response(typeof body === 'string' ? body : JSON.stringify(body), { status });
 
 describe('RemoteClient', () => {
+  it('does not send an upload or message when the privacy gate rejects it', async () => {
+    const fetch = vi.fn(async () => reply({}));
+    const beforeRpc = vi.fn(async (command: string) => {
+      if (command === 'send' || command === 'keep_upload') throw new Error('Not allowed');
+    });
+    const client = new RemoteClient({ base: 'http://h:1', fetch: fetch as any, beforeRpc });
+    await expect(api(client).keepUpload('t1', 'note.txt', 'data')).rejects.toThrow('Not allowed');
+    await expect(api(client).send('t1', 'draft')).rejects.toThrow('Not allowed');
+    expect(fetch).not.toHaveBeenCalled();
+    await api(client).sidebar();
+    expect(fetch).toHaveBeenCalledOnce();
+  });
   it.each(['headers', 'body'])(
     'times out stalled %s even when native abort is ignored',
     async (phase) => {

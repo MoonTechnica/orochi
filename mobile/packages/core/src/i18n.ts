@@ -1,6 +1,78 @@
 export type Lang = 'en' | 'ja';
 
 const ja: Record<string, string> = {
+  // Mobile privacy and consent
+  Privacy: 'プライバシー',
+  'Privacy policy': 'プライバシーポリシー',
+  'Paired desktops': '連携したデスクトップ',
+  'Messages and AI providers': 'メッセージとAIプロバイダー',
+  'Device permissions': '端末の権限',
+  'Notifications and updates': '通知とアップデート',
+  'Remove data and access': 'データとアクセス権の削除',
+  'Privacy contact': 'プライバシーのお問い合わせ',
+  'Privacy controls': 'プライバシー設定',
+  'Public support on GitHub': 'GitHubの公開サポート',
+  'Withdraw AI sharing permission': 'AIへの共有許可を取り消す',
+  'AI sharing permission withdrawn': 'AIへの共有許可を取り消しました',
+  'Orochi will ask before sharing again with the selected desktop.':
+    '選択中のデスクトップで再び共有する前に、Orochiが確認します。',
+  'Allow sharing with coding agents?': 'コーディングエージェントへの共有を許可しますか？',
+  'Allow sharing': '共有を許可',
+  'Sharing was declined. This request was not sent.':
+    '共有が許可されなかったため、このリクエストは送信していません。',
+  'Could not withdraw AI sharing permission': 'AIへの共有許可を取り消せませんでした',
+  'Please try again.': 'もう一度お試しください。',
+  'Use the secure pairing code from Orochi Desktop.':
+    'Orochi デスクトップ版で表示した安全なペアリングコードをご使用ください。',
+  'Tailscale device name': 'Tailscale デバイス名',
+  'Enable secure pairing in Orochi Desktop → Settings → Mobile.':
+    'Orochi デスクトップ版の「設定 → モバイル」で安全な連携を有効にします。',
+  'Connect both devices to the same Tailscale network.':
+    '両方の端末を同じ Tailscale ネットワークに接続します。',
+  'Scan the QR code on your desktop.': 'デスクトップに表示される QR コードを読み取ります。',
+  'Try a sample workspace': 'サンプルのワークスペースを試す',
+  'Sample workspace': 'サンプルのワークスペース',
+  'Offline demo': 'オフラインデモ',
+  'Explore a sample project on this device. The demo sends no messages or decisions to a server.':
+    'この端末でサンプルプロジェクトを操作できます。デモのメッセージや承認結果はサーバーに送信されません。',
+  'Review the parser update': 'パーサーの変更をレビュー',
+  'Run tests': 'テストを実行',
+  Conversation: '会話',
+  Reject: '却下',
+  Approved: '承認済み',
+  Rejected: '却下済み',
+  'The agent finished reviewing the parser and is waiting to run tests.':
+    'エージェントがパーサーのレビューを終え、テスト実行の承認を待っています。',
+  'The sample test run finished. All 12 tests passed.':
+    'サンプルのテスト実行が完了しました。12件すべてに合格しました。',
+  'I left the sample tests waiting. The existing review is available below.':
+    'サンプルのテストは保留しました。レビュー結果は下から確認できます。',
+  'I reviewed the parser changes and attached the findings.':
+    'パーサーの変更をレビューし、調査結果を添付しました。',
+  'Your message appeared in this sample conversation. In a paired workspace, it goes to your desktop agent.':
+    'サンプル会話にメッセージを追加しました。連携済みのワークスペースではデスクトップのエージェントに送信されます。',
+  'Sample agent': 'サンプルエージェント',
+  'Sample message': 'サンプルメッセージ',
+  'Open review notes': 'レビュー結果を開く',
+  'Close review notes': 'レビュー結果を閉じる',
+  'Parser review · Checked empty input, nested fields, and invalid tokens. Added coverage for all three cases.':
+    'パーサーのレビュー。空の入力、入れ子のフィールド、無効なトークンを確認しました。すべてにテストを追加しました。',
+  'Messages and attachments go to your paired desktop. It can send what you submit, including personal data it contains, to the third-party AI providers configured in Orochi Desktop. Review those providers on your desktop. You can withdraw permission in Settings → Privacy.':
+    'メッセージや添付ファイルは連携先のデスクトップに送られます。送信内容に個人データが含まれる場合、そのデータもデスクトップ版で設定した外部AIプロバイダーに渡ることがあります。プロバイダーはデスクトップ版で確認できます。許可は「設定 → プライバシー」で取り消せます。',
+  'Push notifications use OneSignal and Apple or Google push services. These services process a device subscription ID and notification data. Notification text can include a project name or excerpt according to your desktop settings. You can disable notifications here.':
+    'プッシュ通知にはOneSignalとAppleまたはGoogleの通知サービスを使います。各サービスは通知登録IDと通知データを処理します。デスクトップの設定によっては、通知にプロジェクト名や本文の一部が含まれます。通知は設定でオフにできます。',
+  'Orochi Mobile is published by Moon Technica and has no Orochi account. It stores your pairing credentials, local drafts and a conversation cache on this device. It exchanges data with the desktop you pair over your Tailscale network.':
+    'Orochiモバイル版はMoon Technicaが提供し、Orochiアカウントはありません。この端末に連携用の認証情報、下書き、会話のキャッシュを保存します。連携先のデスクトップとはTailscaleネットワーク上でデータをやり取りします。',
+  'When you send messages or attachments, they go to your paired desktop. With your permission, the desktop can pass what you submit to the AI providers configured there. Their privacy and retention policies apply. A provider may be hosted by a third party.':
+    'メッセージや添付ファイルは連携先のデスクトップに送られます。共有を許可すると、デスクトップで設定したAIプロバイダーに送信内容が渡ることがあります。外部のプロバイダーもあり、それぞれのプライバシー・保持方針が適用されます。',
+  'The camera scans pairing codes or takes a photo you choose to attach. The app uses system pickers to access items you select. The microphone is used when you start dictation. You can change these permissions in your device settings.':
+    'カメラは連携用QRコードの読み取りと、添付する写真の撮影に使います。写真やファイルは、端末の選択画面で選んだ項目にアクセスします。マイクは音声入力を開始したときに使います。権限は端末の設定で変更できます。',
+  'If you opt in to push notifications, OneSignal and Apple or Google push services process a subscription identifier and notification data. Depending on your desktop settings, notifications can include project names or excerpts. Expo Updates supplies app updates.':
+    'プッシュ通知を許可すると、OneSignalとAppleまたはGoogleの通知サービスが通知登録IDと通知データを処理します。デスクトップの設定によっては、プロジェクト名や本文の一部が通知に含まれます。アプリの更新にはExpo Updatesを使います。',
+  'In Settings → Desktops, remove a desktop to clear its connection, cached conversations, drafts and tabs from this device. If the desktop is offline, the app retries unpairing when it becomes reachable. You can also revoke the phone in Orochi Desktop. Data already sent to a desktop or AI provider is managed there. Disable push in Settings or withdraw AI sharing permission below.':
+    '「設定 → デスクトップ」から連携先を解除すると、この端末から接続情報、会話のキャッシュ、下書き、タブを削除します。デスクトップがオフラインの場合は、再接続時に解除を再試行します。デスクトップ版からスマートフォンのアクセスを取り消すこともできます。送信済みのデータは送信先で管理されます。通知は設定でオフにでき、AIへの共有許可は下の項目から取り消せます。',
+  'For questions or deletion requests concerning the app, use the developer contact in your store listing. For general support, use the public Orochi issue tracker. Avoid posting personal data, credentials or conversation contents in public issues.':
+    'アプリのプライバシーに関するお問い合わせや削除依頼には、ストア掲載ページの開発元連絡先をご利用ください。一般的なサポートはOrochiの公開Issueで受け付けます。個人データ、認証情報、会話内容は公開Issueに投稿しないでください。',
   // routines, residents and notices
   Routines: 'ルーティン',
   routines: 'ルーティン',

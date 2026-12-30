@@ -41,8 +41,11 @@ export async function saveMedia(url: string, name: string): Promise<SaveResult> 
     await Linking.openURL(url);
     return 'unsupported';
   }
-  const permission = await MediaLibrary.requestPermissionsAsync(true);
-  if (!permission.granted) return 'denied';
+  // Expo's modern Android MediaStore path (API 30+) creates an app-owned entry.
+  if (Platform.OS === 'ios' || (Platform.OS === 'android' && Number(Platform.Version) < 30)) {
+    const permission = await MediaLibrary.requestPermissionsAsync(true);
+    if (!permission.granted) return 'denied';
+  }
   const uri = await download(url, name);
   await MediaLibrary.Asset.create(uri);
   return 'saved';

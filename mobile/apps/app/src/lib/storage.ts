@@ -12,7 +12,11 @@ export async function getSecret(key: string): Promise<string | null> {
   }
 }
 
-export async function setSecret(key: string, value: string | null): Promise<void> {
+export async function setSecret(
+  key: string,
+  value: string | null,
+  { required = false } = {},
+): Promise<void> {
   try {
     if (Platform.OS === 'web') {
       if (value === null) globalThis.localStorage?.removeItem(key);
@@ -21,7 +25,8 @@ export async function setSecret(key: string, value: string | null): Promise<void
     }
     if (value === null) await SecureStore.deleteItemAsync(key);
     else await SecureStore.setItemAsync(key, value);
-  } catch {
+  } catch (error) {
+    if (required) throw error;
     /* a store that cannot be written leaves the app unpaired next launch */
   }
 }
