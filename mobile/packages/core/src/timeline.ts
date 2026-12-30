@@ -535,7 +535,8 @@ export function buildTimeline(input: TimelineInput): Entry[] {
     if (item.kind === 'user_message') {
       flush();
       turnFirst.set(item.turn, item);
-      const origin = item.turn_origin;
+      // What the person said into a turn that was running is theirs, whoever began the turn.
+      const origin = item.data?.steered ? null : item.turn_origin;
       // A routine's wake, or the greeting asked of an assistant just turned on, is Orochi's
       // text, not something anyone said: what it produced is the reply under it.
       if (

@@ -178,6 +178,33 @@ describe('timeline from the channel fixture', () => {
     ]);
   });
 
+  it("draws what the person said into a turn Brain or Orochi began as the person's", () => {
+    const data = input();
+    const item = data.thread.items[0];
+    for (const origin of ['brain_answer', 'persist']) {
+      const row = (seq: number, text: string, steered: boolean) => ({
+        ...item,
+        seq,
+        kind: 'user_message',
+        text,
+        turn: origin,
+        turn_origin: origin,
+        lane: 0,
+        member: null,
+        failed: false,
+        data: steered ? { steered: true } : null,
+      });
+      const thread = {
+        ...data.thread,
+        items: [row(1, 'Go on with Bluesky.', false), row(2, 'I want all of them done.', true)],
+      };
+      const posts = buildTimeline({ ...data, said: [], thread }).filter((e) => e.type === 'post');
+      const said = posts.find((post) => post.voice.text === 'I want all of them done.');
+      expect(said?.voice.who, origin).toBe('you');
+      expect(said?.voice.mine).toBe(true);
+    }
+  });
+
   it('shows the live line while working and open prompts for this thread', () => {
     const live = entries.find((e) => e.type === 'live');
     expect(live).toBeTruthy();
