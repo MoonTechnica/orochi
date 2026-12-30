@@ -2088,3 +2088,71 @@ fn closing_a_reviewed_empty_assignment_receives_the_incomplete_report_once() {
         assert_eq!(wakes, 0, "{how}");
     }
 }
+
+/// What two real helpers said when they ended without writing anything (2026-12-30). Neither
+/// is in any list of words for giving up, and the first names a tool it never looked for.
+const GAVE_UP_FOR_A_TOOL: &str = "今の環境では担当スレッドの確認・進捗記録に必要な Orochi mailbox ツールを利用できず、編集内容と既存の競合防止手順を確認できませんでした。実装や機能テストは未実施です。";
+const GAVE_UP_PLAINLY: &str = "この担当分はまだ実装できていません。作業ツリーの登録構造までは確認しましたが、変更・機能検証には進めていません。";
+
+fn nudged(w: &Workspace) -> Vec<Value> {
+    std::fs::read_to_string(w.dir.path().join("handoff-proof/nudged.jsonl"))
+        .unwrap_or_default()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+#[test]
+fn a_writing_helper_that_ends_with_its_worktree_untouched_is_asked_once_more_in_its_session() {
+    let mut w = isolated_handoff("sol-test", true, GAVE_UP_FOR_A_TOOL);
+    w.config.agents[1]
+        .env
+        .insert("MOCK_HANDOFF_NUDGED".into(), "writes".into());
+    let out = isolated_turn(&w);
+    let prompts = isolated_prompts(&w, &out);
+    assert_eq!(prompts.len(), 1, "one assignment, given once: {prompts:#?}");
+    let asked = nudged(&w);
+    assert_eq!(asked.len(), 1, "{asked:#?}");
+    assert_eq!(asked[0]["session"], prompts[0]["session"]);
+    let (attempts, _, state) = isolated_attempts(&w);
+    assert_eq!(state, "done");
+    assert_eq!(attempts.len(), 1, "nobody else was needed: {attempts:?}");
+    assert_eq!(attempts[0].2, "partial_success");
+    // The lead is handed the work, never the words the helper first ended on.
+    let report = handoff_proof(&w, "report.txt");
+    assert!(report.contains("Implementation delivered."), "{report}");
+    assert!(!report.contains("mailbox ツールを利用できず"), "{report}");
+    assert_eq!(
+        std::fs::read_to_string(w.dir.path().join("repo/implementation.rs")).unwrap(),
+        "// implementation delivered\n"
+    );
+}
+
+#[test]
+fn a_helper_asked_once_more_that_hands_the_work_on_is_replaced_and_one_that_repeats_itself_is_not_asked_again()
+ {
+    let mut w = isolated_handoff("sol-test", true, GAVE_UP_PLAINLY);
+    w.config.agents[1]
+        .env
+        .insert("MOCK_HANDOFF_NUDGED".into(), "hands".into());
+    let out = isolated_turn(&w);
+    let prompts = isolated_prompts(&w, &out);
+    assert_eq!(nudged(&w).len(), 1);
+    let (attempts, _, _) = isolated_attempts(&w);
+    assert_eq!(attempts.len(), 2, "{attempts:?}");
+    assert_incomplete(&w, &attempts[0]);
+    assert_eq!(attempts[1].0, "zz-spare");
+    assert_eq!(prompts.len(), 2);
+    assert_eq!(
+        std::fs::read_to_string(w.dir.path().join("repo/implementation.rs")).unwrap(),
+        "// implementation delivered\n"
+    );
+
+    let w = isolated_handoff("sol-test", true, GAVE_UP_PLAINLY);
+    success(&isolated_turn(&w));
+    assert_eq!(nudged(&w).len(), 1, "asked once, never in a loop");
+    let (attempts, _, _) = isolated_attempts(&w);
+    assert_eq!(attempts.len(), 1, "{attempts:?}");
+    let report = handoff_proof(&w, "report.txt");
+    assert!(report.contains(GAVE_UP_PLAINLY), "{report}");
+}

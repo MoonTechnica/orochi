@@ -264,6 +264,7 @@ fn mcp_server_exposes_the_mailbox_tools_to_one_peer() {
             "list_artifacts",
             "read_artifact",
             "save_artifact",
+            "append_artifact",
             "reply_in_channel"
         ]
     );
@@ -420,6 +421,18 @@ fn only_a_lead_may_ask_for_a_helper_and_its_console_answers_it_once() {
     );
 }
 
+/// Nothing of the machine the test runs on reaches a run: its plugins bring real MCP servers
+/// (two were found offered to the fixture agent, 2026-12-30), and a sign-in opens its browser.
+fn apart(config: &mut Config) {
+    config.extensions.machine = false;
+    config.mcp.sign_in = false;
+    config.mcp.keychain = false;
+    config.research.enabled = false;
+    config.discovery.detect = false;
+    config.notify.mac = false;
+    config.notify.keychain = false;
+}
+
 fn fixture_config(dir: &Path, role: &str, peer: &str, shared: bool) -> std::path::PathBuf {
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mock_acp.py");
     let mut agent = AgentConfig::preset("test", Provider::OPENAI, "python3", &[]);
@@ -437,6 +450,7 @@ fn fixture_config(dir: &Path, role: &str, peer: &str, shared: bool) -> std::path
         dir.join(format!("{role}.jsonl")).display().to_string(),
     );
     let mut config = Config::default();
+    apart(&mut config);
     config.discovery.auto_add = false;
     config.evaluator.auto = false;
     config.classifier.enabled = false;
@@ -893,6 +907,7 @@ fn a_chat_turn_is_labelled_by_the_classifier_and_its_mate_is_seated_when_asked_f
         dir.path().join("agent.jsonl").display().to_string(),
     );
     let mut config = Config::default();
+    apart(&mut config);
     config.discovery.auto_add = false;
     config.evaluator.auto = false;
     config.scheduler.discovery_timeout_secs = 10;
@@ -1040,6 +1055,7 @@ fn a_session_is_looked_back_over_once_at_its_end() {
         dir.path().join("agent.jsonl").display().to_string(),
     );
     let mut config = Config::default();
+    apart(&mut config);
     config.discovery.auto_add = false;
     config.evaluator.auto = false;
     config.scheduler.discovery_timeout_secs = 10;
@@ -1140,6 +1156,7 @@ fn a_skill_is_learned_only_from_a_turn_whose_checks_passed() {
             dir.path().join("agent.jsonl").display().to_string(),
         );
         let mut config = Config::default();
+        apart(&mut config);
         config.discovery.auto_add = false;
         config.evaluator.auto = false;
         config.evaluator.checks = vec![orochi::config::CheckCommand {

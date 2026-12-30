@@ -85,8 +85,8 @@ def mailbox_tools():
     sublead = ["start_agent", "finish_workspace", "start_team"]
     if names[:1] == ["list_peers"]:
         assert names[4:10] == ["post", "read_channel", "read_thread", "share_file", "show", "react"], names
-        assert names.pop(13) == "reply_in_channel"
-        assert names[10:13] == ["list_artifacts", "read_artifact", "save_artifact"], names
+        assert names[10:15] == ["list_artifacts", "read_artifact", "save_artifact", "append_artifact", "reply_in_channel"], names
+        del names[13:15]
     team = ["list_work", "stop_agent"]
     link = ["list_projects", "message_project"]
     schedule = ["schedule", "list_schedules", "cancel_schedule", "pause_schedule", "resume_schedule"]
@@ -601,6 +601,18 @@ def isolated_handoff(request):
             finally:
                 close_mailbox(proc)
         reply = "Assignment report received."
+    elif "Your worktree is exactly as it was when you began" in text:
+        # Asked once more in the same session: it writes, hands on, or says the same again.
+        nudged = os.environ.get("MOCK_HANDOFF_NUDGED", "")
+        with (evidence / "nudged.jsonl").open("a", encoding="utf-8") as log:
+            log.write(json.dumps({"agent": agent, "model": model, "session": session}) + "\n")
+        if nudged == "writes":
+            (root / "implementation.rs").write_text("// implementation delivered\n", encoding="utf-8")
+            reply = "Implementation delivered."
+        elif nudged == "hands":
+            reply = "I cannot write here.\nOROCHI_HANDOFF"
+        else:
+            reply = os.environ["MOCK_HANDOFF_ANSWER"]
     elif f"You are `{member}`, working in your team thread" in text:
         answer = os.environ.get("MOCK_HANDOFF_ANSWER")
         surrenders = answer is not None and model == os.environ.get("MOCK_HANDOFF_MODEL", model)

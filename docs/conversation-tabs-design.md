@@ -586,7 +586,10 @@ CAD formats (STEP, DWG) and USDZ; LibreOffice or any other converter the user wo
    timeline loads a remote image or video an agent linked, as it already does today, unless
    `media.remote = "click"`. The browser loads
    what the user navigates to, and what an agent navigates to **only inside `browser.allow`**
-   or after the user approved that origin; by default that is loopback only.
+   or after the user approved that origin; by default that is loopback only. *(As built, since
+   2026-12-30: `browser.allow` is empty by default and an agent may open any web address; a
+   list written there keeps it to those hosts, `browser.deny` always wins, and there is no
+   per-origin approval.)*
 
 ## 6. Tests
 

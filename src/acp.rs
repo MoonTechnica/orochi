@@ -607,6 +607,9 @@ pub enum Progress {
     /// Something worth one muted line in the transcript, such as a model left alone because
     /// its account is nearly spent.
     Note(String),
+    /// The seat is asked once more in the session it has: what it said so far is not its
+    /// answer. The line is shown as a note.
+    Again(String),
     /// What a turn is doing before its agent can say anything begins now, and what was being
     /// done before it is over.
     Stage(Stage),
@@ -1131,6 +1134,8 @@ pub struct Client {
     /// Only Orochi's prompt timers set this. A gateway's 504 is an RPC
     /// response, even though it also has the timeout error kind.
     pub(crate) local_prompt_timeout: bool,
+    /// The next prompt goes on with the turn before it: what that one used and did is kept.
+    pub(crate) again: bool,
     /// What the person sends while the turn runs, where the caller has a way to send it.
     pub steering: Option<Arc<Steering>>,
     pub(crate) interrupt: crate::interrupt::Since,
@@ -1870,6 +1875,7 @@ impl Client {
             loaded: false,
             quiet: None,
             local_prompt_timeout: false,
+            again: false,
             steering: None,
             interrupt: crate::interrupt::mark(),
             capabilities: Capabilities {
@@ -2289,9 +2295,18 @@ impl Client {
         self.peer.as_ref().map(|peer| peer.id.as_str())
     }
     pub fn peer_note(&self) -> Option<String> {
-        self.peer
+        let note = self
+            .peer
             .as_ref()
-            .and_then(|peer| crate::mailbox::prompt_note_with_limits(peer, &self.mcp_limits))
+            .and_then(|peer| crate::mailbox::prompt_note_with_limits(peer, &self.mcp_limits))?;
+        // Codex 0.179 lists no MCP tool to the model: three of four helpers never found the
+        // mailbox and one gave its work up for it (2026-12-30).
+        Some(
+            match crate::harness::of(&self.config).and_then(|harness| harness.mcp_hint.clone()) {
+                Some(hint) => format!("{} {note}", hint.trim()),
+                None => note,
+            },
+        )
     }
     /// Joins the mailbox as this session and tells other agents what it is running.
     pub fn announce_route(&mut self, agent: &str, model: &str) {
@@ -2768,14 +2783,16 @@ impl Client {
                 .as_ref()
                 .map(|s| s.standing.clone())
                 .unwrap_or_default();
-            o.usage = Usage::default();
-            o.requests = 0;
+            if !self.again {
+                o.usage = Usage::default();
+                o.requests = 0;
+                o.calls = tool_calls::Calls::default();
+            }
             o.reply.clear();
             o.answer_start = 0;
             o.answer_id = None;
             o.heard = Some(std::time::Instant::now());
             o.waiting = 0;
-            o.calls = tool_calls::Calls::default();
             o.begin_request()
         };
         let mut blocks = vec![ContentBlock::Text(TextContent::new(prompt))];

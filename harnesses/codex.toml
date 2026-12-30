@@ -11,6 +11,14 @@ skills = ".codex/skills"
 reads = [".codex/config.toml"]
 # `agent-full-access`, the mode codex-acp advertises for work nobody is asked about.
 unattended_mode = "agent-full-access"
+# Codex 0.179.0 defers every MCP tool (`tool_search_always_defer_mcp_tools`): the model is shown
+# the namespaces only and calls a tool from `exec`. Read from its session logs, 2026-12-30.
+mcp_hint = """
+Your MCP tools are given to you but may not be in your tool list: Codex loads them on demand. \
+Where one is not listed, call it from `exec` as `await tools.mcp__<server>__<tool>({...})`, a `-` \
+in the server's name written `_` (for example `text(await tools.mcp__orochi_mailbox__read_messages({}))`); \
+`ALL_TOOLS` lists every one. Your teammates are reached through orochi-mailbox, never through \
+the `collaboration` tools, which know nothing of them."""
 sources = [
     "https://developers.openai.com/codex/cli",
     "https://learn.chatgpt.com/docs/auth",
