@@ -38,8 +38,6 @@ const ja: Record<string, string> = {
   'Review the parser update': 'パーサーの変更をレビュー',
   'Run tests': 'テストを実行',
   Conversation: '会話',
-  Artifact: '成果物',
-  You: 'あなた',
   Reject: '却下',
   Approved: '承認済み',
   Rejected: '却下済み',
