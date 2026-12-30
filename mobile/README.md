@@ -35,7 +35,7 @@ npm run start -w @orochi/app        # then press w for the web build, or scan wi
 
 On the pairing screen paste the printed `orochi://pair?...` link. The mock sends CORS headers only
 so the web build can be tried in a browser; the real server does not need them on a phone.
-For a phone, start the mock with `--host <your LAN or tailnet address>`.
+For a phone, start the mock with `--host <your LAN or Tailscale IP address>` and use a development build.
 
 Use `node tools/mock-server.mjs --held` to try a conversation waiting for quota.
 The conversation shows the expected reset in local time. **Cancel wait** applies only
@@ -77,20 +77,30 @@ with `npx eas-cli login` and link the project with `npx eas-cli init` in `apps/a
 the project id into `app.json`; `mobile:update` then adds `updates.url`, and the next build
 carries it). Debug builds load from Metro and ignore updates.
 
+Use EAS Update for fixes within the reviewed app's functionality. Distribute native changes
+and changes that materially alter the app's features or data handling through a new store
+build, with the relevant disclosures updated for review.
+[App Review Guidelines](https://developer.apple.com/app-store/review/guidelines/#software-requirements) ·
+[Google Play Device and Network Abuse policy](https://support.google.com/googleplay/android-developer/answer/16559646)
+
 ## Run on a phone
 
-1. On the desktop: Settings → Orochi mobile app → enable, then "Pair a phone" shows a QR code (valid 5 min,
-   single use). The desktop binds only to its Tailscale address, so the phone must be on the same
-   tailnet (Tailscale app installed and connected).
+1. On the desktop, enable connections in **Settings → Mobile** and follow **Set up private HTTPS**:
+   `tailscale serve --bg --https=47822 http://127.0.0.1:47821`. Approve Tailscale's HTTPS setup if
+   prompted. Use **Show QR code** to get a single-use code valid for five minutes. Sign in to
+   Tailscale on the phone and connect to the same tailnet.
 2. Install the app: `npm run start -w @orochi/app` and open it in **Expo Go**, or build a
    **development build** (`npx expo run:ios` / `run:android` in `apps/app`, or EAS).
 3. Scan the QR code (or paste the link). The token is stored in the keychain/keystore
    (`expo-secure-store`).
 
 Expo Go vs dev build: camera scanning, secure store, audio/video and sharing work in Expo Go.
-Plain-HTTP traffic to a tailnet address is allowed by `app.json` (`NSAllowsArbitraryLoads` on iOS,
-`usesCleartextTraffic` on Android); Expo Go's own configuration decides what it permits, so if
-cleartext is blocked there, use a development build, which carries this app's own settings.
+Store builds use only TLS connections to the desktop's MagicDNS name. After upgrading
+from an IP-address pairing, pair again with the desktop's new QR code. The existing device slot
+and workspace cache are matched by desktop ID. For local integration tests, development builds
+accept loopback, private IPv4 and Tailscale IP addresses. Use `OROCHI_MOBILE_DEV_NETWORK=1` when
+prebuilding a development app for direct HTTP. Expo Go uses its own native network configuration.
+The offline sample on Home or in Settings uses only local demo state.
 Saving to the photo library needs the `expo-media-library` permission strings in `app.json`
 and is most reliable in a development build.
 
@@ -99,8 +109,8 @@ and is most reliable in a development build.
 One phone can be paired with several desktops (a work Mac and a home Mac, each running
 `orochi-desktop` or `orochi-remote`); several phones on one desktop already worked (a token per
 device). Each desktop has a stable random id (`<data>/remote/machine.json`), returned by `/health`,
-`/me`, `/pair` and carried in the pairing link as `&id=`. Older links and servers without one still
-work (matched by host:port).
+`/me`, `/pair` and carried in the pairing link as `&id=`. If two pairings lack that ID, the app
+matches by host and port.
 
 - Storage (`packages/core/src/machines.ts`, pure): a list of machines; tokens in one secure-store
   slot each (`orochi.token.<key>`), the rest in one record (`orochi.machines`). The earlier

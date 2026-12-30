@@ -33,6 +33,15 @@ import { forgetConversations, writeLastKnown } from '../lib/cache';
 import { forgetDrafts } from './drafts';
 import { forgetTabs } from './tabs';
 import { getSecret, setSecret } from '../lib/storage';
+import {
+  AI_SHARING_DETAIL,
+  AI_SHARING_TITLE,
+  aiSharingKey,
+  canPairWithHost,
+  confirmPrivacyChoice,
+  needsAiSharingPermission,
+} from '../lib/privacy';
+import { usePrefs } from './prefs';
 
 interface SessionValue {
   ready: boolean;
@@ -45,6 +54,8 @@ interface SessionValue {
   paired: Machine | null;
   client: RemoteClient | null;
   api: Api | null;
+  apiFor(key: string): Api | null;
+  revokeAiSharing(): Promise<void>;
   /** Records a pairing: updates the known machine or adds one (and activates the first). */
   pair(next: Incoming, replaceKey?: string): Promise<Upserted>;
   switchTo(key: string): Promise<void>;
@@ -89,12 +100,19 @@ async function persist(before: MachineStore, after: MachineStore) {
 }
 
 export function SessionProvider({ children }: { children: React.ReactNode }) {
+  const { t } = usePrefs();
   const [ready, setReady] = useState(false);
   const [store, setStoreState] = useState<MachineStore>(emptyStore());
   const ref = useRef<MachineStore>(store);
 
   useEffect(() => {
-    loadStore().then((loaded) => {
+    loadStore().then((saved) => {
+      const loaded = {
+        ...saved,
+        machines: saved.machines.map((m) =>
+          canPairWithHost(m.host) ? m : { ...m, needsRepair: true },
+        ),
+      };
       ref.current = loaded;
       setStoreState(loaded);
       setReady(true);
@@ -111,23 +129,71 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const active = activeOf(store);
+  const sharingPrompts = useRef(new Map<string, Promise<boolean>>());
+  const askToShare = useCallback(
+    async (key: string) => {
+      const slot = aiSharingKey(key);
+      if ((await getSecret(slot)) === 'allowed') return;
+      let pending = sharingPrompts.current.get(key);
+      if (!pending) {
+        pending = confirmPrivacyChoice(
+          t(AI_SHARING_TITLE),
+          t(AI_SHARING_DETAIL),
+          t('Cancel'),
+          t('Allow sharing'),
+        )
+          .then(async (allowed) => {
+            if (allowed) await setSecret(slot, 'allowed');
+            return allowed;
+          })
+          .finally(() => sharingPrompts.current.delete(key));
+        sharingPrompts.current.set(key, pending);
+      }
+      if (!(await pending)) throw new Error(t('Sharing was declined. This request was not sent.'));
+    },
+    [t],
+  );
+  const makeClient = useCallback(
+    (machine: Machine) =>
+      new RemoteClient({
+        base: baseUrl(machine.host, machine.port),
+        token: machine.token,
+        beforeRpc: async (command, args) => {
+          if (needsAiSharingPermission(command, args)) await askToShare(machine.key);
+        },
+      }),
+    [askToShare],
+  );
   // A new client only when the machine's address or token changes, never for a label.
   const client = useMemo(
-    () =>
-      active
-        ? new RemoteClient({ base: baseUrl(active.host, active.port), token: active.token })
-        : null,
-    [active?.key, active?.host, active?.port, active?.token], // eslint-disable-line react-hooks/exhaustive-deps
+    () => (active && !active.needsRepair ? makeClient(active) : null),
+    [active?.key, active?.host, active?.port, active?.token, active?.needsRepair, makeClient], // eslint-disable-line react-hooks/exhaustive-deps
   );
   const apis = useMemo(() => (client ? api(client) : null), [client]);
+  const apiFor = useCallback(
+    (key: string) => {
+      const machine = ref.current.machines.find((m) => m.key === key && !m.needsRepair);
+      return machine ? api(makeClient(machine)) : null;
+    },
+    [makeClient],
+  );
+  const revokeAiSharing = useCallback(async () => {
+    const key = ref.current.activeKey;
+    if (!key) return;
+    await sharingPrompts.current.get(key)?.catch(() => {});
+    await setSecret(aiSharingKey(key), null, { required: true });
+  }, []);
 
   const pair = useCallback(
     async (next: Incoming, replaceKey?: string) => {
+      if (!canPairWithHost(next.host))
+        throw new Error(t('Use the secure pairing code from Orochi Desktop.'));
       const result = upsertPaired(ref.current, next, Date.now(), newKey, replaceKey);
+      await setSecret(aiSharingKey(result.machine.key), null);
       await update(() => result.store);
       return result;
     },
-    [update],
+    [t, update],
   );
   const switchTo = useCallback(
     (key: string) => update((s) => setActive(s, key, Date.now())),
@@ -152,6 +218,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
         if (!pending.length) return;
         const remaining = await Promise.all(
           pending.map(async (item) => {
+            if (!canPairWithHost(item.host)) return null;
             try {
               await RemoteClient.for(item.host, item.port, item.token, {
                 timeoutMs: 5000,
@@ -190,6 +257,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
       await writeLastKnown(key, null);
       await forgetConversations(key);
       await forgetTabs(key);
+      await setSecret(aiSharingKey(key), null);
       forgetDrafts(key);
       if (machine) void syncRemovedPush(machine).catch(() => {});
     },
@@ -218,13 +286,28 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
       paired: active,
       client,
       api: apis,
+      apiFor,
+      revokeAiSharing,
       pair,
       switchTo,
       rename,
       remove,
       revoked,
     }),
-    [ready, store, active, client, apis, pair, switchTo, rename, remove, revoked],
+    [
+      ready,
+      store,
+      active,
+      client,
+      apis,
+      apiFor,
+      revokeAiSharing,
+      pair,
+      switchTo,
+      rename,
+      remove,
+      revoked,
+    ],
   );
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

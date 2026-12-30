@@ -19,6 +19,7 @@ export interface ClientOptions {
   fetch?: typeof fetch;
   WebSocket?: any;
   timeoutMs?: number;
+  beforeRpc?: (command: string, args: Readonly<Record<string, unknown>>) => Promise<void>;
 }
 
 export type ConnectionState = 'connecting' | 'open' | 'closed';
@@ -34,6 +35,7 @@ export class RemoteClient {
   private fetchImpl: typeof fetch;
   private WS: any;
   private timeoutMs: number;
+  private beforeRpc?: ClientOptions['beforeRpc'];
 
   constructor(options: ClientOptions) {
     this.base = options.base.replace(/\/+$/, '');
@@ -41,6 +43,7 @@ export class RemoteClient {
     this.fetchImpl = options.fetch ?? ((...args) => fetch(...args));
     this.WS = options.WebSocket ?? (globalThis as any).WebSocket;
     this.timeoutMs = options.timeoutMs ?? 15000;
+    this.beforeRpc = options.beforeRpc;
   }
 
   static for(
@@ -175,11 +178,12 @@ export class RemoteClient {
   }
 
   /** `/rpc/<command>`: a whitelisted view command, arguments as the window passes them. */
-  rpc<T = unknown>(
+  async rpc<T = unknown>(
     command: string,
     args: Record<string, unknown> = {},
     timeoutMs?: number,
   ): Promise<T> {
+    if (this.beforeRpc) await this.beforeRpc(command, args);
     return this.request<T>(
       `/rpc/${encodeURIComponent(command)}`,
       { method: 'POST', body: JSON.stringify(args) },

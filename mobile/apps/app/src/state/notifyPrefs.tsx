@@ -4,6 +4,7 @@ import * as Notifications from 'expo-notifications';
 import { getSecret, setSecret } from '../lib/storage';
 import { usePrefs } from './prefs';
 import { useSession } from './session';
+import { confirmPrivacyChoice } from '../lib/privacy';
 
 interface NotifyValue {
   enabled: boolean;
@@ -15,6 +16,8 @@ interface NotifyValue {
 const Ctx = createContext<NotifyValue | null>(null);
 const KEY = 'orochi.notify';
 const native = Platform.OS !== 'web';
+const DISCLOSURE =
+  'Push notifications use OneSignal and Apple or Google push services. These services process a device subscription ID and notification data. Notification text can include a project name or excerpt according to your desktop settings. You can disable notifications here.';
 
 export function NotifyPrefsProvider({ children }: { children: React.ReactNode }) {
   const { ready, machines } = useSession();
@@ -27,7 +30,9 @@ export function NotifyPrefsProvider({ children }: { children: React.ReactNode })
 
   useEffect(() => {
     getSecret(KEY)
-      .then((value) => setPreference(value === 'on' || value === 'off' ? value : null))
+      .then((value) =>
+        setPreference(value === 'disclosed-on' ? 'on' : value === 'off' ? 'off' : null),
+      )
       .catch(() => setPreference('off'));
     if (!native) return;
     const readPermission = () => {
@@ -43,7 +48,7 @@ export function NotifyPrefsProvider({ children }: { children: React.ReactNode })
     return () => app.remove();
   }, []);
 
-  const setEnabled = useCallback(async (on: boolean) => {
+  const changeEnabled = useCallback(async (on: boolean) => {
     if (on && native) {
       if (Platform.OS === 'android') {
         await Notifications.setNotificationChannelAsync('default', {
@@ -56,10 +61,27 @@ export function NotifyPrefsProvider({ children }: { children: React.ReactNode })
       setPermission(p.granted ? 'granted' : p.canAskAgain ? 'unknown' : 'denied');
       on = p.granted;
     }
-    await setSecret(KEY, on ? 'on' : 'off');
+    await setSecret(KEY, on ? 'disclosed-on' : 'off');
     setPreference(on ? 'on' : 'off');
     if (!on && native) await Notifications.setBadgeCountAsync(0).catch(() => {});
   }, []);
+  const setEnabled = useCallback(
+    async (on: boolean) => {
+      if (
+        on &&
+        native &&
+        !(await confirmPrivacyChoice(
+          t('Enable notifications?'),
+          t(DISCLOSURE),
+          t('Not now'),
+          t('Allow'),
+        ))
+      )
+        return;
+      await changeEnabled(on);
+    },
+    [changeEnabled, t],
+  );
 
   useEffect(() => {
     if (
@@ -75,18 +97,18 @@ export function NotifyPrefsProvider({ children }: { children: React.ReactNode })
     offered.current = true;
     Alert.alert(
       t('Enable notifications?'),
-      t('Get notified when a task needs your input, finishes, or Orochi Brain sends an update.'),
+      t(DISCLOSURE),
       [
         {
           text: t('Not now'),
           style: 'cancel',
-          onPress: () => void setEnabled(false).catch(() => {}),
+          onPress: () => void changeEnabled(false).catch(() => {}),
         },
-        { text: t('Allow'), onPress: () => void setEnabled(true).catch(() => {}) },
+        { text: t('Allow'), onPress: () => void changeEnabled(true).catch(() => {}) },
       ],
       { cancelable: false },
     );
-  }, [appState, paired, permission, preference, setEnabled, t]);
+  }, [appState, paired, permission, preference, changeEnabled, t]);
 
   return (
     <Ctx.Provider

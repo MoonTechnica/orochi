@@ -17,6 +17,7 @@ import { RemoteClient, baseUrl, parsePairingLink } from '@orochi/protocol';
 import { usePrefs } from '../src/state/prefs';
 import { deviceName, installId, useSession } from '../src/state/session';
 import { KeepKeyboard } from '../src/ui/keyboard';
+import { canPairWithHost } from '../src/lib/privacy';
 
 export default function Pair() {
   const { colors, t } = usePrefs();
@@ -39,7 +40,9 @@ export default function Pair() {
     outcome: 'added' | 'updated';
   } | null>(null);
   const [host, setHost] = useState(repairing?.host ?? '');
-  const [port, setPort] = useState(String(repairing?.port ?? 47821));
+  const [port, setPort] = useState(
+    String(repairing && canPairWithHost(repairing.host) ? repairing.port : 47822),
+  );
   const [code, setCode] = useState('');
   const linked = useRef<string | null>(null);
   const insets = useSafeAreaInsets();
@@ -56,6 +59,10 @@ export default function Pair() {
     const parsed = parsePairingLink(text);
     if (!parsed) {
       setMessage(t('That is not an Orochi pairing link.'));
+      return;
+    }
+    if (!canPairWithHost(parsed.host)) {
+      setMessage(t('Use the secure pairing code from Orochi Desktop.'));
       return;
     }
     setBusy(true);
@@ -208,6 +215,9 @@ export default function Pair() {
         <Text style={{ color: colors.sub, fontSize: 15 }}>
           {t('Scan the QR code shown in Orochi: Settings → Mobile.')}
         </Text>
+        <Pressable accessibilityRole="link" onPress={() => router.push('/privacy')}>
+          <Text style={{ color: colors.primary, paddingVertical: 10 }}>{t('Privacy policy')}</Text>
+        </Pressable>
         {scanning && permission?.granted && cameraError ? (
           <Text style={{ color: colors.sub }}>
             {t('No camera is available. Paste the link or enter the details below.')}
@@ -280,7 +290,7 @@ export default function Pair() {
           onPress={() => setManual((value) => !value)}
         >
           <View style={{ gap: 10 }}>
-            {field(t('Address (Tailscale IP or name)'), host, setHost, { keyboardType: 'url' })}
+            {field(t('Tailscale device name'), host, setHost, { keyboardType: 'url' })}
             {field(t('Port'), port, setPort, { keyboardType: 'number-pad' })}
             {field(t('Pairing code'), code, setCode)}
             {button(

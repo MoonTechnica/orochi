@@ -22,7 +22,7 @@ export function useOffice(key: string | null) {
   const snap = snapshots.find((s) => s.key === key) ?? null;
   const client = useMemo(
     () =>
-      machine
+      machine && !machine.needsRepair
         ? api(
             new RemoteClient({
               base: baseUrl(machine.host, machine.port),
@@ -32,7 +32,7 @@ export function useOffice(key: string | null) {
           )
         : null,
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [machine?.key, machine?.host, machine?.port, machine?.token],
+    [machine?.key, machine?.host, machine?.port, machine?.token, machine?.needsRepair],
   );
   const [talk, setTalk] = useState<Talk[]>([]);
   const [icons, setIcons] = useState<Record<string, string>>({});
