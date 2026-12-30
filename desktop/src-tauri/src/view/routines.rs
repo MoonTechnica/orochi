@@ -46,7 +46,8 @@ impl Client {
         let mut statement = self.activity.connection().prepare(
             "SELECT thread_id, name, home, instruction, access, paused, created_at, next_at,
                     routines, asking, working,
-                    COALESCE((SELECT count FROM v_notified_threads WHERE thread_id=v_residents.thread_id), 0)
+                    COALESCE((SELECT count FROM v_notified_threads WHERE thread_id=v_residents.thread_id), 0),
+                    (SELECT reach FROM residents WHERE thread_id=v_residents.thread_id)
              FROM v_residents ORDER BY created_at, name",
         )?;
         let rows = statement.query_map([], |r| {
@@ -58,6 +59,8 @@ impl Client {
                 "routines": r.get::<_, i64>(8)?, "asking": r.get::<_, i64>(9)?,
                 "working": r.get::<_, i64>(10)? != 0,
                 "unread_notifications": r.get::<_, i64>(11)?,
+                // What its scheduled turns may change; none: `residents.access`.
+                "reach": r.get::<_, Option<String>>(12)?,
             }))
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -294,6 +297,41 @@ impl Client {
                 .set_resident_instruction(&resident.thread_id, instruction.trim())?;
         }
         Ok(())
+    }
+
+    /// What a resident's scheduled turns may change with nobody there: `read`, `home`, `full`,
+    /// or `default` for what the settings say.
+    pub fn set_resident_reach(&self, name: &str, reach: &str) -> Result<Value> {
+        ensure!(
+            matches!(reach, "read" | "home" | "full" | "default"),
+            "reach is read, home, full or default"
+        );
+        let resident = self
+            .activity
+            .resident_named(name)?
+            .with_context(|| format!("no resident {name}"))?;
+        self.activity
+            .set_reach(&resident.name, (reach != "default").then_some(reach))?;
+        Ok(json!(true))
+    }
+
+    /// What the person said holds for all their projects, as every project's agents read it.
+    pub fn resident_policy(&self) -> Result<Value> {
+        Ok(json!({ "policy": orochi::resident::policy(&self.data).unwrap_or_default() }))
+    }
+
+    /// Saves it as the person wrote it here; the lines Orochi left out come back.
+    pub fn save_resident_policy(&self, name: &str, policy: &str) -> Result<Value> {
+        let resident = self
+            .activity
+            .resident_named(name)?
+            .with_context(|| format!("no resident {name}"))?;
+        ensure!(policy.len() <= 16 * 1024, "the policy is over 16 KiB");
+        let left = orochi::resident::write_policy(&self.data, Path::new(&resident.home), policy)?;
+        Ok(json!({
+            "policy": orochi::resident::policy(&self.data).unwrap_or_default(),
+            "left_out": left,
+        }))
     }
 
     pub fn work_notices(&self) -> Result<Vec<orochi::activity::work_notices::WorkNotice>> {

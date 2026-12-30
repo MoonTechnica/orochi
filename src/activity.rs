@@ -13,6 +13,7 @@
 //! older Orochi sharing the data directory keeps working (`storage::minor_migrations` makes
 //! the same promise for telemetry).
 pub mod artifacts;
+pub mod assignments;
 pub mod board;
 mod development;
 pub mod names;
@@ -4540,6 +4541,10 @@ fn close_orphan_seats(connection: &Connection) -> Result<()> {
 /// Orochi sharing the data directory keeps working; but `SCHEMA` only runs when the version
 /// moves, so these are added on open, each at most once (`added`).
 const ADDED: &[(&str, &str, &str)] = &[
+    ("assignments", "need", "TEXT"),
+    ("assignments", "asks", "INTEGER"),
+    ("assignments", "held_told", "INTEGER"),
+    ("assignments", "held_brain", "INTEGER"),
     (
         "controls",
         "interrupt_turn",
@@ -4763,6 +4768,8 @@ CREATE TRIGGER IF NOT EXISTS ch_notices_u AFTER UPDATE ON notices BEGIN
 "#,
     ),
     ("work_notices", work_notices::SCHEMA),
+    // What Orochi Brain handed to a project conversation and what became of it.
+    ("assignments", assignments::SCHEMA),
     // A merge trial of a helper's worktree and what it found, as `merge::Trial` serializes it:
     // paths and check names, content, so here only (`docs/manager-design.md` §5).
     ("merges", MERGES),

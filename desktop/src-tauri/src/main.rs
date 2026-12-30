@@ -942,6 +942,37 @@ fn save_resident(
 }
 
 #[tauri::command(async)]
+fn resident_policy(open: State<'_, Open>) -> Result<serde_json::Value, String> {
+    open.0.lock().unwrap().resident_policy().map_err(fail)
+}
+
+#[tauri::command(async)]
+fn set_resident_reach(
+    open: State<'_, Open>,
+    name: String,
+    reach: String,
+) -> Result<serde_json::Value, String> {
+    open.0
+        .lock()
+        .unwrap()
+        .set_resident_reach(&name, &reach)
+        .map_err(fail)
+}
+
+#[tauri::command(async)]
+fn save_resident_policy(
+    open: State<'_, Open>,
+    name: String,
+    policy: String,
+) -> Result<serde_json::Value, String> {
+    open.0
+        .lock()
+        .unwrap()
+        .save_resident_policy(&name, &policy)
+        .map_err(fail)
+}
+
+#[tauri::command(async)]
 fn notices(
     open: State<'_, Open>,
     unread: Option<bool>,
@@ -3016,6 +3047,9 @@ fn main() {
             resident_action,
             resident_notes,
             save_resident,
+            resident_policy,
+            save_resident_policy,
+            set_resident_reach,
             notices,
             read_notices,
             keeper,

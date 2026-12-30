@@ -106,8 +106,13 @@ export function reportsOf(thread: Pick<Thread, 'seats' | 'items'>): Set<number> 
 }
 
 /** A reply without its closing `STATUS: done`, which is for Orochi and not for the person. */
+/** What a member wrote down for its role at the end of a reply is Orochi's to keep, not said. */
+function withoutLearning(words: string): string {
+  const said = words.replace(/<(lesson|skill|followed|team|need)\b[^>]*>[\s\S]*?(<\/\1>|$)/g, '');
+  return said === words ? words : said.trimEnd();
+}
 export function withoutStatus(words: string): string {
-  return words.replace(
+  return withoutLearning(words).replace(
     /(^|\n)\s*[`*_]*STATUS:[`*_]*\s*(done|completed?|finished|blocked|wait(ing)?\b[^\n]*)[`*_.]*\s*$/i,
     '',
   );

@@ -392,3 +392,93 @@ fn board_links_reject_local_numbers_and_only_read_the_current_repo() {
     assert_eq!(row.projects.unwrap(), ["Launch · Ready"]);
     assert!(!hub.calls().contains("POST"));
 }
+
+/// With no script of the person's: what was opened on GitHub since the last look is told to
+/// Orochi Brain as an event, a repository seen for the first time tells nothing, and what is
+/// kept is a number.
+#[test]
+fn new_issues_and_pull_requests_are_told_to_brain_and_what_was_open_before_is_not_news() {
+    let hub = Hub::new();
+    let data = hub.dir.path().join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    let root = hub.dir.path().join("widgets");
+    std::fs::create_dir_all(&root).unwrap();
+    for args in [
+        vec!["init", "-q"],
+        vec!["remote", "add", "origin", "git@github.com:acme/widgets.git"],
+    ] {
+        assert!(
+            std::process::Command::new("git")
+                .args(&args)
+                .current_dir(&root)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    let config = orochi::config::Config::default();
+    let store = orochi::storage::Store::open(&data).unwrap();
+    let activity = orochi::activity::Activity::open(&data, 30).unwrap();
+    activity.project_for(&root, &store.salt().unwrap()).unwrap();
+    let (brain, _) =
+        orochi::resident::create(&config, &store, &activity, &data, "assistant", "", "read")
+            .unwrap();
+    let events = || -> Vec<String> {
+        activity
+            .connection()
+            .prepare(
+                "SELECT i.text FROM turns t JOIN items i ON i.turn_id=t.id
+                 WHERE t.thread_id=?1 AND t.origin='brain_event' ORDER BY t.ordinal",
+            )
+            .unwrap()
+            .query_map([&brain], |r| r.get(0))
+            .unwrap()
+            .flatten()
+            .collect()
+    };
+    hub.answer("repos/acme/widgets/issues", json!([issue(7, "Typo", 0)]));
+    assert_eq!(
+        github::watch::look(&activity, &hub.gh(), &data).unwrap(),
+        None
+    );
+    assert!(events().is_empty());
+
+    let mut pull = issue(9, "Fix the crash", 0);
+    pull["pull_request"] = json!({"url": "https://api.github.com/repos/acme/widgets/pulls/9"});
+    hub.answer(
+        "repos/acme/widgets/issues",
+        json!([pull, issue(8, "Crash on start", 0), issue(7, "Typo", 0)]),
+    );
+    assert_eq!(
+        github::watch::look(&activity, &hub.gh(), &data).unwrap(),
+        Some(brain.clone())
+    );
+    let told = events();
+    assert_eq!(told.len(), 1);
+    assert!(told[0].contains("reported it (GitHub)"), "{}", told[0]);
+    assert!(
+        told[0].contains("issue #8 by mona: Crash on start"),
+        "{}",
+        told[0]
+    );
+    assert!(
+        told[0].contains("pull request #9 by mona: Fix the crash"),
+        "{}",
+        told[0]
+    );
+    assert!(!told[0].contains("#7"), "{}", told[0]);
+    // Looked at again with nothing new, nothing is said; and nothing read was kept.
+    assert_eq!(
+        github::watch::look(&activity, &hub.gh(), &data).unwrap(),
+        None
+    );
+    assert_eq!(events().len(), 1);
+    let kept = std::fs::read_to_string(data.join("brain/github.json")).unwrap();
+    assert_eq!(kept, r#"{"github.com/acme/widgets":9}"#);
+    // Nobody signed in: no event and no error.
+    std::fs::write(hub.dir.path().join("signed-out"), "").unwrap();
+    assert_eq!(
+        github::watch::look(&activity, &hub.gh(), &data).unwrap(),
+        None
+    );
+}

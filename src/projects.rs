@@ -102,7 +102,7 @@ struct Job {
 
 fn update(db: &Activity, id: i64, status: &str, job: &Job, message: &str) -> Result<()> {
     db.connection().execute(
-        "UPDATE items SET status=?2, text=?3, data=?4, updated_at=?5
+        "UPDATE items SET status=?2, text=?3, data=CASE WHEN EXISTS (SELECT 1 FROM assignments WHERE id=?1) THEN json_set(?4,'$.outcome',(SELECT COALESCE(outcome,'working') FROM assignments WHERE id=?1)) ELSE ?4 END, updated_at=?5
          WHERE id=?1 AND kind='project_launch'",
         rusqlite::params![
             id,
@@ -340,6 +340,12 @@ async fn launch(db: &Shared, data: &Path, config: &Path, id: i64, job: &mut Job)
         let turn =
             db.queue_turn_in_transaction(&thread, job.launch.brief.trim(), &[], "auto", "acp")?;
         db.turn_origin(&turn, "project_launch")?;
+        let source: String =
+            db.connection()
+                .query_row("SELECT thread_id FROM items WHERE id=?1", [id], |row| {
+                    row.get(0)
+                })?;
+        db.open_assignment(id, &source, &thread, &turn, job.launch.brief.trim())?;
         job.project = Some(project);
         job.thread = Some(thread.clone());
         update(&db, id, "preparing", job, "")?;

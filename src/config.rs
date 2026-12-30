@@ -1332,6 +1332,15 @@ pub struct ResidentsConfig {
     /// through the same approval as in a conversation, and an unanswered one is declined after
     /// `routines.ask_secs` (OpenClaw's `ask`, Hermes' `manual`).
     pub access: String,
+    /// Whether a project's team that cannot go on asks the resident itself before a model is
+    /// asked in its place.
+    pub escalate: bool,
+    /// How long its answer is waited for before a model is asked instead.
+    pub escalate_secs: u64,
+    /// How often the keeper looks at the projects' GitHub repositories for new issues and
+    /// pull requests to tell the resident of, through the `gh` the person is signed in to;
+    /// 0 never looks. At rest: one `gh api` call a repository each time.
+    pub github_secs: u64,
 }
 impl Default for ResidentsConfig {
     fn default() -> Self {
@@ -1340,6 +1349,9 @@ impl Default for ResidentsConfig {
             notes_chars: 6000,
             brief_reports: 3,
             access: "read".into(),
+            escalate: true,
+            escalate_secs: 300,
+            github_secs: 900,
         }
     }
 }
@@ -1807,6 +1819,14 @@ impl Config {
         ensure!(s.follow_ups <= 10, "follow_ups must be at most 10");
         ensure!(s.answers <= 200, "answers must be at most 200");
         ensure!(s.answer_secs <= 86_400, "answer_secs must be at most 86400");
+        ensure!(
+            (1..=3600).contains(&self.residents.escalate_secs),
+            "residents.escalate_secs must be 1 to 3600"
+        );
+        ensure!(
+            self.residents.github_secs == 0 || self.residents.github_secs >= 60,
+            "residents.github_secs must be 0 or at least 60"
+        );
         ensure!(
             s.persist_idle_secs >= 60 && s.persist_total_secs >= s.persist_idle_secs,
             "persist_idle_secs must be at least 60, and persist_total_secs at least that"

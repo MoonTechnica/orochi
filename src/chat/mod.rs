@@ -8,6 +8,8 @@
 //! supports. Keys, the queue and questions behave as Claude Code documents them.
 mod answer;
 mod background;
+// A collaboration's participants learn as a console's members do.
+pub(crate) use background::{Learn, Went, reads_outside};
 mod banner;
 mod follow;
 mod hold;
@@ -462,6 +464,11 @@ struct Session<'a> {
     /// The persistent level was Orochi's reading of one request, not the person's choice: the
     /// next thing they say is taken at the standard level again.
     carried: bool,
+    /// Work Orochi Brain handed to this conversation may be waiting to be reported back: looked
+    /// for once the conversation is at rest, which costs one read and then nothing.
+    owed: bool,
+    /// What `standing` last put in front of a resident's session, so it is said once.
+    standing_told: Option<u64>,
     /// The last request was carried on that way, so "continue" carries it on again.
     carried_last: bool,
     /// `/roster suggest`, held for the loop like `/mcp`: it starts an agent.
@@ -538,6 +545,12 @@ struct Session<'a> {
     charge: Option<Charge>,
     /// The agent of the last member that had a turn, kept running as the lead's is (`warm`).
     member_warm: Option<(String, scheduler::warm::Parked)>,
+    /// What the member that has this turn was shown of its role's notes, until the turn ends.
+    charge_learn: Option<background::Learn>,
+    /// The team's way of working, put in front of the lead for the request under way.
+    team_learn: Option<background::Learn>,
+    /// What the team's document said when it was last written, by hash.
+    playbook: Option<String>,
 }
 
 /// The conversation store for one console session. The thread is opened by the first message
@@ -774,6 +787,8 @@ pub async fn run_with(
         mcp: None,
         signins: BTreeSet::new(),
         carried: false,
+        owed: headless,
+        standing_told: None,
         carried_last: false,
         roster: false,
         usage: false,
@@ -812,6 +827,9 @@ pub async fn run_with(
         lead_name: None,
         charge: None,
         member_warm: None,
+        charge_learn: None,
+        team_learn: None,
+        playbook: None,
         recorded: Recorded::open(config, store, root, options_thread.as_ref(), headless).map(
             |mut recorded| {
                 recorded.host = options_host;
@@ -1027,6 +1045,17 @@ impl<'a> Session<'a> {
                     && let Some(message) = self.keep_going()
                 {
                     break Some(message);
+                }
+                if self.owed
+                    && self.waiting.is_none()
+                    && self.persisting.is_none()
+                    && self.follow.is_none()
+                    && self.queue.is_empty()
+                    && self.asks.is_empty()
+                    && self.results.is_empty()
+                    && !self.team_working()
+                {
+                    self.owed = self.report_to_brain();
                 }
                 if !self.listening && !self.team_working() {
                     break None;
@@ -2520,10 +2549,65 @@ impl<'a> Session<'a> {
 
     /// Whether anything is still owed to this conversation: a helper at work, a trial or an
     /// apply running or approved, or a report, a message or a result the lead has not heard.
+    /// What the project's teams and roles worked out is a document of the project's, which
+    /// the person and every agent there can read. Written only when it changed.
+    fn keep_playbook(&mut self) {
+        let Some(recorded) = &self.recorded else {
+            return;
+        };
+        let Some(memory) = crate::memory::Memory::open(self.data, &self.config.memory) else {
+            return;
+        };
+        let place = memory.place(self.store, self.root).ok();
+        // Brain has no members: its document is about the projects it hands work to.
+        let (title, body) = if self.is_resident() {
+            let ways = place
+                .as_deref()
+                .and_then(|place| memory.handing(place, crate::types::now()));
+            let learned = recorded
+                .thread
+                .as_deref()
+                .and_then(|thread| recorded.store().handovers(thread).ok())
+                .unwrap_or_default();
+            (
+                crate::activity::artifacts::HANDING,
+                handing_document(ways.as_deref(), &learned),
+            )
+        } else {
+            (
+                crate::activity::artifacts::PLAYBOOK,
+                place.and_then(|place| memory.playbook(&place, crate::types::now())),
+            )
+        };
+        let Some(body) = body else {
+            return;
+        };
+        let sign = crate::context::hash(&[body.as_bytes()]);
+        if self.playbook.as_deref() == Some(sign.as_str()) {
+            return;
+        }
+        let kept = self.store.salt().and_then(|salt| {
+            let store = recorded.store();
+            let project = store.project_for(self.root, &salt)?;
+            store.keep_document(&project, title, &body)
+        });
+        match kept {
+            Ok(_) => self.playbook = Some(sign),
+            Err(error) => tracing::warn!(%error, "could not keep the team's document"),
+        }
+    }
+
     fn team_working(&self) -> bool {
+        self.team_busy(false)
+    }
+
+    /// `team_working`, and with `taken` not counting a report the lead already took in its
+    /// own turn: a real lead waits for its members there, and that report is not work left.
+    fn team_busy(&self, taken: bool) -> bool {
         !self.background.is_empty()
             || !self.background.finishes.is_empty()
-            || !self.background.finish_deliveries.is_empty()
+            // The answer of a merge that is done, on its way to the lead that asked.
+            || (!taken && !self.background.finish_deliveries.is_empty())
             || self
                 .background
                 .outcomes
@@ -2532,10 +2616,10 @@ impl<'a> Session<'a> {
             || self.manager.is_busy()
             || !self.manager.approved.is_empty()
             || (!self.background.paused() && self.manager.has_pending())
-            || self
-                .results
-                .iter()
-                .any(|report| !self.background.suspended.contains(&report.post.request))
+            || self.results.iter().any(|report| {
+                let counted = !taken || report.merge_receipt.is_none();
+                counted && !self.background.suspended.contains(&report.post.request)
+            })
     }
 
     /// What a finished trial or apply means, said and acted on.
@@ -3806,6 +3890,52 @@ pub fn carrying() -> bool {
 /// Whether a message is a request of its own rather than a wake or a routine: the person's, or
 /// one Orochi Brain gave the conversation. Brain's were left out until 2026-12-25: hours of work
 /// it had handed over at the persistent level ended with one turn, and nobody carried it on.
+/// Whether a reply ends in a question to whoever reads it, or says it is blocked.
+pub(crate) fn ends_asking(reply: &str) -> bool {
+    follow::asks(reply)
+}
+
+/// Brain's own document: its ways of handing over, how hand-overs came out by project and
+/// what the teams that took them asked of a brief. A mirror, rewritten when it changed.
+fn handing_document(
+    ways: Option<&str>,
+    learned: &crate::activity::assignments::Handovers,
+) -> Option<String> {
+    if ways.is_none() && learned.fared.is_empty() && learned.asked.is_empty() {
+        return None;
+    }
+    let mut text = String::from(
+        "# How Orochi Brain hands work over\n\nKept by Orochi from what Orochi Brain wrote down after work it handed to a project came back, and from how that work ended. It is written again whenever that changes, so an edit made here is replaced: to change how Orochi Brain hands work over, tell it.\n\n",
+    );
+    if let Some(ways) = ways {
+        text.push_str(&format!("## Ways of handing over\n\n{ways}\n"));
+    }
+    if !learned.fared.is_empty() {
+        text.push_str("## How hand-overs came out, by project\n\n");
+        for (project, finished, counted, taken) in &learned.fared {
+            let taken = if *taken > 0 {
+                format!(", {taken} taken over by the person")
+            } else {
+                String::new()
+            };
+            text.push_str(&format!(
+                "- {project}: {finished} of {counted} finished{taken}\n"
+            ));
+        }
+        text.push('\n');
+    }
+    if !learned.asked.is_empty() {
+        text.push_str("## What teams said a hand-over should have told them\n\n");
+        for (project, need) in &learned.asked {
+            text.push_str(&format!(
+                "- {project}: {}\n",
+                crate::context::bounded(need, 300)
+            ));
+        }
+    }
+    Some(text)
+}
+
 fn is_request(origin: Option<&str>) -> bool {
     matches!(
         origin,
@@ -3818,6 +3948,57 @@ fn from_brain(origin: Option<&str>) -> bool {
 }
 
 impl Session<'_> {
+    /// Tells Orochi Brain what became of the work it handed to this conversation, now that
+    /// nothing here is running, waiting or about to go on. Whether something is still owed.
+    fn report_to_brain(&self) -> bool {
+        use crate::activity::assignments::Settled;
+        let Some(recorded) = &self.recorded else {
+            return false;
+        };
+        let Some(thread) = &recorded.thread else {
+            return false;
+        };
+        let settled = recorded.store().settle_assignments(thread);
+        let brains = match settled {
+            Ok(Settled::Working) => return true,
+            Ok(Settled::Told(brains)) => brains,
+            Ok(Settled::Nothing) => return false,
+            Err(error) => {
+                tracing::debug!(%error, "work handed over by Orochi Brain was not reported");
+                return false;
+            }
+        };
+        if let Some(config) = self.options.config_path.clone() {
+            let data = self.data.to_path_buf();
+            tokio::task::spawn_blocking(move || {
+                for brain in brains {
+                    if let Err(error) = crate::projects::start_thread_host(&data, &config, &brain) {
+                        tracing::debug!(%error, "Orochi Brain was not started for a result");
+                    }
+                }
+            });
+        }
+        false
+    }
+
+    /// What a resident keeps between sessions, where this conversation is one's and it has
+    /// changed since this session last said it.
+    fn standing(&mut self) -> Option<String> {
+        use std::hash::{Hash, Hasher};
+        if !self.headless {
+            return None;
+        }
+        let recorded = self.recorded.as_ref()?;
+        let store = recorded.store();
+        let resident = store.resident_for(recorded.thread.as_ref()?).ok()??;
+        let text = crate::resident::standing(&store, &self.config, &resident);
+        drop(store);
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        text.hash(&mut hasher);
+        let sign = hasher.finish();
+        (self.standing_told.replace(sign) != Some(sign)).then_some(text)
+    }
+
     fn is_resident(&self) -> bool {
         self.headless
             && self.recorded.as_ref().is_some_and(|recorded| {
@@ -3833,6 +4014,12 @@ impl Session<'_> {
     }
 
     async fn run_turn(&mut self, mut message: Message) -> Result<()> {
+        // A question to Orochi Brain that was answered elsewhere before Brain got to it.
+        if let (Some(turn), Some(recorded)) = (&message.queued, &self.recorded)
+            && recorded.store().turn_withdrawn(turn).unwrap_or(false)
+        {
+            return Ok(());
+        }
         let written = message.text.clone();
         let mut resumed_request = None;
         // Whatever comes next takes the place of what Brain was going to say.
@@ -4062,6 +4249,7 @@ impl Session<'_> {
         // A level Orochi raised for the last request ends with it: a question asked afterwards
         // is not the hours-long work that was.
         // What is said while that work is still open belongs to it, and so does "continue".
+        self.owed |= from_brain(message.origin) || message.origin == Some("project_launch");
         let own = !message.from_helpers && (message.origin.is_none() || from_brain(message.origin));
         let goes_on = own
             && is_bare_continuation(&written)
@@ -4181,8 +4369,15 @@ impl Session<'_> {
         // A routine reads only, so a design → implement → review split would be three
         // read-only sessions in a row; its team sits beside it in one turn instead.
         let project_kickoff = matches!(message.origin, Some("project_launch" | "brain_team"));
-        let resident_request =
-            matches!(message.origin, None | Some("greeting")) && self.is_resident();
+        let resident_request = matches!(
+            message.origin,
+            None | Some(
+                "greeting"
+                    | crate::activity::assignments::ORIGIN
+                    | crate::activity::assignments::EVENT
+                    | crate::activity::assignments::ESCALATION
+            )
+        ) && self.is_resident();
         let steps = if let Some(checkpoint) = &message.checkpoint {
             checkpoint
                 .team
@@ -7064,6 +7259,14 @@ impl Session<'_> {
                 "You are the development lead for this new Orochi project session. Orochi Brain handed over the brief below. Start development in this checkout. Give the agents already seated concrete assignments. Dispatch independent implementation steps together with set_plan.dispatch or start_team (queue=true). Use list_roles and start_agent for independent verification when needed. Use set_plan when available. Follow the project's permissions and worktree settings, integrate the team's work, verify the result, and report what actually ran and any blockers.\n\n{task}"
             );
         }
+        if own_session
+            && phase.is_none()
+            && charge.is_none()
+            && message.origin != Some("routine")
+            && let Some(kept) = self.standing()
+        {
+            task = format!("{kept}\n{task}");
+        }
         if let Some(pending) = self.conversation.pending.take() {
             task = format!("{pending}\n\n{task}");
         }
@@ -7213,9 +7416,22 @@ impl Session<'_> {
         }
         // Include the current roles even when resuming a session: settings can change between turns.
         if let Some(charge) = &charge {
+            let (learn, learning) = background::Learn::open(
+                self.data,
+                &self.config,
+                self.store,
+                self.root,
+                None,
+                true,
+                &profile.task_type,
+                None,
+            )
+            .unzip();
+            self.charge_learn = learn;
             task = format!(
-                "You are `{}`, a member of this conversation. The user's request below was given to you directly, not through the agent leading the conversation: do it yourself, in the user's own checkout, and answer the user, who reads your final reply in the conversation under your name. The lead is told what you did; do not report to it or wait for it.\n\n{task}",
-                charge.name
+                "You are `{}`, a member of this conversation. The user's request below was given to you directly, not through the agent leading the conversation: do it yourself, in the user's own checkout, and answer the user, who reads your final reply in the conversation under your name. The lead is told what you did; do not report to it or wait for it.\n\n{}{task}",
+                charge.name,
+                learning.unwrap_or_default()
             );
         } else if own_session
             && (self.config.manager.drive == "lead" || !self.config.org.roles.is_empty())
@@ -7233,6 +7449,45 @@ impl Session<'_> {
                 "{}{record}\n\nThe user's request:\n{task}",
                 crate::org::lead_brief(&self.config.org)
             );
+        }
+        // What the team worked out is the lead's to read before it divides the work, and to
+        // put right once the team has reported.
+        if charge.is_none() && own_session && !guest {
+            // Orochi Brain's team is the projects it hands work to: its ways are about the
+            // brief, filed under one kind, and come up when a result is back.
+            let resident = self.is_resident();
+            let result = resident && message.origin == Some(crate::activity::assignments::ORIGIN);
+            if !message.from_helpers && is_request(message.origin) {
+                self.team_learn = None;
+            }
+            let fresh_note = self.team_learn.is_none();
+            if fresh_note && (message.from_helpers || result || is_request(message.origin)) {
+                let (learn, shown) = background::Learn::open_team(
+                    self.data,
+                    &self.config,
+                    self.store,
+                    self.root,
+                    if resident {
+                        background::HANDOVER
+                    } else {
+                        &profile.task_type
+                    },
+                    None,
+                )
+                .unzip();
+                self.team_learn = learn;
+                if let Some(shown) = shown.filter(|s| !s.is_empty()) {
+                    task = format!("{shown}{task}");
+                }
+            }
+            if result && self.team_learn.is_some() {
+                task = format!("{}\n\n{task}", background::HANDING);
+            } else if message.from_helpers && self.team_learn.is_some() {
+                task = format!("{}\n\n{task}", background::TEAM);
+            }
+            if from_brain(message.origin) {
+                task = format!("{}\n\n{task}", background::HANDED);
+            }
         }
         // First, not last. Appending it changes what a prompt ends with, which several tests
         // pin for their own reasons; and a small model told at the end to match the user's
@@ -8046,6 +8301,8 @@ impl Session<'_> {
             screen.interject(line);
         }
         let verified = screen.verified;
+        let (judged, outside) = (screen.judged, screen.outside);
+        let own_agents = screen.delegated;
         screen.done();
         sync_pane(screen.view, helpers, results);
         // A helper's question outlives the turn, and is put back after the turn's end: the end
@@ -8122,6 +8379,102 @@ impl Session<'_> {
         }
         let answered =
             matches!(result, Ok(0 | 1)) && turn.interruption.is_none() && !reply.is_empty();
+        // A member given the turn builds its role's way of working as any member does, and
+        // here real checks say how the work went.
+        if let Some(learn) = self.charge_learn.take()
+            && let Some(charge) = self.charge.as_ref().filter(|_| phase.is_none())
+        {
+            reply = learn.close(
+                &reply,
+                background::Went {
+                    name: &charge.name,
+                    route: None,
+                    ended: if answered {
+                        "finished"
+                    } else if turn.interruption.is_some() {
+                        "stopped"
+                    } else {
+                        "failed"
+                    },
+                    checks: judged,
+                    untrusted: outside,
+                    settled: true,
+                },
+            );
+        }
+        // The team's own way of working is the lead's to write once the team has reported,
+        // and is judged by how the whole came out.
+        // A lead that waited for its members inside its own turn took their reports as tool
+        // answers, and no turn hands them back (a real lead did exactly that, 2026-12-30).
+        let took = self.results.iter().any(|f| f.merge_receipt.is_some());
+        // Orochi Brain's team is the projects: its way of handing over is judged by how the
+        // hand-overs it was just told of came out.
+        let handed = (self.is_resident()
+            && message.origin == Some(crate::activity::assignments::ORIGIN))
+        .then(|| {
+            self.recorded.as_ref().and_then(|recorded| {
+                let thread = recorded.thread.as_deref()?;
+                recorded.store().told_outcome(thread)
+            })
+        });
+        // What the team of a project says Brain's hand-over lacked goes with the hand-over.
+        if phase.is_none() && self.charge.is_none() && reply.contains("<need>") {
+            let (rest, needs) = crate::memory::split_needs(&reply);
+            if let (Some(need), Some(recorded)) = (needs.first(), &self.recorded)
+                && let Some(thread) = recorded.thread.as_deref()
+                && crate::memory::unsafe_step(need).is_none()
+            {
+                let _ = recorded.store().assignment_need(thread, need);
+            }
+            reply = rest;
+        }
+        // A lead that divided the work among its own CLI's sub-agents has no member to learn
+        // from; what it says of dividing is still the team's.
+        if (message.from_helpers || took || handed.is_some() || own_agents)
+            && phase.is_none()
+            && self.charge.is_none()
+            && let Some(learn) = &self.team_learn
+        {
+            let settled = handed.is_some() || !self.team_busy(true);
+            let judged = handed.map_or(judged, |outcome| outcome);
+            reply = learn.close(
+                &reply,
+                background::Went {
+                    name: crate::memory::TEAM,
+                    route: None,
+                    ended: if answered {
+                        "finished"
+                    } else if turn.interruption.is_some() {
+                        "stopped"
+                    } else {
+                        "failed"
+                    },
+                    checks: judged,
+                    untrusted: outside,
+                    settled,
+                },
+            );
+            if settled {
+                if handed.is_none() {
+                    learn.composed(&self.hired, answered && judged != Some(false));
+                }
+                self.team_learn = None;
+            }
+        }
+        self.keep_playbook();
+        // What Brain wrote as the person's policy is taken only from a turn they began.
+        if self.is_resident()
+            && let Some(recorded) = &self.recorded
+            && let Some(thread) = recorded.thread.as_deref()
+            && let Ok(Some(resident)) = recorded.store().resident_for(thread)
+            && let Err(error) = crate::resident::settle_policy(
+                self.data,
+                Path::new(&resident.home),
+                message.origin.is_none(),
+            )
+        {
+            tracing::warn!(%error, "the policy file was not settled");
+        }
         if answered && let Some(charge) = self.charge.as_mut().filter(|_| phase.is_none()) {
             charge.said = Some(reply.clone());
         }
@@ -9366,6 +9719,22 @@ fn grant<'a>(
         let write = (!unattended || !read_only && routine_reach(recorded, &env.config) != "read")
             && if named { hired.writes } else { request.write };
         let batch = group;
+        // Brain's folder is no project: work in one is handed to its team, never started here.
+        // Measured 2026-12-31: a real Brain asked for writers three times, was refused for
+        // want of a repository, and wrote both projects' files itself.
+        if write
+            && sub.is_none()
+            && recorded.is_some_and(|r| {
+                r.thread
+                    .as_ref()
+                    .is_some_and(|t| matches!(r.store().resident_for(t), Ok(Some(_))))
+            })
+        {
+            refuse(
+                "Orochi Brain starts no writers: a project's work is its team's. Hand it over with orochi_action (action assign, the project's id from orochi_workspace, the work as brief; after names an earlier hand-over it must wait for), and never write a project's files yourself",
+            );
+            continue;
+        }
         if batch.is_some() && (unattended || by_user || !write || paths.is_empty()) {
             refuse(
                 "start_team requires a writing role, isolated worktrees and an interactive development request",
@@ -10180,26 +10549,54 @@ fn decide_request<'a>(
                     &store,
                     &text("query"),
                     request.payload["include_hidden"].as_bool().unwrap_or(false),
-                ),
+                )
+                .map(|mut found| {
+                    // How each project's team stands, so work is handed to it as it works.
+                    if let Some(memory) = crate::memory::Memory::open(env.data, &env.config.memory)
+                    {
+                        for project in found["projects"].as_array_mut().into_iter().flatten() {
+                            let team = project["directory"]
+                                .as_str()
+                                .map(Path::new)
+                                .filter(|root| root.is_dir())
+                                .and_then(|root| {
+                                    crate::memory::Memory::place_of(env.store, root).ok()
+                                })
+                                .and_then(|place| memory.standing_of(&place, crate::types::now()));
+                            if let Some(team) = team {
+                                project["team"] = team;
+                            }
+                        }
+                    }
+                    found
+                }),
                 "orochi_conversation" => crate::brain::inspect(&store, &text("thread")),
                 _ => (|| -> Result<Value> {
+                    let turn = recorded
+                        .turn
+                        .as_deref()
+                        .ok_or_else(|| anyhow::anyhow!("No user turn is active"))?;
+                    let action: crate::brain::Action =
+                        serde_json::from_value(request.payload.clone())?;
+                    // Told how work it handed over ended, Brain may give that same
+                    // conversation what comes next; anything else is the person's to ask for.
                     anyhow::ensure!(
-                        by_person,
-                        "Workspace changes need a direct request from the user"
+                        by_person
+                            || (store.turn_is(turn, crate::activity::assignments::ORIGIN)?
+                                && action.continues().is_some_and(|target| {
+                                    store.assigned_before(thread, target).unwrap_or(false)
+                                })),
+                        "Workspace changes need a direct request from the user; without one you can only give more work to a conversation you already handed work to"
                     );
                     anyhow::ensure!(
                         !matches!(env.permission, PermissionMode::Deny),
                         "Workspace changes are disabled in this conversation"
                     );
-                    let turn = recorded
-                        .turn
-                        .as_deref()
-                        .ok_or_else(|| anyhow::anyhow!("No user turn is active"))?;
                     crate::brain::request(
                         &store,
                         thread,
                         turn,
-                        serde_json::from_value(request.payload.clone())?,
+                        action,
                         matches!(env.permission, PermissionMode::Ask),
                     )
                 })(),
@@ -10289,6 +10686,64 @@ fn decide_request<'a>(
                 None => (*env.config).clone(),
             };
             answer(json!({"roles": crate::org::roles(&config.org)}));
+        }
+        "ask_department" => {
+            let (Some(recorded), Some(thread)) = (recorded, &thread) else {
+                refuse("This conversation is not recorded, so there is nobody to ask");
+                return;
+            };
+            let Some(path) = env.config_path.clone() else {
+                refuse("there is no user configuration in this conversation");
+                return;
+            };
+            let store = recorded.store();
+            let brain = store
+                .residents()
+                .ok()
+                .and_then(|all| all.into_iter().find(|r| !r.paused));
+            let Some(brain) = brain.filter(|_| env.config.residents.escalate) else {
+                refuse(
+                    "There is no Orochi Brain to ask here. Say what you assumed about the other project, or mention @you.",
+                );
+                return;
+            };
+            if brain.thread_id == *thread {
+                refuse("You are Orochi Brain: look with orochi_workspace and orochi_conversation");
+                return;
+            }
+            let from: Result<(String, String), _> = store.connection().query_row(
+                "SELECT p.name, t.title FROM threads t JOIN projects p ON p.id=t.project_id
+                 WHERE t.id=?1",
+                [thread],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            );
+            let Ok((project, title)) = from else {
+                refuse("This conversation has no project");
+                return;
+            };
+            drop(store);
+            match feed.mailbox.claim_catalog(&request.id) {
+                Ok(true) => {}
+                Ok(false) => return,
+                Err(error) => {
+                    refuse(&format!("{error:#}"));
+                    return;
+                }
+            }
+            let job = follow::Across {
+                id: request.id.clone(),
+                data: env.data.to_owned(),
+                mailbox: env.config.mailbox.clone(),
+                config_path: path,
+                brain: brain.thread_id,
+                wait: env.config.residents.escalate_secs,
+                from: format!(
+                    "the team of the project {project}, conversation \"{title}\" ({thread})"
+                ),
+                about: text("project"),
+                question: text("question"),
+            };
+            std::thread::spawn(move || job.run());
         }
         "list_extensions" => {
             // What is in the file now, which this turn's own additions have already changed.
@@ -10925,6 +11380,12 @@ fn settle<'a>(
     match done {
         manager::Done::Trial { trial, resolve } => {
             record(&trial);
+            if let Some(passed) = manager::verdict(&trial)
+                && let Some(memory) = crate::memory::Memory::open(env.data, &env.config.memory)
+                && let Ok(place) = memory.place(env.store, env.root)
+            {
+                memory.verdict(&place, &trial.workspace, passed, now());
+            }
             let summary = manager::summary(&trial);
             lines.push(view.paint(MUTED, &format!("  ⎿ merge trial · {summary}")));
             let fresh = background
@@ -11170,6 +11631,7 @@ fn finish(
             };
             if let Some(finished) = delivered.as_deref() {
                 result["report"] = json!(background::completion(std::slice::from_ref(finished)));
+                result["team"] = json!(background::TEAM);
             }
             // `started` is the one positive state the request table allows (its CHECK
             // predates closing); for a finish it reads as closed, and the result rides in
@@ -12629,6 +13091,12 @@ struct Screen<'v> {
     failures: usize,
     /// The last attempt passed real checks.
     verified: bool,
+    /// What real checks said of the last attempt they judged.
+    judged: Option<bool>,
+    /// The turn read text nobody in this place wrote (a fetch, a search, a browser).
+    outside: bool,
+    /// The agent gave work to a sub-agent of its own CLI, which Orochi knows only as a tool call.
+    delegated: bool,
     // Agent text streams raw, then each finished row is redrawn with markdown styling.
     in_text: bool,
     first_row: bool,
@@ -12723,6 +13191,9 @@ impl<'v> Screen<'v> {
             denied: false,
             failures: 0,
             verified: false,
+            judged: None,
+            outside: false,
+            delegated: false,
             in_text: false,
             first_row: false,
             partial: String::new(),
@@ -13045,7 +13516,10 @@ impl<'v> Screen<'v> {
             }
             // A terminal draws no pictures; the file is kept for the window to show.
             Progress::Named(_) => {}
-            Progress::Tool(update) => self.tool(*update),
+            Progress::Tool(update) => {
+                self.outside |= background::reads_outside(&update);
+                self.tool(*update)
+            }
             Progress::Plan(entries) => self.show_plan(entries),
             Progress::Route {
                 agent,
@@ -13134,6 +13608,11 @@ impl<'v> Screen<'v> {
         if outcome != Outcome::PartialSuccess {
             self.verified = outcome == Outcome::Success;
         }
+        if outcome == Outcome::Success {
+            self.judged = Some(true);
+        } else if outcome == Outcome::Failure && checks.iter().any(|c| c.failed()) {
+            self.judged = Some(false);
+        }
         let names = |passed: bool| {
             checks
                 .iter()
@@ -13183,6 +13662,7 @@ impl<'v> Screen<'v> {
         // moment it starts rather than from its first call.
         if update.subagent {
             state.subagent = true;
+            self.delegated = true;
         }
         if update.detail.is_some() {
             state.detail = update.detail;

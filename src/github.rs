@@ -10,6 +10,7 @@
 //! agent, it says so above the text, and it is a draft the person sends, never sent for them.
 
 pub mod templates;
+pub mod watch;
 
 use crate::context::git;
 use anyhow::{Context, Result, bail, ensure};

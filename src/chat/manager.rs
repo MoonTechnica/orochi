@@ -1215,3 +1215,18 @@ fn git(root: &Path, args: &[&str]) -> Option<String> {
         .success()
         .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
+
+/// What the project's checks said of a member's work, merged cleanly into the tree as it is:
+/// the verdict its role's ways of working are judged by. A conflict, or a trial no real check
+/// ran in, says nothing of it.
+pub fn verdict(trial: &Trial) -> Option<bool> {
+    if trial.state != State::Clean {
+        return None;
+    }
+    let mut real = trial.checks.iter().filter(|c| !c.name.starts_with("git_"));
+    if real.clone().any(|c| c.failed()) {
+        Some(false)
+    } else {
+        real.any(|c| c.passed).then_some(true)
+    }
+}

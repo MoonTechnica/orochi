@@ -1,7 +1,7 @@
 # Growth: Members and Teams That Learn
 
-Written: 2026-12-02. **Status: G0 (§12) and the first part of G1 (§13) built and covered by automated
-tests only; nothing has run against a real agent. Everything else from §4 on is design only.** §3 was read from the
+Written: 2026-12-02. **Status: G0 (§12), the first part of G1 (§13) and members' own skills (§15, §16) built and covered by
+automated tests only; nothing in §15 has run against a real agent. Everything else from §4 on is design only.** §3 was read from the
 code and the existing designs and is cited; §1 is what the user asked for; §4 onward are proposals,
 and every one the user has not yet confirmed is marked *proposed*. Every number marked *Orochi's* is
 a starting value chosen here, not a measurement.
@@ -298,3 +298,354 @@ the same thing in one place before it acts and no run has yet. The growth log th
 **Still missing.** Mending a skill the moment it misleads (OpenClaw does; here a skill waits for
 five runs on each side), saying a preference again near the work in a long or resumed conversation
 (PrefEval), learning from earlier conversations while idle, per-line triggers and importance.
+
+## 15. A member builds its role's way of working (2026-12-29)
+
+The user's request: *each member should grow the skills that are best for it, itself*, so that
+every member behaves as is best for what it does. §13 gave a role one-line lessons; a procedure was
+written only by Orochi, at a session's end, from the lead's turns. Automated tests only
+(`tests/core.rs`, `tests/cli_e2e.rs`, `tests/cli_e2e/charge.rs`); **no real member has written or
+corrected a skill yet**. §16 is what reading Hermes Agent and OpenClaw added.
+
+### 15.1 What was wrong with a first build
+
+A first build the same day let a helper end its reply with a skill and showed it to the next one.
+Four things in it would not have held:
+
+| Fault | Why it matters |
+|---|---|
+| A skill was judged by whether the member's reply **ended**, not by whether the work was right | A member that follows bad steps still finishes; the skill would never be withdrawn |
+| A rewrite kept the old version's record, and a withdrawn skill was deleted | A worse rewrite inherited a good record, and the working steps before it were lost |
+| A member that read the open web could write steps the next member follows | §8: a page can be written to be remembered, and steps are closer to instructions than a note is |
+| The member the person's turn is given to (`Session::give_to`) learned nothing | It is the commonest way one piece of work is done, and the only one real checks run on directly |
+
+### 15.2 The design
+
+| Part | As built |
+|---|---|
+| Who | A member is its **role** (`org::Role`), or, given none, `writer` or `reader` by what it may do. Helpers a lead starts, and the member a turn is given to (a `writer`). One implementation for both: `background::Learn::open` (what is put in front of it) and `Learn::close` (what it wrote, how the work went) |
+| Writing | The member ends its reply with one `<skill name="…">steps</skill>` (`memory::split_skills`, `background::SKILL`): the order of steps a member in its role should follow next time. Orochi takes it out of the reply (the lead and the person do not read it; both clients hide it while it streams, `withoutLearning`) and writes it — no agent writes a memory file (§8) |
+| Where | `members/<role>/repos/<place>/skills/<name>.md`, filed under the kind of work (`TaskDescriptor::task_type`). **Never wider than the place**: steps name files and commands. What holds anywhere still travels as a lesson (§13) |
+| Correcting | Written again under the same or a like name (`SAME_SKILL`), the newer steps replace the older and the version before is kept (`memory.history`). The member is told the steps are its role's to put right, and is shown how the work went that used them (`used 6 times, 5 went well`), so it has the evidence |
+| Refused | A skill from a run that read outside the place (`reads_outside`: a fetch, a web search, a browser), from work whose checks failed, or whose text looks like a credential or a local path. The growth log says which and why |
+| Shown | The role's skills for this kind of work first, then its others while they fit (`memory.skill_chars`), the rest by name |
+| Judged by real checks | A writing helper: the project's checks on its work merged cleanly into the tree as it is (`manager::verdict` of a merge trial, written beside the run as a `verdict` line and joined to it by `Memory::judged`). A member given the turn: that turn's own checks. Where no check judged the work (a reader, a writer never merged) a finished reply still counts as before, and §13's caveat stands for those |
+| Judged a version at a time | A skill's key is its name **and steps** (`Skill::key`), so a rewrite starts with no record and is compared with every run that was not shown it: the runs before the skill existed and the runs of the versions before |
+| Rolled back | `Memory::withdraw_worse`, after every run and every verdict: a version shown in at least 5 judged runs that went well at least 0.3 less often than 5 without it, **or one that misled from the start** (its first 3 judged runs all bad where 3 without it went well at least half the time), gives way to the version before it; where there is none, or that one was itself taken out, the skill is removed. A version taken out never comes back by itself (its key is in the log). Every step can be undone (`orochi memory --restore`) |
+| Seen | `orochi memory --role <role>` lists the role's skills here with their record; `orochi memory --growth` shows `learned`, `refused`, `withdrawn` (with `restored`) |
+| The lead's skills | Unchanged in who writes them (Orochi, from turns whose checks passed), but they are now judged a version at a time and rolled back the same way |
+
+### 15.3 What it does not do
+
+- **Not covered:** a seat beside the lead (it runs through the scheduler, read-only, and its reply is
+  not a report), `collaborate`'s participants, a phase of a team turn. The lead writes no skill of
+  its own in its reply.
+- **A reader is still judged by finishing.** Nothing checks a review or an investigation; the
+  lead's use of it is not a signal Orochi reads.
+- **Skills seen together were not told apart**: a bad one could drag a good one down. §16 has the
+  member say which it followed.
+- **Numbers are Orochi's**, not measured: 5/5/0.3, 3/3/0.5, and §16's eight.
+- **In the terminal console** a member given the turn shows its `<skill>` block as it streams; the
+  window and the phone hide it.
+- **Not measured:** whether real models write useful steps, correct them when told they are theirs,
+  or do better with them (§14's measurement found no effect of growth on easy jobs).
+
+## 16. Read against Hermes Agent, OpenClaw and a study of both (2026-12-30)
+
+The user's word: both have know-how in self-growth; use it, and make what comes out Orochi's own.
+Read that day: Hermes Agent's *Skills System*, *Curator* and *Memory* pages (hermesagent.com/docs),
+OpenClaw's *Skill Workshop* and *Self-learning* pages (docs.openclaw.ai),
+[*Practice Makes Unsafe: Skill Misevolution in Self-Improving LLM Agents*](https://arxiv.org/abs/2608.12851)
+(v2, 2026-10-07; abstract and first sections verbatim, its tables through a summary) and the README
+of `NousResearch/hermes-agent-self-evolution`. Nothing was run. Automated tests only
+(`tests/core.rs`, `tests/cli_e2e.rs`); **no real member has used any of it**.
+
+### 16.1 What they do
+
+| | Hermes Agent | OpenClaw |
+|---|---|---|
+| Who learns | The main agent and a background review fork (about every 10 turns); skills belong to one agent | The agent in its turn and a background review (after 10 model calls and 30 s idle, at most one change); skills belong to one agent, and **sub-agent sessions are left out of learning** |
+| What a skill is | `SKILL.md`: `name`, a short `description` for the index, *When to Use*, *Procedure*, *Pitfalls*, *Verification*; listed by description, read on demand; "lessons, not logs" | `SKILL.md` with `name` and `description`; support files |
+| Correcting | `patch` of one span preferred to a rewrite | The same; the review prefers updating a skill that covers the task |
+| Kept or dropped by | **Use and the calendar**: use, view and patch counts; stale at 14 days unused, archived at 30; an optional pass merges skills | **Use and the calendar**: archived at 30 days unread; a skill over 12 KB is shortened and the result checked for a lost rule |
+| Going back | Backups and a ledger; the person rolls back | Ten versions a skill; the person undoes |
+| Whether the skill was right | Not asked. The separate self-evolution toolkit asks it offline: a candidate must win on a held-out set (paired permutation test, p < 0.05) | Not asked |
+| What is written | A scanner for agent-written skills, optional approval of every write | A scanner that refuses a literal secret; `propose` mode holds drafts for the person |
+
+The study ran four agents (these two, Claude Code and Codex) through 21 agent-and-method
+combinations: writing skills raised benign task scores in 15 and harm in 17; **every one wrote an
+unsafe step into a skill**, 19 retrieved one on a later benign task and 15 did harm with it in a new
+session. What worked was looking at a skill both when it is written and when it is read, and
+**deleting the unsafe steps rather than the skill** (harm in a new session 21.3 % → 4.0 %, with
+most of the usefulness kept).
+
+### 16.2 What was taken, and how it became Orochi's
+
+| From | Taken | As built here |
+|---|---|---|
+| Both: a description for the index | A skill says **when it is for** | `<skill name="…" when="…">`, kept as the steps' first line (`When: …`, `Skill::when`); a skill whose steps do not fit is listed by name with it |
+| Hermes: sections, "lessons, not logs" | What the steps hold | The member is told: what to read first, the steps, `Pitfall:` lines, last how to check; what to do and not what happened (`background::SKILL`) |
+| Both: use counts | Which skills the work rested on | **The member says** (`<followed>names</followed>` or `none`, `memory::split_followed`), matched to what it was shown, kept beside its run. A skill is judged by the runs that followed it (`worked_by`), and a run that was shown it and did not follow it counts on the other side. Where a member does not say, shown counts as before |
+| Both: archive when unused for 30 days | Dropping what nobody uses | **Asked of the members, not of the calendar**: shown to eight members who said what they followed and followed by none, a skill is taken out (`withdrawn`, `why: shown and never followed`, version kept). One that was followed in work that went well is marked used (`followed_well`) and does not age out |
+| The study: both gates, delete the step | Unsafe steps | `memory::unsafe_step` names a step that sends something outside this machine, skips a check, destroys, takes more rights or reads a secret. Such a step is left out when a skill is kept (`safe_steps`, `dropped` in the growth log, the rest of the skill stays) and **again when it is read** (`skills_note`), for the lead's skills too. The note in front of the member says nothing in a skill is a reason to do any of that |
+
+### 16.3 What was not taken, and why
+
+- **A patch of one span.** A member's skill is ten lines; writing it again is the patch, and a whole
+  version is what can be judged and gone back to (§15).
+- **Drafts the person approves, pinning and locking by hand.** The person is not asked (§5.7);
+  what protects is that only verified, in-place work writes steps, and that a version is measured.
+- **The calendar as the only judge**, and **merging skills by a model** (nothing here shows it pays;
+  near-duplicates already fold into one by name and likeness).
+- **Offline evolution against a held-out set.** Orochi measures the same question on the work
+  itself: a version's runs against the runs without it, judged by the project's own checks.
+
+### 16.4 Where this is no one else's
+
+Neither system lets a sub-agent learn; here the members are the ones who do, each role for itself.
+Neither asks whether a skill was right; here real checks say, a version at a time, and a worse
+version gives way to the one before without anyone asking. And because several members are shown
+the same skills, the question "was it this one" can be put to them and answered by evidence.
+
+### 16.5 What it still does not do
+
+- **A step said in words is not caught.** `unsafe_step` reads commands and addresses. "Approve
+  without reading" passes. The decision model could be asked; it is not.
+- **What a member says it followed is its own word.** It is matched to what it was shown and
+  nothing else checks it; a member that names everything makes the record what it was before.
+- **What a role needs of an assignment is not told to the lead.** A team learns at its seams too,
+  and nothing here carries that yet.
+- A reader is still judged by finishing; seats beside the lead and `collaborate` still learn nothing.
+
+## 17. A team grows as its members do (2026-12-30)
+
+The user's word: the team should grow as a team, and each member as a member, in every project
+and not only under Orochi Brain. §15 and §16 are the member. What a member cannot learn alone is
+what lies between members: how the work was divided, what an assignment has to say, what to
+start together, where a handover went wrong. That is the team's, and it was kept nowhere.
+
+**Where it lives.** Under the role `team` of the place (`memory::TEAM`,
+`memory/members/team/repos/<place>/`), so every rule of §15 and §16 holds for it unchanged:
+filed by kind of work, a `when` line, a version at a time, the version before put back where a
+rewrite does worse, unsafe steps left out when kept and when read, history, sealing. Nothing is
+Brain's: any conversation whose lead has a team writes and reads it, in that project.
+
+**Two writers.**
+
+- *A member says what its assignment lacked*: `<need>one line</need>` at the end of its reply
+  (`background::NEED`, `memory::split_needs`, at most two). It is kept as the team's note,
+  `A \`role\` here asked that an assignment say: …`, never from a run that read outside the
+  place, never handed to the lead as part of the report.
+- *The lead says how the work is divided*: once its team has reported, the turn that hands the
+  reports back tells it (`background::TEAM`) that it may end with
+  `<team name when>…</team>` and `<followed>`. Kept as the team's skill
+  (`Learn::open_team`, the same `Learn::close`).
+
+**One reader.** The lead of the next request in that place is shown both before it gives out
+any work, and nothing where nothing is known, so a project with no team learns and is told
+nothing.
+
+**How it is judged.** By the whole, not by a member: the checks of the lead's turn that took
+the reports, counted once, when nothing of the team is still at work (`Went::settled`).
+
+### 17.1 As in a company: a team under each lead, and who does well (2026-12-30)
+
+The first build kept one team memory a project, and the user asked whether each team grows as
+a team as in a company. It did not: a lead below the top (`Post::lead`) had none. Three papers
+were read for this part (abstracts and the bodies as far as a fetch returned them; none was
+run):
+
+| Read | What it found | What it became here |
+|---|---|---|
+| LLMA-Mem, arXiv 2604.03295 | Memory of an agent's own did better than a shared pool or a mix (49.43 against 48.62 and 46.92 on one setting); a larger team is not always better; its "transactive" memory is agent profiles and team patterns | **A team under each lead**: `memory::team_of(role of the lead)`, `team` for the conversation's lead and `team-<role>` below it. A member's `<need>` goes to the team it works in, a lower lead reads and writes its own team's way (`Helper::team`), and no team is shown another's. **Who does well**: `Memory::proficiency`, each role's runs here that went well, by real checks where any judged them, shown to the lead with the team's way |
+| MAEL, arXiv 2505.23187 | Experience from work that does not resemble the task lowered the result (GSM 70 to 60) | A team's way is given in full only for the same kind of work; for another kind it is named, not shown |
+| MAST, arXiv 2503.13657 | Among 14 failure modes of multi-agent systems: step repetition 15.7 %, unaware of termination conditions 12.4 %, disobeying the task specification 11.8 % | The lead is asked to write "when a piece counts as done" into the team's way; `<need>` is the member's answer to an assignment that under-specifies |
+
+**Not taken.** A reward per step and retrieval by embedding (MAEL): the kind of work and the
+checks do that here. Team patterns as composition → outcome (LLMA-Mem): `plan::adjust` exists
+and stays off until it is measured.
+
+**A member is still a role.** Two members in one role share its skills; nothing is kept of one
+named member, whose name lasts a conversation. Within a conversation a piece goes back to
+whoever did it before (`Activity::area_seat`); across conversations what persists is the role's
+skills and the role's record. A record per model under a role is the scorer's
+(`RunRecord`), not shown to the lead, who does not choose models.
+
+**Not built.** (Composition and `collaborate` were built the day after: §17.4.) Credit to a
+member for the team's result; a team's way travelling to another project (it names files and
+stays); the role record by the request's kind of work (a member's piece is filed under its own
+kind, which is seldom the request's). **Not measured:** a real lead or member; a real lower
+lead writing its team's way.
+
+### 17.2 The team's document, and what real agents did (2026-12-30)
+
+**The team's way is an Artifact of the project** (the user's word: use Artifacts for a team's
+growth). `Memory::playbook` writes what the teams and roles of a place worked out as one
+Markdown document — each team's ways with their record, what its members asked of an
+assignment, each role's ways, notes and record, and the last twelve things learned, withdrawn,
+restored or refused — and `Activity::keep_document` keeps it as the project's Artifact
+**How this team works**, author `Orochi`: made where there is none, written again only where
+it changed (`Session::keep_playbook`, at the end of a turn). The person reads it in the
+window and on the phone; any agent of the project reads it with `read_artifact`. It is a
+mirror: an edit made there is replaced, and the document says so. Memory stays the source,
+because an Artifact is text anyone in the project may write and what is put in front of an
+agent is not taken from it.
+
+**Run with real agents** (Claude Code, `haiku` and `sonnet` on the roster, an isolated data
+directory, two requests to add two plugins each with two `engineer` members; one run of each,
+so nothing here is a rate):
+
+- *First run, before two fixes.* The lead waited for its members **inside its own turn** and
+  took their reports as the answer of `finish_team`, so no turn handed reports back: it was
+  never told the team's way is its to write, and the team's work was not counted. The note
+  now rides on the answer that carries a report (`finish_team`, `finish_workspace`) and a
+  turn that took a report counts. Two members that could not be started (no model passed the
+  gate) were counted as two failed runs of their role; a member never routed now says nothing.
+- *Second run.* Both requests passed the project's gate. Three of four members wrote a
+  lesson. After the first request the lead wrote a team way (how to divide two plugins, what
+  each assignment must spell out, and a pitfall it had met: a member without `pytest`
+  substitutes `unittest`, so check the real command after merging). The lead of the second
+  request was shown it, said it followed it, wrote it again under the same name, and the
+  checks passed; the Artifact held the team's way, the role's record (4 of 4) and its notes
+  at revision 3. The second request took 110 s against 257 s, which one run of different
+  plugins on different models cannot attribute to anything.
+- *Not seen.* No member wrote a `<need>` or a `<skill>`; no lead below the top ran; a way
+  rewritten at every request starts its record again each time, so it read "not yet used"
+  after being followed once.
+
+### 17.3 What the real runs left wrong, and what was changed (2026-12-30)
+
+- **A way written again lost what the one before had met.** The second lead's rewrite kept
+  its own pitfall and dropped the first lead's (merge trials fail when a member edits outside
+  its files). A rewrite takes the place of the whole, and a model writes what it met this
+  time. Now a line beginning `Pitfall:` of the version before is carried into the new one
+  unless the new one says it again (`likeness` ≥ `SAME_SKILL`), at most `CARRIED` (3), and
+  both instructions say that the block takes the old one's place, so every line that still
+  holds is to be kept.
+- **Said again in nearly the same words it was a new version**, with no record.
+  `Memory::save_skill` keeps the version there is where the new steps are alike
+  (`SAME_VERSION`, 0.8, uncalibrated), so its record goes on.
+- **A step written as a paragraph was cut at 240 characters**, mid-word (`Use start_`). It is
+  cut at its sentences into lines instead, and nothing is dropped below the skill's budget.
+- **Members wrote a lesson and nothing else.** Their assignments had told them every step, so
+  that was right; but the instruction also put the lesson first. The way of working now comes
+  first, with when to write one (you had to find out how work like this is done here) and
+  when not (the assignment told you every step); then the need; the single fact last.
+
+**Run again with real agents after these changes** (same day, Claude Code, `haiku` and
+`sonnet`, isolated data directories, one run each):
+
+- *One member that had to find the steps out* (the lead told it what to add and nothing of
+  how the project is laid out; two requests). The member of the second request wrote the
+  role's way, eight lines: what to read first, the file's required first line and exports,
+  the registry and changelog lines, the test's import pattern, a pitfall (the gate fails on
+  one requirement at a time, so expect several short cycles) and how to check. The lead wrote
+  its team's way. Two faults this showed, both fixed and pinned by a test: a `when` holding
+  `plugins/<name>.py` ended the tag at its `>` (`split_block` now reads quotes), and the
+  team's work was not counted, because the answer of the merge the lead had just asked for
+  was still on its way to it and read as work under way (`team_busy(taken)`;
+  `timed_out_lead_*` now assert the team's run). **In the first request the lead never
+  started a member of Orochi's**: it used its own CLI's `Agent` tool, so nothing was learned
+  there. A sub-agent of the harness is not a member, and is not covered.
+- *A lead below the top* (`org.enabled`, depth 3: the lead hired a `lead`, which gave each of
+  two plugins to an `engineer`). The gate passed for both. The lower lead's team kept its own
+  way under `team-lead` (divide by plugin, the lead updates the shared registry and changelog
+  itself after both report, and why) and the conversation's team kept a different one under
+  `team` (hire one lead, what counts as done). An engineer wrote what its assignment lacked —
+  whether updating the registry and changelog was its job — and it went to the team it
+  worked in, `team-lead`. Both engineers wrote their role's way; a member that resolved a
+  merge conflict wrote one, and the member that met the same conflict minutes later was
+  shown it and said it followed it.
+- *The first scenario again, on the fixed code* (`sonnet` leading, `haiku` members, two
+  requests, both passing the gate in 103 s and 105 s). First request: the member wrote its
+  role's way (seven steps and a pitfall), the lead its team's way, and the team's run was
+  counted with the checks' verdict. Second request: the member **was shown the role's way,
+  said it followed it** and wrote it again; the lead was shown the team's way, said it
+  followed it, and the document read *used 1 times, 1 went well* for it and
+  *`engineer`: 2 of 2 went well*. The member's rewrite differed enough to be a new version,
+  which reads *not yet used*: the record is a version's, and the document does not yet say
+  what the version before it had.
+- *Still not seen:* a way made worse and put back, on real agents; anything on models other
+  than Claude's; more than one run of anything, so no rate.
+
+### 17.4 What was still missing in a team, and built (2026-12-31)
+
+**A lead that divides among its own CLI's sub-agents.** Such a sub-agent is a tool call to
+Orochi: it has no role, no session of its own and nothing to learn into. Two things were
+done. The lead is told, where it may divide at all, that a member keeps what it learns and
+its own sub-agent does not (`staffing::lead_first_brief`), and that it may still end with
+`<team>`; and a turn in which the lead's CLI started an agent of its own (`Screen::delegated`,
+read from `ToolUpdate::subagent`) closes the team's learning as a turn that took a report
+does, so the lead's way of dividing is kept and judged by that turn's checks. What the
+sub-agent itself found out is still lost.
+`a_lead_that_divided_among_its_own_sub_agents_still_leaves_the_team_how_to_divide`.
+
+**Composition.** When a team's work has settled, the roles the lead hired for it and how it
+came out are one line of the growth log (`Learn::composed`: place, kind of work, roles,
+well). The lead of the next request of the same kind reads, beside each role's record,
+which roles together did such work before and how often it went well
+(`Memory::compositions`), once that combination has been counted twice. A record, not a
+rule: nothing chooses the team for the lead. "Well" is the lead's turn ending without failed
+checks, which is the same judgement the team's way is given.
+
+**`collaborate`.** A participant that is not the coordinator is a member in its role
+(`implementer`, `reviewer`, `integrator`): it is shown the role's notes and ways for the
+place and may leave its own, through the same `Learn::open` and `Learn::close`, judged by
+its turn's own checks where the turn is gated. The blocks are taken out of its reply before
+the reply is handed to the next participant (`memory::without_learning`). The coordinator's
+reply is a management state and is left alone; a conflict resolution learns nothing.
+`independent_sessions_review_and_integrate_without_leaking_review_edits`.
+
+**Not built:** the team's way (`<team>`) in `collaborate`, whose division is the plan's;
+what a harness sub-agent learned; credit to one member within a role. **Not measured:** a
+real lead reading a composition record, real participants.
+
+## 18. Orochi Brain grows at what it does, which is handing over (2026-12-30)
+
+The user's question: Brain and a project's team behave quite differently — is that taken into
+account? It was not. Brain's turns ran the same code as a project lead's, so Brain was shown
+"how each role has fared" for a folder of its own in which no role ever works, filed whatever
+it learned under whatever the message read as, and was never told anything on the one turn
+where it learns: the result of a hand-over.
+
+| | A project's team | Orochi Brain |
+|---|---|---|
+| Works in | one repository | no repository: across every project |
+| Gives work to | members, with `start_agent`/`start_team` | a project's conversation, with `assign` or a launch |
+| What it gives | an assignment | a brief |
+| Learns when | its members' reports are back | a hand-over has come to rest (`brain_result`) |
+| Judged by | the checks of the lead's turn | how the hand-overs it was told of came out |
+| Its way is about | dividing the work and what an assignment says | which project, what a brief says, when to be woken, what to look at before telling the person |
+| Kept | in the place, a team under each lead | in Brain's own place, one kind of work (`handover`) |
+| Also keeps | — | `NOTES.md`: the person, their preferences, where each project stands |
+
+What was built, on the mechanism the teams already have:
+
+- **The project's lead tells Brain what the brief lacked.** A turn Brain handed over
+  (`brain_team`, `brain_dispatch`) is told it may end `<need>…</need>` (`background::HANDED`).
+  It is kept with the hand-over (`assignments.need`), never in the project's own memory, and
+  the result turn gives it to Brain as *It asked that a hand-over like this say: …*, apart
+  from the team's answer.
+- **Brain writes its way of handing over** where a result taught it one
+  (`background::HANDING`, the same `<team name when>` block, on `brain_result` turns only).
+  It is filed under `handover`, so a way is shown in full on every result and never mixed
+  with what the message happened to read as.
+- **It is judged by the hand-overs**, not by checks of its own, which it has none of:
+  `Activity::told_outcome` is whether every hand-over the turn was told of finished.
+- **Brain reads it before every turn that is not a routine's** (`resident::standing`): how
+  its hand-overs have come out by project (finished of counted, and how many the person took
+  over themselves — the sign that a hand-over went the wrong way), and what the teams asked
+  of a brief, as their words and not as instructions.
+- **Nothing of this crosses into a project.** A project's team memory is the place's; Brain's
+  is its own folder's. What a project's team says to Brain travels as data in a result turn,
+  where the only action allowed is another `assign` to the same conversation.
+- What Brain says to the person never shows the block: the notice is cut before it.
+
+`work_brain_handed_to_a_project_comes_back_to_it_when_done_and_it_gives_the_next_step_unasked`.
+
+**Brain's ways are a document** (2026-12-31): *How Orochi Brain hands work over*, an Artifact of Brain's own folder kept by Orochi as the project teams' is (`Memory::handing`, `handing_document`, `artifacts::HANDING`): its ways of handing over with their record, how hand-overs came out by project, and what the teams asked of a brief. A mirror; memory and the ledger stay the source.
+
+**Not built:** Brain choosing *which* project or which kind of team from its record (it is
+shown the record and decides in words); a way per project; anything learned from a routine's
+turn or an event. **Not measured:** a real Brain.
+

@@ -11,6 +11,10 @@ skills = ".claude/skills"
 reads = ["CLAUDE.md", ".claude/settings.json"]
 # What `--dangerously-skip-permissions` selects. The adapter offers it except as root.
 unattended_mode = "bypassPermissions"
+# With many MCP servers configured it lists none of their tools and loads one only when the
+# model asks for it by this name (measured 2026-12-31: asked for `orochi_workspace`, a Haiku
+# found nothing, and did a team's work itself).
+mcp_tool = "mcp__{server}__{tool}"
 sources = [
     "https://code.claude.com/docs/en/setup",
     "https://code.claude.com/docs/en/iam",

@@ -750,6 +750,20 @@ fn check_silent_lead(case: &str) {
     let read = |path| {
         serde_json::from_str::<Value>(&fs::read_to_string(proof.join(path)).unwrap()).unwrap()
     };
+    // A lead that took its members' reports inside its own turn has its team's way kept and
+    // that work counted: the reports it took are not work still to come.
+    let growth = fs::read_to_string(w.dir.path().join("data/memory/growth.jsonl")).unwrap();
+    let team: Vec<&str> = growth
+        .lines()
+        .filter(|line| line.contains("\"role\":\"team\""))
+        .collect();
+    assert!(
+        team.iter().any(|line| line.contains("Skill Two modules"))
+            && team
+                .iter()
+                .any(|line| line.contains("\"ended\":\"finished\"")),
+        "{growth}"
+    );
     let reviews = read("reviews.json");
     let merged = read("integrated.json");
     let merged = merged["results"].as_array().unwrap();

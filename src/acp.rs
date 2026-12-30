@@ -2289,9 +2289,24 @@ impl Client {
         self.peer.as_ref().map(|peer| peer.id.as_str())
     }
     pub fn peer_note(&self) -> Option<String> {
-        self.peer
+        let mut note = self
+            .peer
             .as_ref()
-            .and_then(|peer| crate::mailbox::prompt_note_with_limits(peer, &self.mcp_limits))
+            .and_then(|peer| crate::mailbox::prompt_note_with_limits(peer, &self.mcp_limits))?;
+        // A CLI that holds MCP tools back loads one only by the name it gives it.
+        if let Some(spelled) = crate::harness::of(&self.config).and_then(|h| h.mcp_tool.clone()) {
+            let named = |tool: &str| {
+                spelled
+                    .replace("{server}", crate::mailbox::SERVER_NAME)
+                    .replace("{tool}", tool)
+            };
+            note.push_str(&format!(
+                " Here a tool named above is `{}`, so list_peers is `{}`. A tool that is not in your tool list is held back, not missing: load it by that full name, and never do without it or do another's work in its place.",
+                named("<tool>"),
+                named("list_peers")
+            ));
+        }
+        Some(note)
     }
     /// Joins the mailbox as this session and tells other agents what it is running.
     pub fn announce_route(&mut self, agent: &str, model: &str) {

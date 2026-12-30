@@ -880,6 +880,31 @@ async fn attempt(
         {
             task_prompt = format!("{note}\n\n{task_prompt}");
         }
+        // A participant is a member in its role: it reads what the role worked out in this
+        // place and may leave its own. The coordinator's reply is a management state.
+        let learn = match participant.role {
+            Role::Coordinator => None,
+            _ if turn.kind == TurnKind::Resolution => None,
+            role => crate::chat::Learn::open(
+                store.data_dir(),
+                config,
+                store,
+                &report.root,
+                Some(match role {
+                    Role::Reviewer => "reviewer",
+                    Role::Integrator => "integrator",
+                    _ => "implementer",
+                }),
+                !read_only,
+                &descriptor.task_type,
+                None,
+            ),
+        };
+        let learn = learn.map(|(learn, shown)| {
+            task_prompt = format!("{shown}{task_prompt}");
+            learn
+        });
+        let mut outside = false;
         let plan = Plan::resolve(
             config,
             &descriptor,
@@ -998,6 +1023,7 @@ async fn attempt(
                     &mut session,
                     &publish,
                     tee,
+                    &mut outside,
                 )
                 .await
             }
@@ -1023,6 +1049,12 @@ async fn attempt(
                 Err(anyhow::anyhow!("participant did not finish with a handoff"))
             }
         });
+        // What it learned is taken out before the hand-off is read, and judged once this
+        // turn's own checks have said how it went.
+        let learned = learn.map(|learn| (learn, std::mem::take(&mut session.response)));
+        if let Some((_, said)) = &learned {
+            session.response = crate::memory::without_learning(said);
+        }
         if result.is_ok() {
             if participant.role == Role::Coordinator {
                 match crate::context::trailing_json::<Coordination>(&session.response) {
@@ -1062,6 +1094,20 @@ async fn attempt(
                 timed_out: false,
                 unavailable: false,
             });
+        }
+        if let Some((learn, said)) = learned {
+            let failed = session.checks.iter().any(CheckResult::failed);
+            learn.close(
+                &said,
+                crate::chat::Went {
+                    name: &participant.id,
+                    route: None,
+                    ended: if result.is_ok() { "finished" } else { "failed" },
+                    checks: (turn.gated && result.is_ok()).then_some(!failed),
+                    untrusted: outside,
+                    settled: true,
+                },
+            );
         }
         if result.is_ok() && session.checks.iter().any(CheckResult::failed) {
             result = Err(anyhow::anyhow!("participant evaluation failed"));
@@ -1163,6 +1209,7 @@ async fn execute(
     session: &mut SessionResult,
     publish: &dyn Fn(&SessionResult),
     tee: Option<crate::activity::recorder::Tee>,
+    outside: &mut bool,
 ) -> Result<bool> {
     let mut consume = |event: ExecutionEvent| -> Result<()> {
         match event {
@@ -1176,6 +1223,9 @@ async fn execute(
             }
             ExecutionEvent::Permission(_, reply) => {
                 let _ = reply.send(None);
+            }
+            ExecutionEvent::Progress(crate::acp::Progress::Tool(update)) => {
+                *outside |= crate::chat::reads_outside(&update);
             }
             ExecutionEvent::Finished | ExecutionEvent::Progress(_) => {}
         }

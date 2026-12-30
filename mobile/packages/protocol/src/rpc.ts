@@ -85,6 +85,11 @@ export const api = (c: RemoteClient) => ({
   /** Pauses or resumes a resident: the one switch for everything it has scheduled. */
   residentAction: (name: string, action: 'pause' | 'resume') =>
     c.rpc<boolean>('resident_action', { name, action }),
+  /** What every agent in every project is told holds for all the person's work. */
+  residentPolicy: () => c.rpc<{ policy: string }>('resident_policy'),
+  /** Saves it; the lines Orochi left out (a step that must not be taken) come back. */
+  saveResidentPolicy: (name: string, policy: string) =>
+    c.rpc<{ policy: string; left_out: string[] }>('save_resident_policy', { name, policy }),
   readNotices: (id?: number) => c.rpc<null>('read_notices', id === undefined ? {} : { id }),
   /** Provider -> small PNG data URL of the vendor's icon, where its app is installed on the desktop. */
   agentIcons: () => c.rpc<Record<string, string>>('agent_icons'),

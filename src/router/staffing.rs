@@ -447,6 +447,7 @@ impl Staffing {
                 " When dividing, settle shared interfaces first. Send all ready parts in one start_team call per wave (queue=true, up to {} more live sessions) or set_plan.dispatch. Use attach_request for shared requirements only when free of secrets. Keep shared files and integration with you. Check list_work before delegating more. Never duplicate active or queued work. Review each report and diff, integrate accepted changes with finish_team, and reassign unfinished parts with the remaining requirements. Repeat until the combined result passes checks.",
                 self.limit - 1
             ));
+            brief.push_str(" A member started with start_agent or start_team keeps what it learns for the next one in its role; a sub-agent of your own CLI does not, so give a piece of work to a member. Where you divided among your own sub-agents all the same, you may end your final reply with <team name=\"a short name\" when=\"the work this is for\">how to divide and hand over work like this, one step a line</team>: it is kept for the next lead here.");
         }
         brief
     }

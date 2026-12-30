@@ -124,6 +124,16 @@ fn a_piece_of_work_goes_to_a_member_and_comes_back_to_it_and_the_lead_hears_of_i
         "a member hears what was said since: {}",
         said[5]
     );
+    // A member given the turn builds its role's way of working as any member does.
+    assert!(said[0].contains("<skill name="), "{}", said[0]);
+    let growth =
+        std::fs::read_to_string(w.dir.path().join("data/memory/growth.jsonl")).unwrap_or_default();
+    assert!(
+        growth.contains(r#""helper":"implementer""#)
+            && growth.contains(r#""role":"writer""#)
+            && growth.contains(r#""ended":"finished""#),
+        "{growth}"
+    );
     // It is the turn itself, so the project's own checks ran on it.
     let db = Activity::attach(&w.dir.path().join("data"), 30).unwrap();
     let unlike: i64 = db

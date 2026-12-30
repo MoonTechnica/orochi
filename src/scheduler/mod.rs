@@ -1772,6 +1772,9 @@ async fn run_recorded(
                     };
                     text = format!("{note}\n\n{text}");
                 }
+                if fresh && let Some(policy) = crate::resident::policy_note(store.data_dir()) {
+                    text = format!("{policy}\n\n{text}");
+                }
                 if fresh
                     && let Some(memory) =
                         crate::memory::Memory::open(store.data_dir(), &config.memory)

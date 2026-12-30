@@ -2341,6 +2341,12 @@ button.link { background: none; border: 0; color: var(--accent, #3b82f6); cursor
 .resident-bar { display: flex; align-items: center; gap: 10px; padding: 6px 0 10px; color: var(--muted); font-size: 13px; }
 .resident-bar strong { color: var(--text); }
 .resident-bar .pause { margin-left: auto; }
+.resident-bar .policy + .pause { margin-left: 0; }
+.resident-bar .policy { margin-left: auto; }
+.resident-bar .reach { padding: 3px 6px; border-radius: 6px; border: 1px solid var(--line); background: var(--panel); color: var(--text); font: inherit; font-size: 12px; }
+.resident-policy { display: flex; flex-direction: column; gap: 10px; }
+.resident-policy textarea { padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel); color: var(--text); font: inherit; resize: vertical; }
+.resident-policy button { align-self: flex-end; }
 .resident-proposals { display: flex; flex-direction: column; gap: 8px; padding-top: 8px; }
 
 .avatar.sm { width: 28px; height: 28px; border-width: 1px; border-style: solid; flex: none; display: inline-block; }
@@ -2552,6 +2558,9 @@ button.link { background: none; border: 0; color: var(--accent, #3b82f6); cursor
 .codeblock-bar .copy { margin-left: auto; border: 0; color: var(--muted); font-size: 11px; padding: 2px 8px; opacity: 0; transition: opacity .12s; }
 .codeblock:hover .copy, .codeblock .copy:focus-visible { opacity: 1; }
 .codeblock-bar .copy:hover { color: var(--text); }
+.codeblock-bar .run { display: inline-flex; align-items: center; gap: 4px; border: 0; color: var(--muted); font-size: 11px; padding: 2px 8px; }
+.codeblock-bar .run:hover { color: var(--accent); }
+.codeblock-bar .run svg { width: 11px; height: 11px; }
 .md .codeblock pre.code, .codeblock pre.code { margin: 0; border: 0; border-radius: 0; background: transparent; }
 
 /* Changes: a patch reads in green and red, with the sign kept so colour is not the only word. */

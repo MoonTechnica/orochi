@@ -69,10 +69,29 @@ const projectLaunchLabels: Record<string, string> = {
 const brainActionLabels: Record<string, string> = {
   awaiting_approval: 'Waiting for approval',
   queued: 'Queued',
+  waiting: 'Waiting for earlier work',
   running: 'In progress',
   completed: 'Completed',
   declined: 'Declined',
   failed: 'Could not complete the action',
+};
+
+/// Where the work a hand-over waits for stands. Keep alike with the window's `waitStates`.
+export const waitStates: Record<string, string> = {
+  working: 'team at work',
+  asking: 'asked a question, not answered yet',
+  finished: 'finished',
+  failed: 'ended in failure',
+  not_started: 'not started yet',
+};
+
+/// Where work Orochi Brain handed over stands, once its card says it was handed over.
+const handedOver: Record<string, string> = {
+  working: 'Team at work',
+  completed: 'Work finished',
+  failed: 'Work ended in failure',
+  stopped: 'Work stopped',
+  taken: 'Continued by you',
 };
 
 export type Entry =
@@ -89,13 +108,15 @@ export type Entry =
       thread: string | null;
       error: string;
       at: number;
+      /** What a hand-over that has not started waits for. */
+      waits?: { project: string; title: string; state: string }[];
     }
   | {
       type: 'brain-check-report';
       key: string;
       turn: string;
       at: number;
-      updates: { thread: string; project: string; title: string; summary: string }[];
+      updates: { thread: string; project: string; title: string; summary: string; kind?: string }[];
     }
   | { type: 'bar'; key: string; bar: BarData }
   | { type: 'route'; key: string; text: string; resumed: boolean }
@@ -165,7 +186,10 @@ export function turnsOwn(thread: Thread) {
 export function startSteps(thread: Thread, turn: string): StartStep[] {
   if (
     thread.seats.some(
-      (s) => s.turn === turn && (s.lead || inCharge(s)) && (s.doing || s.peer_status || s.state === 'checking'),
+      (s) =>
+        s.turn === turn &&
+        (s.lead || inCharge(s)) &&
+        (s.doing || s.peer_status || s.state === 'checking'),
     )
   )
     return [];
@@ -514,7 +538,14 @@ export function buildTimeline(input: TimelineInput): Entry[] {
       const origin = item.turn_origin;
       // A routine's wake, or the greeting asked of an assistant just turned on, is Orochi's
       // text, not something anyone said: what it produced is the reply under it.
-      if (origin === 'routine' || origin === 'greeting' || origin === 'persist') {
+      if (
+        origin === 'routine' ||
+        origin === 'greeting' ||
+        origin === 'persist' ||
+        origin === 'brain_result' ||
+        origin === 'brain_event' ||
+        origin === 'brain_escalation'
+      ) {
         voice = null;
         continue;
       }
@@ -599,7 +630,10 @@ export function buildTimeline(input: TimelineInput): Entry[] {
         repository: null,
         thread: item.data.thread ?? null,
         project: item.data.project ?? undefined,
-        status: brainActionLabels[item.status ?? ''] ?? '',
+        waits: item.status === 'waiting' ? (item.data.waits ?? undefined) : undefined,
+        status:
+          (item.status === 'completed' && handedOver[item.data.outcome ?? '']) ||
+          (brainActionLabels[item.status ?? ''] ?? ''),
         error: item.text,
         at: item.at,
       });
@@ -615,7 +649,9 @@ export function buildTimeline(input: TimelineInput): Entry[] {
         path: item.data.root,
         repository: item.data.repository,
         thread: item.data.thread,
-        status: projectLaunchLabels[item.status ?? ''] ?? '',
+        status:
+          (item.status === 'started' && handedOver[item.data.outcome ?? '']) ||
+          (projectLaunchLabels[item.status ?? ''] ?? ''),
         error: item.text,
         at: item.at,
       });

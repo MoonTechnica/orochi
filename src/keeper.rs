@@ -231,6 +231,8 @@ async fn run(config_path: &Path, data: &Path, clock: Clock) -> Result<()> {
     // Started once for each time a conversation is to go on at: a host that could not is not
     // started over and over.
     let mut started_for = std::collections::HashMap::new();
+    // The first look waits a whole interval: a keeper started for one routine asks nothing.
+    let mut looked_at = clock.now();
     loop {
         let at = clock.now();
         // A deleted or replaced data directory no longer owns this keeper. In
@@ -275,6 +277,26 @@ async fn run(config_path: &Path, data: &Path, clock: Clock) -> Result<()> {
         }
         if let Err(error) = settle(&activity, &config, at).await {
             eprintln!("could not settle the finished routines: {error:#}");
+        }
+        if let Err(error) = hand_back(&activity, config_path, data).await {
+            eprintln!("could not hand a project's result back to Orochi Brain: {error:#}");
+        }
+        let every = config.residents.github_secs as i64;
+        if every > 0 && at - looked_at >= every {
+            looked_at = at;
+            // Read on this thread: the store is this process's one connection, and a look is
+            // a handful of short calls a quarter of an hour apart.
+            match crate::github::gh(data)
+                .and_then(|gh| crate::github::watch::look(&activity, &gh, data))
+            {
+                Ok(Some(brain)) => {
+                    if let Err(error) = start_host(&activity, config_path, data, &brain).await {
+                        eprintln!("could not tell Orochi Brain of GitHub: {error:#}");
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => tracing::debug!(%error, "GitHub was not looked at"),
+            }
         }
         deliver_notices(&activity, &config, data).await;
         // Stays while a routine is waiting, a routine's turn is still to end (it is what the
@@ -652,6 +674,29 @@ async fn start_host(
     // this turn wanted.
     tokio::task::spawn_blocking(move || crate::chat::host::spawn(&binary, &global, &data, &thread))
         .await?
+}
+
+/// The backstop for work Orochi Brain handed over: a conversation whose host is gone cannot
+/// say how it ended, and a result may wait with no host of Brain's to read it. At rest this is
+/// one indexed read a tick.
+#[cfg(unix)]
+async fn hand_back(activity: &Activity, config_path: &Path, data: &Path) -> Result<()> {
+    for thread in activity.assigned_threads()? {
+        if !crate::chat::host::running(activity, &thread)? {
+            activity.settle_assignments(&thread)?;
+        }
+    }
+    for brain in activity.waiting_results()? {
+        start_host(activity, config_path, data, &brain).await?;
+    }
+    for brain in activity.overdue_assignments(crate::activity::millis())? {
+        start_host(activity, config_path, data, &brain).await?;
+    }
+    // A question that held other work back and has been answered lets it start.
+    for brain in activity.settle_held()? {
+        start_host(activity, config_path, data, &brain).await?;
+    }
+    Ok(())
 }
 
 pub enum RunNow {

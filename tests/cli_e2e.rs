@@ -1329,10 +1329,10 @@ fn a_staged_discussion_continues_with_its_panel_after_review() {
     let followup = prompts.last().unwrap();
     assert!(followup.contains("keep talking"));
     assert!(
-        followup.contains("you are peer \"facilitator\""),
+        followup.contains("You are peer \"facilitator\""),
         "{followup}"
     );
-    assert!(!followup.contains("you are peer \"implementer\""));
+    assert!(!followup.contains("You are peer \"implementer\""));
 }
 
 /// The design step may divide the work into parts for Orochi to order. That answer is for
@@ -7275,6 +7275,9 @@ fn a_lead_hires_a_lead_who_hires_an_engineer_and_the_work_merges_up_one_level_at
     w.config.agents[0]
         .env
         .insert("MOCK_ENG_DELAY".into(), "4".into());
+    w.config.agents[0]
+        .env
+        .insert("MOCK_TEAM_WAY".into(), "1".into());
     w.config.scheduler.prompt_timeout_secs = 90;
     w.config.scheduler.discovery_timeout_secs = 20;
     let output = chat(&w, "Build the API with a team\n");
@@ -7323,6 +7326,26 @@ fn a_lead_hires_a_lead_who_hires_an_engineer_and_the_work_merges_up_one_level_at
     let prompt = std::fs::read_to_string(root.join("prompt-api.txt")).unwrap();
     assert!(prompt.contains("You lead a team"), "{prompt}");
     assert!(prompt.contains("Organization: you are `api`"), "{prompt}");
+    // A lead below the top has a team of its own that learns apart from the conversation's:
+    // what its engineer needed of the assignment and how it divided the work are kept there.
+    assert!(prompt.contains("How this team works together"), "{prompt}");
+    let members = w.dir.path().join("data/memory/members");
+    let own: Vec<_> = std::fs::read_dir(members.join("team-lead/repos"))
+        .unwrap()
+        .flatten()
+        .collect();
+    assert_eq!(own.len(), 1);
+    let needs = std::fs::read_to_string(own[0].path().join("MEMORY.md")).unwrap();
+    assert!(
+        needs.contains(
+            "A `engineer` here asked that an assignment say: Which folder the endpoint goes in."
+        ),
+        "{needs}"
+    );
+    assert!(own[0].path().join("skills/build-an-endpoint.md").is_file());
+    assert!(!members.join("team").exists());
+    let heard_report = std::fs::read_to_string(root.join("heard.txt")).unwrap();
+    assert!(!heard_report.contains("<need>"), "{heard_report}");
     // It is told to wait for its reports, not the lead's "answer without waiting for them".
     assert!(
         prompt.contains("Do not end your turn after starting reports"),
@@ -7828,6 +7851,17 @@ fn a_member_writes_down_what_it_learned_and_the_next_member_in_that_role_reads_i
     assert!(!here.contains("Auth lives under"), "{here}");
     let results = std::fs::read_to_string(root.join("completions.txt")).unwrap_or_default();
     assert!(!results.contains("<lesson"), "{results}");
+    // The way of working it found is its role's skill in this place, written by itself.
+    assert!(first.contains("<skill name="), "{first}");
+    assert!(!results.contains("<skill"), "{results}");
+    let skill = read(
+        places[0]
+            .as_ref()
+            .unwrap()
+            .path()
+            .join("skills/audit-an-auth-flow.md"),
+    );
+    assert!(skill.contains("Trace one request end to end."), "{skill}");
     // The user's own memory heard nothing of it.
     assert!(!w.dir.path().join("data/memory/USER.md").exists());
 
@@ -7857,8 +7891,167 @@ fn a_member_writes_down_what_it_learned_and_the_next_member_in_that_role_reads_i
         second.contains("The repo needs two passes of the checks."),
         "{second}"
     );
+    assert!(
+        second.contains("### Audit an auth flow")
+            && second.contains("Trace one request end to end."),
+        "{second}"
+    );
     let log = read(w.dir.path().join("data/memory/growth.jsonl"));
     assert!(log.contains("\"used\":2"), "{log}");
+    assert!(
+        log.contains("\"learned\":\"Skill Audit an auth flow\""),
+        "{log}"
+    );
+    // The second member said which of the ways of working it was shown it followed; the
+    // first was shown none, so it followed none.
+    assert!(log.contains("\"followed\":[\""), "{log}");
+    assert!(log.contains("\"followed\":[]"), "{log}");
+    assert!(!results.contains("<followed>Audit"), "{results}");
+}
+
+/// A team grows as its members do: what a member had to find out before it could start and
+/// how the lead came to divide the work are the team's in that place, the lead of the next
+/// request reads both, and the way is judged by how the whole came out.
+#[test]
+fn a_lead_that_divided_among_its_own_sub_agents_still_leaves_the_team_how_to_divide() {
+    let mut w = Workspace::new();
+    w.config.mailbox.enabled = true;
+    for (key, value) in [("MOCK_SUBAGENT", "1"), ("MOCK_TEAM_WAY", "1")] {
+        w.config.agents[0].env.insert(key.into(), value.into());
+    }
+    success(&chat(&w, "Implement the generate function\n"));
+    let team = w.dir.path().join("data/memory/members/team/repos");
+    let way = std::fs::read_dir(&team)
+        .unwrap()
+        .flatten()
+        .map(|place| {
+            std::fs::read_to_string(place.path().join("skills/research-then-write.md"))
+                .unwrap_or_default()
+        })
+        .collect::<String>();
+    assert!(
+        way.contains("One reader per area before anyone writes."),
+        "{way}"
+    );
+}
+
+#[test]
+fn a_team_keeps_how_it_divides_work_and_what_its_members_needed_and_the_next_lead_reads_it() {
+    let mut w = Workspace::new();
+    w.config.mailbox.enabled = true;
+    w.config.manager.drive = "lead".into();
+    w.config.org.cost_gate = false;
+    for (key, value) in [
+        ("MOCK_BEHAVIOR", "delegate"),
+        ("MOCK_AUTO_ROLE", "1"),
+        ("MOCK_HELPER_LESSON", "1"),
+        ("MOCK_TEAM_WAY", "1"),
+    ] {
+        w.config.agents[0].env.insert(key.into(), value.into());
+    }
+    w.config.scheduler.prompt_timeout_secs = 40;
+    let root = w.dir.path().join("repo");
+    success(&chat(
+        &w,
+        "Review the security of the authentication flow\n",
+    ));
+    // Nothing was known, so the lead was shown nothing; once its team reported it was told
+    // the team's way is its to write.
+    assert!(!root.join("lead-team.txt").exists());
+    let handed = std::fs::read_to_string(root.join("completions.txt")).unwrap();
+    assert!(handed.contains("<team name="), "{handed}");
+    assert!(!handed.contains("<need>"), "{handed}");
+
+    let team = w.dir.path().join("data/memory/members/team/repos");
+    let places: Vec<_> = std::fs::read_dir(&team).unwrap().collect();
+    assert_eq!(places.len(), 1);
+    let place = places[0].as_ref().unwrap().path();
+    let read = |path: std::path::PathBuf| std::fs::read_to_string(path).unwrap_or_default();
+    let needs = read(place.join("MEMORY.md"));
+    assert!(
+        needs.contains(
+            "A `security-auditor` here asked that an assignment say: Which file the flow starts in."
+        ),
+        "{needs}"
+    );
+    // The step that should not be repeated was left out; the way of dividing stayed.
+    let way = read(place.join("skills/divide-an-audit.md"));
+    assert!(
+        way.contains("Name the entry file in each assignment."),
+        "{way}"
+    );
+    assert!(!way.contains("curl"), "{way}");
+    // It belongs to the team, not to the member's role and not to the person.
+    assert!(!w.dir.path().join("data/memory/USER.md").exists());
+    let log = read(w.dir.path().join("data/memory/growth.jsonl"));
+    assert!(
+        log.contains("\"learned\":\"Skill Divide an audit\""),
+        "{log}"
+    );
+    assert!(
+        log.contains("\"role\":\"team\"") && log.contains("\"helper\":\"team\""),
+        "{log}"
+    );
+
+    // What the team and its members worked out is a document of the project's, which the
+    // person reads in the window and on the phone and any agent there with read_artifact.
+    let playbook = |w: &Workspace| -> (i64, String) {
+        let activity = orochi::activity::Activity::open(&w.dir.path().join("data"), 30).unwrap();
+        let mut found: Vec<(i64, String)> = activity
+            .connection()
+            .prepare("SELECT revision,body FROM artifacts WHERE author='Orochi' AND title='How this team works'")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .flatten()
+            .collect();
+        assert_eq!(found.len(), 1, "{found:?}");
+        found.remove(0)
+    };
+    let (first_revision, document) = playbook(&w);
+    for expected in [
+        "## The team under the lead of the conversation",
+        "**Divide an audit** (review; not yet used)",
+        "Name the entry file in each assignment.",
+        "A `security-auditor` here asked that an assignment say: Which file the flow starts in.",
+        "### `security-auditor`",
+        "**Audit an auth flow**",
+        "## Lately",
+        "learned Skill Divide an audit",
+    ] {
+        assert!(document.contains(expected), "{expected}\n{document}");
+    }
+    assert!(!document.contains("curl"), "{document}");
+
+    // The lead of the next request reads both before it gives out any work.
+    success(&chat(&w, "Review the security of the login flow again\n"));
+    // The same document says how the way fared once it was used, and there is still one.
+    let (revision, document) = playbook(&w);
+    assert!(revision > first_revision, "{revision}");
+    assert!(
+        document.contains("**Divide an audit** (review; used 1 times, 1 went well)"),
+        "{document}"
+    );
+    let shown = std::fs::read_to_string(root.join("lead-team.txt")).unwrap();
+    assert!(shown.contains("Which file the flow starts in."), "{shown}");
+    assert!(
+        shown.contains("### Divide an audit") && shown.contains("One member a flow."),
+        "{shown}"
+    );
+    // And once a role has done this kind of work here twice, how it fared.
+    success(&chat(&w, "Review the security of the signup flow again\n"));
+    let shown = std::fs::read_to_string(root.join("lead-team.txt")).unwrap();
+    let log = read(w.dir.path().join("data/memory/growth.jsonl"));
+    assert!(
+        shown.contains("- `security-auditor`: 2 of 2 went well"),
+        "{log}"
+    );
+    // And which roles together did work of this kind, and how it came out.
+    assert!(
+        shown.contains("Which roles together did work of this kind here before")
+            && shown.contains("- security-auditor: 2 of 2 went well"),
+        "{shown}\n{log}"
+    );
 }
 
 /// A page can be written to be remembered, so what a member learned in a run that fetched one
@@ -7890,6 +8083,13 @@ fn what_a_member_learned_after_reading_the_open_web_stays_in_its_place() {
     assert!(here.contains("Quote a failing line"), "{here}");
     let log = std::fs::read_to_string(w.dir.path().join("data/memory/growth.jsonl")).unwrap();
     assert!(log.contains("\"untrusted\":true"), "{log}");
+    // Steps are followed by whoever comes next, so none are taken from such a run.
+    assert!(!places[0].as_ref().unwrap().path().join("skills").exists());
+    assert!(
+        log.contains("\"refused\":\"Skill Audit an auth flow\"")
+            && log.contains("read outside this place"),
+        "{log}"
+    );
 }
 
 #[test]
@@ -8190,6 +8390,15 @@ fn a_lead_merges_a_helpers_worktree_through_a_trial_and_an_apply_orochi_performs
             "missing {expected:?} in {stderr}"
         );
     }
+    // What the project's checks said of the merged work is the verdict on the member's run,
+    // which is what its role's ways of working are judged by.
+    let growth =
+        std::fs::read_to_string(w.dir.path().join("data/memory/growth.jsonl")).unwrap_or_default();
+    assert!(
+        growth.contains(r#""helper":"backend""#) && growth.contains(r#""role":"writer""#),
+        "{growth}"
+    );
+    assert!(growth.contains(r#""verdict":"passed""#), "{growth}");
     // The plan and the trial are rows of the thread, which is how a restarted host and a
     // client read them; none of it is in telemetry.
     let data = w.dir.path().join("data");

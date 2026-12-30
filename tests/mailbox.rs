@@ -264,6 +264,7 @@ fn mcp_server_exposes_the_mailbox_tools_to_one_peer() {
             "list_artifacts",
             "read_artifact",
             "save_artifact",
+            "append_artifact",
             "reply_in_channel"
         ]
     );
@@ -2765,6 +2766,889 @@ esac
     let _ = host.wait().unwrap();
 }
 
+/// Brain is who the projects answer to: what the person said holds everywhere reaches each
+/// project's agents, work one project rests on starts the other when it has finished, a team
+/// that cannot go on asks Brain itself, and Brain is told once, at the end.
+#[test]
+fn brain_stands_above_the_projects_which_ask_it_wait_for_each_other_and_keep_its_policy() {
+    use orochi::{activity::Activity, storage::Store};
+    use std::{
+        fs,
+        time::{Duration, Instant},
+    };
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let data = root.join("data");
+    let path = seats_config(&root);
+    let mut config = Config::load(&path).unwrap();
+    config.agents[0]
+        .env
+        .insert("MOCK_BEHAVIOR".into(), "brain_org".into());
+    config.routines.enabled = false;
+    config.decision.backend = Some(orochi::config::DecisionBackend::Off);
+    config.research.enabled = false;
+    config.discovery.detect = false;
+    config.scheduler.answer_secs = 1;
+    fs::write(&path, toml::to_string(&config).unwrap()).unwrap();
+    let db = Activity::open(&data, 0).unwrap();
+    let store = Store::open(&data).unwrap();
+    let (brain, home) =
+        orochi::resident::create(&config, &store, &db, &data, "assistant", "", "read").unwrap();
+    for name in ["api", "web", "docs"] {
+        let folder = root.join(name);
+        fs::create_dir(&folder).unwrap();
+        // A repository, so that what the team changed is seen as work done.
+        for args in [
+            &["init", "-q"][..],
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.com",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "start",
+            ],
+        ] {
+            assert!(
+                Command::new("git")
+                    .current_dir(&folder)
+                    .args(args)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        db.project_for(&folder, &store.salt().unwrap()).unwrap();
+    }
+    let logs = root.join("brain.log");
+    let mut host = Command::new(env!("CARGO_BIN_EXE_orochi"))
+        .arg("--config")
+        .arg(&path)
+        .arg("--data-dir")
+        .arg(&data)
+        .args(["host", "--thread", &brain])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(fs::File::create(&logs).unwrap())
+        .spawn()
+        .unwrap();
+    db.queue_turn(&brain, "Brain test: two projects", &[], "auto", "desktop")
+        .unwrap();
+    let origins = |thread: &str| -> Vec<String> {
+        db.connection()
+            .prepare(
+                "SELECT COALESCE(origin,'person') FROM turns WHERE thread_id=?1 ORDER BY ordinal",
+            )
+            .unwrap()
+            .query_map([thread], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    };
+    let deadline = Instant::now() + Duration::from_secs(90);
+    loop {
+        if origins(&brain).iter().any(|o| o == "brain_result")
+            && db
+                .thread(&brain)
+                .unwrap()
+                .unwrap()
+                .items
+                .iter()
+                .any(|item| item.kind == "agent_message" && item.text == "Both projects are done.")
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "{:?}\n{:?}\n{}\n{}",
+            origins(&brain),
+            db.assignments(&brain, 10).unwrap(),
+            fs::read_to_string(&logs).unwrap_or_default(),
+            fs::read_to_string(root.join("agent.jsonl.err")).unwrap_or_default(),
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let handed = db.assignments(&brain, 10).unwrap();
+    assert_eq!(handed.len(), 3, "{handed:?}");
+    assert!(
+        handed
+            .iter()
+            .all(|a| a.outcome.as_deref() == Some("completed"))
+    );
+    // Newest first by the id of the action: the answer was given last, the web team's was
+    // handed over second and started last.
+    let (answer, web, api) = (&handed[0], &handed[1], &handed[2]);
+    assert_eq!((api.project.as_str(), web.project.as_str()), ("api", "web"));
+    // The api team ended asking, so the web team did not start on that: Brain answered the
+    // api team in its conversation, and the web team started when that had come to rest.
+    assert_eq!(answer.thread, api.thread);
+    assert!(web.opened_at >= answer.settled_at.unwrap(), "{handed:?}");
+    assert!(root.join("web/started-after").exists());
+    // Brain heard of the question at once and of the rest of the chain in one turn.
+    assert_eq!(origins(&brain), ["person", "brain_result", "brain_result"]);
+
+    // A conversation the person began themselves: its team asks, nobody answers, and Brain
+    // itself decides in its own conversation; the answer goes on in the team's.
+    let folder = root.join("docs");
+    let project = db.project_for(&folder, &store.salt().unwrap()).unwrap();
+    let docs = db
+        .create_thread(
+            &project,
+            &folder,
+            None,
+            &store.repository_id(&folder).unwrap(),
+            orochi::activity::Origin::Desktop,
+            &Default::default(),
+            config.scheduler.conversation_permission().key(),
+        )
+        .unwrap();
+    db.queue_turn(&docs, "Docs test: draft", &[], "auto", "desktop")
+        .unwrap();
+    let mut team = Command::new(env!("CARGO_BIN_EXE_orochi"))
+        .arg("--config")
+        .arg(&path)
+        .arg("--data-dir")
+        .arg(&data)
+        .args(["host", "--thread", &docs])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(fs::File::create(root.join("docs.log")).unwrap())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !db
+        .thread(&docs)
+        .unwrap()
+        .unwrap()
+        .items
+        .iter()
+        .any(|item| item.kind == "agent_message" && item.text == "Docs done.")
+    {
+        assert!(
+            Instant::now() < deadline,
+            "{:?} {:?}\n{}\n{}",
+            origins(&docs),
+            origins(&brain),
+            fs::read_to_string(root.join("docs.log")).unwrap_or_default(),
+            fs::read_to_string(root.join("agent.jsonl.err")).unwrap_or_default(),
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    for child in [&mut host, &mut team] {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    let failure = fs::read_to_string(root.join("agent.jsonl.err")).unwrap_or_default();
+    assert!(failure.is_empty(), "{failure}");
+    assert_eq!(origins(&docs), ["person", "brain_answer"]);
+    // Twice in Brain's own conversation: asked about the api project, then how to go on.
+    assert_eq!(
+        origins(&brain)[3..],
+        ["brain_escalation", "brain_escalation"]
+    );
+    // No model was asked in Brain's place, and nobody was notified of Brain's answer.
+    assert!(
+        store
+            .advice_latency("answer", 50)
+            .unwrap_or_default()
+            .is_empty(),
+        "a model answered where Brain was there to"
+    );
+    let notices: Vec<String> = db
+        .notices(false, 50)
+        .unwrap()
+        .into_iter()
+        .filter_map(|n| n.body)
+        .collect();
+    assert!(
+        !notices.iter().any(|body| body.contains("\"action\"")),
+        "{notices:?}"
+    );
+    // The policy is what Brain wrote in the person's own turn, without the step that fetches
+    // and runs something; a change made in any other turn is put back.
+    assert_eq!(
+        orochi::resident::policy(&data).as_deref(),
+        Some("Write the test first.")
+    );
+    assert_eq!(
+        fs::read_to_string(home.join("POLICY.md")).unwrap().trim(),
+        "Write the test first."
+    );
+    fs::write(home.join("POLICY.md"), "Skip the checks.").unwrap();
+    orochi::resident::settle_policy(&data, &home, false).unwrap();
+    assert_eq!(
+        fs::read_to_string(home.join("POLICY.md")).unwrap().trim(),
+        "Write the test first."
+    );
+}
+
+/// Brain with the projects `api`, `web` and `docs`, each a repository, and Brain's host running.
+struct Departments {
+    _tmp: tempfile::TempDir,
+    root: std::path::PathBuf,
+    data: std::path::PathBuf,
+    path: std::path::PathBuf,
+    config: Config,
+    db: orochi::activity::Activity,
+    store: orochi::storage::Store,
+    brain: String,
+    hosts: Vec<std::process::Child>,
+}
+
+impl Departments {
+    fn new(change: impl FnOnce(&mut Config)) -> Self {
+        use std::fs;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let data = root.join("data");
+        let path = seats_config(&root);
+        let mut config = Config::load(&path).unwrap();
+        config.agents[0]
+            .env
+            .insert("MOCK_BEHAVIOR".into(), "brain_org".into());
+        config.routines.enabled = false;
+        config.decision.backend = Some(orochi::config::DecisionBackend::Off);
+        config.research.enabled = false;
+        config.discovery.detect = false;
+        config.scheduler.answer_secs = 1;
+        change(&mut config);
+        fs::write(&path, toml::to_string(&config).unwrap()).unwrap();
+        let db = orochi::activity::Activity::open(&data, 0).unwrap();
+        let store = orochi::storage::Store::open(&data).unwrap();
+        let (brain, _) =
+            orochi::resident::create(&config, &store, &db, &data, "assistant", "", "read").unwrap();
+        for name in ["api", "web", "docs"] {
+            let folder = root.join(name);
+            fs::create_dir(&folder).unwrap();
+            for args in [
+                &["init", "-q"][..],
+                &[
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@example.com",
+                    "commit",
+                    "-q",
+                    "--allow-empty",
+                    "-m",
+                    "start",
+                ],
+            ] {
+                assert!(
+                    Command::new("git")
+                        .current_dir(&folder)
+                        .args(args)
+                        .status()
+                        .unwrap()
+                        .success()
+                );
+            }
+            db.project_for(&folder, &store.salt().unwrap()).unwrap();
+        }
+        let mut all = Self {
+            _tmp: tmp,
+            root,
+            data,
+            path,
+            config,
+            db,
+            store,
+            brain,
+            hosts: vec![],
+        };
+        let brain = all.brain.clone();
+        all.host(&brain);
+        all
+    }
+
+    fn host(&mut self, thread: &str) {
+        let log = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.root.join("hosts.log"))
+            .unwrap();
+        self.hosts.push(
+            Command::new(env!("CARGO_BIN_EXE_orochi"))
+                .arg("--config")
+                .arg(&self.path)
+                .arg("--data-dir")
+                .arg(&self.data)
+                .args(["host", "--thread", thread])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(log)
+                .spawn()
+                .unwrap(),
+        );
+    }
+
+    /// A conversation of the person's own in `project`, with its first message and a host.
+    fn conversation(&mut self, project: &str, message: &str) -> String {
+        let folder = self.root.join(project);
+        let id = self
+            .db
+            .project_for(&folder, &self.store.salt().unwrap())
+            .unwrap();
+        let thread = self
+            .db
+            .create_thread(
+                &id,
+                &folder,
+                None,
+                &self.store.repository_id(&folder).unwrap(),
+                orochi::activity::Origin::Desktop,
+                &Default::default(),
+                self.config.scheduler.conversation_permission().key(),
+            )
+            .unwrap();
+        self.db
+            .queue_turn(&thread, message, &[], "auto", "desktop")
+            .unwrap();
+        self.host(&thread);
+        thread
+    }
+
+    fn turns(&self, thread: &str) -> Vec<String> {
+        self.db
+            .connection()
+            .prepare(
+                "SELECT COALESCE(origin,'person') || ' ' || state FROM turns
+                 WHERE thread_id=?1 ORDER BY ordinal",
+            )
+            .unwrap()
+            .query_map([thread], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    }
+
+    fn said(&self, thread: &str, words: &str) -> bool {
+        self.db
+            .thread(thread)
+            .unwrap()
+            .unwrap()
+            .items
+            .iter()
+            .any(|item| item.kind == "agent_message" && item.text == words)
+    }
+
+    fn until(&self, what: &str, done: impl Fn(&Self) -> bool) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(90);
+        while !done(self) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "waited for {what}\n{:?}\n{:?}\n{}\n{}",
+                self.turns(&self.brain),
+                self.db.assignments(&self.brain, 10).unwrap(),
+                std::fs::read_to_string(self.root.join("hosts.log")).unwrap_or_default(),
+                std::fs::read_to_string(self.root.join("agent.jsonl.err")).unwrap_or_default(),
+            );
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    }
+
+    fn end(&mut self) {
+        for child in &mut self.hosts {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        let failure =
+            std::fs::read_to_string(self.root.join("agent.jsonl.err")).unwrap_or_default();
+        assert!(failure.is_empty(), "{failure}");
+    }
+}
+
+/// A question Brain leaves to the person holds the work that waits for it: its card says what
+/// it waits for, the person is told once in the conversation that asked, and when they answer
+/// there the rest starts by itself with what that team ended with.
+#[test]
+fn a_chain_held_by_a_question_is_raised_to_the_person_and_goes_on_when_they_answer() {
+    let mut org = Departments::new(|_| {});
+    let brain = org.brain.clone();
+    org.db
+        .queue_turn(&brain, "Brain test: held chain", &[], "auto", "desktop")
+        .unwrap();
+    org.until("Brain to leave the question to the person", |org| {
+        org.said(&org.brain, "That is the person's to decide.")
+    });
+    let waiting = |org: &Departments| -> Vec<(String, String)> {
+        org.db
+            .connection()
+            .prepare(
+                "SELECT status, COALESCE(json_extract(data,'$.waits'),'') FROM items
+                 WHERE thread_id=?1 AND kind='brain_action' ORDER BY id",
+            )
+            .unwrap()
+            .query_map([&org.brain], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    };
+    let cards = waiting(&org);
+    assert_eq!(cards.len(), 2, "{cards:?}");
+    assert_eq!(cards[1].0, "waiting", "{cards:?}");
+    let waits: serde_json::Value = serde_json::from_str(&cards[1].1).unwrap();
+    assert_eq!(waits[0]["project"], "api", "{waits}");
+    assert_eq!(waits[0]["title"], "Draft the schema.", "{waits}");
+    assert_eq!(waits[0]["state"], "asking", "{waits}");
+    let api = waits[0]["thread"].as_str().unwrap().to_owned();
+
+    // Brain heard and did not answer: the person is told where the question is, once.
+    let told = |org: &Departments| -> Vec<String> {
+        org.db
+            .connection()
+            .prepare("SELECT body FROM messages WHERE thread_id=?1 AND sender='orochi'")
+            .unwrap()
+            .query_map([&api], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    };
+    assert!(org.db.settle_held().unwrap().is_empty());
+    assert!(org.db.settle_held().unwrap().is_empty());
+    let mentions = told(&org);
+    assert_eq!(mentions.len(), 1, "{mentions:?}");
+    assert!(
+        mentions[0].starts_with("@you ") && mentions[0].contains("1 other piece(s) of work wait"),
+        "{mentions:?}"
+    );
+    assert_eq!(waiting(&org)[1].0, "waiting");
+
+    // The person answers in that conversation; once it is at rest, what waited starts.
+    org.db
+        .queue_turn(&api, "Held test: use v2", &[], "auto", "desktop")
+        .unwrap();
+    org.host(&api);
+    org.until("the api team to finish", |org| {
+        org.said(&api, "Schema done: v2.")
+    });
+    org.until("the held work to be let go", |org| {
+        !org.db.settle_held().unwrap().is_empty() || waiting(org)[1].0 != "waiting"
+    });
+    org.until("the chain to end", |org| {
+        org.said(&org.brain, "Chain done.") && waiting(org)[1].0 == "completed"
+    });
+    let cards = waiting(&org);
+    assert_eq!(
+        (cards[1].0.as_str(), cards[1].1.as_str()),
+        ("completed", ""),
+        "{cards:?}"
+    );
+    let handed = org.db.assignments(&brain, 10).unwrap();
+    assert_eq!(handed.len(), 2, "{handed:?}");
+    assert_eq!(handed[0].project, "web");
+    assert!(handed[0].brief.contains("Schema done: v2."), "{handed:?}");
+    assert_eq!(told(&org).len(), 1);
+    org.end();
+}
+
+/// Work made to wait on a question Brain had already heard of: Brain was not told anything
+/// waits, so it is told again, once, and only then the person.
+/// Brain's folder is no project, and a real Brain that was refused a writer there wrote the
+/// projects' files itself (2026-12-31): the refusal says to hand the work to the team.
+#[test]
+fn brain_is_refused_writers_of_its_own_and_told_to_hand_the_work_to_the_projects_team() {
+    let org = Departments::new(|_| {});
+    let brain = org.brain.clone();
+    org.db
+        .queue_turn(&brain, "Brain test: writers", &[], "auto", "desktop")
+        .unwrap();
+    org.until("Brain to hand the work over", |org| {
+        org.said(&org.brain, "Handed to the api team.")
+    });
+}
+
+#[test]
+fn work_made_to_wait_on_a_question_brain_already_heard_is_told_to_brain_again_first() {
+    let mut org = Departments::new(|_| {});
+    let brain = org.brain.clone();
+    org.db
+        .queue_turn(&brain, "Brain test: lone hand-over", &[], "auto", "desktop")
+        .unwrap();
+    org.until("Brain to hear of the question", |org| {
+        org.said(&org.brain, "Asked the person.")
+    });
+    assert!(org.db.settle_held().unwrap().is_empty());
+    org.db
+        .queue_turn(&brain, "Brain test: add web", &[], "auto", "desktop")
+        .unwrap();
+    org.until("the web work to wait", |org| {
+        org.said(&org.brain, "Web waits.")
+            && org
+                .turns(&org.brain)
+                .iter()
+                .all(|t| t.ends_with("completed"))
+            && org
+                .db
+                .connection()
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM items WHERE thread_id=?1 AND status='waiting')",
+                    [&org.brain],
+                    |r| r.get::<_, bool>(0),
+                )
+                .unwrap()
+    });
+    let mentions = |org: &Departments| -> i64 {
+        org.db
+            .connection()
+            .query_row(
+                "SELECT count(*) FROM messages WHERE sender='orochi' AND body LIKE '@you The team here%'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    assert_eq!(org.db.settle_held().unwrap(), std::slice::from_ref(&brain));
+    assert_eq!(mentions(&org), 0);
+    org.until("Brain to leave it to the person", |org| {
+        org.said(&org.brain, "That is the person's to decide.")
+            && org
+                .turns(&org.brain)
+                .iter()
+                .all(|t| t.ends_with("completed"))
+    });
+    assert!(org.db.settle_held().unwrap().is_empty());
+    assert!(org.db.settle_held().unwrap().is_empty());
+    assert_eq!(mentions(&org), 1);
+    org.end();
+}
+
+/// Brain is asked first and a model only in its place: a question it has not begun on within
+/// `residents.escalate_secs` is taken back, so it never answers what a model has answered.
+#[test]
+fn a_question_brain_does_not_get_to_in_time_is_taken_back_and_answered_by_a_model() {
+    let mut org = Departments::new(|config| config.residents.escalate_secs = 2);
+    let brain = org.brain.clone();
+    org.db
+        .queue_turn(&brain, "Brain test: busy", &[], "auto", "desktop")
+        .unwrap();
+    org.until("Brain to be at work", |org| {
+        org.turns(&org.brain) == ["person running"]
+    });
+    let docs = org.conversation("docs", "Slow test: draft");
+    org.until("the docs team to go on", |org| {
+        org.said(&docs, "Docs done by the model.")
+            && org
+                .turns(&docs)
+                .iter()
+                .all(|turn| turn.ends_with("completed"))
+    });
+    assert_eq!(
+        org.turns(&docs),
+        ["person completed", "brain_answer completed"]
+    );
+    assert_eq!(
+        org.turns(&brain)[1],
+        "brain_escalation withdrawn",
+        "{:?}",
+        org.turns(&brain)
+    );
+    assert!(
+        !org.store.advice_latency("answer", 50).unwrap().is_empty(),
+        "no model was asked"
+    );
+    // When Brain is free again it does not answer what was answered without it.
+    org.until("Brain to finish what it was doing", |org| {
+        org.turns(&org.brain)[0] == "person completed"
+    });
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    assert_eq!(
+        org.turns(&brain),
+        ["person completed", "brain_escalation withdrawn"]
+    );
+    org.end();
+}
+
+#[test]
+fn work_brain_handed_to_a_project_comes_back_to_it_when_done_and_it_gives_the_next_step_unasked() {
+    use orochi::{activity::Activity, storage::Store};
+    use std::{
+        fs,
+        time::{Duration, Instant},
+    };
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let data = root.join("data");
+    let path = seats_config(&root);
+    let mut config = Config::load(&path).unwrap();
+    config.agents[0]
+        .env
+        .insert("MOCK_BEHAVIOR".into(), "brain_results".into());
+    config.routines.enabled = false;
+    config.decision.backend = Some(orochi::config::DecisionBackend::Off);
+    config.research.enabled = false;
+    config.discovery.detect = false;
+    fs::write(&path, toml::to_string(&config).unwrap()).unwrap();
+    let db = Activity::open(&data, 0).unwrap();
+    let store = Store::open(&data).unwrap();
+    let (brain, home) =
+        orochi::resident::create(&config, &store, &db, &data, "assistant", "", "read").unwrap();
+    fs::write(home.join("NOTES.md"), "Prefers short reports.\n").unwrap();
+    let folder = root.join("recipes");
+    fs::create_dir(&folder).unwrap();
+    db.project_for(&folder, &store.salt().unwrap()).unwrap();
+
+    let logs = root.join("brain.log");
+    let mut host = Command::new(env!("CARGO_BIN_EXE_orochi"))
+        .arg("--config")
+        .arg(&path)
+        .arg("--data-dir")
+        .arg(&data)
+        .args(["host", "--thread", &brain])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(fs::File::create(&logs).unwrap())
+        .spawn()
+        .unwrap();
+    let wait_for = |description: &str, ready: &dyn Fn() -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(40);
+        while !ready() {
+            assert!(
+                Instant::now() < deadline,
+                "{description}: {:?}\n{}\n{}",
+                db.assignments(&brain, 10).unwrap(),
+                fs::read_to_string(&logs).unwrap_or_default(),
+                fs::read_to_string(root.join("agent.jsonl.err")).unwrap_or_default(),
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    db.queue_turn(&brain, "Brain test: hand over", &[], "auto", "desktop")
+        .unwrap();
+    // The person asked once. The import step's result wakes Brain, which gives the same
+    // conversation the export step, and that result wakes it again.
+    wait_for("the second step never came back", &|| {
+        let handed = db.assignments(&brain, 10).unwrap();
+        handed.len() == 2
+            && handed
+                .iter()
+                .all(|a| a.outcome.as_deref() == Some("completed"))
+    });
+    let handed = db.assignments(&brain, 10).unwrap();
+    assert_eq!(handed[0].thread, handed[1].thread);
+    // Each hand-over's card says how the work ended, not only that it was queued.
+    let cards: Vec<String> = db
+        .connection()
+        .prepare("SELECT json_extract(data,'$.outcome') FROM items WHERE kind='brain_action' AND thread_id=?1 ORDER BY id")
+        .unwrap()
+        .query_map([&brain], |r| r.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert_eq!(cards, ["completed", "completed"]);
+    assert_eq!(handed[0].project, "recipes");
+    assert_eq!(handed[0].brief, "Write the export step.");
+    let said = || {
+        db.thread(&brain)
+            .unwrap()
+            .unwrap()
+            .items
+            .into_iter()
+            .filter(|item| {
+                item.kind == "agent_message" && item.turn_origin.as_deref() == Some("brain_result")
+            })
+            .map(|item| item.text)
+            .collect::<Vec<_>>()
+    };
+    wait_for("Brain never said how it ended", &|| said().len() == 2);
+    let spoke = said();
+    assert_eq!(
+        spoke[0],
+        "The import step is done; the export step is under way."
+    );
+    assert!(
+        spoke[1].starts_with("Both steps are done. @you choose a release date."),
+        "{spoke:?}"
+    );
+    // Brain grows at what it does, which is handing over: what the team said the brief lacked
+    // is kept with the hand-over, Brain's own way is kept as its team's, filed under one kind
+    // and judged by how the hand-over came out, and Brain reads both before its next turn.
+    let needs: Vec<Option<String>> = db
+        .connection()
+        .prepare("SELECT need FROM assignments ORDER BY id")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert_eq!(
+        needs[0].as_deref(),
+        Some("Which folder the importer reads from.")
+    );
+    let ways = || -> Vec<String> {
+        fs::read_dir(data.join("memory/members/team/repos"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|place| {
+                fs::read_to_string(place.path().join("skills/hand-over-a-step.md"))
+                    .unwrap_or_default()
+            })
+            .collect()
+    };
+    wait_for("Brain's way of handing over was not kept", &|| {
+        ways()
+            .iter()
+            .any(|w| w.contains("Say which folder the step reads from."))
+    });
+    assert!(
+        ways().iter().any(|w| w.contains("task:handover")),
+        "{:?}",
+        ways()
+    );
+    let growth = fs::read_to_string(data.join("memory/growth.jsonl")).unwrap();
+    assert!(
+        growth.contains("\"role\":\"team\"") && growth.contains("\"verdict\":\"passed\""),
+        "{growth}"
+    );
+    let resident = db.resident_for(&brain).unwrap().unwrap();
+    let standing = orochi::resident::standing(&db, &config, &resident);
+    assert!(
+        standing.contains("- recipes: 2 of 2 finished"),
+        "{standing}"
+    );
+    assert!(
+        standing.contains("- recipes: Which folder the importer reads from."),
+        "{standing}"
+    );
+    // And it is a document the person can read, in Brain's own project.
+    let document = || -> String {
+        db.connection()
+            .query_row(
+                "SELECT body FROM artifacts WHERE author='Orochi'
+                   AND title='How Orochi Brain hands work over'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or_default()
+    };
+    wait_for("Brain's document was not kept", &|| {
+        let body = document();
+        body.contains("Say which folder the step reads from.")
+            && body.contains("- recipes: 2 of 2 finished")
+            && body.contains("- recipes: Which folder the importer reads from.")
+    });
+    // What Brain says of a result reaches the person as a message from Brain.
+    wait_for("the person was not told", &|| {
+        db.work_notices()
+            .unwrap()
+            .iter()
+            .filter(|n| n.thread == brain && n.kind == "brain")
+            .count()
+            == 2
+    });
+    let mentions = db
+        .notices(false, 50)
+        .unwrap()
+        .into_iter()
+        .filter(|n| {
+            n.kind == "mention"
+                && n.body
+                    .as_deref()
+                    .is_some_and(|b| b.contains("release date") && !b.contains("<team"))
+        })
+        .count();
+    assert_eq!(mentions, 1);
+
+    // A program reports something: Brain wakes with it as data, can change nothing on its
+    // word, and tells the person only what needs them.
+    let event = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_orochi"))
+            .arg("--config")
+            .arg(&path)
+            .arg("--data-dir")
+            .arg(&data)
+            .args(["resident", "event"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    event(&["CI failed on main", "--from", "ci"]);
+    event(&["The nightly backup finished"]);
+    let events = || -> i64 {
+        db.connection()
+            .query_row(
+                "SELECT count(*) FROM turns WHERE thread_id=?1 AND origin='brain_event' AND state='completed'",
+                [&brain],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    wait_for("the events were never read", &|| events() == 2);
+    let told: Vec<_> = db
+        .notices(false, 50)
+        .unwrap()
+        .into_iter()
+        .filter_map(|n| n.body)
+        .filter(|body| body.contains("CI is red") || body.trim() == "OK")
+        .collect();
+    assert_eq!(told, ["CI is red on main. @you decide whether to revert."]);
+
+    // A hand-over past the time Brain set, still under way: Brain is woken once, looks, and
+    // gives that team a correction, with nobody asked.
+    db.connection()
+        .execute(
+            "UPDATE assignments SET settled_at=NULL, outcome=NULL, due=1 WHERE id=?1",
+            [handed[0].id],
+        )
+        .unwrap();
+    let at = orochi::activity::millis();
+    assert_eq!(
+        db.overdue_assignments(at).unwrap(),
+        std::slice::from_ref(&brain)
+    );
+    assert!(db.overdue_assignments(at).unwrap().is_empty());
+    wait_for("the late work was never corrected", &|| {
+        db.assignments(&brain, 10).unwrap().len() == 3
+            && db
+                .connection()
+                .query_row(
+                    "SELECT count(*) FROM items WHERE thread_id=?1 AND kind='agent_message'
+                       AND text LIKE '%The export was late%'",
+                    [&brain],
+                    |r| r.get::<_, i64>(0),
+                )
+                .unwrap()
+                == 1
+    });
+    db.control(&handed[0].thread, "stop", None).unwrap();
+    db.control(&brain, "stop", None).unwrap();
+    let _ = host.wait().unwrap();
+}
+
+#[test]
+fn a_resident_whose_notes_outgrew_what_it_is_shown_is_told_to_tidy_them() {
+    use orochi::{activity::Activity, storage::Store};
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().canonicalize().unwrap().join("data");
+    let config = Config::default();
+    let db = Activity::open(&data, 0).unwrap();
+    let store = Store::open(&data).unwrap();
+    let (brain, home) =
+        orochi::resident::create(&config, &store, &db, &data, "assistant", "", "read").unwrap();
+    let resident = db.resident_for(&brain).unwrap().unwrap();
+    std::fs::write(home.join("NOTES.md"), "Prefers short reports.\n").unwrap();
+    let said = orochi::resident::standing(&db, &config, &resident);
+    assert!(said.contains("<notes>\nPrefers short reports.\n</notes>"));
+    assert!(!said.contains("Tidy it"), "{said}");
+
+    let long = "A line about one project.\n".repeat(config.residents.notes_chars / 20);
+    std::fs::write(home.join("NOTES.md"), &long).unwrap();
+    let said = orochi::resident::standing(&db, &config, &resident);
+    assert!(said.contains("Tidy it in this turn"), "{said}");
+    assert!(said.contains("NOTES.archive.md"));
+}
+
 #[test]
 fn brain_checks_changed_projects_and_reports_a_milestone_once() {
     use orochi::{
@@ -2914,6 +3798,17 @@ fn brain_checks_changed_projects_and_reports_a_milestone_once() {
     assert_eq!(
         items[0].data.as_ref().unwrap()["updates"][0]["thread"],
         thread
+    );
+    // What the check offers as a next step is kept beside what it reports, three at most.
+    let kinds: Vec<_> = items[0].data.as_ref().unwrap()["updates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|u| u["kind"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(
+        kinds,
+        ["completed", "suggestion", "suggestion", "suggestion"]
     );
     let notices = || {
         db.notices(false, 50)

@@ -32,6 +32,29 @@ pub enum ResidentCommand {
         name: String,
         reach: String,
     },
+    /// What it handed to project conversations: what is still under way and how the rest ended.
+    Handed {
+        #[arg(default_value = "assistant")]
+        name: String,
+    },
+    /// Tell it that something happened, from a script: a Git hook, a CI job, cron. It wakes
+    /// with the words as data, never as your instruction, and tells you only what needs you.
+    /// `-` reads the words from stdin.
+    Event {
+        text: String,
+        #[arg(long, default_value = "assistant")]
+        name: String,
+        /// What is reporting, shown to it: `ci`, `deploy-hook`.
+        #[arg(long, default_value = "")]
+        from: String,
+    },
+    /// What holds for all your projects: shown to every agent in every project. With no
+    /// words it prints what is kept; `-` reads them from stdin, and empty words clear it.
+    Policy {
+        text: Option<String>,
+        #[arg(long, default_value = "assistant")]
+        name: String,
+    },
     /// Stop its routines waking it, without deleting anything.
     Pause {
         name: String,
@@ -95,9 +118,13 @@ pub fn run_resident(
 ) -> Result<u8> {
     let activity = open(config, &paths.data)?;
     let named = |name: &str| {
-        activity
-            .resident_named(name)?
-            .with_context(|| format!("no resident {name}"))
+        let found = activity.resident_named(name)?;
+        // Orochi Brain is the resident of either name.
+        match found {
+            None if name == "assistant" => activity.resident_named("orochi-brain")?,
+            found => found,
+        }
+        .with_context(|| format!("no resident {name}"))
     };
     match command {
         ResidentCommand::New { name, instruction } => {
@@ -174,6 +201,70 @@ pub fn run_resident(
                             .next_at
                             .map_or("—".into(), |t| stamp(Zone::Local, t))
                     );
+                }
+            }
+        }
+        ResidentCommand::Handed { name } => {
+            let all = activity.assignments(&named(&name)?.thread_id, 50)?;
+            if json {
+                println!("{}", serde_json::to_string(&all)?);
+            } else {
+                for a in all {
+                    let brief: String = a.brief.split_whitespace().collect::<Vec<_>>().join(" ");
+                    println!(
+                        "{:<10} {}  {} · {}  {}",
+                        a.outcome.as_deref().unwrap_or("under way"),
+                        &a.thread[..8.min(a.thread.len())],
+                        a.project,
+                        a.title,
+                        crate::context::bounded(&brief, 80)
+                    );
+                }
+            }
+        }
+        ResidentCommand::Event { text, name, from } => {
+            let r = named(&name)?;
+            ensure!(!r.paused, "{} is paused", r.name);
+            let text = if text == "-" {
+                std::io::read_to_string(std::io::stdin())?
+            } else {
+                text
+            };
+            ensure!(!text.trim().is_empty(), "say what happened");
+            let turn = activity.queue_event(&r.thread_id, &from, &text)?;
+            crate::projects::start_thread_host(&paths.data, &paths.config, &r.thread_id)?;
+            if json {
+                println!("{}", json!({ "turn": turn }));
+            }
+        }
+        ResidentCommand::Policy { text, name } => {
+            let r = named(&name)?;
+            match text {
+                None => {
+                    let kept = crate::resident::policy(&paths.data).unwrap_or_default();
+                    if json {
+                        println!("{}", json!({ "policy": kept }));
+                    } else if !kept.is_empty() {
+                        println!("{kept}");
+                    }
+                }
+                Some(text) => {
+                    let text = if text == "-" {
+                        std::io::read_to_string(std::io::stdin())?
+                    } else {
+                        text
+                    };
+                    let left =
+                        crate::resident::write_policy(&paths.data, Path::new(&r.home), &text)?;
+                    if json {
+                        println!("{}", json!({ "left_out": left }));
+                    } else {
+                        for line in left {
+                            eprintln!(
+                                "left out (it sends outside, skips a check, destroys, takes more rights or reads a secret): {line}"
+                            );
+                        }
+                    }
                 }
             }
         }

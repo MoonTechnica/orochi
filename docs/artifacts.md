@@ -9,3 +9,5 @@ The agent mailbox offers `list_artifacts` and `read_artifact`. A writing seat ca
 HTML preview is static. It renders document elements and inline styling inside a sandboxed frame. Scripts, navigation, embedded pages and external resources are disabled. Copy returns the original source.
 
 Agents choose where to record lasting decisions. They can group related decisions in an existing Artifact or create a document for a new topic. Existing decisions from older work plans are imported once as editable documents.
+
+Orochi keeps one document itself in each project where a team has worked, **How this team works**: how the team divides and hands over work, what its members asked of an assignment, what each role learned and how its work went. It is written again whenever the team learns something, so an edit there is replaced. To change how the team works, say so in the conversation.

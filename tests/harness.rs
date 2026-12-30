@@ -1445,6 +1445,12 @@ fn what_a_harness_keeps_on_a_machine_is_in_its_descriptor_and_the_sandbox_image_
         set.get("claude").unwrap().unattended_mode.as_deref(),
         Some("bypassPermissions")
     );
+    // Claude Code holds MCP tools back until one is asked for by this name.
+    assert_eq!(
+        set.get("claude").unwrap().mcp_tool.as_deref(),
+        Some("mcp__{server}__{tool}")
+    );
+    assert_eq!(set.get("codex").unwrap().mcp_tool, None);
     assert_eq!(
         set.get("claude").unwrap().skills.as_deref(),
         Some(".claude/skills")

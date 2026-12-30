@@ -474,6 +474,8 @@ const WORDS = {
     "It was never committed, so it cannot be brought back.": "一度もコミットされていないため、元に戻せません。",
     "The file goes back to what was last staged or committed. This cannot be undone.": "ファイルは最後にステージまたはコミットした内容に戻ります。取り消せません。",
     "New terminal tab": "新しいターミナルタブ",
+    "Run": "実行",
+    "Run in a new terminal tab": "新しいターミナルタブで実行",
     "New browser tab": "新しいブラウザタブ",
     "The AI is using this page": "AI が操作しています",
     "Kept. The agent has already ended its turn: tell it to go on.": "保存しました。エージェントは返事を終えているので、続けるように伝えてください。",
@@ -1558,6 +1560,29 @@ const WORDS = {
     "Project creation queued": "プロジェクトの作成待ち",
     "Preparing the project": "プロジェクトを準備中",
     "Development session started": "開発セッションを開始しました",
+    "Suggestion": "提案",
+    "Team at work": "チームが作業中",
+    "Work finished": "作業が完了しました",
+    "Work ended in failure": "作業が失敗で終わりました",
+    "Waiting for earlier work": "前の作業の完了を待っています",
+    "Waits for": "待っている作業:",
+    "Policy for all projects": "全プロジェクトの方針",
+    "What its scheduled work may change while nobody is there. Anything it asks beyond this waits for you.": "誰もいない間に、予定した作業が変更してよい範囲です。これを超える操作はあなたの確認を待ちます。",
+    "Scheduled work: as in Settings": "予定した作業: 設定どおり",
+    "Scheduled work: reads only": "予定した作業: 読み取りのみ",
+    "Scheduled work: writes its own folder": "予定した作業: 自分のフォルダに書く",
+    "Scheduled work: writes anywhere": "予定した作業: どこにでも書く",
+    "What every agent in every project is told holds for all your work": "すべてのプロジェクトのエージェントに、あなたの仕事全体の決まりとして伝えられます",
+    "One rule a line. Every agent in every project is shown this before its work, as yours. You can also tell Orochi Brain in words and it writes it here.": "1行に1つの決まりを書きます。すべてのプロジェクトのエージェントが、作業の前にあなたの方針として読みます。Orochi Brain に言葉で伝えても、ここに書かれます。",
+    "Saved. Every new agent session in every project starts with it.": "保存しました。すべてのプロジェクトで、新しいエージェントのセッションはこれを読んでから始まります。",
+    "Saved. Left out, because it sends outside, skips a check, destroys, takes more rights or reads a secret:": "保存しました。外部への送信・チェックの省略・破壊的な操作・権限の引き上げ・秘密の読み取りにあたるため、次の行は除きました:",
+    "team at work": "チームが作業中",
+    "asked a question, not answered yet": "質問で止まっています（未回答）",
+    "finished": "完了",
+    "ended in failure": "失敗で終了",
+    "not started yet": "まだ始まっていません",
+    "Work stopped": "作業を停止しました",
+    "Continued by you": "あなたが引き継ぎました",
     "Project creation declined": "プロジェクトの作成を見送りました",
     "Could not start the project": "プロジェクトを開始できませんでした",
     "Project check": "プロジェクト状況チェック",
@@ -3926,6 +3951,31 @@ async function drawResident(thread) {
     bar.append(toggle);
     pause.textContent = t(me.paused ? "Resume" : "Pause everything it has scheduled");
   }
+  if (isBrain(me.name)) {
+    const policy = text("button", "policy", t("Policy for all projects"));
+    policy.type = "button";
+    policy.title = t("What every agent in every project is told holds for all your work");
+    policy.addEventListener("click", () => editPolicy(me.name));
+    bar.append(policy);
+  }
+  // What its scheduled turns may change with nobody there. It gives rights on this computer,
+  // so it is set at this computer.
+  if (!PEER) {
+    const reach = document.createElement("select");
+    reach.className = "reach";
+    reach.title = t("What its scheduled work may change while nobody is there. Anything it asks beyond this waits for you.");
+    for (const [value, label] of [["default", "Scheduled work: as in Settings"], ["read", "Scheduled work: reads only"], ["home", "Scheduled work: writes its own folder"], ["full", "Scheduled work: writes anywhere"]]) {
+      const option = text("option", null, t(label));
+      option.value = value;
+      reach.append(option);
+    }
+    reach.value = me.reach || "default";
+    reach.addEventListener("change", async () => {
+      if ((await call("set_resident_reach", { name: me.name, reach: reach.value })) === null) report(t("That did not work."));
+      await again();
+    });
+    bar.append(reach);
+  }
   bar.append(pause);
   bar.dataset.resident = me.name;
   put("resident-bar", bar, true);
@@ -3938,6 +3988,43 @@ async function drawResident(thread) {
     for (const routine of asked) box.append(api.proposalCard(routine, ctx));
   }
   put("resident-proposals", box);
+}
+
+/// What the person said holds for all their projects, read and written by themselves. Orochi
+/// leaves out a line that sends outside, skips a check, destroys, takes more rights or reads a
+/// secret, and says which.
+async function editPolicy(name) {
+  state.panel = "policy";
+  const dialog = el("panel");
+  dialog.dataset.kind = "ticket";
+  el("panel-title").textContent = t("Policy for all projects");
+  const host = text("div", "resident-policy");
+  el("panel-body").replaceChildren(host);
+  dialog.showModal();
+  const kept = await call("resident_policy", {});
+  if (state.panel !== "policy") return;
+  const area = document.createElement("textarea");
+  area.rows = 12;
+  area.value = kept?.policy || "";
+  const said = text("p", "empty", "");
+  const save = text("button", "primary", t("Save"));
+  save.type = "button";
+  save.addEventListener("click", async () => {
+    save.disabled = true;
+    const done = await call("save_resident_policy", { name, policy: area.value });
+    save.disabled = false;
+    if (!done) return report(t("That did not work."));
+    area.value = done.policy;
+    said.textContent = done.left_out.length
+      ? `${t("Saved. Left out, because it sends outside, skips a check, destroys, takes more rights or reads a secret:")} ${done.left_out.join(" / ")}`
+      : t("Saved. Every new agent session in every project starts with it.");
+  });
+  host.append(
+    text("p", "empty", t("One rule a line. Every agent in every project is shown this before its work, as yours. You can also tell Orochi Brain in words and it writes it here.")),
+    area,
+    said,
+    save,
+  );
 }
 
 const isBrain = (name) => name === "assistant" || name === "orochi-brain";
@@ -4076,23 +4163,34 @@ function makePortrait(className, source) {
   return portrait;
 }
 
+/// Where work Orochi Brain handed over stands, once its card says it was handed over.
+const handedOver = { working: "Team at work", completed: "Work finished", failed: "Work ended in failure", stopped: "Work stopped", taken: "Continued by you" };
+/// Where the work a hand-over waits for stands. Keep alike with the phone's `waitStates`.
+const waitStates = { working: "team at work", asking: "asked a question, not answered yet", finished: "finished", failed: "ended in failure", not_started: "not started yet" };
 function brainActionCard(item) {
   const { title, detail, project } = item.data;
   const thread = item.data.thread;
   const label = {
     awaiting_approval: "Waiting for approval",
     queued: "Queued",
+    waiting: "Waiting for earlier work",
     running: "In progress",
     completed: "Completed",
     declined: "Declined",
     failed: "Could not complete the action",
   }[item.status];
+  const stands = item.status === "completed" && handedOver[item.data.outcome];
   const card = text("div", "project-launch brain-action");
   card.append(
     text("strong", null, t(title)),
-    text("div", "project-launch-status", label ? t(label) : ""),
+    text("div", "project-launch-status", stands ? t(stands) : label ? t(label) : ""),
     text("div", "project-launch-path", detail?.split("\n", 1)[0]),
   );
+  if (item.status === "waiting") {
+    for (const wait of item.data.waits || []) {
+      card.append(text("div", "project-launch-path", `${t("Waits for")} ${[wait.project, wait.title].filter(Boolean).join(" · ")} — ${t(waitStates[wait.state] || "")}`));
+    }
+  }
   if (item.text) card.append(text("div", "project-launch-error", item.text));
   const target = project && state.navigationProjects.find((row) => row.id === project);
   if (thread || target) {
@@ -4117,6 +4215,7 @@ function brainCheckReport(item) {
     const link = text("button", "project-launch-open", [update.project, update.title].filter(Boolean).join(" · ") || t("Open conversation"));
     link.type = "button";
     link.addEventListener("click", () => select(update.thread));
+    if (update.kind === "suggestion") entry.append(text("span", "chip", t("Suggestion")));
     entry.append(link, text("p", "", update.summary));
     body.append(entry);
   }
@@ -4134,10 +4233,11 @@ function projectLaunchCard(item) {
     declined: "Project creation declined",
     failed: "Could not start the project",
   }[item.status];
+  const stands = item.status === "started" && handedOver[item.data.outcome];
   const card = text("div", "project-launch");
   card.append(
     text("strong", null, launch.name),
-    text("div", "project-launch-status", status ? t(status) : ""),
+    text("div", "project-launch-status", stands ? t(stands) : status ? t(status) : ""),
     text("div", "project-launch-path", root),
   );
   if (repository) card.append(text("div", "project-launch-path", repository));
@@ -4429,7 +4529,7 @@ function drawTimelineIn(host, thread, said) {
       const origin = item.turn_origin;
       // A routine's wake, or the greeting asked of an assistant just turned on, is Orochi's
       // text, not something anyone said: what it produced is the reply under it.
-      if (origin === "routine" || origin === "greeting" || origin === "persist") {
+      if (origin === "routine" || origin === "greeting" || origin === "persist" || origin === "brain_result" || origin === "brain_event" || origin === "brain_escalation") {
         voice = null;
         continue;
       }
@@ -8648,8 +8748,13 @@ function reportsOf(thread) {
 }
 
 /// A reply without its closing `STATUS: done`, which is for Orochi and not for the person.
+/// What a member wrote down for its role at the end of a reply is Orochi's to keep, not said.
+function withoutLearning(words) {
+  const said = words.replace(/<(lesson|skill|followed|team|need)\b[^>]*>[\s\S]*?(<\/\1>|$)/g, "");
+  return said === words ? words : said.trimEnd();
+}
 function withoutStatus(words) {
-  return words.replace(/(^|\n)\s*[`*_]*STATUS:[`*_]*\s*(done|completed?|finished|blocked|wait(ing)?\b[^\n]*)[`*_.]*\s*$/i, "");
+  return withoutLearning(words).replace(/(^|\n)\s*[`*_]*STATUS:[`*_]*\s*(done|completed?|finished|blocked|wait(ing)?\b[^\n]*)[`*_.]*\s*$/i, "");
 }
 
 /// A report short enough for the channel, cut between paragraphs; the whole is in the thread.
@@ -14687,6 +14792,12 @@ async function connectShell(entry) {
   }
   entry.sid = opened.id;
   entry.exited = false;
+  // A command the person pressed Run on, typed as they would have: each line and Enter.
+  const asked = pendingRuns.get(`${entry.thread}:${entry.id}`);
+  if (asked) {
+    pendingRuns.delete(`${entry.thread}:${entry.id}`);
+    sendTyped(entry, asked.replace(/\n/g, "\r") + "\r");
+  }
   const tab = tabs.tabs[entry.id];
   if (tab && tabs.thread === entry.thread && tab.title !== opened.shell) {
     tab.title = opened.shell;
@@ -14806,6 +14917,7 @@ function openTerminalTab() {
   tabs.order.push(id);
   tabs.tabs[id] = { kind: "terminal", title: t("Terminal") };
   showTab(id);
+  return id;
 }
 
 // Browser ---------------------------------------------------------------------
@@ -16312,6 +16424,26 @@ function colourLines(code, lines, name) {
     .catch(() => {});
 }
 
+const SHELLS = new Set(["sh", "bash", "zsh", "shell", "fish", "console", "shell-session", "terminal"]);
+
+/// What a shell block has the person type: the block itself, or, where it is a transcript
+/// (`$ command` followed by what it printed), only the commands.
+function asTyped(code, lang) {
+  const lines = String(code).replace(/\r/g, "").split("\n");
+  const prompted = lines.filter((line) => /^\s*[$%] /.test(line));
+  const transcript = ["console", "shell-session", "terminal"].includes(String(lang).toLowerCase());
+  if (transcript && !prompted.length) return "";
+  const kept = prompted.length ? prompted.map((line) => line.replace(/^\s*[$%] /, "")) : lines;
+  return kept.join("\n").trim();
+}
+
+/// Opens a terminal tab of the conversation and types the command into its shell.
+function runInTerminal(command) {
+  const id = openTerminalTab();
+  if (id) pendingRuns.set(`${tabs.thread}:${id}`, command);
+}
+const pendingRuns = new Map();
+
 /// A fenced block of a message: its language named, a button that copies it, and its colours.
 function codeBlock(pre, code, lang) {
   const box = text("div", "codeblock");
@@ -16323,6 +16455,16 @@ function codeBlock(pre, code, lang) {
     setTimeout(() => { copy.textContent = t("Copy"); }, 1200);
   }, "copy");
   bar.append(copy);
+  // A command an agent wrote is run only by the person's press, in a shell of their own in a
+  // new tab, where they see it typed. Never in another computer's window: the shell is here.
+  const command = SHELLS.has(String(lang || "").toLowerCase()) ? asTyped(code, lang) : "";
+  if (command && !PEER) {
+    const run = action("", () => runInTerminal(command), "run");
+    run.append(drawn("play"), text("span", null, t("Run")));
+    run.title = t("Run in a new terminal tab");
+    run.setAttribute("aria-label", t("Run in a new terminal tab"));
+    bar.append(run);
+  }
   box.append(bar, pre);
   colour(pre.querySelectorAll("code")[0] || pre, code, lang);
   return box;

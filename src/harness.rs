@@ -109,6 +109,10 @@ pub struct Harness {
     /// request is allowed and the agent advertises it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unattended_mode: Option<String>,
+    /// How it spells a tool an MCP server gives it, `{server}` and `{tool}` filled in, where
+    /// it may hold such tools back until the model asks for one by that name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp_tool: Option<String>,
     /// Files in a repository it reads as its own configuration: a change in one is a change
     /// in what it will advertise there.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -673,6 +677,7 @@ impl Harness {
             usage: Default::default(),
             subagents: Default::default(),
             unattended_mode: None,
+            mcp_tool: None,
             reads: vec![],
             skills: None,
             color: None,

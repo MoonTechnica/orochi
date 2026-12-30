@@ -22,6 +22,13 @@ pub(crate) enum Action {
         team: bool,
         #[serde(default)]
         worktree: bool,
+        /// Minutes after which Brain is woken if the work has not come to rest.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        check_in: Option<u32>,
+        /// Earlier hand-overs of this Brain (the ids their actions returned) that must have
+        /// finished before this one starts: work in one project that another's rests on.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        after: Vec<i64>,
     },
     RegisterFolder {
         path: PathBuf,
@@ -86,6 +93,9 @@ struct Job {
     approval: Option<String>,
     thread: Option<String>,
     project: Option<String>,
+    /// What a hand-over that has not started waits for, as its card shows it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    waits: Vec<Value>,
 }
 
 pub(crate) fn workspace(db: &Activity, query: &str, include_hidden: bool) -> Result<Value> {
@@ -103,9 +113,16 @@ pub(crate) fn workspace(db: &Activity, query: &str, include_hidden: bool) -> Res
         {
             continue;
         }
+        // A model asks in several words ("api web projects"): any of them naming the project
+        // finds it. Measured 2026-12-31: the whole query matched nothing and Brain went on
+        // without the projects.
+        let name = project.name.to_lowercase();
         let project_matches = needle.is_empty()
-            || project.name.to_lowercase().contains(&needle)
-            || project.root.to_lowercase().contains(&needle);
+            || name.contains(&needle)
+            || project.root.to_lowercase().contains(&needle)
+            || needle
+                .split(|c: char| !c.is_alphanumeric() && c != '-' && c != '_')
+                .any(|word| word.chars().count() >= 2 && name.contains(word));
         let threads: Vec<_> = project
             .threads
             .into_iter()
@@ -146,7 +163,28 @@ pub(crate) fn workspace(db: &Activity, query: &str, include_hidden: bool) -> Res
             })
         })
         .collect();
-    Ok(json!({"projects": projects, "routines": routines}))
+    // Where the words were said, so a question about the past is answered from what was said
+    // and not from a title.
+    let said: Vec<_> = matches
+        .iter()
+        .filter_map(|hit| {
+            let snippet = hit.snippet.as_deref()?;
+            Some(json!({
+                "conversation": hit.thread_id, "title": hit.title, "project": hit.project,
+                "said": crate::context::bounded(snippet, 400),
+            }))
+        })
+        .take(12)
+        .collect();
+    let handed_over: Vec<_> = residents
+        .iter()
+        .flat_map(|resident| db.assignments(&resident.thread_id, 12).unwrap_or_default())
+        .take(12)
+        .collect();
+    Ok(json!({
+        "projects": projects, "routines": routines, "said_in_conversations": said,
+        "handed_over": handed_over,
+    }))
 }
 
 pub(crate) fn inspect(db: &Activity, thread: &str) -> Result<Value> {
@@ -213,6 +251,19 @@ fn conversation(db: &Activity, thread: &str, source: &str) -> Result<crate::acti
 }
 
 impl Action {
+    /// The conversation this gives more work to, where that is all it does.
+    pub(crate) fn continues(&self) -> Option<&str> {
+        match self {
+            Self::Assign {
+                project: None,
+                thread: Some(thread),
+                worktree: false,
+                ..
+            } => Some(thread),
+            _ => None,
+        }
+    }
+
     fn preview(&self, db: &Activity, source: &str) -> Result<(String, String)> {
         let project_name = |id: &str| -> Result<String> {
             let (name, root) = project(db, id)?;
@@ -236,10 +287,23 @@ impl Action {
                 brief,
                 team,
                 worktree,
+                check_in,
+                after,
             } => {
+                ensure!(after.len() <= 8, "A hand-over waits for at most 8 others");
+                for id in after {
+                    ensure!(
+                        db.handed_by(source, *id)?,
+                        "after names hand-overs of yours by the id their action returned"
+                    );
+                }
                 ensure!(
                     !brief.trim().is_empty() && brief.len() <= 8192,
                     "Give the project a brief of 1–8192 bytes"
+                );
+                ensure!(
+                    check_in.is_none_or(|minutes| (5..=10_080).contains(&minutes)),
+                    "check_in is 5 to 10080 minutes"
                 );
                 let target = match (project, thread) {
                     (Some(id), None) => project_name(id)?,
@@ -259,6 +323,14 @@ impl Action {
                     format!("{target}\nNew Git worktree")
                 } else {
                     target
+                };
+                let target = if after.is_empty() {
+                    target
+                } else {
+                    format!(
+                        "{target}\nStarts when {} earlier hand-over(s) have finished",
+                        after.len()
+                    )
                 };
                 (title, format!("{target}\n\n{brief}"))
             }
@@ -439,6 +511,7 @@ pub(crate) fn request(
         approval: None,
         thread: None,
         project: None,
+        waits: Vec::new(),
     };
     let tx = db.connection().unchecked_transaction()?;
     let id = db.item(
@@ -476,7 +549,7 @@ pub(crate) fn request(
 
 fn update(db: &Activity, id: i64, status: &str, job: &Job, message: &str) -> Result<()> {
     db.connection().execute(
-        "UPDATE items SET status=?2, data=?3, text=?4, updated_at=?5 WHERE id=?1 AND kind='brain_action'",
+        "UPDATE items SET status=?2, data=CASE WHEN EXISTS (SELECT 1 FROM assignments WHERE id=?1) THEN json_set(?3,'$.outcome',(SELECT COALESCE(outcome,'working') FROM assignments WHERE id=?1)) ELSE ?3 END, text=?4, updated_at=?5 WHERE id=?1 AND kind='brain_action'",
         params![id, status, serde_json::to_string(job)?, message, crate::activity::millis()],
     )?;
     Ok(())
@@ -521,13 +594,36 @@ pub(crate) fn advance(
         let Some((id, payload)) = pending else {
             return Ok(());
         };
-        let job: Job = serde_json::from_str(&payload)?;
+        let mut job: Job = serde_json::from_str(&payload)?;
         if let Some(prompt) = &job.approval {
             db.expire_prompt(prompt)?;
             match db.prompt_answer(prompt)? {
                 None => return Ok(()),
                 Some(Some(answer)) if answer == "brain_apply" => {}
                 _ => return update(&db, id, "declined", &job, ""),
+            }
+        }
+        if let Action::Assign { after, .. } = &job.action
+            && !after.is_empty()
+        {
+            use crate::activity::assignments::Ready;
+            match db.ready_after(after)? {
+                Ready::Yes => job.waits.clear(),
+                // Put back in the queue when a hand-over of this Brain comes to rest.
+                Ready::Wait => {
+                    job.waits = db.waits_for(after)?;
+                    return update(&db, id, "waiting", &job, "");
+                }
+                Ready::Never => {
+                    update(
+                        &db,
+                        id,
+                        "failed",
+                        &job,
+                        "The work this waited for did not finish, so it was not started.",
+                    )?;
+                    return db.tell_results(source);
+                }
             }
         }
         update(&db, id, "running", &job, "")?;
@@ -547,7 +643,11 @@ pub(crate) fn advance(
             });
             match outcome {
                 Ok(()) => update(&db, id, "completed", &job, ""),
-                Err(error) => update(&db, id, "failed", &job, &format!("{error:#}")),
+                Err(error) => {
+                    update(&db, id, "failed", &job, &format!("{error:#}"))?;
+                    // What waited for this is looked at again, and will not start.
+                    db.release_waiting(&source).map(|_| ())
+                }
             }
         })
         .await;
@@ -578,7 +678,11 @@ fn apply(
             brief,
             team,
             worktree,
+            check_in,
+            after,
         } => {
+            // What it waited for is told to the team that goes on from it, as information.
+            let brief = &db.brief_after(after, brief.trim())?;
             // Everything slow comes first: a transaction that had read before another process
             // wrote cannot write any more, and the dispatch failed as "database is locked".
             let write = || {
@@ -633,6 +737,10 @@ fn apply(
                     "brain_dispatch"
                 },
             )?;
+            db.open_assignment(id, source, &thread, &turn, brief.trim())?;
+            if let Some(minutes) = check_in {
+                db.assignment_due(id, crate::activity::millis() + i64::from(*minutes) * 60_000)?;
+            }
             job.thread = Some(thread.clone());
             update(db, id, "running", job, "")?;
             tx.commit()?;

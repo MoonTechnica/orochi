@@ -129,6 +129,9 @@ const WRITES: &[&str] = &[
     "see_work_notice",
     "resident_add",
     "resident_action",
+    // What a phone could already change by telling Brain in its conversation.
+    "resident_policy",
+    "save_resident_policy",
     // The person's own browser tab, opened from the phone (`own_tab`).
     "browser",
     "browser_tab",
@@ -1556,6 +1559,10 @@ fn call(
                 return Err(Failure::bad("a phone can pause or resume a resident"));
             }
             value(client.resident_action(&text(args, "name")?, &action))
+        }
+        "resident_policy" => value(client.resident_policy()),
+        "save_resident_policy" => {
+            value(client.save_resident_policy(&text(args, "name")?, &text(args, "policy")?))
         }
         "folders" => value(client.folders()),
         "git_overview" => value(client.git_overview(&thread()?)),

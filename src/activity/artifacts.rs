@@ -134,6 +134,13 @@ pub enum Action {
     },
 }
 
+/// The author of what Orochi keeps itself.
+const KEEPER: &str = "Orochi";
+/// The document that says how a project's team works.
+pub const PLAYBOOK: &str = "How this team works";
+/// The document that says how Orochi Brain hands work to projects.
+pub const HANDING: &str = "How Orochi Brain hands work over";
+
 fn validate(title: &str, format: &str, body: &str) -> Result<()> {
     ensure!(
         !title.trim().is_empty() && title.chars().count() <= 180,
@@ -301,6 +308,43 @@ pub(crate) fn run(
 impl super::Activity {
     pub fn artifact(&self, project: &str, action: Action) -> Result<Value> {
         run(self.connection(), project, None, action)
+    }
+
+    /// A document Orochi itself keeps for a project, known by its title: made where there is
+    /// none, written again where what it should say changed. Returns whether it was written.
+    pub fn keep_document(&self, project: &str, title: &str, body: &str) -> Result<bool> {
+        validate(title, "markdown", body)?;
+        let db = self.connection();
+        let kept: Option<(String, String)> = db
+            .query_row(
+                "SELECT id,body FROM artifacts WHERE project_id=?1 AND author=?2 AND title=?3
+                 ORDER BY updated DESC LIMIT 1",
+                params![project, KEEPER, title],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .ok();
+        match kept {
+            Some((_, old)) if old == body => Ok(false),
+            Some((id, _)) => {
+                db.execute(
+                    "UPDATE artifacts SET body=?2,format='markdown',updated=?3,revision=revision+1 WHERE id=?1",
+                    params![id, body, super::millis()],
+                )?;
+                Ok(true)
+            }
+            None => {
+                insert(
+                    db,
+                    project,
+                    KEEPER,
+                    title,
+                    "markdown",
+                    body,
+                    super::millis(),
+                )?;
+                Ok(true)
+            }
+        }
     }
 }
 

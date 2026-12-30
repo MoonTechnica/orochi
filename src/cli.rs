@@ -2695,6 +2695,17 @@ pub async fn execute(mut cli: Cli) -> Result<u8> {
                         );
                     }
                 }
+                // The ways of working kept for this place: the role's own, written by its
+                // members, or the ones Orochi wrote down for the lead.
+                for skill in memory.skills(&repository, time) {
+                    let (well, judged) = memory.skill_record(&repository, &skill);
+                    println!(
+                        "skill  {} [{}]  (used {judged}x, {well} went well)\n       {}",
+                        skill.name,
+                        skill.task_type,
+                        skill.path.display()
+                    );
+                }
             }
         }
         Some(Command::Calibrate { limit }) => {

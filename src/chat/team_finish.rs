@@ -218,7 +218,14 @@ pub(super) fn step(
         return;
     }
 
-    let body = json!({"results": batch.results}).to_string();
+    // The lead that takes its members' reports here is told the team's way is its to write.
+    let reported = batch.results.iter().any(|r| r["report"].is_string());
+    let body = if reported {
+        json!({"results": batch.results, "team": background::TEAM})
+    } else {
+        json!({"results": batch.results})
+    }
+    .to_string();
     if feed
         .mailbox
         .end_finish_team(&batch.request.id, &body)

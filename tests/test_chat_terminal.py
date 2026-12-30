@@ -1392,7 +1392,7 @@ class BackgroundAgents(unittest.TestCase):
             ))
             asked = [p for p in c.prompts() if "wrote this to you directly" in p]
             self.assertEqual(len(asked), 1, [p[-200:] for p in c.prompts()])
-            self.assertIn('you are peer "spec"', asked[0])
+            self.assertIn('You are peer "spec"', asked[0])
             # It answers the person itself, in the transcript, and nobody relays it.
             c.wait("ANSWER spec: the cache is fine.")
             c.pump(5)

@@ -173,6 +173,28 @@ MOCK_LOG = {}
     assert_eq!(line["sessions"], 3);
     assert!(line["team"].as_str().unwrap().contains("reviewer"));
     assert!(!growth.contains("Implement the task"));
+    // A participant is a member in its role: what the reviewer worked out is the role's here,
+    // and was not handed on to the integrator as part of its review.
+    let way: String = fs::read_dir(temp.path().join("data/memory/members/reviewer/repos"))
+        .unwrap()
+        .flatten()
+        .map(|place| {
+            fs::read_to_string(place.path().join("skills/review-a-result-file.md"))
+                .unwrap_or_default()
+        })
+        .collect();
+    assert!(
+        way.contains("Read completed.txt before anything else."),
+        "{way}"
+    );
+    assert!(
+        !sessions[1]["response"]
+            .as_str()
+            .unwrap_or("")
+            .contains("<skill"),
+        "{}",
+        sessions[1]["response"]
+    );
 }
 #[test]
 fn workspace_copy_rejects_symlinks() {

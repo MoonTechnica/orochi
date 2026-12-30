@@ -9,7 +9,7 @@ import {
   type NativeScrollEvent,
   type NativeSyntheticEvent,
 } from 'react-native';
-import { Text } from './Text';
+import { Text, TextInput } from './Text';
 import { useVisibleScreen } from '../state/visible';
 import { useRouter } from 'expo-router';
 import {
@@ -28,6 +28,7 @@ import {
   quotaWait,
   summarizeThreads,
   toMs,
+  waitStates,
   whenOf,
   withDays,
   withNewLine,
@@ -139,6 +140,8 @@ function ConversationBody({
   const follow = useFollow();
   const [menu, setMenu] = useState(false);
   const [levels, setLevels] = useState(false);
+  // The policy for all projects, while the person writes it; null when the sheet is closed.
+  const [policy, setPolicy] = useState<string | null>(null);
   // What was just chosen, until the thread read back says so.
   const [chosenLevel, setChosenLevel] = useState<string | null>(null);
   const sims = useSimulators(id, 5000, focused && !cached);
@@ -531,6 +534,7 @@ function ConversationBody({
                     </Text>
                   </Pressable>
                   <Text selectable style={{ color: colors.text, lineHeight: 21 }}>
+                    {update.kind === 'suggestion' ? `${t('Suggestion')}: ` : ''}
                     {update.summary}
                   </Text>
                 </View>
@@ -563,6 +567,12 @@ function ConversationBody({
                 {item.repository}
               </Text>
             ) : null}
+            {(item.waits ?? []).map((wait) => (
+              <Text key={wait.project + wait.title} style={{ color: colors.sub, fontSize: 12 }}>
+                {t('Waits for')} {[wait.project, wait.title].filter(Boolean).join(' · ')} —{' '}
+                {t(waitStates[wait.state] ?? '')}
+              </Text>
+            ))}
             {item.error ? (
               <Text selectable={!to} style={{ color: colors.text }}>
                 {item.error}
@@ -951,6 +961,45 @@ function ConversationBody({
       )}
       <EdgeOpen onOpen={() => setMenu(true)} />
       <Sheet
+        visible={policy !== null}
+        title={t('Policy for all projects')}
+        onClose={() => setPolicy(null)}
+        actions={[
+          {
+            label: t('Save'),
+            onPress: async () => {
+              if (!me || policy === null) return;
+              const saved = await api?.saveResidentPolicy(me.name, policy).catch(() => null);
+              if (!saved) Alert.alert(t('Could not save the policy.'));
+              else if (saved.left_out.length)
+                Alert.alert(
+                  t('Left out, because no agent may be told this'),
+                  saved.left_out.join('\n'),
+                );
+            },
+          },
+        ]}
+      >
+        <TextInput
+          value={policy ?? ''}
+          onChangeText={setPolicy}
+          multiline
+          accessibilityLabel={t('Policy for all projects')}
+          placeholder={t('One rule a line. Empty clears it.')}
+          placeholderTextColor={colors.sub}
+          style={{
+            color: colors.text,
+            backgroundColor: colors.raised,
+            borderRadius: 12,
+            padding: 12,
+            minHeight: 160,
+            maxHeight: 320,
+            marginBottom: 12,
+            textAlignVertical: 'top',
+          }}
+        />
+      </Sheet>
+      <Sheet
         visible={pressed !== null}
         title={
           pressed
@@ -1022,6 +1071,22 @@ function ConversationBody({
                           onPress: async () => {
                             await api?.routineAction(check.id, check.paused ? 'resume' : 'pause');
                             await loadResident();
+                          },
+                        },
+                      ]
+                    : []),
+                  ...(me && isBrain(me.name)
+                    ? [
+                        {
+                          label: t('Policy for all projects'),
+                          icon: 'document-text-outline' as const,
+                          detail: t(
+                            'What every agent in every project is told holds for all your work',
+                          ),
+                          onPress: async () => {
+                            const read = await api?.residentPolicy().catch(() => null);
+                            if (read) setPolicy(read.policy);
+                            else Alert.alert(t('Could not read the policy.'));
                           },
                         },
                       ]
