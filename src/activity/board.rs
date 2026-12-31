@@ -21,16 +21,6 @@ CREATE TABLE IF NOT EXISTS tasks (
   told_at INTEGER,
   created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
   PRIMARY KEY (thread_id, n));
--- A ticket Orochi cut itself for a turn whose lead worked and cut none (`chat/ticket.rs`).
-CREATE TABLE IF NOT EXISTS cut_tickets (
-  turn_id TEXT PRIMARY KEY REFERENCES turns(id) ON DELETE CASCADE,
-  thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
-  title TEXT NOT NULL,
-  told_at INTEGER,
-  created_at INTEGER NOT NULL);
-CREATE INDEX IF NOT EXISTS cut_tickets_thread ON cut_tickets (thread_id, created_at);
-CREATE TRIGGER IF NOT EXISTS ch_cut_tickets_i AFTER INSERT ON cut_tickets BEGIN
-  INSERT INTO changes (tbl,row,thread_id,at) VALUES ('cut_tickets',new.rowid,new.thread_id,new.created_at); END;
 CREATE TRIGGER IF NOT EXISTS ch_tasks_i AFTER INSERT ON tasks BEGIN
   INSERT INTO changes (tbl,row,thread_id,at) VALUES ('tasks',new.n,new.thread_id,new.updated_at); END;
 CREATE TRIGGER IF NOT EXISTS ch_tasks_u AFTER UPDATE ON tasks BEGIN
@@ -43,6 +33,21 @@ CREATE TRIGGER IF NOT EXISTS ch_tasks_d AFTER DELETE ON tasks BEGIN
 pub const TASK_CHARS: usize = 2_000;
 /// The person's tasks one conversation holds: a board, not a tracker.
 pub const TASKS: usize = 200;
+/// A table of its own in the list of added ones: beside `tasks` it was made only in a store
+/// that had no `tasks` yet, and every board read of an older store failed.
+pub(super) const CUT_TICKETS: &str = r#"
+-- A ticket Orochi cut itself for a turn whose lead worked and cut none (`chat/ticket.rs`).
+CREATE TABLE IF NOT EXISTS cut_tickets (
+  turn_id TEXT PRIMARY KEY REFERENCES turns(id) ON DELETE CASCADE,
+  thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+  title TEXT NOT NULL,
+  told_at INTEGER,
+  created_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS cut_tickets_thread ON cut_tickets (thread_id, created_at);
+CREATE TRIGGER IF NOT EXISTS ch_cut_tickets_i AFTER INSERT ON cut_tickets BEGIN
+  INSERT INTO changes (tbl,row,thread_id,at) VALUES ('cut_tickets',new.rowid,new.thread_id,new.created_at); END;
+"#;
+
 /// Work the lead gave out while every member of the team was busy: it waits here, a ticket
 /// nobody holds yet, until one of them is free. `host` is the console that holds the request.
 pub(super) const WAITING: &str = r#"

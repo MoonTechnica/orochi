@@ -2393,6 +2393,23 @@ fn a_held_request_is_a_held_thread_in_the_sidebar_until_it_resumes() {
     assert_ne!(status(&activity).0, "held");
 }
 
+/// A store an earlier version made has `tasks` and no table of the tickets Orochi cuts.
+#[test]
+fn a_store_made_before_orochi_cut_tickets_still_reads_its_board() {
+    let dir = tempfile::tempdir().unwrap();
+    let thread = {
+        let activity = Activity::open(dir.path(), 30).unwrap();
+        let (thread, _, _) = thread_with_a_turn(&activity);
+        activity
+            .connection()
+            .execute_batch("DROP TABLE cut_tickets;")
+            .unwrap();
+        thread
+    };
+    let activity = Activity::open(dir.path(), 30).unwrap();
+    activity.team_board(&thread).unwrap();
+}
+
 /// A store made before the holds table existed still reads its sidebar, and the first writer that
 /// opens it creates the table.
 #[test]

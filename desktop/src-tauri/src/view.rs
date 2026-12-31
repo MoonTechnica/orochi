@@ -2840,8 +2840,17 @@ impl Client {
         let (still, queued): (bool, bool) = self.activity.connection().query_row(
             "SELECT EXISTS(SELECT 1 FROM turns WHERE thread_id=?1 AND state='running'),
                     EXISTS(SELECT 1 FROM turns WHERE thread_id=?1 AND state='queued')
-                    OR EXISTS(SELECT 1 FROM items i LEFT JOIN prompts p ON p.item_id=i.id
-                      WHERE i.thread_id=?1 AND i.kind IN ('project_launch','brain_action') AND
+                    -- Each kind by its own index: asked of the conversation's, this read every
+                    -- item of it at every pass (0.9 s for forty thousand).
+                    OR EXISTS(SELECT 1 FROM items i INDEXED BY items_launches
+                      LEFT JOIN prompts p ON p.item_id=i.id
+                      WHERE i.thread_id=?1 AND i.kind='project_launch' AND
+                        (i.status IN ('queued','preparing','running') OR
+                          (i.status='awaiting_approval' AND
+                            (p.answer IS NOT NULL OR p.expires_at<=?2))))
+                    OR EXISTS(SELECT 1 FROM items i INDEXED BY items_actions
+                      LEFT JOIN prompts p ON p.item_id=i.id
+                      WHERE i.thread_id=?1 AND i.kind='brain_action' AND
                         (i.status IN ('queued','preparing','running') OR
                           (i.status='awaiting_approval' AND
                             (p.answer IS NOT NULL OR p.expires_at<=?2))))",

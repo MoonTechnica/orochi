@@ -8184,6 +8184,21 @@ test("what Brain says after a failed turn is drawn as Brain's and not as the per
   assert.equal(said.dataset.who, "Orochi Brain");
 });
 
+test("what the person said into a turn Brain or Orochi began is drawn as the person's", async () => {
+  const request = recorded.thread.items.find((item) => item.kind === "user_message");
+  for (const origin of ["brain_answer", "persist"]) {
+    const { el } = await open({
+      thread: { ...recorded.thread, running_turn: null,
+        items: [
+          { ...request, seq: 1, text: "Go on with Bluesky.", turn_origin: origin },
+          { ...request, seq: 2, text: "I want all of them done.", turn_origin: origin, data: { steered: true } },
+        ] },
+    });
+    const said = el("timeline").querySelectorAll(".post").find((post) => /all of them/.test(post.textContent));
+    assert.equal(said?.dataset.who, "you", origin);
+  }
+});
+
 test("an assistant's project card survives its turn and opens the development conversation", async () => {
   const sourceId = recorded.thread.thread.id;
   const developmentId = "development-thread";

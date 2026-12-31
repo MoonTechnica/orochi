@@ -4629,6 +4629,7 @@ const ADDED_TABLES: &[(&str, &str)] = &[
     // The tasks the person put on a conversation's board (`docs/board-design.md`): their
     // words, so here only.
     ("tasks", board::SCHEMA),
+    ("cut_tickets", board::CUT_TICKETS),
     ("artifacts", artifacts::SCHEMA),
     ("artifact_plan_imports", artifacts::PLAN_IMPORTS),
     // Work the lead gave out while every member was busy (`docs/org-design.md` §11).
