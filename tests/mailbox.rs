@@ -3190,6 +3190,10 @@ fn a_chain_held_by_a_question_is_raised_to_the_person_and_goes_on_when_they_answ
         .unwrap();
     org.until("Brain to leave the question to the person", |org| {
         org.said(&org.brain, "That is the person's to decide.")
+            && org
+                .turns(&org.brain)
+                .iter()
+                .all(|turn| turn.ends_with("completed"))
     });
     let waiting = |org: &Departments| -> Vec<(String, String)> {
         org.db
@@ -3335,6 +3339,108 @@ fn work_made_to_wait_on_a_question_brain_already_heard_is_told_to_brain_again_fi
 
 /// Brain is asked first and a model only in its place: a question it has not begun on within
 /// `residents.escalate_secs` is taken back, so it never answers what a model has answered.
+/// Read from the person's store 2026-12-31: a lead's own work left no ticket on the board,
+/// whatever its prompt said. It is told in the turn where it began, and Orochi cuts the ticket
+/// of a turn that still ended without one, named for the work and never the message.
+#[test]
+fn work_a_lead_began_with_no_ticket_is_told_to_it_and_cut_by_orochi_where_it_still_cut_none() {
+    let mut org = Departments::new(|_| {});
+    let docs = org.conversation("docs", "Ticket test: write the page");
+    let cut = |org: &Departments| -> Vec<String> {
+        org.db
+            .connection()
+            .prepare("SELECT title FROM cut_tickets ORDER BY created_at")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    };
+    org.until("Orochi to cut the ticket", |org| !cut(org).is_empty());
+    assert_eq!(cut(&org), ["Write the docs page"]);
+    let told: i64 = org
+        .db
+        .connection()
+        .query_row(
+            "SELECT count(*) FROM messages WHERE thread_id=?1 AND sender='orochi'
+             AND body LIKE '%has no ticket for it%'",
+            [&docs],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(told, 1, "the lead was not told in its turn");
+    let board = org.db.board(&docs, None, &[]).unwrap();
+    let ticket = board
+        .tickets
+        .iter()
+        .find(|t| t.title == "Write the docs page")
+        .expect("no ticket on the board");
+    assert_eq!(
+        (ticket.status.as_str(), ticket.by.as_str()),
+        ("done", "lead")
+    );
+    // The next turn's lead is told once that Orochi had to.
+    org.db
+        .queue_turn(&docs, "Ticket test: next", &[], "auto", "desktop")
+        .unwrap();
+    org.until("the next turn to end", |org| {
+        org.turns(&docs) == ["person completed", "person completed"]
+    });
+    assert!(org.said(&docs, "Noted."));
+
+    // A lead that cut its ticket first is told nothing and gets none from Orochi.
+    let web = org.conversation("web", "Ticket test: plan first");
+    org.until("the turn to end", |org| {
+        org.turns(&web) == ["person completed"]
+    });
+    std::thread::sleep(std::time::Duration::from_secs(4));
+    assert_eq!(cut(&org), ["Write the docs page"]);
+    let told: i64 = org
+        .db
+        .connection()
+        .query_row(
+            "SELECT count(*) FROM messages WHERE thread_id=?1 AND sender='orochi'",
+            [&web],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(told, 0);
+    org.end();
+}
+
+/// A real lead asked through its CLI's question tool, the model asked in Brain's place knew
+/// nothing and left it, and the turn stood open while Brain's notes held the answer
+/// (2026-12-31): the question goes to Brain's own conversation, which may answer in words.
+#[test]
+fn an_agents_own_question_is_raised_to_brain_which_answers_in_its_own_words_where_no_answer_fits() {
+    let mut org = Departments::new(|_| {});
+    let docs = org.conversation("docs", "Ask test: database");
+    let answered = org.root.join("docs/answered.txt");
+    org.until("the agent to be answered", |_| answered.exists());
+    let answer = std::fs::read_to_string(&answered).unwrap();
+    assert!(
+        answer.contains(r#""question_0_custom": "MySQL""#) && !answer.contains("Postgres"),
+        "{answer}"
+    );
+    org.until("the turn to end", |org| {
+        org.turns(&docs) == ["person completed"]
+    });
+    let (given, by): (String, String) = org
+        .db
+        .connection()
+        .query_row("SELECT answer, answered_by FROM prompts", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    assert_eq!((given.as_str(), by.as_str()), ("typed:MySQL", "brain"));
+    assert_eq!(org.turns(&org.brain), ["brain_escalation completed"]);
+    assert!(
+        org.store.advice_latency("answer", 50).unwrap().is_empty(),
+        "a model was asked beside Brain"
+    );
+    org.end();
+}
+
 #[test]
 fn a_question_brain_does_not_get_to_in_time_is_taken_back_and_answered_by_a_model() {
     let mut org = Departments::new(|config| config.residents.escalate_secs = 2);

@@ -21,6 +21,16 @@ CREATE TABLE IF NOT EXISTS tasks (
   told_at INTEGER,
   created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
   PRIMARY KEY (thread_id, n));
+-- A ticket Orochi cut itself for a turn whose lead worked and cut none (`chat/ticket.rs`).
+CREATE TABLE IF NOT EXISTS cut_tickets (
+  turn_id TEXT PRIMARY KEY REFERENCES turns(id) ON DELETE CASCADE,
+  thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+  title TEXT NOT NULL,
+  told_at INTEGER,
+  created_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS cut_tickets_thread ON cut_tickets (thread_id, created_at);
+CREATE TRIGGER IF NOT EXISTS ch_cut_tickets_i AFTER INSERT ON cut_tickets BEGIN
+  INSERT INTO changes (tbl,row,thread_id,at) VALUES ('cut_tickets',new.rowid,new.thread_id,new.created_at); END;
 CREATE TRIGGER IF NOT EXISTS ch_tasks_i AFTER INSERT ON tasks BEGIN
   INSERT INTO changes (tbl,row,thread_id,at) VALUES ('tasks',new.n,new.thread_id,new.updated_at); END;
 CREATE TRIGGER IF NOT EXISTS ch_tasks_u AFTER UPDATE ON tasks BEGIN
@@ -56,6 +66,9 @@ pub const LOOKING: &str = "Look over the work while it goes on";
 const TURNS: usize = 3;
 /// How many of the pieces members did before the one they are on are tickets.
 const EARLIER: usize = 80;
+
+/// How many of the tickets Orochi cut itself a board shows, the newest.
+const CUT: usize = 30;
 
 /// A task the person put on the board.
 #[derive(Debug, Clone, Serialize)]
@@ -388,6 +401,35 @@ impl Activity {
         )))
     }
 
+    /// The ticket of a turn whose lead worked and cut none, named for the work by Orochi.
+    pub fn cut_ticket(&self, thread: &str, turn: &str, title: &str) -> Result<()> {
+        self.connection.run(
+            "INSERT OR IGNORE INTO cut_tickets (turn_id, thread_id, title, created_at)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![turn, thread, title, millis()],
+        )?;
+        Ok(())
+    }
+
+    /// The tickets Orochi cut that the lead has not been told of, each told once.
+    fn untold_cuts(&self, thread: &str, telling: bool) -> Result<Vec<String>> {
+        let titles: Vec<String> = self
+            .connection
+            .prepare_cached(
+                "SELECT title FROM cut_tickets WHERE thread_id=?1 AND told_at IS NULL
+                 ORDER BY created_at",
+            )?
+            .query_map([thread], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        if telling && !titles.is_empty() {
+            self.connection.run(
+                "UPDATE cut_tickets SET told_at=?2 WHERE thread_id=?1 AND told_at IS NULL",
+                params![thread, millis()],
+            )?;
+        }
+        Ok(titles)
+    }
+
     /// What the board says that Orochi itself knows to be behind, in words for the lead: said
     /// in the answer to a saved plan and, with what was left under way, at the start of its
     /// next turn. Keeping the board true is not left to the lead's memory.
@@ -436,6 +478,16 @@ impl Activity {
                 )),
                 _ => {}
             }
+        }
+        for title in self
+            .untold_cuts(thread, starting)?
+            .into_iter()
+            .filter(|_| starting)
+        {
+            let title: String = title.chars().take(120).collect();
+            lines.push(format!(
+                "you did \"{title}\" with no ticket, so Orochi cut that one itself: cut the ticket of what you start now before you change anything"
+            ));
         }
         if lines.is_empty() {
             return Ok(None);
@@ -846,6 +898,39 @@ impl Activity {
                 }
                 break;
             }
+        }
+        // Work a lead did with no ticket of its own: the one Orochi cut for that turn.
+        let cut: Vec<(String, String, String, i64, Option<i64>)> = self
+            .connection
+            .prepare_cached(
+                "SELECT c.turn_id, c.title, t.state, c.created_at, t.ended_at FROM cut_tickets c
+                 JOIN turns t ON t.id=c.turn_id WHERE c.thread_id=?1
+                 ORDER BY c.created_at DESC LIMIT ?2",
+            )?
+            .query_map(params![thread, CUT as i64], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        for (turn, title, state, at, ended) in cut.into_iter().rev() {
+            if tickets.iter().any(|t| key(&t.title) == key(&title)) {
+                continue;
+            }
+            let (status, note) = match state.as_str() {
+                "running" | "queued" => ("doing", None),
+                "completed" => ("done", None),
+                "failed" => ("blocked", Some("failed")),
+                _ => ("blocked", Some("stopped")),
+            };
+            tickets.push(Ticket {
+                id: format!("w:{turn}"),
+                title,
+                status: status.into(),
+                by: "lead".into(),
+                note: note.map(str::to_owned),
+                at: ended.unwrap_or(at),
+                live: status == "doing",
+                ..Ticket::default()
+            });
         }
         // The parts the newest divided turn was cut into.
         let parts: Vec<(String, String, String, Option<i64>)> = self

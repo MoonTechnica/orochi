@@ -351,3 +351,12 @@ server, **not run on a device or with a real OneSignal app** (§22 there).
 - **Unverified:** delivery on iOS or Android (needs a development build, an APNs key uploaded to the OneSignal app
   and a physical device), whether the SDK and `expo-notifications` share the iOS notification delegate, and
   whether a push and the app's own local notification can say one thing twice when the app is backgrounded.
+
+## The listener comes back by itself
+
+The server was started once, when the app opened (2026-12-31, the user's report: once
+offline, only opening the app again brought it back). `Remote::keep`, every ten seconds
+from the app and every five from the login agent, starts it where it is on and not
+running, and starts it again where the Tailscale address it listens on changed or went
+away and came back. At rest it reads the machine's interfaces once. The phone already
+asked again every five seconds. **Not measured:** a real network loss.

@@ -4530,7 +4530,9 @@ function drawTimelineIn(host, thread, said) {
       turns.set(item.turn, turn);
       // A turn Orochi wrote to hand the helpers' results back is not the person's: one line
       // naming whose reports it carries, each a way into that thread.
-      const origin = item.turn_origin;
+      // What the person said into a turn Orochi began (a wake, reports handed back) is theirs:
+      // read as that turn's own text it was hidden, and a sent message was gone.
+      const origin = item.data?.steered ? null : item.turn_origin;
       // A routine's wake, or the greeting asked of an assistant just turned on, is Orochi's
       // text, not something anyone said: what it produced is the reply under it.
       if (origin === "routine" || origin === "greeting" || origin === "persist" || origin === "brain_result" || origin === "brain_event" || origin === "brain_escalation") {

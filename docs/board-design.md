@@ -96,6 +96,24 @@ empty for the ten minutes it worked. Words do not make a board, so three things 
   person had typed ("continue", a question, a complaint), marked failed where a check had run
   out of time. It was taken out whole. A board with no plan, no checklist, no member and no
   task is empty again; what an agent that keeps no plan is doing is not shown.
+- **Work has a ticket before it begins** (2026-12-31, the user's word: tasks are carried out
+  and no ticket is cut; cut the ticket first. Read from their store: in three days two
+  conversations held turns of 25 to 1,179 tool calls by the lead itself, with no plan step,
+  no checklist and no task; only what was given to members was on the board). Three things,
+  the last of which needs nothing of the agent (`chat/ticket.rs`):
+  1. the lead's note says to cut the ticket first (`set_plan`, a step for the piece, `doing`);
+  2. a lead that has changed a file, or run eight commands, in a turn with no ticket (no step
+     moved since the turn began, no checklist, no helper given a piece) is told so once in
+     the turn it is in, as a message of Orochi's that `deliver` hands to it;
+  3. a turn that still ended without one gets a ticket Orochi cuts itself (`cut_tickets`, a
+     model names the work under purpose `ticket`; `{"work": false}` cuts none), `done`,
+     `doing` or `blocked` by the turn's own state, and the lead of the next turn is told once.
+  The title is the work's, never the message's: this is not the `request` ticket taken out
+  above. Under a host only, the lead's own session, never a member given the turn, a
+  read-only lead or the `light` level; `scheduler.tickets = false` turns it off.
+  **Not covered:** a terminal console, `collaborate`, one-shot runs. **Where no agent
+  answers the naming, no ticket is cut.** **Not measured:** a real lead (whether it cuts
+  the ticket when told, how well a model names the work).
 - **A ticket says where it fell behind** (`Ticket::behind`): `ended` on a step whose owner is no
   longer working while the step is still open, `idle` on anything under way while no turn runs and
   no member works. The window marks both.

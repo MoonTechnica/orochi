@@ -930,6 +930,9 @@ pub struct SchedulerConfig {
     /// `light`, and where the work stands is written into the conversation: the first look
     /// comes this long into a request, so shorter work is never looked at. 0 never looks.
     pub check_secs: u64,
+    /// Work a lead does has a ticket on the board: it is told where it began without one,
+    /// and Orochi cuts the ticket itself where a turn ended without (`chat/ticket.rs`).
+    pub tickets: bool,
     /// How long a conversation's agent is kept running after its turn, so that the next
     /// message does not wait for it and its MCP servers to start again. 0 ends it at once.
     pub keep_warm_secs: u64,
@@ -964,6 +967,7 @@ impl Default for SchedulerConfig {
             persist_idle_secs: 900,
             persist_total_secs: 8 * 3600,
             check_secs: 1200,
+            tickets: true,
             keep_warm_secs: 600,
         }
     }

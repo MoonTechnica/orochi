@@ -465,6 +465,13 @@ Known costs and limits, as the user should hear them:
 * **One profile for the whole machine** (`<data>/browser/servo/profile`), not one per project
   as §5 first said; two tabs of the person share cookies. Per-project profiles need the
   broker to know a thread's repository.
+* **Servo's experimental web platform features are on** (2026-12-31, the user's report that
+  pages drew wrongly): Servo 0.8.0 leaves CSS columns, container queries, variable fonts,
+  writing modes, backdrop filters, `IntersectionObserver` (lazy images), the CSS Font Loading
+  API, IndexedDB, OffscreenCanvas and WebGL2 off, and the engine was started on those
+  defaults. It now turns on servoshell's `EXPERIMENTAL_PREFS` less what reaches outside the
+  page (clipboard, notifications, protocol handlers, WebGPU). **Not compiled or run here**
+  (the real engine is never run on this Mac); what Servo cannot lay out at all stays wrong.
 * **`contenteditable`** is typed into only because the engine turns `dom_exec_command_enabled`
   on (Servo's own preference, off by default in 0.8.0; measured 2026-11-18 on a plain
   `contenteditable` div, **not** on a real rich-text editor). An IME commit is delivered as

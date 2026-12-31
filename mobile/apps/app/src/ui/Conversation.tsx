@@ -41,6 +41,7 @@ import type { ResidentRow, RoutineRow, WorkNotice } from '@orochi/protocol';
 import * as Clipboard from 'expo-clipboard';
 import { useFollow } from '../state/open';
 import { Icon } from './Icon';
+import { sheer } from './theme';
 import { useData } from '../state/data';
 import { usePrefs } from '../state/prefs';
 import { useSession } from '../state/session';
@@ -288,6 +289,7 @@ function ConversationBody({
 
   // Away from the bottom, a way back to it, which says so when something came meanwhile.
   const [away, setAway] = useState(false);
+  const [dock, setDock] = useState(0);
   const [grew, setGrew] = useState(false);
   const count = useRef(rows.length);
   useEffect(() => {
@@ -758,7 +760,8 @@ function ConversationBody({
           initialNumToRender={14}
           windowSize={7}
           maxToRenderPerBatch={8}
-          contentContainerStyle={{ paddingVertical: 8, ...wide }}
+          // Inverted: the top padding is what shows at the bottom, under the floating field.
+          contentContainerStyle={{ paddingBottom: 8, paddingTop: 8 + dock, ...wide }}
           ListHeaderComponent={
             proposals.length ? (
               <View>
@@ -788,7 +791,7 @@ function ConversationBody({
             style={{
               position: 'absolute',
               alignSelf: 'center',
-              bottom: 10,
+              bottom: 10 + dock,
               minHeight: 36,
               paddingHorizontal: 16,
               borderRadius: 18,
@@ -801,164 +804,175 @@ function ConversationBody({
             </Text>
           </Pressable>
         ) : null}
-      </View>
-      {readOnly ? (
-        <View style={wide}>
-          <ReadOnlyNote
-            at={data.cachedAt!}
-            onRetry={() => Promise.all([data.reload(), refresh()])}
-          />
-        </View>
-      ) : null}
-      {wait ? (
+        {/* The field floats over the timeline, which goes on beneath it. */}
         <View
-          style={[
-            wide,
-            { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 14, gap: 12 },
-          ]}
-          testID="quota-wait"
+          pointerEvents="box-none"
+          onLayout={(e) => setDock(Math.round(e.nativeEvent.layout.height))}
+          style={{ position: 'absolute', left: 0, right: 0, bottom: 0 }}
         >
-          <Icon name="time-outline" size={18} color={colors.sub} />
-          <Text style={{ flex: 1, color: colors.text, fontSize: 13 }}>
-            {t('Waiting for a limit to lift')}
-            {wait.reset
-              ? ' · ' +
-                new Date(wait.reset).toLocaleString(lang, {
-                  month: 'numeric',
-                  day: 'numeric',
-                  hour: 'numeric',
-                  minute: '2-digit',
-                })
-              : ''}
-          </Text>
-          {wait.since && api && connection === 'open' ? (
-            <Pressable
-              onPress={cancelWait}
-              disabled={cancelling}
-              accessibilityRole="button"
-              accessibilityLabel={t('Cancel wait')}
-              accessibilityState={{ busy: cancelling, disabled: cancelling }}
-              testID="cancel-wait"
-              style={{ minHeight: 44, justifyContent: 'center', opacity: cancelling ? 0.5 : 1 }}
-            >
-              <Text style={{ fontWeight: '600', color: colors.primary }}>{t('Cancel wait')}</Text>
-            </Pressable>
+          {readOnly ? (
+            <View style={wide}>
+              <ReadOnlyNote
+                at={data.cachedAt!}
+                onRetry={() => Promise.all([data.reload(), refresh()])}
+              />
+            </View>
           ) : null}
-        </View>
-      ) : null}
-      {readOnly ? null : (
-        <View
-          style={[
-            wide,
-            {
-              flexDirection: 'row',
-              flexWrap: 'wrap',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              columnGap: 12,
-              paddingHorizontal: 12,
-              paddingTop: 4,
-            },
-          ]}
-        >
-          <Pressable
-            onPress={() => setLevels(true)}
-            accessibilityRole="button"
-            accessibilityLabel={`${t('How far should Orochi take each request?')} ${
-              levelOf(chosenLevel ?? thread?.level).name[lang]
-            }`}
-            disabled={pending}
-            testID="composer-level"
-            hitSlop={6}
-            style={{
-              paddingHorizontal: 10,
-              paddingVertical: 4,
-              borderRadius: 12,
-              borderWidth: 1,
-              borderColor: colors.line,
-            }}
-          >
-            <Text
-              style={{
-                fontSize: 12,
-                fontWeight: '600',
-                color:
-                  levelOf(chosenLevel ?? thread?.level).key === 'standard'
-                    ? colors.sub
-                    : colors.primary,
-              }}
+          {wait ? (
+            <View
+              style={[
+                wide,
+                { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 14, gap: 12 },
+              ]}
+              testID="quota-wait"
             >
-              {levelOf(chosenLevel ?? thread?.level).name[lang]} ▾
-            </Text>
-          </Pressable>
-          {canStopRequest && requestTurn && api ? (
-            <Pressable
-              key={JSON.stringify([active?.key, id, requestTurn])}
-              onPress={() => stopRequest(requestTurn)}
-              disabled={stoppingRequest}
-              accessibilityRole="button"
-              accessibilityLabel={t('Stop everyone on this request')}
-              accessibilityState={{ busy: stoppingRequest, disabled: stoppingRequest }}
-              testID="stop-request"
-              style={{
-                minHeight: 44,
-                justifyContent: 'center',
-                opacity: stoppingRequest ? 0.5 : 1,
-              }}
-            >
-              <Text style={{ color: colors.danger, fontSize: 13, fontWeight: '600' }}>
-                {t('Stop everyone on this request')}
+              <Icon name="time-outline" size={18} color={colors.sub} />
+              <Text style={{ flex: 1, color: colors.text, fontSize: 13 }}>
+                {t('Waiting for a limit to lift')}
+                {wait.reset
+                  ? ' · ' +
+                    new Date(wait.reset).toLocaleString(lang, {
+                      month: 'numeric',
+                      day: 'numeric',
+                      hour: 'numeric',
+                      minute: '2-digit',
+                    })
+                  : ''}
               </Text>
-            </Pressable>
+              {wait.since && api && connection === 'open' ? (
+                <Pressable
+                  onPress={cancelWait}
+                  disabled={cancelling}
+                  accessibilityRole="button"
+                  accessibilityLabel={t('Cancel wait')}
+                  accessibilityState={{ busy: cancelling, disabled: cancelling }}
+                  testID="cancel-wait"
+                  style={{ minHeight: 44, justifyContent: 'center', opacity: cancelling ? 0.5 : 1 }}
+                >
+                  <Text style={{ fontWeight: '600', color: colors.primary }}>
+                    {t('Cancel wait')}
+                  </Text>
+                </Pressable>
+              ) : null}
+            </View>
           ) : null}
+          {readOnly ? null : (
+            <View
+              style={[
+                wide,
+                {
+                  flexDirection: 'row',
+                  flexWrap: 'wrap',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  columnGap: 12,
+                  paddingHorizontal: 12,
+                  paddingTop: 4,
+                },
+              ]}
+            >
+              <Pressable
+                onPress={() => setLevels(true)}
+                accessibilityRole="button"
+                accessibilityLabel={`${t('How far should Orochi take each request?')} ${
+                  levelOf(chosenLevel ?? thread?.level).name[lang]
+                }`}
+                disabled={pending}
+                testID="composer-level"
+                hitSlop={6}
+                style={{
+                  paddingHorizontal: 10,
+                  paddingVertical: 4,
+                  borderRadius: 12,
+                  borderWidth: 1,
+                  borderColor: colors.line,
+                  backgroundColor: sheer(colors.card),
+                }}
+              >
+                <Text
+                  style={{
+                    fontSize: 12,
+                    fontWeight: '600',
+                    color:
+                      levelOf(chosenLevel ?? thread?.level).key === 'standard'
+                        ? colors.sub
+                        : colors.primary,
+                  }}
+                >
+                  {levelOf(chosenLevel ?? thread?.level).name[lang]} ▾
+                </Text>
+              </Pressable>
+              {canStopRequest && requestTurn && api ? (
+                <Pressable
+                  key={JSON.stringify([active?.key, id, requestTurn])}
+                  onPress={() => stopRequest(requestTurn)}
+                  disabled={stoppingRequest}
+                  accessibilityRole="button"
+                  accessibilityLabel={t('Stop everyone on this request')}
+                  accessibilityState={{ busy: stoppingRequest, disabled: stoppingRequest }}
+                  testID="stop-request"
+                  style={{
+                    minHeight: 44,
+                    justifyContent: 'center',
+                    opacity: stoppingRequest ? 0.5 : 1,
+                  }}
+                >
+                  <Text style={{ color: colors.danger, fontSize: 13, fontWeight: '600' }}>
+                    {t('Stop everyone on this request')}
+                  </Text>
+                </Pressable>
+              ) : null}
+            </View>
+          )}
+          <Sheet
+            visible={levels}
+            title={t('How far should Orochi take each request?')}
+            onClose={() => setLevels(false)}
+            actions={LEVELS.map((level) => ({
+              label: level.name[lang],
+              detail: t(level.describe),
+              selected: level.key === levelOf(chosenLevel ?? thread?.level).key,
+              onPress: () => {
+                setLevels(false);
+                setChosenLevel(level.key);
+                api
+                  ?.setLevel(id, level.key)
+                  .then(() => data.reload())
+                  .catch(() => setChosenLevel(null));
+              },
+            }))}
+          />
+          {readOnly ? null : (
+            <Composer
+              // One draft per conversation: what was being written is there on coming back.
+              key={`${active?.key}/${id}`}
+              draftKey={draftKey(active?.key, id)}
+              pending={pending}
+              safeArea={false}
+              floating
+              placeholder={t(brain ? 'Message Orochi Brain…' : 'Message…')}
+              focus={Boolean(reply)}
+              initial={reply && reply !== '-' ? `@${reply} ` : undefined}
+              working={working}
+              candidates={(q) => mentionCandidates(q, members, thread)}
+              onInterrupt={() => api?.interrupt(id)}
+              attach
+              onSend={async (text, files) => {
+                // Each file goes to the desktop first; the message then names what it kept.
+                const kept: string[] = [];
+                for (const file of files)
+                  kept.push(await api!.keepUpload(id, file.name, await bytesOf(file)));
+                await api!.send(id, text, kept);
+                // The desktop accepted it. Synchronization can finish independently.
+                setSince(null);
+                toLatest();
+                void api!.ensureHost(id).catch(() => {});
+                void data.reload();
+              }}
+            />
+          )}
         </View>
-      )}
-      <Sheet
-        visible={levels}
-        title={t('How far should Orochi take each request?')}
-        onClose={() => setLevels(false)}
-        actions={LEVELS.map((level) => ({
-          label: level.name[lang],
-          detail: t(level.describe),
-          selected: level.key === levelOf(chosenLevel ?? thread?.level).key,
-          onPress: () => {
-            setLevels(false);
-            setChosenLevel(level.key);
-            api
-              ?.setLevel(id, level.key)
-              .then(() => data.reload())
-              .catch(() => setChosenLevel(null));
-          },
-        }))}
-      />
-      {readOnly ? null : (
-        <Composer
-          // One draft per conversation: what was being written is there on coming back.
-          key={`${active?.key}/${id}`}
-          draftKey={draftKey(active?.key, id)}
-          pending={pending}
-          safeArea={false}
-          placeholder={t(brain ? 'Message Orochi Brain…' : 'Message…')}
-          focus={Boolean(reply)}
-          initial={reply && reply !== '-' ? `@${reply} ` : undefined}
-          working={working}
-          candidates={(q) => mentionCandidates(q, members, thread)}
-          onInterrupt={() => api?.interrupt(id)}
-          attach
-          onSend={async (text, files) => {
-            // Each file goes to the desktop first; the message then names what it kept.
-            const kept: string[] = [];
-            for (const file of files)
-              kept.push(await api!.keepUpload(id, file.name, await bytesOf(file)));
-            await api!.send(id, text, kept);
-            // The desktop accepted it. Synchronization can finish independently.
-            setSince(null);
-            toLatest();
-            void api!.ensureHost(id).catch(() => {});
-            void data.reload();
-          }}
-        />
-      )}
+      </View>
       <EdgeOpen onOpen={() => setMenu(true)} />
       <Sheet
         visible={policy !== null}

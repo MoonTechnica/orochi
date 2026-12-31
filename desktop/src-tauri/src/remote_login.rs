@@ -311,7 +311,7 @@ mod mac {
             tokio::select! {
                 _ = retry.tick() => {
                     if remote.enabled() {
-                        remote.resume_with_port(false).await;
+                        remote.keep(false).await;
                     } else {
                         remote.stop().await;
                     }

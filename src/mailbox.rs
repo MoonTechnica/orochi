@@ -2551,7 +2551,7 @@ fn coordination_note(peer: &SessionPeer) -> String {
         }
     }
     if peer.manager {
-        note.push_str(" The user watches a board: alone, keep your todo list current; with helpers or stages, set_plan a step per piece with its owner, as each moves. Use stop_agent to stop a helper. finish_workspace merges immediately without checks. For a checked preview use merge_trial, review it, then apply_merge with user approval unless waived. Applying closes the worktree. Answer a helper wake and end the turn.");
+        note.push_str(" The user watches a board; work with no ticket there is invisible to them. Before changing anything, set_plan a step naming the piece, marked doing, then done. With helpers or stages, set_plan a step per piece with its owner, as each moves. Use stop_agent to stop a helper. finish_workspace merges immediately without checks. For a checked preview use merge_trial, review it, then apply_merge with user approval unless waived. Applying closes the worktree. Answer a helper wake and end the turn.");
     }
     note.push_str(" Use list_artifacts and read_artifact before repeating research or resuming related work. With a writing seat, save reusable research findings, verification reports, decisions or handoffs in Artifact. Use append_artifact for an owned document on the same topic or save_artifact for a new topic. Tell the user the title.");
     if peer.manager || peer.team {

@@ -178,6 +178,34 @@ describe('timeline from the channel fixture', () => {
     ]);
   });
 
+  it('shows what the person said into a turn Orochi began as theirs', () => {
+    const data = input();
+    const item = data.thread.items[0];
+    const row = (seq: number, text: string, steered: boolean) => ({
+      ...item,
+      seq,
+      kind: 'user_message',
+      text,
+      turn: 'wake',
+      turn_origin: 'persist',
+      lane: 0,
+      member: null,
+      failed: false,
+      data: steered ? { steered: true } : null,
+    });
+    const thread = {
+      ...data.thread,
+      items: [
+        row(1, 'Orochi (persistent level): not finished yet', false),
+        row(2, 'use the blue one', true),
+      ],
+    };
+    const posts = buildTimeline({ ...data, said: [], thread }).filter((e) => e.type === 'post');
+    expect(posts.map((post) => [post.voice.who, post.voice.text])).toEqual([
+      ['you', 'use the blue one'],
+    ]);
+  });
+
   it('shows the live line while working and open prompts for this thread', () => {
     const live = entries.find((e) => e.type === 'live');
     expect(live).toBeTruthy();

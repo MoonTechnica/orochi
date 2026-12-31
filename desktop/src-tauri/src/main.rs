@@ -2978,6 +2978,14 @@ fn main() {
                     mobile.remote.resume().await;
                 }
                 dev_pairing(&mobile.remote);
+                drop(_lifecycle);
+                loop {
+                    tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+                    let _lifecycle = mobile.lifecycle.lock().await;
+                    if !remote_login::installed(&data) {
+                        mobile.remote.keep(true).await;
+                    }
+                }
             });
             app.manage(Shells(orochi_desktop::term::Terminals::default()));
             app.manage(Views::default());

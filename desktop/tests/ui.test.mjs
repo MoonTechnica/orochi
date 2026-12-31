@@ -2216,6 +2216,22 @@ test("Orochi's own wake and the status word a lead ends on are not shown as anyo
   assert.match(drawn, /The STATUS: done line is explained here/);
 });
 
+test("what the person said into a turn Orochi began is shown as theirs", async () => {
+  const thread = structuredClone(recorded.thread);
+  thread.thread.status = "idle";
+  const item = thread.items[0];
+  thread.items = [
+    { ...item, seq: 92, turn: "t2", turn_origin: "persist", kind: "user_message", text: "Orochi (persistent level): not finished yet", at: 1_100_000 },
+    { ...item, seq: 93, turn: "t2", turn_origin: "persist", kind: "user_message", text: "use the blue one", data: { steered: true }, at: 1_105_000 },
+    { ...item, seq: 94, turn: "t3", turn_origin: "background", kind: "user_message", text: "and keep the old name", data: { steered: true }, at: 1_110_000 },
+  ];
+  const { el } = await open({ thread });
+  const drawn = el("timeline").render();
+  assert.doesNotMatch(drawn, /persistent level/);
+  assert.match(drawn, /use the blue one/);
+  assert.match(drawn, /and keep the old name/);
+});
+
 test("a live member opens its work thread even before the handoff arrives, with a seat-specific stop", async () => {
   const thread = structuredClone(recorded.thread);
   const live_seats = [

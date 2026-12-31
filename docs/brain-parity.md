@@ -318,8 +318,36 @@ answered `done`: the request had said to ask one question and stop, so nothing w
 The route is measured; a decision made in the person's place is not, since the first
 attempt at this the lead simply decided for itself and never asked.
 
-**Not measured:** `ask_department`, a chain held by a question, GitHub events, other
-vendors' models, more than one run of the passing case.
+**A decision in the person's place** (the same day, four more runs on the same data).
+Brain's notes were given one fact no project knew ("a slug or a title is never longer than
+60 characters"), and api was asked for `truncate(text, limit=DEFAULT)` with DEFAULT to be
+asked for.
+
+1. The real lead did not end its reply with the question: it used its CLI's own question
+   tool (an ACP elicitation, three answers: 50, 80, another number). That path asked a
+   model once (`chat/answer.rs`), never Brain's conversation; the model knew nothing, left
+   it to the person, and the turn stood open for over ten minutes with the answer in
+   Brain's notes. **Fixed:** an agent's own question goes to Brain's own conversation first
+   (`Job::raise`, the same `brain_escalation`), a model only where there is no Brain or it
+   is silent for `residents.escalate_secs`; and where the agent gave a field for an answer
+   in words (`_askUserQuestionCustomAnswer`), Brain may give one (`"say"`, stored as
+   `typed:<words>`), since the right answer was none of the three.
+2. Asked, Brain answered `ask`: the request had said "you must not pick it yourself".
+   Both instructions now say that passing on the person's own word from the notes or the
+   policy is not deciding for them.
+3. Brain then answered 60, naming the day it was said — and the real team refused it as
+   "injected", because its request said the person alone answers. That request was mine
+   and unnatural; a team that holds to the person's explicit word against Brain's is not
+   a fault.
+4. With the request a person would write ("DEFAULT is our usual maximum; if you do not
+   know it, ask"): the lead asked through its question tool, Brain answered "60" from its
+   notes 2026-12-30 (this time among the answers offered), the note in the conversation
+   says so, and the same turn wrote `truncate` with `DEFAULT = 60` and 26 passing tests.
+   Nobody was asked.
+
+**Not measured:** Brain answering in its own words on a real agent (run 4 offered the
+right answer), a Codex question, `ask_department`, a chain held by a question, GitHub
+events, other vendors' models, more than one run of each passing case.
 
 **Not built:** the phone choosing what scheduled work may change. **Not measured:** the real
 window, a real phone (its typecheck and tests pass; nothing was run on a device), GitHub

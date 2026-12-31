@@ -197,3 +197,13 @@ export const slopFor = (size: number) => Math.max(0, Math.ceil((44 - size) / 2))
 /** How far the system's text size may scale ours: dense rows stay rows, reading text grows more. */
 export const scaleCap = { dense: 1.3, body: 1.6 };
 export const mono = 'Menlo';
+
+/** A surface that floats over what scrolls beneath it: the same colour, seen through. */
+export function sheer(color: string, alpha = 0.72): string {
+  const hex = color.replace('#', '');
+  const full = hex.length === 3 ? hex.replace(/./g, '$&$&') : hex;
+  if (full.length !== 6) return color;
+  return `#${full}${Math.round(alpha * 255)
+    .toString(16)
+    .padStart(2, '0')}`;
+}

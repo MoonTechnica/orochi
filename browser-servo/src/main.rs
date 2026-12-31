@@ -318,8 +318,24 @@ fn main() {
         temporary_storage: args.temporary,
         ..Opts::default()
     };
+    // Servo leaves these off and pages drew wrongly without them (lazy images never loaded,
+    // columns and container queries fell back, variable fonts drew at one weight). They are
+    // what servoshell turns on as its experimental web platform features, less the ones
+    // that reach outside the page (clipboard, notifications, protocol handlers, WebGPU).
     let preferences = servo::Preferences {
         dom_exec_command_enabled: args.exec_command,
+        dom_fontface_enabled: true,
+        dom_indexeddb_enabled: true,
+        dom_intersection_observer_enabled: true,
+        dom_offscreen_canvas_enabled: true,
+        dom_storage_manager_api_enabled: true,
+        dom_webgl2_enabled: true,
+        layout_css_backdrop_filter_enabled: true,
+        layout_css_columns_enabled: true,
+        layout_css_container_queries_enabled: true,
+        layout_css_ellipse_corners_enabled: true,
+        layout_css_font_variations_enabled: true,
+        layout_css_writing_mode_enabled: true,
         ..servo::Preferences::default()
     };
     let servo = ServoBuilder::default()

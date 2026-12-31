@@ -378,7 +378,13 @@ pub struct Question {
     pub choices: Vec<(Value, String, Option<String>)>,
     /// The field takes a list; one choice is returned as a list of one.
     pub multi: bool,
+    /// The field beside it that takes an answer in the person's own words, where the agent
+    /// offers one (`_askUserQuestionCustomAnswer`, the adapters' shared marker).
+    pub typed: Option<String>,
 }
+
+/// How an answer in words of one's own is written where a choice's id would be.
+pub const TYPED: &str = "typed:";
 
 /// The most choices one question may offer; a longer list is not a question to pick from.
 const QUESTION_CHOICES: usize = 9;
@@ -465,11 +471,19 @@ pub fn questions(request: &Value) -> Option<Vec<Question>> {
                 .filter(|m| !m.is_empty()))
             .or(property["title"].as_str())
             .unwrap_or(message);
+        let typed = properties
+            .iter()
+            .find(|(_, other)| {
+                let marker = &other["_meta"]["_askUserQuestionCustomAnswer"];
+                marker["questionId"] == key.as_str() && other["type"] == "string"
+            })
+            .map(|(other, _)| other.clone());
         asked.push(Question {
             key: key.clone(),
             text: text.to_owned(),
             choices,
             multi,
+            typed,
         });
     }
     (!asked.is_empty()).then_some(asked)
@@ -495,7 +509,7 @@ pub fn question_request(session: &Value, call: Option<&str>, question: &Question
         "options": question.choices.iter().enumerate().map(|(index, (_, label, _))| json!({
             "optionId": format!("answer:{index}"), "name": label, "kind": "answer",
         })).collect::<Vec<_>>(),
-        "orochi": {"question": true, "detail": detail.join("\n")},
+        "orochi": {"question": true, "detail": detail.join("\n"), "typed": question.typed.is_some()},
     })
 }
 
@@ -1783,6 +1797,18 @@ impl Client {
                                     } else {
                                         None
                                     };
+                                // An answer in words of the answerer's own goes in the
+                                // field the agent gave for one, and the choice is left out.
+                                if let Some(words) = picked
+                                    .as_deref()
+                                    .and_then(|id| id.strip_prefix(TYPED))
+                                    .map(str::trim)
+                                    .filter(|words| !words.is_empty())
+                                    && let Some(field) = &question.typed
+                                {
+                                    content.insert(field.clone(), json!(words));
+                                    continue;
+                                }
                                 let value = picked
                                     .as_deref()
                                     .and_then(|id| {

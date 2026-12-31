@@ -578,6 +578,8 @@ pub struct Remote {
     shared: Arc<Shared>,
     running: Mutex<Option<Running>>,
     error: Mutex<Option<String>>,
+    /// The address listened on was not this machine's when last looked for.
+    away: AtomicBool,
 }
 
 fn enabled_file(data: &Path) -> PathBuf {
@@ -633,6 +635,7 @@ impl Remote {
             }),
             running: Mutex::new(None),
             error: Mutex::new(None),
+            away: AtomicBool::new(false),
         }
     }
 
@@ -754,6 +757,35 @@ impl Remote {
         {
             *locked(&self.error) = Some(format!("{error:#}"));
         }
+    }
+
+    /// Starts the server where it is on and not running, and starts it again where the
+    /// Tailscale address it listens on changed, or went away and came back. It was started
+    /// once when the app opened, so a machine that was off its network then, or left it
+    /// later, was offline to every phone until the app was opened again. At rest this is
+    /// one read of the machine's interfaces.
+    pub async fn keep(&self, allow_fallback: bool) {
+        if !self.enabled() {
+            return;
+        }
+        if std::env::var_os("OROCHI_REMOTE_BIND").is_none() {
+            let now = interface_scan();
+            match self.address() {
+                Some(addr) => {
+                    let same = now.map(IpAddr::V4) == Some(addr.ip());
+                    let was_away = self.away.swap(!same, Ordering::SeqCst);
+                    if now.is_none() || (same && !was_away) {
+                        return;
+                    }
+                    self.stop().await;
+                    self.away.store(false, Ordering::SeqCst);
+                }
+                // Asking the Tailscale CLI is a process: only where an address is in sight.
+                None if cfg!(unix) && now.is_none() => return,
+                None => {}
+            }
+        }
+        self.resume_with_port(allow_fallback).await;
     }
 
     pub async fn enable(&self) -> Result<Status> {

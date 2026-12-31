@@ -175,6 +175,20 @@ async fn paired(door: &Door) -> String {
 }
 
 #[tokio::test]
+async fn a_listener_left_on_that_is_not_running_is_started_without_opening_the_app_again() {
+    let door = door().await;
+    let client = Client::open(&door.data).unwrap();
+    let later = Remote::new(&door.data, Arc::new(Mutex::new(client)), "orochi".into());
+    assert!(later.address().is_none());
+    later.keep(true).await;
+    let addr = later.address().expect("the listener is started");
+    assert_eq!(get_at(addr, "/health").await.status, 200);
+    let before = later.address();
+    later.keep(true).await;
+    assert_eq!(later.address(), before, "a running listener is left alone");
+}
+
+#[tokio::test]
 async fn health_needs_no_token_and_names_the_machine() {
     let door = door().await;
     let answer = get(&door, "/health", None).await;

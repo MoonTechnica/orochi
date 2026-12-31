@@ -18,6 +18,7 @@ pub mod manager;
 pub mod persist;
 mod team_finish;
 pub mod term;
+mod ticket;
 mod workflow;
 use persist::{Persisting, Round};
 
@@ -4847,6 +4848,7 @@ impl Session<'_> {
                 &recorded.activity,
                 thread,
                 (self.root, self.data),
+                self.options.config_path.as_deref(),
             );
         }
     }
@@ -7718,6 +7720,13 @@ impl Session<'_> {
             None => (!message.from_helpers).then(|| bounded(&message.text, 4_000)),
         })
         .flatten();
+        // Work has a ticket before it begins: the lead's own, in the conversation's session.
+        let ticketed_from = crate::activity::millis();
+        let mut ticket_asked = !(watching.is_some()
+            && charge.is_none()
+            && self.headless
+            && self.config.scheduler.tickets
+            && !lead_read_only);
         if watching.is_some()
             && !single_request
             && parent_limit > 1
@@ -8109,7 +8118,7 @@ impl Session<'_> {
                             && let Some(recorded) = recorded
                             && let Some(thread) = &recorded.thread
                         {
-                            answering.look(&env.config, level, &recorded.activity, thread, (env.root, env.data));
+                            answering.look(&env.config, level, &recorded.activity, thread, (env.root, env.data), env.config_path.as_deref());
                         }
                         if screen.view.term.tty {
                             screen.tick();
@@ -8167,6 +8176,29 @@ impl Session<'_> {
                         if let Some(started) = helpers.announcement(false) {
                             let line = launch_line(screen.view, started);
                             screen.interject(line);
+                        }
+                        if !ticket_asked
+                            && screen.working()
+                            && !ticketed(screen.plan.is_empty(), manager.plan.as_ref(), helpers, ticketed_from)
+                        {
+                            ticket_asked = true;
+                            let feed = feed.as_ref().expect("feed");
+                            if feed
+                                .mailbox
+                                .report(
+                                    &feed.channel,
+                                    recorded.and_then(|r| r.thread.as_deref()),
+                                    "orochi",
+                                    &lead_name,
+                                    ticket::NOW,
+                                )
+                                .is_ok()
+                            {
+                                let line = screen
+                                    .view
+                                    .paint(MUTED, "  ⎿ work began with no ticket · the lead is told to cut it");
+                                screen.interject(line);
+                            }
                         }
                     }
                     event = helpers.next(), if !helpers.is_empty() => {
@@ -8305,7 +8337,32 @@ impl Session<'_> {
         let verified = screen.verified;
         let (judged, outside) = (screen.judged, screen.outside);
         let own_agents = screen.delegated;
+        // Still none at the end: Orochi cuts it, so the board is never empty of work done.
+        let uncut = watching.is_some()
+            && charge.is_none()
+            && self.headless
+            && self.config.scheduler.tickets
+            && !lead_read_only
+            && screen.working()
+            && !ticketed(
+                screen.plan.is_empty(),
+                manager.plan.as_ref(),
+                helpers,
+                ticketed_from,
+            );
         screen.done();
+        if uncut
+            && let Some(recorded) = recorded
+            && let (Some(thread), Some(turn)) = (&recorded.thread, &recorded.turn)
+        {
+            ticket::cut(
+                &self.config,
+                &recorded.activity,
+                thread,
+                turn,
+                (self.root, self.data),
+            );
+        }
         sync_pane(screen.view, helpers, results);
         // A helper's question outlives the turn, and is put back after the turn's end: the end
         // says `done` over the `blocked` the question had set, and the pane went on saying
@@ -11971,6 +12028,22 @@ fn launch_line(view: &View, started: Vec<(String, String)>) -> String {
 /// The helpers as the host's pane lists them — the ones at work, and the ones that have
 /// finished and whose report still waits to go back to the lead, listed `idle` until it does
 /// — and whether the pane is only watching them. The turn's own seats are left alone.
+/// Whether the work of this turn has a ticket: a step of the lead's plan that moved since the
+/// turn began, the lead's own checklist, or a helper it gave the work to.
+fn ticketed(
+    no_checklist: bool,
+    plan: Option<&manager::Plan>,
+    helpers: &background::Background,
+    since: i64,
+) -> bool {
+    !no_checklist
+        || helpers
+            .helpers
+            .iter()
+            .any(|helper| helper.title != crate::activity::board::LOOKING)
+        || plan.is_some_and(|plan| (0..plan.plan.len()).any(|step| plan.at_of(step) >= since))
+}
+
 fn sync_pane(
     view: &mut View,
     background: &background::Background<'_>,
@@ -13099,6 +13172,9 @@ struct Screen<'v> {
     outside: bool,
     /// The agent gave work to a sub-agent of its own CLI, which Orochi knows only as a tool call.
     delegated: bool,
+    /// The calls of this turn that changed something, and the commands it ran.
+    changed: BTreeSet<String>,
+    ran: BTreeSet<String>,
     // Agent text streams raw, then each finished row is redrawn with markdown styling.
     in_text: bool,
     first_row: bool,
@@ -13196,6 +13272,8 @@ impl<'v> Screen<'v> {
             judged: None,
             outside: false,
             delegated: false,
+            changed: BTreeSet::new(),
+            ran: BTreeSet::new(),
             in_text: false,
             first_row: false,
             partial: String::new(),
@@ -13520,6 +13598,15 @@ impl<'v> Screen<'v> {
             Progress::Named(_) => {}
             Progress::Tool(update) => {
                 self.outside |= background::reads_outside(&update);
+                match update.kind.as_deref() {
+                    Some("edit" | "delete" | "move") => {
+                        self.changed.insert(update.id.clone());
+                    }
+                    Some("execute") => {
+                        self.ran.insert(update.id.clone());
+                    }
+                    _ => {}
+                }
                 self.tool(*update)
             }
             Progress::Plan(entries) => self.show_plan(entries),
@@ -13967,6 +14054,11 @@ impl<'v> Screen<'v> {
                 .paint(MUTED, &format!("… +{} lines", changes.len() - 8));
             self.view.line(&format!("      {row}"));
         }
+    }
+
+    /// The agent is at work on the project, not only looking at it.
+    fn working(&self) -> bool {
+        !self.changed.is_empty() || self.ran.len() >= ticket::COMMANDS
     }
 
     fn show_plan(&mut self, entries: Vec<(String, String)>) {

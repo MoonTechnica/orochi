@@ -1527,10 +1527,20 @@ open(sys.argv[1], "w").write(str(p.pid))
             try:
                 text = " ".join(p.get("text", "") for p in params["prompt"])
                 said = "Done."
-                if "judge only from what is given" in text:
+                if "left no ticket on the board" in text:
+                    # Orochi cuts the ticket of work its lead left without one.
+                    assert "Ticket test: write the page" in text, text
+                    said = '{"work": true, "title": "Write the docs page"}'
+                elif "judge only from what is given" in text:
                     # A model asked in Brain's place, since Brain did not answer in time.
                     assert "Shall I keep the old page?" in text, text
                     said = 'Keep it.\n{"action":"continue","say":"Keep the old page, says the model."}'
+                elif "stopped in the middle of its work to ask" in text:
+                    # An agent's own question, raised to Brain: none of the answers is what
+                    # the person told Brain, so it answers in its own words.
+                    assert "Which database should it use?" in text and "1. Postgres" in text, text
+                    assert "The project is docs" in text, text
+                    said = 'MySQL, as you told me.\n{"answer": null, "say": "MySQL", "why": "You said MySQL everywhere."}'
                 elif "asks about another project" in text:
                     # One team asks about another's work: Brain looks and answers, changing nothing.
                     proc, tool = mailbox_tools()
@@ -1637,6 +1647,35 @@ open(sys.argv[1], "w").write(str(p.pid))
                     proc.terminate()
                     (root / "draft.txt").write_text("page: ?")
                     said = "The page is drafted for `title`. Shall I keep the old page?"
+                elif "Ticket test: write the page" in text or "Ticket test: plan first" in text:
+                    # A lead that changes the project: with no ticket, or with one cut first.
+                    first = "plan first" in text
+                    if first:
+                        proc, tool = mailbox_tools()
+                        assert tool("set_plan", plan=[{"step": "Write the page", "status": "doing"}])["saved"], text
+                        proc.terminate()
+                    send({"method": "session/update", "params": {"sessionId": session, "update": {
+                        "sessionUpdate": "tool_call", "toolCallId": "edit-1", "title": "Write page.md",
+                        "kind": "edit", "status": "completed"}}})
+                    (root / "page.md").write_text("page")
+                    time.sleep(4)
+                    said = "The page is written."
+                elif "Ticket test: next" in text:
+                    assert 'you did "Write the docs page" with no ticket' in text, text
+                    said = "Noted."
+                elif "Ask test: database" in text:
+                    assert asks, "the host takes a form"
+                    send({"id": "question-1", "method": "elicitation/create", "params": {
+                        "mode": "form", "sessionId": session, "toolCallId": "ask-1",
+                        "message": "Which database should it use?",
+                        "requestedSchema": {"type": "object", "properties": {
+                            "question_0": {"type": "string", "title": "Database", "oneOf": [
+                                {"const": label, "title": label} for label in ["Postgres", "SQLite"]]},
+                            "question_0_custom": {"type": "string", "title": "Other", "_meta": {
+                                "_askUserQuestionCustomAnswer": {"questionId": "question_0", "isCustomAnswer": True}}}}}}})
+                    answer = json.loads(sys.stdin.readline())
+                    publish_answer(root / "answered.txt", answer.get("result", answer), sort_keys=True)
+                    said = "Set up."
                 elif "Slow test: draft" in text:
                     (root / "draft.txt").write_text("page: ?")
                     said = "The page is drafted. Shall I keep the old page?"

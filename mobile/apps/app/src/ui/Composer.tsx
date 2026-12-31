@@ -29,6 +29,7 @@ import { usePrefs } from '../state/prefs';
 import { usePeople } from './people/People';
 import { WhoFace } from './people/WhoFace';
 import { Icon } from './Icon';
+import { shadow, sheer } from './theme';
 import { KeepKeyboard } from './keyboard';
 import { useWide } from './Screen';
 
@@ -45,9 +46,12 @@ export function Composer({
   draftKey,
   pending = false,
   attach = false,
+  floating = false,
 }: {
   placeholder: string;
   safeArea?: boolean;
+  /** Drawn over the timeline: its card is seen through and lifted. */
+  floating?: boolean;
   working?: boolean;
   candidates: (query: string) => Candidate[];
   onSend: (text: string, files: Outgoing[]) => Promise<void> | void;
@@ -415,7 +419,16 @@ export function Composer({
           borderRadius: open ? 26 : 999,
           borderWidth: 1,
           borderColor: colors.line,
-          backgroundColor: colors.card,
+          backgroundColor: floating ? sheer(colors.card) : colors.card,
+          ...(floating
+            ? {
+                shadowColor: shadow,
+                shadowOpacity: 0.18,
+                shadowRadius: 12,
+                shadowOffset: { width: 0, height: 4 },
+                elevation: 6,
+              }
+            : null),
           padding: open ? 10 : 4,
           paddingLeft: open ? 10 : 4,
           flexDirection: open ? 'column' : 'row',
