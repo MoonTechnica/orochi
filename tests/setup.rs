@@ -311,6 +311,8 @@ impl Machine {
             .env("OROCHI_SERVO_RELEASES", format!("{dist}/servo"))
             // Nor this machine's Xcode: the iOS Simulator's helper is not what these test.
             .env("OROCHI_XCRUN", "/nonexistent/xcrun")
+            // Nor Google's Chrome, which is 290 MB from Google itself.
+            .env("OROCHI_NO_CHROME", "1")
             .args(["--config", self.config().to_str().unwrap()])
             .args(["--data-dir", self.data().to_str().unwrap()]);
         cmd

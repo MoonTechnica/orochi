@@ -138,13 +138,17 @@ pub(super) fn load(data: &Path) -> Result<BrowserConfig> {
     Ok(serde_json::from_str(&text)?)
 }
 
-/// The Chrome to run: the one named in the settings, else one this machine has.
-pub fn find_chrome(config: &BrowserConfig) -> Result<PathBuf> {
+/// The Chrome to run: the one named in the settings, else the one Orochi put in, else one
+/// this machine has.
+pub fn find_chrome(config: &BrowserConfig, data: &Path) -> Result<PathBuf> {
     if let Some(chrome) = &config.chrome {
         if chrome.exists() {
             return Ok(chrome.clone());
         }
         bail!("browser.chrome {} does not exist", chrome.display());
+    }
+    if let Some(own) = super::chrome::own(data) {
+        return Ok(own);
     }
     let mut places: Vec<PathBuf> = [
         "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
@@ -169,7 +173,7 @@ pub fn find_chrome(config: &BrowserConfig) -> Result<PathBuf> {
     places
         .into_iter()
         .find(|p| p.is_file())
-        .context("no Chrome or Chromium was found; install one, or name it in browser.chrome")
+        .context("no Chrome was found; `orochi setup` puts one in, or name one in browser.chrome")
 }
 
 // -- the broker process --------------------------------------------------------------
@@ -247,7 +251,7 @@ async fn broker_main(data: &Path) -> Result<()> {
     let engines = super::engine::Engines::new(&config, data);
     // Chrome is started only where the settings ask for it (`chromium`, or `auto`): by default
     // Servo draws everything and no Chrome is run, or needed.
-    let browser = match find_chrome(&config) {
+    let browser = match find_chrome(&config, data) {
         _ if config.engine == crate::config::BrowserEngine::Servo => None,
         Ok(chrome) => {
             let profile = dir(data).join("profile");

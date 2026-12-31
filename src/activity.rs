@@ -934,6 +934,23 @@ pub struct Update {
     pub cursor: i64,
     pub base: Option<i64>,
     pub count: i64,
+    /// The ordinal of the first turn given, where the conversation was read from there
+    /// (`Span`), and whether turns before it hold anything.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub from: Option<i64>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub earlier: bool,
+}
+
+/// The part of a conversation a reader asks for, in whole turns: from the turn with ordinal
+/// `from` on, only turns before `before`, and with `tail` as few of the newest of those turns
+/// as hold that many rows. A conversation of forty thousand rows took 1.3 s to read and was
+/// 48 MB to hand to the window, each time it was opened (the user's store, 2026-12-31).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Span {
+    pub from: Option<i64>,
+    pub before: Option<i64>,
+    pub tail: Option<usize>,
 }
 
 /// The rows of a conversation (`?1`) that anything since `?2` in the feed may have changed.
@@ -960,38 +977,116 @@ const CHANGED_ITEMS: &str = "
 /// ever opened or closed while agents are running.
 pub type Shared = std::sync::Arc<std::sync::Mutex<Activity>>;
 
-/// A project folder's branch and its GitHub repository. The sidebar asks this of every project
-/// on every change, and two `git` processes each held the store for 140 ms, so an answer stands
-/// while `HEAD` and `config` are the files they were, for a minute at most (what else `git`
-/// reads, such as the user's own configuration, is not looked at).
-fn checkout(root: &str) -> (Option<String>, Option<String>) {
+/// A project folder's branch, its GitHub repository and whether the folder is gone. The sidebar
+/// asks this of every project on every change, and two `git` processes each held the store for
+/// 140 ms, so an answer stands while `HEAD` and `config` are the files they were, for a minute
+/// at most (what else `git` reads, such as the user's own configuration, is not looked at).
+///
+/// **The store is never held for a folder that does not answer**: `git` is asked on a thread of
+/// its own and waited for `CHECKOUT_WAIT`; past that the last answer is given, and the folder is
+/// asked behind the listing, one look at a time, until it answers in time again. macOS made
+/// every open on an external disk wait twenty seconds for a permission nobody was there to
+/// give, every listing took minutes with the store held, and a phone saw the desktop offline.
+type Checkout = (Option<String>, Option<String>, bool);
+
+const CHECKOUT_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+const CHECKOUT_AGAIN: std::time::Duration = std::time::Duration::from_secs(5);
+
+fn checkout(root: &str) -> Checkout {
     type Stamp = [Option<std::time::SystemTime>; 2];
-    type Answers = std::collections::HashMap<
-        String,
-        (Stamp, std::time::Instant, (Option<String>, Option<String>)),
-    >;
-    static KNOWN: std::sync::LazyLock<std::sync::Mutex<Answers>> =
-        std::sync::LazyLock::new(Default::default);
-    let git = Path::new(root).join(".git");
-    let stamp =
-        ["HEAD", "config"].map(|name| git.join(name).metadata().and_then(|m| m.modified()).ok());
-    // A linked worktree's `.git` is a file, and a reftable repository's HEAD never changes.
-    let told = stamp.iter().all(Option::is_some) && !git.join("reftable").exists();
-    let lock = || KNOWN.lock().unwrap_or_else(|e| e.into_inner());
-    // Where no file tells, a folder that is no repository among them, `git` ran at every change.
-    let good = if told { 60 } else { 10 };
-    if let Some((was, at, answer)) = lock().get(root)
-        && *was == stamp
-        && at.elapsed() < std::time::Duration::from_secs(good)
-    {
-        return answer.clone();
+    #[derive(Default)]
+    struct Known {
+        stamp: Stamp,
+        at: Option<std::time::Instant>,
+        answer: Checkout,
+        slow: bool,
+        asking: bool,
     }
-    let answer = (checkout_branch(root), checkout_github(root));
-    lock().insert(
-        root.to_owned(),
-        (stamp, std::time::Instant::now(), answer.clone()),
-    );
-    answer
+    static KNOWN: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, Known>>> =
+        std::sync::LazyLock::new(Default::default);
+    fn lock() -> std::sync::MutexGuard<'static, std::collections::HashMap<String, Known>> {
+        KNOWN.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    fn stamp_of(root: &str) -> (Stamp, bool) {
+        let git = Path::new(root).join(".git");
+        let stamp = ["HEAD", "config"]
+            .map(|name| git.join(name).metadata().and_then(|m| m.modified()).ok());
+        // A linked worktree's `.git` is a file, and a reftable repository's HEAD never changes.
+        let told = stamp.iter().all(Option::is_some) && !git.join("reftable").exists();
+        (stamp, told)
+    }
+    fn stands(known: &Known, stamp: &Stamp, told: bool) -> bool {
+        // Where no file tells, a folder that is no repository among them, `git` ran at every
+        // change.
+        let good = if told { 60 } else { 10 };
+        known.stamp == *stamp
+            && known
+                .at
+                .is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(good))
+    }
+    let slow = {
+        let mut known = lock();
+        let known = known.entry(root.to_owned()).or_default();
+        if known.asking || (known.slow && known.at.is_some_and(|at| at.elapsed() < CHECKOUT_AGAIN))
+        {
+            return known.answer.clone();
+        }
+        known.slow
+    };
+    // A folder that answers is looked at here, which costs two `stat`s; one that did not is
+    // not touched by the thread that holds the store.
+    let ahead = (!slow).then(|| stamp_of(root));
+    if let Some((stamp, told)) = &ahead
+        && let Some(known) = lock().get(root)
+        && stands(known, stamp, *told)
+    {
+        return known.answer.clone();
+    }
+    lock().entry(root.to_owned()).or_default().asking = true;
+    let (done, answered) = std::sync::mpsc::channel();
+    let asked = root.to_owned();
+    std::thread::spawn(move || {
+        let began = std::time::Instant::now();
+        let (stamp, told) = ahead.unwrap_or_else(|| stamp_of(&asked));
+        let standing = lock()
+            .get(&asked)
+            .filter(|known| stands(known, &stamp, told))
+            .map(|known| known.answer.clone());
+        let answer = standing.unwrap_or_else(|| {
+            (
+                checkout_branch(&asked),
+                checkout_github(&asked),
+                !Path::new(&asked).is_dir(),
+            )
+        });
+        let mut known = lock();
+        let known = known.entry(asked).or_default();
+        known.stamp = stamp;
+        known.at = Some(std::time::Instant::now());
+        known.answer = answer.clone();
+        known.slow = began.elapsed() > CHECKOUT_WAIT;
+        known.asking = false;
+        let _ = done.send(answer);
+    });
+    if slow {
+        return lock()
+            .get(root)
+            .map(|k| k.answer.clone())
+            .unwrap_or_default();
+    }
+    match answered.recv_timeout(CHECKOUT_WAIT) {
+        Ok(answer) => answer,
+        Err(_) => {
+            let mut known = lock();
+            let known = known.entry(root.to_owned()).or_default();
+            // Still at it: the listings after this one do not wait for it either.
+            known.slow = known.asking || known.slow;
+            if known.at.is_none() {
+                known.at = Some(std::time::Instant::now());
+            }
+            known.answer.clone()
+        }
+    }
 }
 
 /// The branch a project's own checkout is on now, as `git` says it; none when the folder is
@@ -1432,11 +1527,11 @@ impl Activity {
             let project = match projects.iter_mut().find(|p| p.id == id) {
                 Some(project) => project,
                 None => {
-                    let (branch, github) = checkout(&root);
+                    let (branch, github, missing) = checkout(&root);
                     projects.push(ProjectRow {
                         id,
                         name,
-                        missing: !Path::new(&root).is_dir(),
+                        missing,
                         branch,
                         github,
                         root,
@@ -1458,11 +1553,11 @@ impl Activity {
         )?;
         let empty = statement.query_map(params![hidden], |r| {
             let root: String = r.get(2)?;
-            let (branch, github) = checkout(&root);
+            let (branch, github, missing) = checkout(&root);
             Ok(ProjectRow {
                 id: r.get(0)?,
                 name: r.get(1)?,
-                missing: !Path::new(&root).is_dir(),
+                missing,
                 branch,
                 github,
                 root,
@@ -1730,11 +1825,40 @@ impl Activity {
     /// Everything one thread's screens need, in one read.
     pub fn thread(&self, id: &str) -> Result<Option<Thread>> {
         self.reap_hosts()?;
-        self.thread_rows(id, None)
+        self.thread_rows(id, None, None, None)
     }
 
     /// The conversation, or where the feed still reaches back to `since`, what changed in it.
     pub fn thread_since(&self, id: &str, since: Option<i64>) -> Result<Option<Update>> {
+        self.thread_span(id, since, Span::default())
+    }
+
+    /// The turn a span begins at, and whether anything lies before it.
+    fn span_start(&self, id: &str, span: Span) -> Result<(Option<i64>, bool)> {
+        let Some(tail) = span.tail else {
+            return Ok((span.from, span.from.is_some()));
+        };
+        let mut statement = self.connection.prepare_cached(
+            "SELECT turn_ordinal, count(*) FROM v_timeline WHERE thread_id=?1
+               AND (?2 IS NULL OR turn_ordinal>=?2) AND (?3 IS NULL OR turn_ordinal<?3)
+             GROUP BY turn_ordinal ORDER BY turn_ordinal DESC",
+        )?;
+        let mut rows = statement.query(params![id, span.from, span.before])?;
+        let (mut held, mut start) = (0usize, None);
+        while let Some(row) = rows.next()? {
+            if held >= tail {
+                return Ok((start, true));
+            }
+            start = Some(row.get::<_, i64>(0)?);
+            held += row.get::<_, i64>(1)? as usize;
+        }
+        // Everything asked for fits: nothing is cut off at this end.
+        Ok((span.from, span.from.is_some()))
+    }
+
+    /// `thread_since` for a part of the conversation. A holder of a part names its first turn
+    /// in `span.from` at every later reading, so `count` is of that part.
+    pub fn thread_span(&self, id: &str, since: Option<i64>, span: Span) -> Result<Option<Update>> {
         // Before the transaction: it writes, and what is only read here is rolled back.
         self.reap_hosts()?;
         // One look at the store, so the rows are the ones the cursor stands for.
@@ -1745,14 +1869,16 @@ impl Activity {
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
         let base = since.filter(|since| (first - 1..=cursor).contains(since));
-        let Some(thread) = self.thread_rows(id, base)? else {
+        let (from, earlier) = self.span_start(id, span)?;
+        let Some(thread) = self.thread_rows(id, base, from, span.before)? else {
             return Ok(None);
         };
         let count = match base {
             None => thread.items.len() as i64,
             Some(_) => tx.one(
-                "SELECT count(*) FROM v_timeline WHERE thread_id=?1",
-                [id],
+                "SELECT count(*) FROM v_timeline WHERE thread_id=?1
+                   AND (?2 IS NULL OR turn_ordinal>=?2) AND (?3 IS NULL OR turn_ordinal<?3)",
+                params![id, from, span.before],
                 |r| r.get(0),
             )?,
         };
@@ -1761,10 +1887,18 @@ impl Activity {
             cursor,
             base,
             count,
+            from,
+            earlier,
         }))
     }
 
-    fn thread_rows(&self, id: &str, since: Option<i64>) -> Result<Option<Thread>> {
+    fn thread_rows(
+        &self,
+        id: &str,
+        since: Option<i64>,
+        from: Option<i64>,
+        before: Option<i64>,
+    ) -> Result<Option<Thread>> {
         let Some(thread) = self
             .rows_as_they_are(Some(id), true, true)?
             .into_iter()
@@ -1784,13 +1918,15 @@ impl Activity {
                              (SELECT channel_after FROM seats WHERE id=v_timeline.seat_id)
                         THEN NULL ELSE COALESCE((SELECT reply_root FROM seats WHERE id=v_timeline.seat_id),
                              (SELECT reply_root FROM turns WHERE id=v_timeline.turn_id)) END
-                 FROM v_timeline WHERE thread_id=?1 {} ORDER BY seq",
+                 FROM v_timeline WHERE thread_id=?1 {}
+                   AND (?3 IS NULL OR turn_ordinal>=?3) AND (?4 IS NULL OR turn_ordinal<?4)
+                 ORDER BY seq",
                 match since {
                     Some(_) => format!("AND seq IN ({CHANGED_ITEMS})"),
                     None => "AND ?2 IS NULL".into(),
                 }
             ))?
-            .query_map(params![id, since], |r| {
+            .query_map(params![id, since, from, before], |r| {
                 Ok(ItemRow {
                     seq: r.get(0)?,
                     turn: r.get(1)?,

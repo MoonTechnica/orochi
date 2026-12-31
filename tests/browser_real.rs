@@ -61,14 +61,23 @@ fn said(result: &Value) -> String {
         .unwrap_or_default()
 }
 
+/// The data folder whose own Chrome is tried first (`OROCHI_REAL_DATA`), else the machine's.
+fn machine() -> std::path::PathBuf {
+    std::env::var_os("OROCHI_REAL_DATA")
+        .map(Into::into)
+        .unwrap_or_else(|| "/nonexistent".into())
+}
+
 #[tokio::test]
 #[ignore = "needs a Chrome or Chromium on this machine"]
 async fn a_real_chrome_opens_a_page_reads_it_clicks_types_and_takes_a_picture() {
     let config = BrowserConfig {
         enabled: true,
+        // Named hosts, so that the policy has something to hold.
+        allow: vec!["127.0.0.1".into()],
         ..BrowserConfig::default()
     };
-    let chrome = find_chrome(&config).expect("a Chrome on this machine");
+    let chrome = find_chrome(&config, &machine()).expect("a Chrome on this machine");
     let dir = tempfile::tempdir().unwrap();
     let args: Vec<String> = [
         "--headless=new",
@@ -152,7 +161,7 @@ async fn a_real_chrome_streams_the_persons_tab_and_a_click_through_the_window_re
         enabled: true,
         ..BrowserConfig::default()
     };
-    let chrome = find_chrome(&config).expect("a Chrome on this machine");
+    let chrome = find_chrome(&config, &machine()).expect("a Chrome on this machine");
     let dir = tempfile::tempdir().unwrap();
     let args: Vec<String> = [
         "--headless=new",
@@ -264,7 +273,7 @@ async fn a_real_chrome_previews_a_page_from_a_folder_and_it_cannot_reach_anythin
         enabled: true,
         ..BrowserConfig::default()
     };
-    let chrome = find_chrome(&config).expect("a Chrome on this machine");
+    let chrome = find_chrome(&config, &machine()).expect("a Chrome on this machine");
     let dir = tempfile::tempdir().unwrap();
     let args: Vec<String> = [
         "--headless=new",
@@ -443,7 +452,7 @@ async fn a_real_chrome_lets_the_person_watch_the_page_an_agent_opened() {
         enabled: true,
         ..BrowserConfig::default()
     };
-    let chrome = find_chrome(&config).expect("a Chrome on this machine");
+    let chrome = find_chrome(&config, &machine()).expect("a Chrome on this machine");
     let dir = tempfile::tempdir().unwrap();
     let args: Vec<String> = [
         "--headless=new",

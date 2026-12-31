@@ -1090,19 +1090,19 @@ async fn the_person_sees_and_uses_an_agents_page_and_looking_opens_nothing() {
     assert_eq!(of(&asked(dir.path()), "Page.stopScreencast").len(), 1);
 }
 
-/// Chrome is not part of the default: with nothing asked for it, the broker does not start one
-/// even where one is named, and a tool says what is missing instead of falling back to it.
+/// Told to use Servo alone, the broker does not start a Chrome even where one is named, and a
+/// tool says what is missing instead of falling back to it.
 #[test]
-fn the_default_broker_starts_no_chrome_and_says_what_servo_lacks() {
+fn a_broker_told_to_use_servo_alone_starts_no_chrome_and_says_what_servo_lacks() {
     let data = tempfile::tempdir().unwrap();
     let data_path = std::fs::canonicalize(data.path()).unwrap();
     std::fs::create_dir_all(data_path.join("browser")).unwrap();
     let defaults = BrowserConfig {
         enabled: true,
         chrome: Some(fake()),
+        engine: orochi::config::BrowserEngine::Servo,
         ..BrowserConfig::default()
     };
-    assert_eq!(defaults.engine, orochi::config::BrowserEngine::Servo);
     std::fs::write(
         data_path.join("browser/config.json"),
         serde_json::to_vec(&defaults).unwrap(),
@@ -1284,4 +1284,50 @@ fn an_agents_page_goes_when_its_session_vanishes_without_saying_so() {
     let mut again = orochi::browser::Client::open(&program, &data_path).unwrap();
     let tabs = ask(&mut again, "user:t:b1", "view_list", json!({}));
     assert!(tabs.to_string().contains("user:t:b1"), "{tabs}");
+}
+
+/// Orochi puts in only the Chrome Google signs: an application from anywhere else is refused,
+/// nothing of it is kept, and the disk image is let go.
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn a_disk_image_whose_chrome_google_did_not_sign_is_refused_and_nothing_is_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path().join("made/Google Chrome.app/Contents/MacOS");
+    std::fs::create_dir_all(&app).unwrap();
+    std::fs::write(app.join("Google Chrome"), "#!/bin/sh\n").unwrap();
+    let image = dir.path().join("fake.dmg");
+    let made = std::process::Command::new("/usr/bin/hdiutil")
+        .args(["create", "-quiet", "-fs", "HFS+", "-srcfolder"])
+        .arg(dir.path().join("made"))
+        .arg(&image)
+        .output()
+        .unwrap();
+    assert!(
+        made.status.success(),
+        "{}",
+        String::from_utf8_lossy(&made.stderr)
+    );
+    let data = dir.path().join("data");
+    let refused = orochi::browser::chrome::adopt(&data, &image)
+        .await
+        .unwrap_err();
+    assert!(
+        format!("{refused:#}").contains("not the Chrome Google signs"),
+        "{refused:#}"
+    );
+    assert!(orochi::browser::chrome::own(&data).is_none());
+    let left: Vec<_> = std::fs::read_dir(orochi::browser::chrome::home(&data))
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name())
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+    // Orochi's own comes before the machine's once it is there.
+    let own = orochi::browser::chrome::home(&data).join("current/Google Chrome.app/Contents/MacOS");
+    std::fs::create_dir_all(&own).unwrap();
+    std::fs::write(own.join("Google Chrome"), "").unwrap();
+    assert_eq!(
+        orochi::browser::find_chrome(&BrowserConfig::default(), &data).unwrap(),
+        own.join("Google Chrome")
+    );
 }

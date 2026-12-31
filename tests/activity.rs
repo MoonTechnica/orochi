@@ -1565,6 +1565,89 @@ fn a_project_reports_the_current_branch_of_its_own_checkout_with_or_without_conv
     assert_eq!(projects[0].branch.as_deref(), Some("feature"));
 }
 
+/// A folder that does not answer must not hold the store: on a Mac whose external disk waited
+/// for a permission nobody was there to give, every `git` took twenty seconds, the listing held
+/// the store for minutes and a phone saw the desktop offline. Here `git` hangs on a
+/// configuration file that is a pipe nobody writes to.
+#[cfg(unix)]
+#[test]
+fn a_project_whose_folder_does_not_answer_is_listed_with_what_was_known_and_holds_nothing_up() {
+    use std::os::unix::fs::OpenOptionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    let root = repo.path().canonicalize().unwrap();
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .current_dir(&root)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    git(&["init", "-b", "trunk"]);
+    git(&["config", "user.name", "Test"]);
+    git(&["config", "user.email", "test@localhost"]);
+    std::fs::write(root.join("file"), "x").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-m", "initial"]);
+    let activity = Activity::open(dir.path(), 30).unwrap();
+    activity.project_for(&root, "salt").unwrap();
+    assert_eq!(
+        activity.sidebar(20, false).unwrap()[0].branch.as_deref(),
+        Some("trunk")
+    );
+
+    let pipe = root.join("never-written");
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&pipe)
+            .status()
+            .unwrap()
+            .success()
+    );
+    git(&["config", "include.path", pipe.to_str().unwrap()]);
+
+    let began = std::time::Instant::now();
+    let projects = activity.sidebar(20, false).unwrap();
+    let first = began.elapsed();
+    assert!(
+        first < std::time::Duration::from_secs(4),
+        "the listing waited {first:?} for a folder that does not answer"
+    );
+    assert_eq!(projects[0].branch.as_deref(), Some("trunk"));
+    assert!(!projects[0].missing);
+
+    let began = std::time::Instant::now();
+    for _ in 0..5 {
+        let projects = activity.sidebar(20, false).unwrap();
+        assert_eq!(projects[0].branch.as_deref(), Some("trunk"));
+    }
+    let later = began.elapsed();
+    assert!(
+        later < std::time::Duration::from_millis(500),
+        "five listings after the first waited {later:?}"
+    );
+
+    // Let the `git` processes go: a writer that opens and closes ends each reader's wait.
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    let mut quiet = 0;
+    while quiet < 10 && std::time::Instant::now() < until {
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&pipe)
+        {
+            Ok(_) => quiet = 0,
+            Err(_) => quiet += 1,
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
 /// The sidebar's context menus write rows, and the rows mean what they say: a hidden project
 /// keeps its conversations and comes back when something works in it; a deleted project
 /// takes every conversation with it, and `all_threads` is the one list that sees everything.
@@ -2743,6 +2826,98 @@ fn a_japanese_mention_needs_no_space_after_the_name() {
         "another name"
     );
     assert!(found("@serverless").is_empty());
+}
+
+/// A long conversation is read from its newest turns, in whole turns, and the ones before
+/// only when asked for: all of one of forty thousand rows was read at every opening.
+#[test]
+fn a_conversation_is_read_from_its_newest_turns_and_the_earlier_ones_when_asked_for() {
+    use orochi::activity::Span;
+    let dir = tempfile::tempdir().unwrap();
+    let db = Activity::open(dir.path(), 0).unwrap();
+    db.project("proj", dir.path()).unwrap();
+    let thread = db
+        .create_thread(
+            "proj",
+            dir.path(),
+            None,
+            "repo",
+            Origin::Console,
+            &Overrides::default(),
+            "ask",
+        )
+        .unwrap();
+    let run = |sql: &str| {
+        db.connection()
+            .execute_batch(&sql.replace("$T", &thread))
+            .unwrap()
+    };
+    // Five turns of three rows each.
+    for turn in 1..=5 {
+        run(&format!(
+            "INSERT INTO turns(id,thread_id,ordinal,state,source,created_at) VALUES('t{turn}','$T',{turn},'completed','desktop',{turn});
+             INSERT INTO items(thread_id,turn_id,kind,text,created_at,updated_at) VALUES
+               ('$T','t{turn}','user_message','ask {turn}',{turn},{turn}),
+               ('$T','t{turn}','tool_call','work {turn}',{turn},{turn}),
+               ('$T','t{turn}','agent_message','reply {turn}',{turn},{turn});"
+        ));
+    }
+    // A helper of the second turn says something after the fifth began: it is that turn's.
+    run(
+        "INSERT INTO items(thread_id,turn_id,kind,text,created_at,updated_at) VALUES('$T','t2','agent_message','late 2',9,9);",
+    );
+    let texts = |update: &orochi::activity::Update| -> Vec<String> {
+        update.thread.items.iter().map(|i| i.text.clone()).collect()
+    };
+    let span = |from, before, tail| Span { from, before, tail };
+
+    // Four rows are wanted: the two newest turns hold them, and are given whole.
+    let tail = db
+        .thread_span(&thread, None, span(None, None, Some(4)))
+        .unwrap()
+        .unwrap();
+    assert_eq!((tail.from, tail.earlier, tail.count), (Some(4), true, 6));
+    assert_eq!(texts(&tail)[0], "ask 4");
+    assert!(!texts(&tail).contains(&"late 2".to_owned()));
+
+    // Later readings name the part: only what changed in it, counted in it.
+    run("UPDATE items SET text='reply 5, done' WHERE text='reply 5';
+         UPDATE items SET text='reply 1, changed' WHERE text='reply 1';");
+    let update = db
+        .thread_span(&thread, Some(tail.cursor), span(tail.from, None, None))
+        .unwrap()
+        .unwrap();
+    assert_eq!(texts(&update), ["reply 5, done"]);
+    assert_eq!(
+        (update.base, update.count, update.from),
+        (Some(tail.cursor), 6, Some(4))
+    );
+
+    // The turns before, as many as hold four rows more; then all that is left.
+    let more = db
+        .thread_span(&thread, None, span(None, tail.from, Some(4)))
+        .unwrap()
+        .unwrap();
+    assert_eq!((more.from, more.earlier), (Some(2), true));
+    assert_eq!(
+        texts(&more),
+        [
+            "ask 2", "work 2", "reply 2", "ask 3", "work 3", "reply 3", "late 2"
+        ]
+    );
+    let rest = db
+        .thread_span(&thread, None, span(None, more.from, None))
+        .unwrap()
+        .unwrap();
+    assert_eq!((rest.from, rest.earlier), (None, false));
+    assert_eq!(texts(&rest), ["ask 1", "work 1", "reply 1, changed"]);
+
+    // A conversation shorter than what is asked for is given whole, as before.
+    let whole = db
+        .thread_span(&thread, None, span(None, None, Some(400)))
+        .unwrap()
+        .unwrap();
+    assert_eq!((whole.from, whole.earlier, whole.count), (None, false, 16));
 }
 
 /// A reader that is handed only what changed holds what reading the whole would give it.

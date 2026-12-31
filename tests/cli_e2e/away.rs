@@ -117,6 +117,44 @@ fn what_a_turn_stops_to_ask_is_decided_and_the_work_goes_on() {
     assert_eq!(asked_of_person(&w), ["@you 本番の鍵を登録してください。"]);
 }
 
+/// A turn that ends is where its work stops, so one that ended saying the work is not done
+/// is carried on, and one that then says it is done is left alone (the user's word 2026-12-31).
+#[test]
+fn a_turn_that_ended_with_the_work_not_done_is_carried_on_until_it_is() {
+    let mut w = workspace(
+        &[
+            "まだ実装できていません。調査までで、編集には進めませんでした。",
+            "実装しました。",
+        ],
+        json!({"action": "done"}),
+    );
+    w.config.scheduler.unfinished = 3;
+    let left = w.dir.path().join("left").display().to_string();
+    let answers = json!([
+        {"action": "continue", "say": "調査は済んでいるので、実装とテストまで終わらせてください。", "ask": null},
+        {"action": "done", "say": "", "ask": null}
+    ]);
+    for (key, value) in [("MOCK_LEFT", answers.to_string()), ("MOCK_LEFT_AT", left)] {
+        w.config.agents[0].env.insert(key.into(), value);
+    }
+    let thread = thread_in(&w);
+    success(&w.run(&["threads", "send", &thread, "Implement paging"]));
+    ended(&w, &["person completed", "brain_answer completed"]);
+    let brain = prompts(&w, true);
+    assert_eq!(brain.len(), 2, "{brain:?}");
+    for part in ["Implement paging", "まだ実装できていません"] {
+        assert!(brain[0].contains(part), "{part}: {}", brain[0]);
+    }
+    assert!(brain[1].contains("実装しました。"), "{}", brain[1]);
+    let lead = prompts(&w, false);
+    assert!(
+        lead[1].contains("実装とテストまで終わらせてください"),
+        "{}",
+        lead[1]
+    );
+    assert!(asked_of_person(&w).is_empty());
+}
+
 #[test]
 fn a_person_who_answers_in_time_is_the_one_who_decides() {
     let mut w = workspace(

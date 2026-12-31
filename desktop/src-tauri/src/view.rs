@@ -2559,9 +2559,33 @@ impl Client {
         id: &str,
         since: Option<i64>,
     ) -> Result<Option<orochi::activity::Update>> {
-        let mut update = self.activity.thread_since(id, since)?;
-        for item in update.iter_mut().flat_map(|u| &mut u.thread.items) {
-            crate::conversation::beginning(item);
+        self.thread_span(id, since, orochi::activity::Span::default())
+    }
+
+    /// A part of a conversation, in whole turns (`Span`): the window opens a long one at its
+    /// newest turns and asks for the ones before as they are scrolled to.
+    pub fn thread_span(
+        &self,
+        id: &str,
+        since: Option<i64>,
+        span: orochi::activity::Span,
+    ) -> Result<Option<orochi::activity::Update>> {
+        let mut update = self.activity.thread_span(id, since, span)?;
+        if let Some(update) = &mut update {
+            // Rows that changed are few and are being looked at; only a whole reading is thinned.
+            let mut steps = match update.base {
+                Some(_) => usize::MAX,
+                None => STEPS_WITH_OUTPUT,
+            };
+            for item in update.thread.items.iter_mut().rev() {
+                crate::conversation::beginning(item);
+                if matches!(item.kind.as_str(), "tool_call" | "thought") {
+                    match steps.checked_sub(1) {
+                        Some(left) => steps = left,
+                        None => crate::conversation::without_output(item),
+                    }
+                }
+            }
         }
         Ok(update)
     }
@@ -2955,6 +2979,9 @@ impl Client {
         Ok(())
     }
 }
+
+/// How many of the newest steps of a conversation read whole come with what they printed.
+const STEPS_WITH_OUTPUT: usize = 300;
 
 /// Where each vendor's own app keeps its icon, newest layout first. The icons are theirs: the
 /// window shows the ones installed on this machine and ships none of its own.

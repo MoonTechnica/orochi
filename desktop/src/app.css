@@ -278,6 +278,9 @@ body.resizing { cursor: col-resize; user-select: none; -webkit-user-select: none
 #timeline { flex: 1; overflow: auto; padding: var(--gutter); position: relative; }
 /* Slack's "New" rule above the first message that came since the conversation was last open,
    in the colour of what waits for you: red here means an error. */
+.earlier { display: flex; justify-content: center; margin: 6px 0 12px; }
+.earlier-button { border: 1px solid var(--line); border-radius: 999px; background: transparent; color: var(--muted); font-size: 12px; padding: 4px 12px; cursor: pointer; }
+.earlier-button:hover { color: var(--text); }
 .new-line { display: flex; align-items: center; gap: 8px; margin: 10px 0; color: var(--brand); font-size: 11px; font-weight: 700; }
 .new-line::before { content: ""; flex: 1; border-top: 1px solid var(--brand); }
 .to-latest-dock { position: relative; height: 0; z-index: 5; }

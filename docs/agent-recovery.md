@@ -41,6 +41,7 @@ level but light:
 | A reply ends in a question to you, or the lead reports `STATUS: blocked` | Waits `scheduler.answer_secs` (300) for you, not at all at the persistent level. Then Orochi Brain reads your request, what you have said since, what is remembered of you and the reply, decides what can be undone (a design, a name, an order of work) and the work goes on. | Answer first, or say afterwards what you want instead: the decision stands in the conversation as Orochi Brain's message. |
 | An agent asks a question with answers to pick from | Orochi Brain picks one after the same wait, a minute at most at the persistent level, and notes which and why. | Pick one yourself first. |
 | Only you can do it: a payment, a sign-in, publishing or sending something outside, deleting what cannot be got back, or something you said you would decide | Mentions you with what is needed, and goes on with everything that does not depend on it. | Do it and say so. At the persistent level your answer goes on with the same request. |
+| A turn ends without asking anything, and its reply says the work you asked for is not done (not begun, left half way, handed to nobody, promised for later) | Orochi Brain reads your request and the end of the reply at once and has the work carried on, at most `scheduler.unfinished` times (3; 0 turns this off) between two messages of yours. What the reply lists as not checked, or offers to do next, is not work left. | Nothing. Stop the conversation to end it. |
 | All that is left is to wait for something | The lead ends its reply with `STATUS: wait 40m` or `STATUS: wait 22:20` (a day at most) and Orochi wakes it then. The wait is kept in the store: after an update or a restart the keeper starts the conversation again, where routines are enabled. | Stop the conversation, or say something: that takes its place. |
 
 Orochi Brain decides at most `scheduler.answers` times (20; 0 turns all of this off) between two
@@ -54,7 +55,9 @@ decided in a discussion, by a routine, in a terminal conversation or in an edito
 
 Automated tests cover the mechanism. The judgement was tried on six invented situations with
 Claude Haiku (2026-12-26): all six as intended, after two corrections of the instruction. It is
-not measured in real work.
+not measured in real work. Whether a reply leaves work undone was tried on thirteen endings with
+the local decision model and six with a real agent (2026-12-31), the first of them taken from
+turns that had stopped unfinished: all as intended, one run each.
 
 ## What follows the work
 

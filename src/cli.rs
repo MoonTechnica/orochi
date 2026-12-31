@@ -1328,8 +1328,8 @@ pub async fn execute(mut cli: Cli) -> Result<u8> {
         let engine = config.browser.engine;
         let servo = engine != BrowserEngine::Chromium
             && crate::browser::engine::find_servo(&config.browser, &paths.data).is_some();
-        let chrome =
-            engine != BrowserEngine::Servo && crate::browser::find_chrome(&config.browser).is_ok();
+        let chrome = engine != BrowserEngine::Servo
+            && crate::browser::find_chrome(&config.browser, &paths.data).is_ok();
         if servo || chrome {
             crate::browser::register(&paths.data, std::env::current_exe()?, &config.browser)?;
         } else {

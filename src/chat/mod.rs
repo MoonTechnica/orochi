@@ -12,6 +12,7 @@ mod background;
 pub(crate) use background::{Learn, Went, reads_outside};
 mod banner;
 mod follow;
+pub use follow::left_question;
 mod hold;
 pub mod host;
 pub mod manager;
@@ -513,6 +514,8 @@ struct Session<'a> {
     followed: usize,
     /// How often it has decided something in their place since then.
     answered: usize,
+    /// How often in a row Brain carried on work a turn had left undone.
+    left: usize,
     answering: answer::Answering,
     /// A persistent request that waits for what only the person can do: their next message
     /// goes on with it.
@@ -811,6 +814,7 @@ pub async fn run_with(
         follow: None,
         followed: 0,
         answered: 0,
+        left: 0,
         answering: answer::Answering::default(),
         parked: None,
         fresh_start: false,
@@ -4178,6 +4182,7 @@ impl Session<'_> {
         if person {
             self.followed = 0;
             self.answered = 0;
+            self.left = 0;
             self.answering.heard();
         }
         let stopped = person && self.background.paused();
@@ -4718,7 +4723,7 @@ impl Session<'_> {
                     && self.waiting.is_none()
                 {
                     let talk = matches!(task.task_type.as_str(), "discussion" | "planning");
-                    self.plan_answer(failed, talk);
+                    self.plan_answer(failed, talk, ended);
                 }
             }
             _ => {
@@ -4960,9 +4965,11 @@ impl Session<'_> {
         let text = match decision {
             Round::Blocked | Round::Wait(_) => return None,
             Round::Stop(reason) => {
-                self.persisting = None;
+                // The level ends here; whether what was asked is done is still looked at.
+                let open = self.persisting.take();
                 self.view.note(&reason);
                 self.note_in_thread(&reason);
+                self.plan_left(open);
                 return None;
             }
             Round::Go(text) => text,

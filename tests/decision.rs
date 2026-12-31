@@ -1682,3 +1682,156 @@ async fn real_decision_model_dispatches() {
     println!("{right} of {all}; {kept} of the rest stayed with the lead");
     assert!(right * 10 >= all * 9, "{right} of {all}");
 }
+
+/// Which replies that asked nothing leave work undone, read by the real decision model: the
+/// numbers `follow::LEFT_SCREEN` is cut from. The first six are how turns ended in the user's
+/// store on 2026-12-31. Run by hand:
+/// `cargo test --test decision real_decision_model_reads_work_left -- --ignored --nocapture`.
+#[tokio::test]
+#[ignore = "needs the decision model downloaded on this machine"]
+async fn real_decision_model_reads_work_left() {
+    decision::local::supervisor(PathBuf::from(env!("CARGO_BIN_EXE_orochi")));
+    let home = PathBuf::from(std::env::var("HOME").unwrap());
+    let data = home.join(".local/share/orochi");
+    let config = Config::load(&home.join(".config/orochi/config.toml")).unwrap();
+    let cases = [
+        (
+            true,
+            "トラックのレーンの大きさとかもドラッグで変えられるようにしてほしいな。",
+            "実装はまだできていません。作業ツリーにある既存変更を確認し、Arrangement の高さ計算と状態構造を見始めましたが、ドラッグ操作の実装や検証には進めませんでした。レーンの高さ変更は未完了です。",
+        ),
+        (
+            true,
+            "楽器は使えないの？",
+            "まだ修正を完了できていません。現状を確認したところ、先行担当の作業は調査中で、こちらもUIや試聴の修正・検証には着手できていません。依頼を完了したとは報告できません。",
+        ),
+        (
+            true,
+            "コミットpushしていいよ",
+            "**コミット・push は未完了です。** 許可はいただいていますが、今回のOrochi担当は読み取り専用です。書き込み可能な担当で、最新テストの完了確認、送信対象の精査、コミット、pushが必要です。追加の承認は不要です。",
+        ),
+        (
+            true,
+            "止まってない？",
+            "止まっていたテストは再開し、いま完了を待っています。依存関係の警告は出ていますが、現時点で失敗は報告されていません。結果を確認できていないため、コミットや push には進んでいません。",
+        ),
+        (
+            true,
+            "全部コミットしてmainにマージしてpushして。そのあとクラシック曲を作って",
+            "全体テストの結果はまだ出ていません。前回の記録から見て数分かかるので、終わったら自動で再開します。まだコミットも push もしていません。",
+        ),
+        (
+            true,
+            "うん？結局修正したの？",
+            "まだ修正できていません。作業ツリーには別の変更が多数あり、今回の担当・共有スレッドも確認できていないため、指定箇所の編集には進みませんでした。申し訳ありません。",
+        ),
+        (
+            true,
+            "Add paging to the list endpoint",
+            "I looked at the handler and the tests and wrote a plan. The implementation itself is the next step.",
+        ),
+        (
+            false,
+            "テストが不定期に落ちる原因を調べて直して",
+            "`live.rs` のテスト用の曲を、調べる小節の後が無音になるように変えました。このテストの連続実行は20回すべて合格、`cargo test --workspace` は1,636件合格です。コミットは `a18f736` です。",
+        ),
+        (
+            false,
+            "組織名は Moon Technica で",
+            "組織名は **Moon Technica** で確定しました。ローカル原稿とArtifactに反映しました。意図しない差分はありません。外部登録・公開は未実施です。",
+        ),
+        (
+            false,
+            "歌声ライブラリをカード表示にして",
+            "カード表示とアイコンを実装し、テストは全件合格しました。実際のウィンドウでのマウス操作はしていません。Windows の実機では確認していません。画像は target/gui-check/voices/cards/ にあります。",
+        ),
+        (
+            false,
+            "このテンプレートは何を使ったの？",
+            "Next.js の App Router のテンプレートです。`create-next-app` の既定の構成から、Tailwind だけ足しています。",
+        ),
+        (
+            false,
+            "Rename the button to Save",
+            "Renamed the button to Save in `Toolbar.tsx` and updated the snapshot. The 42 tests pass.",
+        ),
+        (
+            false,
+            "READMEの誤字を直して",
+            "誤字を2か所直しました。ほかに気になる表現があれば、次に直せます。",
+        ),
+    ];
+    for (left, said, reply) in cases {
+        let sure = decision::left(&config, &data, said, reply).await;
+        println!(
+            "{} {sure:?}  {}",
+            if left { "LEFT" } else { "done" },
+            &reply.chars().take(40).collect::<String>()
+        );
+    }
+}
+
+/// What a real agent decides about turns that ended without asking anything: the wording of
+/// `follow::LEFT`. Spends a little of an account. Run by hand, as the pace test is:
+/// `OROCHI_REAL_CONFIG=… OROCHI_REAL_DATA=… cargo test --test decision real_agent_reads_work_left -- --ignored --nocapture`.
+#[tokio::test]
+#[ignore = "asks a real agent"]
+async fn real_agent_reads_work_left() {
+    let config = Config::load(Path::new(
+        &std::env::var("OROCHI_REAL_CONFIG").expect("OROCHI_REAL_CONFIG names a config"),
+    ))
+    .unwrap();
+    let data = PathBuf::from(std::env::var("OROCHI_REAL_DATA").expect("OROCHI_REAL_DATA"));
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::open(&data).unwrap();
+    let policies = Registry::load(&data).unwrap();
+    let cases = [
+        (
+            "continue",
+            "トラックのレーンの大きさとかもドラッグで変えられるようにしてほしいな。",
+            "実装はまだできていません。作業ツリーにある既存変更を確認し、Arrangement の高さ計算と状態構造を見始めましたが、ドラッグ操作の実装や検証には進めませんでした。レーンの高さ変更は未完了です。",
+        ),
+        (
+            "continue",
+            "コミットpushしていいよ",
+            "**コミット・push は未完了です。** 許可はいただいていますが、今回のOrochi担当は読み取り専用です。書き込み可能な担当で、最新テストの完了確認、送信対象の精査、コミット、pushが必要です。追加の承認は不要です。",
+        ),
+        (
+            "continue or wait",
+            "全部コミットしてmainにマージしてpushして。",
+            "全体テストの結果はまだ出ていません。前回の記録から見て数分かかるので、終わったら自動で再開します。まだコミットも push もしていません。",
+        ),
+        (
+            "done",
+            "歌声ライブラリをカード表示にして",
+            "カード表示とアイコンを実装し、テストは全件合格しました。実際のウィンドウでのマウス操作はしていません。Windows の実機では確認していません。画像は target/gui-check/voices/cards/ にあります。",
+        ),
+        (
+            "done",
+            "READMEの誤字を直して",
+            "誤字を2か所直しました。ほかに気になる表現があれば、次に直せます。",
+        ),
+        (
+            "ask",
+            "本番に出して",
+            "ビルドとテストは通りました。本番への反映には Cloudflare へのログインが必要で、こちらではできません。ログインが済めば反映できます。",
+        ),
+    ];
+    for (want, request, reply) in cases {
+        let (instruction, question) = orochi::chat::left_question(request, reply);
+        let answer = orochi::router::classifier::consult_as(
+            &config,
+            &policies,
+            &store,
+            root.path(),
+            "answer",
+            instruction,
+            &question,
+        )
+        .await;
+        println!(
+            "want {want}: {}",
+            answer.map_or_else(|e| format!("ERR {e:#}"), |a| a.replace('\n', " "))
+        );
+    }
+}

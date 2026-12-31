@@ -406,8 +406,13 @@ fn the_settings_for_the_engine_and_the_phone_are_checked() {
     };
     assert!(policy::check(&relative).is_err());
     let toml: BrowserConfig =
-        toml::from_str("engine = \"servo\"\n[remote]\nenabled = true").unwrap();
+        toml::from_str("engine = \"servo-only\"\n[remote]\nenabled = true").unwrap();
     assert_eq!(toml.engine, BrowserEngine::Servo);
+    // `servo` is what the window wrote into every file while it was the default.
+    let once: BrowserConfig = toml::from_str("engine = \"servo\"").unwrap();
+    assert_eq!(once.engine, BrowserConfig::default().engine);
+    let mac = cfg!(target_os = "macos");
+    assert_eq!(once.engine == BrowserEngine::Chromium, mac);
     assert!(toml.remote.enabled && toml.remote.bind == "127.0.0.1");
     assert!(toml::from_str::<BrowserConfig>("engine = \"firefox\"").is_err());
 }

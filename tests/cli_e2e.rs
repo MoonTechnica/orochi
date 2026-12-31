@@ -72,6 +72,8 @@ impl Workspace {
         config.classifier.enabled = false;
         // Looking models up starts an agent with the web; never from a test.
         config.research.enabled = false;
+        // Every turn that ends would be put to an agent that the mock answers as work.
+        config.scheduler.unfinished = 0;
         // Chosen, so a console on a pty is not stopped by the first-run question.
         config.decision.backend = Some(orochi::config::DecisionBackend::Off);
         // A test never touches the keychain of the machine it runs on.

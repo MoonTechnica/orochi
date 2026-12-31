@@ -902,6 +902,7 @@ pub async fn run(
         Host,
         Image,
         Servo,
+        Chrome,
         ServeSim,
     }
     let mut todo = vec![Todo::Config, Todo::Node, Todo::Gh];
@@ -948,6 +949,9 @@ pub async fn run(
     if servo_wanted(config) {
         todo.push(Todo::Servo);
     }
+    if crate::browser::chrome::wanted(&config.browser) {
+        todo.push(Todo::Chrome);
+    }
     if serve_sim_wanted(config, data) {
         todo.push(Todo::ServeSim);
     }
@@ -963,6 +967,7 @@ pub async fn run(
             Todo::Host => "Preparing the sandbox VM and Incus".to_owned(),
             Todo::Image => "Building the container image".to_owned(),
             Todo::Servo => "Installing the browser engine".to_owned(),
+            Todo::Chrome => "Installing Chrome for the built-in browser".to_owned(),
             Todo::ServeSim => "Installing serve-sim for the iOS Simulator".to_owned(),
         })
         .collect();
@@ -1067,6 +1072,15 @@ pub async fn run(
                 ))
             }),
             Todo::Servo => install_servo_step(config, data, servo_releases).await,
+            Todo::Chrome => crate::browser::chrome::install(data)
+                .await
+                .map(|put| match put {
+                    Some(version) => Outcome::Done(format!(
+                        "Google Chrome {version} under {}",
+                        crate::browser::chrome::home(data).display()
+                    )),
+                    None => Outcome::Skipped("Google Chrome is the current release".to_owned()),
+                }),
             Todo::ServeSim => install_serve_sim(data).await.map(|()| {
                 Outcome::Done(format!(
                     "serve-sim {SERVE_SIM_VERSION} under {}",
@@ -1089,6 +1103,11 @@ pub async fn run(
             Err(error) if matches!(step, Todo::Servo) => {
                 progress.end(index, "failed", Some(format!("{error:#}")));
                 eprintln!("orochi: the browser engine was not installed: {error:#}");
+            }
+            // Never fatal either: a Chrome on the machine is used until Orochi's own is in.
+            Err(error) if matches!(step, Todo::Chrome) => {
+                progress.end(index, "failed", Some(format!("{error:#}")));
+                eprintln!("orochi: Chrome was not installed: {error:#}");
             }
             Err(error) if matches!(step, Todo::ServeSim) => {
                 progress.end(index, "failed", Some(format!("{error:#}")));
@@ -1463,11 +1482,12 @@ pub async fn install_serve_sim(data: &Path) -> Result<()> {
 }
 
 /// The browser engine is wanted where the browser is on, the settings do not ask for Chrome
-/// instead, and a build is published for this machine.
+/// instead (or ask for it where Orochi puts none in), and a build is published for this machine.
 fn servo_wanted(config: &Config) -> bool {
     cfg!(unix)
         && config.browser.enabled
-        && config.browser.engine != crate::config::BrowserEngine::Chromium
+        && (config.browser.engine != crate::config::BrowserEngine::Chromium
+            || !crate::browser::chrome::wanted(&config.browser))
         && servo_target().is_some()
 }
 

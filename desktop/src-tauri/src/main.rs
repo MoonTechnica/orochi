@@ -1882,9 +1882,13 @@ fn thread(
     open: State<'_, Open>,
     id: String,
     since: Option<i64>,
+    from: Option<i64>,
+    before: Option<i64>,
+    tail: Option<usize>,
 ) -> Result<Option<orochi::activity::Update>, String> {
     let open = open.0.lock().unwrap();
-    open.thread_since(&id, since).map_err(fail)
+    let span = orochi::activity::Span { from, before, tail };
+    open.thread_span(&id, since, span).map_err(fail)
 }
 
 /// One call's words in full, when the person asks for the rest of it.
@@ -2640,11 +2644,12 @@ fn data_dir() -> anyhow::Result<std::path::PathBuf> {
 fn browser_status(open: State<'_, Open>) -> serde_json::Value {
     let (config, data) = open.0.lock().unwrap().paths();
     let config = orochi::config::Config::load(&config).unwrap_or_default();
+    orochi::browser::chrome::spawn_if_due(&config.browser, &data);
     #[cfg(unix)]
     let (chrome, servo) = (
         // Chrome is not run unless the settings ask for it, so it is not offered either.
         (config.browser.engine != orochi::config::BrowserEngine::Servo)
-            .then(|| orochi::browser::find_chrome(&config.browser).ok())
+            .then(|| orochi::browser::find_chrome(&config.browser, &data).ok())
             .flatten()
             .map(|p| p.display().to_string()),
         orochi::browser::engine::find_servo(&config.browser, &data)

@@ -306,7 +306,7 @@ Claude/Codex are detected even when only the CLI itself is installed. If the ada
 
 ```sh
 orochi setup --check          # what this machine has: Node.js, each CLI, whether it is signed in
-orochi setup                  # the config file, Node.js and the GitHub CLI if there are none, the adapters, and the browser engine (large, so it is put in here and not in the app)
+orochi setup                  # the config file, Node.js and the GitHub CLI if there are none, the adapters, and the built-in browser (Google Chrome on macOS, the Servo engine elsewhere; large, so it is put in here and not in the app)
 orochi setup --install claude # also a CLI itself (claude, codex or antigravity)
 orochi setup --sandbox        # also the sandbox host: Lima if missing, then the VM, Incus and the image
 orochi login --list           # preview pending accounts without starting an agent
@@ -585,6 +585,7 @@ max_attempts = 3
 follow_ups = 2               # how often in a row Orochi Brain goes on with a conversation whose turn failed; 0 = never
 answers = 20                 # how often, since your last message, Orochi Brain may decide what an agent stopped to ask you; 0 = never
 answer_secs = 300            # how long such a question waits for you first (at most 60 at the persistent level)
+unfinished = 3               # how often in a row work a turn ended without doing is carried on (0 = never)
 discovery_timeout_secs = 30
 prompt_timeout_secs = 1800   # how long an agent may say and do nothing before its turn is stopped; a turn still at work is not cut off
 permission = "ask"
@@ -610,7 +611,7 @@ allow = ["localhost", "127.0.0.1", "[::1]", "*.localhost"]   # where an agent ma
 deny = []             # always refused, whatever `allow` says
 # chrome = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"   # default: a Chrome or Chromium found on this machine
 agent_evaluate = false  # true lets an agent run its own script in a page, which no host list then bounds
-engine = "servo"      # default (2026-11-18): Servo draws the person's tab and runs the agents' tools, and Orochi starts no Chrome (`orochi setup` downloads orochi-servo from the release of the running version, once a release carries one; until then build it with `mise run servo`). "chromium": Chrome for everything (several tabs, file uploads, the network log, folder previews); "auto": Servo where an orochi-servo is found and Chrome otherwise, which starts a Chrome. Each agent session has an engine of its own; its sign-ins are shared (`share_logins`)
+engine = "chromium"   # default on macOS (2026-12-31): Google's own Chrome, which Orochi downloads from Google into <data>/toolchain/chrome, checks by Google's code signature and looks at again once a day (not Chrome for Testing: only the signed release has passkeys); a Chrome already on the machine is used until it is in. "servo-only": Servo alone, no Chrome started (the default elsewhere; a saved "servo" is the old default and reads as today's). "auto": Servo where found, Chrome otherwise
 share_logins = true   # default: Servo's tabs and agents' sessions keep and share their sign-ins (cookies) in <data>/browser/servo/logins.json (0600), so a login made once is not asked for again; false: an agent's session starts signed out. An agent can still reach only the hosts in `allow`
 # servo = "/path/to/orochi-servo"   # default: <data>/toolchain/servo/current/orochi-servo, then beside this executable
 

@@ -1462,6 +1462,15 @@ open(sys.argv[1], "w").write(str(p.pid))
             send({"method": "session/update", "params": {"sessionId": session, "update": {
                 "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": said}}}})
             result(request, {"stopReason": "end_turn", "usage": {"totalTokens": 20, "inputTokens": 15, "outputTokens": 5}})
+        elif os.environ.get("MOCK_LEFT") and "ended its turn without asking anything" in request["params"]["prompt"][0]["text"]:
+            # Whether a turn left work undone: one answer for each time it is asked, the last for every one after.
+            count = Path(os.environ["MOCK_LEFT_AT"])
+            n = int(count.read_text()) if count.exists() else 0
+            count.write_text(str(n + 1))
+            answers = json.loads(os.environ["MOCK_LEFT"])
+            send({"method": "session/update", "params": {"sessionId": session, "update": {
+                "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": json.dumps(answers[min(n, len(answers) - 1)])}}}})
+            result(request, {"stopReason": "end_turn", "usage": {"totalTokens": 20, "inputTokens": 15, "outputTokens": 5}})
         elif os.environ.get("MOCK_FOLLOW") and "You are Orochi Brain" in request["params"]["prompt"][0]["text"]:
             send({"method": "session/update", "params": {"sessionId": session, "update": {
                 "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": os.environ["MOCK_FOLLOW"]}}}})

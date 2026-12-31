@@ -88,6 +88,19 @@ pub fn beginning(item: &mut orochi::activity::ItemRow) {
     item.clipped = clipped.then_some(lines);
 }
 
+/// A step far back in what is read whole, without what it printed: one turn of nine thousand
+/// rows was all steps, each with the beginning of its output, and none of them unfolded. The
+/// row is marked as cut, so opening it reads the words (`item`).
+pub fn without_output(item: &mut orochi::activity::ItemRow) {
+    if matches!(item.kind.as_str(), "tool_call" | "thought") && !item.text.is_empty() {
+        let lines = item
+            .clipped
+            .unwrap_or_else(|| item.text.split('\n').count());
+        item.text.clear();
+        item.clipped = Some(lines);
+    }
+}
+
 fn hash(value: &impl Serialize) -> Result<u64> {
     let mut hasher = DefaultHasher::new();
     serde_json::to_string(value)?.hash(&mut hasher);

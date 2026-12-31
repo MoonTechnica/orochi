@@ -506,16 +506,43 @@ pub struct BrowserConfig {
     pub remote: RemoteConfig,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum BrowserEngine {
     /// Servo where an `orochi-servo` is found, and Chrome where Servo cannot start or does
-    /// not do the thing asked (a folder preview). Starts Chrome, so it is chosen, not default.
+    /// not do the thing asked (a folder preview).
     Auto,
+    /// Chrome: the one Orochi puts in on a Mac (`browser::chrome`), else one on the machine.
+    /// The default on a Mac (the user's word 2026-12-31: Servo drew too many pages wrong).
     Chromium,
-    /// Servo only; Chrome is never started. The default (the user's rule, 2026-11-18).
-    #[default]
+    /// Servo only; Chrome is never started. The default where Orochi puts in no Chrome.
+    #[serde(rename = "servo-only")]
     Servo,
+}
+impl Default for BrowserEngine {
+    fn default() -> Self {
+        if cfg!(target_os = "macos") {
+            Self::Chromium
+        } else {
+            Self::Servo
+        }
+    }
+}
+impl<'de> Deserialize<'de> for BrowserEngine {
+    fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        match String::deserialize(from)?.as_str() {
+            "auto" => Ok(Self::Auto),
+            "chromium" => Ok(Self::Chromium),
+            "servo-only" => Ok(Self::Servo),
+            // What the window saved into every file while Servo was the default everywhere:
+            // not a choice, so it reads as the default of today.
+            "servo" => Ok(Self::default()),
+            other => Err(serde::de::Error::unknown_variant(
+                other,
+                &["auto", "chromium", "servo-only"],
+            )),
+        }
+    }
 }
 
 /// The listener that lets a paired phone see and drive the person's browser tabs
@@ -554,7 +581,7 @@ impl Default for BrowserConfig {
             idle_secs: 600,
             chrome: None,
             agent_evaluate: false,
-            engine: BrowserEngine::Servo,
+            engine: BrowserEngine::default(),
             servo: None,
             share_logins: true,
             remote: RemoteConfig::default(),
@@ -915,6 +942,10 @@ pub struct SchedulerConfig {
     /// How long such a question waits for the person first. At the persistent level, where they
     /// asked not to be asked, at most a minute.
     pub answer_secs: u64,
+    /// How often in a row, since the person last said something, Orochi Brain may have work
+    /// carried on that a turn ended without doing and without asking anything. 0 leaves a
+    /// turn that ended as it is.
+    pub unfinished: u32,
     pub cache_ttl_secs: i64,
     pub permission: PermissionMode,
     /// Let several Orochi runs share one working directory (shared instead of exclusive lock).
@@ -960,6 +991,7 @@ impl Default for SchedulerConfig {
             follow_ups: 2,
             answers: 20,
             answer_secs: 300,
+            unfinished: 3,
             cache_ttl_secs: 1800,
             permission: PermissionMode::Ask,
             shared_workspace: false,
@@ -1821,6 +1853,7 @@ impl Config {
         ensure!(s.follow_ups <= 10, "follow_ups must be at most 10");
         ensure!(s.answers <= 200, "answers must be at most 200");
         ensure!(s.answer_secs <= 86_400, "answer_secs must be at most 86400");
+        ensure!(s.unfinished <= 10, "unfinished must be at most 10");
         ensure!(
             (1..=3600).contains(&self.residents.escalate_secs),
             "residents.escalate_secs must be 1 to 3600"

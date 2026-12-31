@@ -89,6 +89,9 @@ fn main() -> std::process::ExitCode {
         {
             return orochi::browser::serve_broker(&args[2..]);
         }
+        if args.get(1).is_some_and(|a| a == "--internal-chrome") {
+            return orochi::browser::chrome::serve(&args[2..]);
+        }
         if args.get(1).is_some_and(|a| a == orochi::browser::MCP_FLAG) {
             return orochi::browser::serve_mcp(&args[2..]);
         }

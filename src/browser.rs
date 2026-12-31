@@ -6,6 +6,7 @@
 //! tool call to the broker over a Unix socket; the window will draw the same browser as a
 //! viewer. Nothing outside this machine is contacted except the addresses the policy lets a
 //! page open.
+pub mod chrome;
 pub mod policy;
 
 #[cfg(unix)]

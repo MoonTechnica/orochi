@@ -41,13 +41,20 @@ const capped = (kept, most) => {
 };
 const heldThreads = new Map();
 const HELD_THREADS = 3;
+/// A long conversation opens at its newest turns, as many as hold this many rows: one of forty
+/// thousand rows took over a second to read and was 48 MB to be handed, at every opening. The
+/// turns before are read as they are scrolled to (`readEarlier`), or all at once by what has
+/// to look through all of it (`readWhole`).
+const TAIL_ROWS = 400;
 async function readThread(id) {
   const held = heldThreads.get(id);
-  let fresh = await call("thread", held ? { id, since: held.cursor } : { id });
+  // The part held, named at every later reading so that the count is of that part.
+  const part = held?.from == null ? {} : { from: held.from };
+  let fresh = await call("thread", held ? { id, since: held.cursor, ...part } : { id, tail: TAIL_ROWS });
   if (fresh && fresh.base !== null && fresh.base !== undefined) {
     const items = held && fresh.base === held.cursor ? mergeRows(held.thread.items, fresh.items) : [];
     // A row was taken away, or the answer is to another question: read whole.
-    fresh = items.length === fresh.count ? { ...fresh, items } : await call("thread", { id });
+    fresh = items.length === fresh.count ? { ...fresh, items } : await call("thread", { id, ...part });
   }
   if (!fresh) {
     heldThreads.delete(id);
@@ -56,12 +63,37 @@ async function readThread(id) {
   // Another computer, or an older one, answers whole and without a cursor.
   if (fresh.cursor === undefined || (heldThreads.get(id)?.cursor ?? 0) > fresh.cursor) return fresh;
   heldThreads.delete(id);
-  heldThreads.set(id, { cursor: fresh.cursor, thread: fresh });
+  heldThreads.set(id, { cursor: fresh.cursor, thread: fresh, from: fresh.from ?? null });
   for (const old of heldThreads.keys()) {
     if (heldThreads.size <= HELD_THREADS) break;
     heldThreads.delete(old);
   }
   return fresh;
+}
+/// The turns before the ones held, `rows` of them or with `null` all there are. `true` where
+/// some came, for the conversation to be drawn again.
+const earlierReads = new Map();
+function readEarlier(id, rows = TAIL_ROWS) {
+  const held = heldThreads.get(id);
+  if (!held || held.from == null) return Promise.resolve(false);
+  if (earlierReads.has(id)) return earlierReads.get(id);
+  const read = (async () => {
+    const more = await call("thread", rows == null ? { id, before: held.from } : { id, before: held.from, tail: rows });
+    if (!more || heldThreads.get(id) !== held) return false;
+    const from = more.from ?? null;
+    held.from = from;
+    held.thread = { ...held.thread, items: mergeRows(more.items, held.thread.items), from: from ?? undefined, earlier: from != null };
+    return true;
+  })().finally(() => earlierReads.delete(id));
+  earlierReads.set(id, read);
+  return read;
+}
+/// All of a conversation, for what looks through every turn of it: a member's thread, a place
+/// someone was sent to that is not among the turns held.
+async function readWhole(id) {
+  await earlierReads.get(id);
+  await readEarlier(id, null);
+  return heldThreads.get(id)?.thread ?? null;
 }
 /// Both are in the order of `seq`; a changed row takes the place of the one held.
 function mergeRows(held, changed) {
@@ -694,6 +726,7 @@ const WORDS = {
     "Runs on this machine": "この Mac で起動",
     "Signed in": "ログイン済み",
     "Needs sign-in": "ログインが必要",
+    "Show earlier messages": "以前のメッセージを表示",
     "Sign-in expired": "ログインの期限切れ",
     "No sign-in needed": "ログイン不要",
     "Key in its headers": "ヘッダーにキーあり",
@@ -4276,7 +4309,38 @@ function replyCounts(thread, said) {
   }
   return counts;
 }
+/// The turns before the ones shown, put above them with the reader left where they were.
+let earlierAt = null;
+const earlierWatched = new WeakSet();
+async function showEarlier(id, rows = TAIL_ROWS) {
+  const host = el("timeline");
+  const at = { id, height: host.scrollHeight, top: host.scrollTop };
+  if (!(await readEarlier(id, rows)) || state.thread !== id || state.view?.thread.id !== id) return false;
+  earlierAt = at;
+  state.view = heldThreads.get(id).thread;
+  drawTimeline(state.view, state.said);
+  return true;
+}
+function earlierRow(host, id) {
+  if (!earlierWatched.has(host)) {
+    earlierWatched.add(host);
+    host.addEventListener("scroll", () => {
+      if (host.clientHeight && host.scrollTop < 240 && heldThreads.get(state.thread)?.from != null) void showEarlier(state.thread);
+    });
+  }
+  const row = text("div", "earlier");
+  const button = text("button", "earlier-button", t("Show earlier messages"));
+  button.type = "button";
+  button.addEventListener("click", () => void showEarlier(id));
+  row.append(button);
+  return row;
+}
 function drawTimelineIn(host, thread, said) {
+  // What the agents said to each other before the turns held would stand above them alone.
+  if (thread.earlier) {
+    const start = thread.items[0]?.at ?? 0;
+    said = said.filter((row) => (row.at ?? 0) >= start);
+  }
   const counts = replyCounts(thread, said);
   const target = (root) => ({ root, count: counts.get(root) || 0 });
   if (counts.size) {
@@ -4298,6 +4362,7 @@ function drawTimelineIn(host, thread, said) {
   if (opened) state.since = { thread: thread.thread.id, at: thread.thread.seen_at ?? null };
   const lastOpen = state.since?.thread === thread.thread.id ? state.since.at : null;
   const page = new Frame(host);
+  if (thread.earlier) page.append(carried("earlier", () => earlierRow(host, thread.thread.id)));
   let turn = null;
   let pending = [];
   let notes = [];
@@ -4802,7 +4867,10 @@ function drawTimelineIn(host, thread, said) {
   const resident = (name) => (opened ? [] : [...host.children].filter((child) => child.classList.contains(name)));
   page.kids = [...resident("resident-bar"), ...page.kids, ...resident("resident-proposals")];
   page.settle();
-  follow(host, stick, newLine, opened);
+  const above = earlierAt?.id === thread.thread.id ? earlierAt : null;
+  earlierAt = null;
+  follow(host, above ? false : stick, above ? null : newLine, opened);
+  if (above) host.scrollTop = above.top + (host.scrollHeight - above.height);
 }
 
 /// Elapsed time, changes and context usage for a completed turn.
@@ -8866,6 +8934,13 @@ function closeMember() {
 el("member-close").addEventListener("click", closeMember);
 
 async function drawMember(thread, snapshot) {
+  // A thread is made of what was said in it anywhere in the conversation.
+  if (heldThreads.get(thread.thread.id)?.from != null) {
+    const id = thread.thread.id;
+    await showEarlier(id, null);
+    if (state.thread !== id) return;
+    thread = heldThreads.get(id)?.thread ?? thread;
+  }
   if (state.replyParent) return drawMessageReplies(thread, state.replyParent);
   const name = state.member;
   const selected = state.thread;
@@ -9408,9 +9483,12 @@ function svgNode(tag, attributes = {}, klass) {
 }
 
 /// Scrolls the conversation to one of its turns, when the window can scroll.
-function showTurn(id) {
-  Array.from(el("timeline").querySelectorAll(".turn[data-turn]"))
-    .find((node) => node.dataset.turn === id)?.scrollIntoView?.({ block: "start" });
+async function showTurn(id) {
+  const find = () => Array.from(el("timeline").querySelectorAll(".turn[data-turn]"))
+    .find((node) => node.dataset.turn === id);
+  // A turn before the ones held: read the rest, and go there.
+  if (!find() && heldThreads.get(state.thread)?.from != null) await showEarlier(state.thread, null);
+  find()?.scrollIntoView?.({ block: "start" });
 }
 
 const GRAPH_ROW = 26;

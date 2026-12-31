@@ -425,6 +425,8 @@ fn only_a_lead_may_ask_for_a_helper_and_its_console_answers_it_once() {
 /// (two were found offered to the fixture agent, 2026-12-30), and a sign-in opens its browser.
 fn apart(config: &mut Config) {
     config.extensions.machine = false;
+    // The mock answers every judging question as work to go on with.
+    config.scheduler.unfinished = 0;
     config.mcp.sign_in = false;
     config.mcp.keychain = false;
     config.research.enabled = false;
@@ -696,6 +698,8 @@ fn seats_config_for(dir: &Path, seats: usize) -> std::path::PathBuf {
     config.scheduler.prompt_timeout_secs = 60;
     // Nothing of the machine the test runs on: its plugins bring real MCP servers.
     config.extensions.machine = false;
+    // The mock answers every judging question as work to go on with.
+    config.scheduler.unfinished = 0;
     config.mcp.sign_in = false;
     config.agents = vec![agent];
     let path = dir.join("config.toml");
@@ -3991,6 +3995,8 @@ fn steering_config(dir: &Path, steers: bool) -> std::path::PathBuf {
     config.classifier.enabled = false;
     config.research.enabled = false;
     config.extensions.machine = false;
+    // The mock answers every judging question as work to go on with.
+    config.scheduler.unfinished = 0;
     config.decision.backend = Some(orochi::config::DecisionBackend::Off);
     config.scheduler.discovery_timeout_secs = 10;
     config.scheduler.prompt_timeout_secs = 40;
@@ -4344,6 +4350,8 @@ fn breaking_config(dir: &Path, agents: &[(&str, &[(&str, &str)])]) -> std::path:
     config.classifier.enabled = false;
     config.research.enabled = false;
     config.extensions.machine = false;
+    // The mock answers every judging question as work to go on with.
+    config.scheduler.unfinished = 0;
     config.decision.backend = Some(orochi::config::DecisionBackend::Off);
     config.scheduler.discovery_timeout_secs = 10;
     config.scheduler.prompt_timeout_secs = 40;

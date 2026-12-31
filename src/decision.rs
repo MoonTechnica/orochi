@@ -607,6 +607,29 @@ fn task_types() -> Value {
     )
 }
 
+/// How sure the decision model is that a reply which asked nothing leaves work the person
+/// asked for undone. `None` where no model is chosen or it did not answer: it only screens,
+/// and an agent decides (`chat/follow.rs`).
+pub async fn left(config: &Config, data: &Path, said: &str, reply: &str) -> Option<f64> {
+    if !chosen(&config.decision) || reply.trim().is_empty() {
+        return None;
+    }
+    let said: String = said.chars().take(MAX_TASK_CHARS).collect();
+    let target = target(&config.decision, data).await.ok()?;
+    let answers = ask(
+        &target,
+        &json!([
+            format!("What the person asked of their agents, newest last:\n{said}"),
+            format!("The end of the reply the agents ended their work with:\n{reply}"),
+        ]),
+        &json!({"left": {"type": "noul", "instructions": "Does the reply say that work the person asked for is not done: not begun, begun and left, still running, handed to someone else, or still to do?"}}),
+        Duration::from_millis(config.decision.timeout_ms),
+    )
+    .await
+    .ok()?;
+    answers["left"]["noul"].as_f64()
+}
+
 /// The questions put about every request. `names` is what `suited`, `prefer` and `avoid`
 /// may pick from: the catalog's model names and the agents' IDs.
 pub fn questions(models: &Value, agents: &[String], remembered: bool) -> Value {

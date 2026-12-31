@@ -480,3 +480,37 @@ Known costs and limits, as the user should hear them:
 * **The unix socket is the trust boundary** for `remote_*` and `view_*` alike: any process of
   this user can open it, as it could before this work. An agent's shell can therefore ask the
   broker for a pairing code. A sandboxed agent cannot reach it.
+
+## 13. Chrome is the default on macOS again (2026-12-31)
+
+The user's word after a month of Servo as the only engine: pages were drawn wrong too often, and
+"not using Chrome" could not be kept. Their conditions: Orochi provides the browser itself; it is
+not Chrome for Testing, where passkeys do not work; it runs inside the app, and a phone drives it.
+
+- `browser/chrome.rs` downloads **Google's own stable release** from Google
+  (`dl.google.com/chrome/mac/universal/stable/GGRO/googlechrome.dmg`) into
+  `<data>/toolchain/chrome/<version>/`, `current` pointing at it. Google publishes no checksum
+  and no address per version, so what is checked is the **code signature of the copy**: it is
+  `com.google.Chrome` and signed by Google's team (`codesign --verify --deep -R=…`). Only that
+  release carries Apple's `com.apple.developer.web-browser.public-key-credential` entitlement
+  (read from the installed application), which is why Chromium and Chrome for Testing are not
+  used.
+- `orochi setup` puts it in; the window's `browser_status` starts
+  `orochi --internal-chrome <data>` once a day, which puts it in where it is missing and takes
+  Google's next release when the download's `ETag` changed. Nothing is installed outside the
+  data folder, nothing asks for root, and Google's own updater is not used.
+- `find_chrome` takes Orochi's own first, then a Chrome on the machine, so the browser works
+  before the download is in.
+- `engine` defaults to `chromium` on macOS and stays `servo-only` elsewhere (Orochi puts no
+  Chrome in there). The window had saved the old default, `servo`, into every file, so that
+  word reads as the default of today; `servo-only` is the choice.
+- The page is still Chrome **headless**, drawn in the window and on the phone by screencast
+  (`view_*`), as it was before Servo.
+
+Measured on this Mac: the install took 19 s for 291 MB and a second look did nothing; the copy
+(159.0.8154.113) passed the five hand-run tests of `tests/browser_real.rs`.
+
+**Not measured:** a passkey. The entitlement is there, but Chrome's passkey sheet and Touch ID
+are drawn by a window that headless Chrome does not have, so a sign-in with a passkey may need
+a visible window; nobody was at the machine to try. A real phone driving a Chrome tab.
+**Not built:** Linux and Windows (a Chrome on the machine is used), removing Servo.
