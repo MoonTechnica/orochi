@@ -33,7 +33,10 @@ for (const group of document.querySelectorAll('[data-tabs]')) {
 }
 
 // Add the public storefront URL when each listing is live.
-const storeUrls = { ios: '', android: '' };
+const storeUrls = {
+  ios: '',
+  android: 'https://play.google.com/store/apps/details?id=dev.orochi.mobile',
+};
 // Use the localized artwork supplied by Apple and Google as-is.
 const badgeLocale = document.documentElement.lang === 'ja' ? 'ja' : 'en';
 

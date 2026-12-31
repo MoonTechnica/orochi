@@ -81,8 +81,8 @@ export default function Privacy() {
             onPress={() =>
               void Linking.openURL(
                 lang === 'ja'
-                  ? 'https://orochi-iota.vercel.app/privacy-ja.html'
-                  : 'https://orochi-iota.vercel.app/privacy.html',
+                  ? 'https://orochi-agents.dev/privacy-ja.html'
+                  : 'https://orochi-agents.dev/privacy.html',
               ).catch(() => {})
             }
           />
