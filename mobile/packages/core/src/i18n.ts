@@ -260,6 +260,7 @@ const ja: Record<string, string> = {
   'Open conversation': '会話を開く',
   'New messages': '新着メッセージ',
   'Jump to recent': '最新へ',
+  'Show earlier messages': '以前のメッセージを表示',
   'Reply…': '返信…',
   'Copy text': 'テキストをコピー',
   // files a message carries

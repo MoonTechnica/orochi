@@ -762,6 +762,23 @@ function ConversationBody({
           maxToRenderPerBatch={8}
           // Inverted: the top padding is what shows at the bottom, under the floating field.
           contentContainerStyle={{ paddingBottom: 8, paddingTop: 8 + dock, ...wide }}
+          // Inverted: the end is the top, where the turns before are read.
+          onEndReached={data.earlier && !cached ? () => void data.loadEarlier() : undefined}
+          onEndReachedThreshold={0.6}
+          ListFooterComponent={
+            data.earlier && !cached ? (
+              <Pressable
+                onPress={() => void data.loadEarlier()}
+                accessibilityRole="button"
+                testID="show-earlier"
+                style={{ alignSelf: 'center', paddingVertical: 12, paddingHorizontal: 16 }}
+              >
+                <Text style={{ color: colors.sub, fontSize: 13 }}>
+                  {t('Show earlier messages')}
+                </Text>
+              </Pressable>
+            ) : undefined
+          }
           ListHeaderComponent={
             proposals.length ? (
               <View>

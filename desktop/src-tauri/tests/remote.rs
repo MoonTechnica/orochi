@@ -1908,6 +1908,105 @@ fn gunzip(body: &[u8]) -> Value {
 }
 
 #[tokio::test]
+async fn a_phone_is_given_a_long_conversation_at_its_newest_turns_and_the_turns_before_when_asked()
+{
+    let door = door().await;
+    let token = paired(&door).await;
+    let activity = orochi::activity::Activity::attach(&door.data, 30).unwrap();
+    let mut turns = Vec::new();
+    for n in 0..3 {
+        let turn = activity
+            .queue_turn(&door.thread, &format!("Part {n}"), &[], "auto", "desktop")
+            .unwrap();
+        for row in 0..250 {
+            activity
+                .connection()
+                .execute(
+                    "INSERT INTO items (thread_id, turn_id, kind, status, text, created_at, updated_at)
+                     VALUES (?1,?2,'agent_message','completed',?3,1,1)",
+                    rusqlite::params![door.thread, turn, format!("turn {n} row {row}")],
+                )
+                .unwrap();
+        }
+        turns.push(turn);
+    }
+    let texts = |answer: &Value| -> Vec<String> {
+        answer["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|i| i["text"].as_str().map(str::to_owned))
+            .collect()
+    };
+    let first = rpc(&door, &token, "conversation", json!({"id": door.thread}))
+        .await
+        .json();
+    let held = texts(&first);
+    assert!(held.iter().any(|t| t == "turn 2 row 249"));
+    assert!(held.iter().any(|t| t == "turn 1 row 0"));
+    assert!(
+        !held.iter().any(|t| t.starts_with("turn 0 ")),
+        "the oldest turn is not sent"
+    );
+    assert_eq!(first["earlier"], true);
+    let from = first["from"].as_i64().expect("where the part begins");
+
+    // What changes afterwards is read from that turn on, and is only what changed.
+    activity
+        .connection()
+        .execute(
+            "INSERT INTO items (thread_id, turn_id, kind, status, text, created_at, updated_at)
+             VALUES (?1,?2,'agent_message','completed','the newest',1,1)",
+            rusqlite::params![door.thread, turns[2]],
+        )
+        .unwrap();
+    let next = rpc(
+        &door,
+        &token,
+        "conversation",
+        json!({"id": door.thread, "have": first["version"]}),
+    )
+    .await
+    .json();
+    assert_eq!(next["base"], first["version"]);
+    assert_eq!(texts(&next), ["the newest"]);
+    assert_eq!(next["gone"], json!([]));
+
+    // The turns before are there for the asking, and say that nothing lies before them.
+    let before = rpc(
+        &door,
+        &token,
+        "conversation",
+        json!({"id": door.thread, "before": from}),
+    )
+    .await
+    .json();
+    let older = texts(&before);
+    assert!(older.iter().any(|t| t == "turn 0 row 0"));
+    assert!(
+        older
+            .iter()
+            .all(|t| !t.starts_with("turn 1 ") && !t.starts_with("turn 2 "))
+    );
+    assert!(
+        before.get("earlier").is_none_or(|e| e == false),
+        "{}",
+        before["earlier"]
+    );
+
+    // Nothing lies before the first turn.
+    let small = rpc(
+        &door,
+        &token,
+        "conversation",
+        json!({"id": door.thread, "before": before["from"].as_i64().unwrap_or(0)}),
+    )
+    .await
+    .json();
+    assert_eq!(texts(&small).len(), 0);
+}
+
+#[tokio::test]
 async fn a_phone_reads_a_conversation_light_once_and_then_only_what_changed() {
     let door = door().await;
     let token = paired(&door).await;

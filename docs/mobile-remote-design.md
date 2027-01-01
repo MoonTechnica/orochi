@@ -69,6 +69,8 @@ hashes of the last 32 versions it told, no content. Any `/rpc` answer over 1,400
 request takes it. A phone that gets a 404 for `conversation` reads the old way and tries again in five minutes.
 Measured on seven copied conversations: 0.8–10 MB became 42–431 KB on opening, and 1–2 KB for one changed item.
 
+A long conversation is given at its newest turns: as few as hold 400 rows, with `from` (the first turn given) and `earlier` (turns lie before it). The phone asks for the turns before with `before` when the top of the list is reached. One conversation of 45,000 rows was 40.7 MB whole, more than a phone could take within its fifteen-second limit, and is 2.7 MB at its newest turns.
+
 Whitelisted RPC commands (read): `sidebar`, `conversation`, `item`, `thread`, `patch`, `room`, `chatter`, `members`,
 `mentions`, `team`, `board`, `open_prompts`, `live_seats`, `live_tasks`, `search`, `agents`,
 `insights`, `folders`, `git_overview`, `git_show`, `tree_files`, `tree_patch`, `tree_list`,

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ConversationUpdate } from '@orochi/protocol';
-import { applyUpdate, keepRows, toolRows } from '../src';
+import { applyUpdate, keepRows, toolRows, withEarlier } from '../src';
 
 const item = (seq: number, text = `t${seq}`) => ({ seq, text, kind: 'agent_message' }) as any;
 const said = (seq: number) => ({ seq, kind: 'message', text: `s${seq}` }) as any;
@@ -21,6 +21,25 @@ const whole = (over: Partial<ConversationUpdate> = {}): ConversationUpdate => ({
 });
 
 describe('a conversation kept up with by what changed', () => {
+  it('is held from its newest turns, with the turns before put in front when read', () => {
+    const first = applyUpdate(null, whole({ items: [item(7), item(8)], from: 3, earlier: true }))!;
+    expect([first.from, first.earlier]).toEqual([3, true]);
+    const more = withEarlier(first, { items: [item(4), item(5), item(7)], from: 2, earlier: true });
+    expect(more.thread.items.map((i) => i.seq)).toEqual([4, 5, 7, 8]);
+    expect(more.thread.items[2]).toBe(first.thread.items[0]);
+    expect([more.from, more.earlier, more.version]).toEqual([2, true, 'v1']);
+    // What changes afterwards is put into all that is held, and the part still begins there.
+    const next = applyUpdate(
+      more,
+      whole({ version: 'v2', base: 'v1', items: [item(9)], from: 3, earlier: true }),
+    )!;
+    expect(next.thread.items.map((i) => i.seq)).toEqual([4, 5, 7, 8, 9]);
+    expect([next.from, next.earlier]).toEqual([2, true]);
+    const all = withEarlier(next, { items: [item(1)] });
+    expect([all.from, all.earlier]).toEqual([null, false]);
+    expect(all.thread.items[0]!.seq).toBe(1);
+  });
+
   it('takes a whole answer, and puts changes into it in order', () => {
     const first = applyUpdate(null, whole())!;
     const next = applyUpdate(

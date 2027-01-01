@@ -3,6 +3,7 @@
 //! need this; a phone fetched up to ten megabytes, uncompressed, on every change.
 use crate::view::Client;
 use anyhow::Result;
+use orochi::activity::Span;
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
@@ -16,11 +17,17 @@ const OUTPUT_CHARS: usize = 2_000;
 const LABEL_CHARS: usize = 400;
 /// Versions remembered over every conversation and phone. One forgotten is answered whole.
 const VERSIONS: usize = 32;
+/// A conversation is first given at its newest turns, as few as hold this many rows, and the
+/// turns before are asked for as they are scrolled to. Given whole, one of forty-five thousand
+/// rows was 40 MB and a phone that could not take it in fifteen seconds showed it offline.
+const TAIL_ROWS: usize = 400;
 
 struct Version {
     cursor: i64,
     thread: String,
     id: String,
+    /// The first turn this version was told from; what changed is read from there on.
+    from: Option<i64>,
     items: Arc<BTreeMap<i64, u64>>,
     item_digest: u64,
     said: Vec<u64>,
@@ -107,13 +114,53 @@ fn hash(value: &impl Serialize) -> Result<u64> {
     Ok(hasher.finish())
 }
 
+fn drawn(item: orochi::activity::ItemRow) -> Result<Value> {
+    let clipped = item.clipped.is_some();
+    let mut value = serde_json::to_value(item)?;
+    if clipped {
+        value["clipped"] = json!(true);
+    }
+    Ok(value)
+}
+
+/// The turns before the turn with ordinal `before`, as few of the newest as hold `TAIL_ROWS`
+/// rows: what a phone asks for when the top of what it holds is reached.
+pub fn earlier(client: &Client, id: &str, before: i64) -> Result<Value> {
+    let span = Span {
+        before: Some(before),
+        tail: Some(TAIL_ROWS),
+        ..Span::default()
+    };
+    let Some(update) = client.thread_span(id, None, span)? else {
+        return Ok(Value::Null);
+    };
+    let items = update
+        .thread
+        .items
+        .into_iter()
+        .map(drawn)
+        .collect::<Result<Vec<_>>>()?;
+    Ok(json!({ "items": items, "from": update.from, "earlier": update.earlier }))
+}
+
 /// The conversation, or what changed in it since `have`. `base` names the version the answer
-/// builds on; without one it is the whole. A part that did not change is null.
+/// builds on; without one it is the newest turns (`from` and `earlier` say where they begin
+/// and whether anything lies before). A part that did not change is null.
 pub fn read(client: &Client, told: &mut Told, id: &str, have: Option<&str>) -> Result<Value> {
     let base = have.and_then(|have| told.0.iter().find(|v| v.thread == id && v.id == have));
+    let span = match base {
+        Some(base) => Span {
+            from: base.from,
+            ..Span::default()
+        },
+        None => Span {
+            tail: Some(TAIL_ROWS),
+            ..Span::default()
+        },
+    };
     // Use the same transactional change feed as the window. A missing row has
     // no payload in that feed, so reconcile counts before reusing any hashes.
-    let Some(mut update) = client.thread_since(id, base.map(|b| b.cursor))? else {
+    let Some(mut update) = client.thread_span(id, base.map(|b| b.cursor), span)? else {
         return Ok(Value::Null);
     };
     if let Some(prior) = base.filter(|_| update.base.is_some()) {
@@ -124,7 +171,7 @@ pub fn read(client: &Client, told: &mut Told, id: &str, have: Option<&str>) -> R
             .filter(|i| !prior.items.contains_key(&i.seq))
             .count();
         if prior.items.len() + added != update.count as usize {
-            let Some(all) = client.thread_since(id, None)? else {
+            let Some(all) = client.thread_span(id, None, span)? else {
                 return Ok(Value::Null);
             };
             update = all;
@@ -133,17 +180,14 @@ pub fn read(client: &Client, told: &mut Told, id: &str, have: Option<&str>) -> R
     // An unchanged poll shares both the index and its digest with the previous read.
     let delta = base.filter(|_| update.base.is_some());
     let mut hashes = delta.map(|v| Arc::clone(&v.items)).unwrap_or_default();
+    let (from, earlier) = (update.from, update.earlier);
     let thread = update.thread;
     let said = client.room(id)?;
     let members = client.members(id)?;
     let mut changed = Vec::new();
     for item in thread.items {
         let seq = item.seq;
-        let clipped = item.clipped.is_some();
-        let mut value = serde_json::to_value(item)?;
-        if clipped {
-            value["clipped"] = json!(true);
-        }
+        let value = drawn(item)?;
         let digest = hash(&value)?;
         if hashes.get(&seq) != Some(&digest) {
             Arc::make_mut(&mut hashes).insert(seq, digest);
@@ -164,6 +208,7 @@ pub fn read(client: &Client, told: &mut Told, id: &str, have: Option<&str>) -> R
         cursor: update.cursor,
         thread: id.to_owned(),
         id: String::new(),
+        from,
         items: hashes,
         said: said.iter().map(hash).collect::<Result<_>>()?,
         seats: hash(&thread.seats)?,
@@ -195,6 +240,8 @@ pub fn read(client: &Client, told: &mut Told, id: &str, have: Option<&str>) -> R
         "thread": thread.thread,
         "running_turn": thread.running_turn,
         "level": thread.level,
+        "from": from,
+        "earlier": earlier,
         "items": changed,
         "gone": gone,
         "said_kept": kept,

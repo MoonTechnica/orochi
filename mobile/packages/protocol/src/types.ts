@@ -129,12 +129,22 @@ export interface ItemFull {
  * What `conversation` answers: the whole conversation, or, with `base`, what changed since that
  * version. A part that did not change is null; `said` follows the first `said_kept` lines held.
  */
+/** The turns before the ones held (`conversation` with `before`). */
+export interface EarlierTurns {
+  items: ItemRow[];
+  from?: number | null;
+  earlier?: boolean;
+}
+
 export interface ConversationUpdate {
   version: string;
   base: string | null;
   thread: ThreadRow;
   running_turn: string | null;
   level: string | null;
+  /** The first turn given, where the conversation was not given whole, and whether turns lie before it. */
+  from?: number | null;
+  earlier?: boolean;
   items: ItemRow[];
   gone: number[];
   said_kept: number;

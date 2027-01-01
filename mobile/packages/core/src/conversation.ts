@@ -1,4 +1,4 @@
-import type { ConversationUpdate, Member, Said, Thread } from '@orochi/protocol';
+import type { ConversationUpdate, EarlierTurns, Member, Said, Thread } from '@orochi/protocol';
 
 /** A conversation as its desktop last gave it, with the version that names it there. */
 export interface HeldConversation {
@@ -6,6 +6,23 @@ export interface HeldConversation {
   thread: Thread;
   said: Said[];
   members: Member[];
+  /** The first turn held, and whether the desktop has turns before it. */
+  from?: number | null;
+  earlier?: boolean;
+}
+
+/** `held` with the turns before it put in front. Rows already held stay as they are. */
+export function withEarlier(held: HeldConversation, turns: EarlierTurns): HeldConversation {
+  const first = held.thread.items[0]?.seq ?? Infinity;
+  const older = turns.items.filter((row) => row.seq < first);
+  return {
+    ...held,
+    thread: older.length
+      ? { ...held.thread, items: [...older, ...held.thread.items] }
+      : held.thread,
+    from: turns.from ?? null,
+    earlier: !!turns.earlier,
+  };
 }
 
 function priorHeader(from: HeldConversation | null, next: Thread['thread']) {
@@ -68,6 +85,9 @@ export function applyUpdate(
     thread.running_turn === prior.running_turn &&
     thread.thread === prior.thread;
   return {
+    // What changed says nothing of where the part begins: turns read since are still held.
+    from: from ? from.from : (update.from ?? null),
+    earlier: from ? from.earlier : !!update.earlier,
     version: update.version,
     thread: unchanged ? prior : thread,
     said:

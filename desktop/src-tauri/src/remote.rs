@@ -1593,12 +1593,19 @@ fn call(
                 .map_err(|error| Failure::bad(error.to_string()))?;
             value(client.artifact(&thread()?, request))
         }
-        "conversation" => value(crate::conversation::read(
-            client,
-            &mut locked(&shared.told),
-            &text(args, "id")?,
-            maybe(args, "have").as_deref(),
-        )),
+        "conversation" => match number(args, "before") {
+            Ok(before) => value(crate::conversation::earlier(
+                client,
+                &text(args, "id")?,
+                before,
+            )),
+            Err(_) => value(crate::conversation::read(
+                client,
+                &mut locked(&shared.told),
+                &text(args, "id")?,
+                maybe(args, "have").as_deref(),
+            )),
+        },
         "item" => value(client.item(&thread()?, number(args, "seq")?)),
         "patch" => value(client.patch(number(args, "id")?)),
         "room" => value(client.room(&thread()?)),
