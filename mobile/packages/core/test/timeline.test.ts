@@ -232,6 +232,23 @@ describe('timeline from the channel fixture', () => {
     expect(withAsk.filter((e) => e.type === 'ask')).toHaveLength(1);
   });
 
+  it('says Orochi is about to carry the work on where nothing runs and a turn is to follow', () => {
+    const data = input();
+    const ended = {
+      ...data.thread,
+      running_turn: null,
+      thread: { ...data.thread.thread, status: 'queued' as const, carrying: true },
+      seats: data.thread.seats.map((seat: SeatRow) => ({ ...seat, state: 'failed' })),
+    };
+    const live = buildTimeline({ ...data, thread: ended }).find((e) => e.type === 'live');
+    expect(live).toMatchObject({ carrying: true, starting: true, seats: [] });
+    const idle = {
+      ...ended,
+      thread: { ...ended.thread, status: 'failed' as const, carrying: false },
+    };
+    expect(buildTimeline({ ...data, thread: idle }).some((e) => e.type === 'live')).toBe(false);
+  });
+
   it('shows startup while the current turn has no active seat', () => {
     const data = input();
     const thread = {

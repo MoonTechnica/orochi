@@ -1,5 +1,7 @@
 import * as ImagePicker from 'expo-image-picker';
 import * as DocumentPicker from 'expo-document-picker';
+import * as Clipboard from 'expo-clipboard';
+import { Platform } from 'react-native';
 import { File } from 'expo-file-system';
 import { isImageName, MAX_OUTGOING_FILES, outgoingName, type Outgoing } from '@orochi/core';
 
@@ -52,6 +54,30 @@ export async function pickFiles(): Promise<Outgoing[]> {
       size: asset.size ?? undefined,
     };
   });
+}
+
+/**
+ * Whether a picture was copied. A text field's own Paste takes words only, so the composer
+ * offers the picture itself. Asking this shows the person nothing; reading the picture does.
+ */
+export async function clipboardHasPicture(): Promise<boolean> {
+  if (Platform.OS === 'web') return false;
+  return Clipboard.hasImageAsync().catch(() => false);
+}
+
+/** Tells when what is copied changed while the app is open. */
+export function watchClipboard(changed: () => void): () => void {
+  if (Platform.OS === 'web') return () => {};
+  const listening = Clipboard.addClipboardListener(changed);
+  return () => listening.remove();
+}
+
+/** The copied picture, as a JPEG every agent reads. Nothing where iOS was told not to allow it. */
+export async function pastePicture(): Promise<Outgoing[]> {
+  const copied = await Clipboard.getImageAsync({ format: 'jpeg', jpegQuality: QUALITY });
+  const base64 = copied?.data.slice(copied.data.indexOf(',') + 1);
+  if (!copied || !base64) return [];
+  return [{ uri: copied.data, name: 'pasted.jpg', image: true, base64 }];
 }
 
 /** A file's bytes as base64, read now if the picker did not give them. */

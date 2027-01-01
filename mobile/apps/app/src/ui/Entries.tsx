@@ -965,7 +965,11 @@ export function LiveView({ entry }: { entry: Extract<Entry, { type: 'live' }> })
       <ActivityIndicator size="small" color={colors.live} />
       {entry.starting ? (
         <Text style={{ color: colors.sub }}>
-          {step ? `${t(step.label)}…` : t('Starting the agent…')}
+          {entry.carrying
+            ? t('Orochi is deciding how to carry this on…')
+            : step
+              ? `${t(step.label)}…`
+              : t('Starting the agent…')}
         </Text>
       ) : (
         entry.seats.map((s, i) => (

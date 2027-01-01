@@ -140,6 +140,8 @@ export type Entry =
       key: string;
       seats: { role: string; duty?: string | null; member?: string | null; what: string }[];
       starting: boolean;
+      /** No turn runs: Orochi is about to take the work up again by itself. */
+      carrying?: boolean;
       /** What the turn waits for before its agent says anything; empty once it has. */
       steps: StartStep[];
       /** The conversation's first message, whose wait is drawn step by step. */
@@ -793,7 +795,16 @@ export function buildTimeline(input: TimelineInput): Entry[] {
             ]
           : [],
       });
-  }
+  } else if (thread.thread.carrying)
+    out.push({
+      type: 'live',
+      key: 'live',
+      starting: true,
+      carrying: true,
+      steps: [],
+      first: false,
+      seats: [],
+    });
   out.push(...waiting);
   for (const p of (input.prompts ?? []).filter((p) => p.thread_id === thread.thread.id)) {
     out.push({ type: 'ask', key: `ask${p.id}`, prompt: p });

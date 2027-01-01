@@ -9,7 +9,7 @@ const native = window.__TAURI__.core.invoke;
 // computer's own (a notification, the list of computers) stays here, and what the window asks by
 // itself and the other side does not offer is answered with nothing rather than an error.
 const PEER = window.OROCHI_PEER || null;
-const HERE = new Set(["notify", "peers", "peer_open", "peer_upload", "open_web"]);
+const HERE = new Set(["notify", "peers", "peer_open", "peer_upload", "open_web", "fetch_picture"]);
 const NOT_ASKED = {
   badge: null, touch_active: null, update_check: null, setup_status: null, pending_logins: [],
   reconcile_login: null, refresh_quota: null, tree_refresh: null, browser_status: null,
@@ -837,6 +837,8 @@ const WORDS = {
     "Message the team…": "チームにメモ…",
     "Delivered when the agent next checks.": "エージェントが次に確認したときに届きます。",
     "Starting the agent…": "エージェントを起動しています…",
+    "Output": "出力",
+    "Orochi is deciding how to carry this on…": "Orochi が続きの進め方を決めています…",
     Image: "画像",
     "Preparing the conversation": "会話を準備",
     "Reading the request": "依頼を読み取り",
@@ -851,6 +853,7 @@ const WORDS = {
     "You can send more messages while you wait.": "待っている間もメッセージを送れます。",
     "Attach files": "ファイルを添付",
     "A message carries up to 10 files.": "1 つのメッセージに添付できるのは 10 個までです。",
+    "Some pasted pictures could not be read.": "貼り付けた画像の一部を読み込めませんでした。",
     "Starting the sandbox VM…": "サンドボックスの VM を起動しています…",
     "choosing an agent…": "エージェントを選んでいます…",
     "starting up…": "起動しています…",
@@ -1405,6 +1408,8 @@ const WORDS = {
     "Agents' browser": "エージェントのブラウザ",
     "Simulator": "シミュレータ",
     "Refresh": "更新",
+    "Home": "ホーム",
+    "Click and drag the screen to use it. Click it first to type.": "画面をクリック・ドラッグして操作できます。文字を入力するときは先に画面をクリックします。",
     "Looking for simulators…": "シミュレータを探しています…",
     "Starting the stream…": "映像を開始しています…",
     "Could not list simulators.": "シミュレータの一覧を取得できませんでした。",
@@ -3351,8 +3356,14 @@ function checks(item) {
     row.append(drawn(check.passed ? "check" : check.unavailable ? "minus" : "x"));
     row.append(text("span", null, check.unavailable ? `${check.name} · ${t("could not be started")}` : check.name));
     node.append(row);
-    // The one place check output is kept: the last lines of one that failed.
-    if (check.tail) node.append(text("pre", null, check.tail));
+    // The one place check output is kept: the last lines of one that failed. Folded, under the
+    // line that says what failed: a hundred lines of a test run hid that the work went on.
+    if (check.tail) {
+      const lines = check.tail.trim().split("\n");
+      const fold = text("details", "check-output");
+      fold.append(text("summary", null, lines.findLast((line) => /FAILED|failed|error|panicked/i.test(line))?.trim().slice(0, 200) || t("Output")), text("pre", null, check.tail));
+      node.append(fold);
+    }
   }
   return node;
 }
@@ -4752,6 +4763,15 @@ function drawTimelineIn(host, thread, said) {
       card.append(...stepRows(rows));
       return [card, text("p", "start-hint", t("You can send more messages while you wait."))];
     }));
+    if (!turn) open("loose\nlive");
+    turn.append(live);
+  } else if (thread.thread.carrying) {
+    // A turn that failed or left work is taken up again by Orochi itself; until that turn
+    // begins nothing else on the page says so, and it read as a stop.
+    const live = frame("live", "live-turn");
+    const words = carried("carrying-words", () => text("span", null, ""));
+    setText(words, t("Orochi is deciding how to carry this on…"));
+    live.append(carried("carrying-mark", () => drawn("loader", "state")), words);
     if (!turn) open("loose\nlive");
     turn.append(live);
   } else if (thread.thread.status === "working") {
@@ -16255,7 +16275,10 @@ async function startSimulator(id, panel) {
   const install = text("button", "link", t("Enable live video and input"));
   install.type = "button";
   mode.hidden = install.hidden = true;
-  bar.append(choose, refresh, mode, install);
+  const home = text("button", "link", t("Home"));
+  home.type = "button";
+  home.hidden = true;
+  bar.append(choose, refresh, home, mode, install);
   const view = text("div", "simulator-view");
   const note = text("p", "empty", t("Looking for simulators…"));
   const frame = document.createElement("img");
@@ -16288,9 +16311,72 @@ async function startSimulator(id, panel) {
     note.textContent = t(message);
     note.hidden = false;
     device.hidden = true;
+    home.hidden = true;
   };
+  // The person uses the simulator as they would the Simulator app: a click is a tap, a drag a
+  // swipe, and what they type goes to it while the screen has the keys.
+  const act = async (input) => {
+    if (!watching) return;
+    await call("simulator_input", { thread: tabs.thread, device: watching, input });
+    if (screenshots && alive()) capture();
+  };
+  const at = (event) => {
+    const box = frame.getBoundingClientRect?.();
+    if (!box?.width || !box?.height) return null;
+    const within = (v) => Math.min(1, Math.max(0, v));
+    return [within((event.clientX - box.left) / box.width), within((event.clientY - box.top) / box.height)];
+  };
+  let down = null;
+  frame.draggable = false;
+  frame.tabIndex = 0;
+  frame.title = t("Click and drag the screen to use it. Click it first to type.");
+  frame.addEventListener("pointerdown", (event) => {
+    if (event.button) return;
+    const from = at(event);
+    if (!from) return;
+    event.preventDefault();
+    frame.focus?.();
+    frame.setPointerCapture?.(event.pointerId);
+    down = { from, since: Date.now() };
+  });
+  frame.addEventListener("pointerup", (event) => {
+    const to = at(event);
+    if (!down || !to) return (down = null);
+    const { from, since } = down;
+    down = null;
+    const moved = Math.hypot(to[0] - from[0], to[1] - from[1]) > 0.02;
+    act({ kind: "gesture", from, to: moved ? to : from, ms: moved ? Math.min(2000, Math.max(80, Date.now() - since)) : 80 });
+  });
+  frame.addEventListener("pointercancel", () => (down = null));
+  // Keys are gathered for a moment, so a word is one request and arrives in order.
+  let typed = "";
+  let typing = null;
+  const type = (words) => {
+    typed += words;
+    clearTimeout(typing);
+    typing = setTimeout(() => {
+      const text = typed;
+      typed = "";
+      if (text) act({ kind: "text", text });
+    }, 250);
+  };
+  frame.addEventListener("keydown", (event) => {
+    if (event.metaKey || event.ctrlKey || event.altKey || event.isComposing) return;
+    const key = event.key === "Enter" ? "\n" : event.key;
+    if (key.length !== 1 && key !== "\n") return;
+    event.preventDefault();
+    type(key);
+  });
+  frame.addEventListener("paste", (event) => {
+    const words = event.clipboardData?.getData?.("text/plain");
+    if (!words) return;
+    event.preventDefault();
+    type(words.slice(0, 4096));
+  });
+  home.addEventListener("click", () => act({ kind: "home" }));
   const reveal = () => {
     device.hidden = false;
+    home.hidden = false;
     note.hidden = true;
     settle();
   };
@@ -18980,14 +19066,52 @@ el("attach").addEventListener("click", async () => {
   const picked = await window.__TAURI__?.dialog?.open({ multiple: true, directory: false, title: t("Attach files") });
   for (const path of [].concat(picked || [])) await attachFile(path);
 });
+/// The pictures copied words carry: a page, a note or a chat is copied as HTML whose pictures are
+/// `<img>`s. Only their addresses are read; none of the HTML is ever put in the page.
+function picturesIn(html) {
+  const found = [];
+  for (const [, , double, single] of String(html || "").matchAll(/<img\b[^>]*?\bsrc\s*=\s*("([^"]*)"|'([^']*)')/gi)) {
+    const src = (double ?? single ?? "").replace(/&amp;/g, "&").trim();
+    if (/^(data:image\/|https:\/\/)/i.test(src) && !found.includes(src)) found.push(src);
+  }
+  return found;
+}
+/// Whether what was copied has words of its own beside its pictures. A copied picture brings
+/// its address as text, and a copied file its name: neither is something the person wrote.
+function pastedWords(words, html, files) {
+  const lines = String(words || "").split("\n").map((line) => line.trim()).filter(Boolean);
+  if (!lines.length) return false;
+  if (files.length && lines.every((line) => files.some((file) => file.name === line))) return false;
+  if (!html) return !files.length || !/^https?:\/\/\S+$/.test(lines.join(""));
+  const said = html.replace(/<(style|script)\b[\s\S]*?<\/\1>/gi, "").replace(/<[^>]*>/g, "").replace(/&nbsp;/g, " ");
+  return Boolean(said.trim());
+}
+/// A tracking pixel or a spacer is not a picture anyone meant to send.
+const worthSending = (data) =>
+  new Promise((resolve) => {
+    if (typeof Image !== "function") return resolve(true);
+    const probe = new Image();
+    probe.onload = () => resolve(probe.naturalWidth >= 24 && probe.naturalHeight >= 24);
+    probe.onerror = () => resolve(false);
+    probe.src = data;
+  });
 // A screenshot or a copied image has no file: its bytes are kept and the kept file is sent.
+// Words copied with pictures are pasted as words, and their pictures go with the message.
 el("message").addEventListener("paste", async (event) => {
-  const items = [...(event.clipboardData?.items || [])].filter((item) => item.kind === "file");
-  if (!items.length || !state.thread) return;
-  event.preventDefault();
-  for (const item of items) {
-    const blob = item.getAsFile();
-    if (!blob) continue;
+  const clipboard = event.clipboardData;
+  const files = [...(clipboard?.items || [])].filter((item) => item.kind === "file").map((item) => item.getAsFile()).filter(Boolean);
+  const html = clipboard?.getData?.("text/html") || "";
+  // Where the clipboard carries the bytes, the HTML's pictures are those same ones.
+  const linked = files.length ? [] : picturesIn(html);
+  const thread = state.thread;
+  if ((!files.length && !linked.length) || !thread) return;
+  if (!pastedWords(clipboard?.getData?.("text/plain"), html, files)) event.preventDefault();
+  const keep = async (name, base64, preview) => {
+    const path = await call("keep_upload", { thread, name, data: base64 });
+    if (path && state.thread === thread) addOutgoing(path, preview);
+    return Boolean(path);
+  };
+  for (const blob of files) {
     const data = await new Promise((resolve) => {
       const reader = new FileReader();
       reader.onload = () => resolve(String(reader.result || ""));
@@ -18995,10 +19119,20 @@ el("message").addEventListener("paste", async (event) => {
       reader.readAsDataURL(blob);
     });
     const base64 = data.slice(data.indexOf(",") + 1);
-    if (!base64) continue;
-    const path = await call("keep_upload", { thread: state.thread, name: blob.name || "pasted", data: base64 });
-    if (path) addOutgoing(path, blob.type?.startsWith("image/") ? data : null);
+    if (base64) await keep(blob.name || "pasted", base64, blob.type?.startsWith("image/") ? data : null);
   }
+  let lost = 0;
+  for (const src of linked.slice(0, 10)) {
+    let data = src;
+    if (!/^data:/i.test(src)) {
+      const fetched = await invoke("fetch_picture", { url: src }).catch(() => null);
+      data = fetched?.data ? `data:${fetched.mime};base64,${fetched.data}` : "";
+    }
+    const base64 = /;base64,/i.test(data) ? data.slice(data.indexOf(",") + 1) : "";
+    if (!base64) lost += 1;
+    else if (await worthSending(data)) lost += (await keep("pasted", base64, data)) ? 0 : 1;
+  }
+  if (lost) report(t("Some pasted pictures could not be read."));
 });
 // Files dropped on the window go with the message being written, as they would onto a chat.
 // Listened for on this window alone: a drop is told to every window that asks for any.

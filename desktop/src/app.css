@@ -314,6 +314,7 @@ body.resizing { cursor: col-resize; user-select: none; -webkit-user-select: none
 .checks .fail { color: var(--danger); }
 .checks .pass { color: var(--ok); }
 .checks pre { white-space: pre-wrap; background: var(--panel); padding: 8px; border-radius: 6px; }
+.checks .check-output summary { cursor: pointer; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .ask {
   border: 1px solid var(--brand);

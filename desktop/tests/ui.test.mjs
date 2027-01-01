@@ -365,6 +365,73 @@ test("choosing a thread and sending a message queues a turn in it", async () => 
   assert.equal(el("message").value, "", "the box is empty, as a sent message leaves it");
 });
 
+test("a turn Orochi is about to take up again says so under it, where a failed one said nothing", async () => {
+  const thread = structuredClone(recorded.thread);
+  thread.thread.status = "queued";
+  thread.thread.carrying = true;
+  const { el } = await open({ thread });
+  assert.match(el("timeline").render(), /Orochi is deciding how to carry this on…/);
+  const ja = await open({ thread }, { language: "ja-JP" });
+  assert.match(ja.el("timeline").render(), /Orochi が続きの進め方を決めています…/);
+  const idle = await open();
+  assert.doesNotMatch(idle.el("timeline").render(), /carry this on/);
+});
+
+test("words pasted with pictures stay words, and their pictures go with the message", async () => {
+  const kept = [];
+  const { el, calls } = await open({
+    keep_upload: ({ data }) => (kept.push(data), `/data/uploads/${kept.length}.png`),
+    fetch_picture: ({ url }) => (url.endsWith("gone.png") ? Promise.reject("not a picture") : { mime: "image/png", data: "RkVUQ0hFRA==" }),
+  });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const paste = async (parts, files = []) => {
+    let prevented = false;
+    el("message").dispatch("paste", {
+      preventDefault: () => (prevented = true),
+      clipboardData: {
+        items: files.map((file) => ({ kind: "file", getAsFile: () => file })),
+        getData: (kind) => parts[kind] || "",
+      },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    return prevented;
+  };
+  const chips = () => el("composer-files").querySelectorAll(".outgoing-file");
+
+  // A page copied with its pictures: the words are pasted as ever, each picture is kept.
+  const page = `<p>The chart is wrong</p><img alt="" src="data:image/png;base64,SU5MSU5F"><img src='https://example.com/a.png?x=1&amp;y=2'><img src="https://example.com/gone.png"><img src="http://example.com/plain.png"><script>x</script>`;
+  assert.equal(await paste({ "text/plain": "The chart is wrong", "text/html": page }), false, "the words are left to be pasted");
+  assert.deepEqual(kept, ["SU5MSU5F", "RkVUQ0hFRA=="]);
+  assert.deepEqual(calls.filter(([name]) => name === "fetch_picture").map(([, args]) => args.url), [
+    "https://example.com/a.png?x=1&y=2",
+    "https://example.com/gone.png",
+  ], "only https is fetched");
+  assert.equal(chips().length, 2);
+  assert.match(el("notice").textContent, /could not be read/);
+
+  // A picture copied alone brings its address as text, which nobody wrote.
+  assert.equal(await paste({ "text/plain": "https://example.com/b.png", "text/html": `<img src="data:image/png;base64,QUxPTkU=">` }), true);
+  assert.equal(chips().length, 3);
+  // A screenshot copied with words beside it: both arrive. A copied file's own name does not.
+  globalThis.FileReader = class {
+    readAsDataURL(file) { this.result = `data:${file.type};base64,${file.bytes}`; setTimeout(() => this.onload(), 0); }
+  };
+  try {
+    const shot = { name: "shot.png", type: "image/png", bytes: "U0hPVA==" };
+    assert.equal(await paste({ "text/plain": "look at this" }, [shot]), false, "the words are pasted beside the picture");
+    assert.equal(kept.at(-1), "U0hPVA==");
+    assert.equal(await paste({ "text/plain": "shot.png" }, [{ ...shot, bytes: "RklMRQ==" }]), true, "a file's name is not words");
+    assert.equal(kept.at(-1), "RklMRQ==");
+    assert.equal(chips().length, 5);
+  } finally {
+    delete globalThis.FileReader;
+  }
+  kept.length = 0;
+  // Words with nothing but words are not the composer's to handle.
+  assert.equal(await paste({ "text/plain": "hello", "text/html": "<b>hello</b>" }), false);
+  assert.deepEqual([chips().length, kept.length], [5, 0]);
+});
+
 test("a message can carry files: chosen ones show above the box, can be taken back, and go with it", async () => {
   const { el, calls } = await open({}, { pick: () => ["/Users/me/Desktop/shot.png", "/Users/me/notes.md"] });
   await new Promise((resolve) => setTimeout(resolve, 20));
@@ -7819,6 +7886,35 @@ test("a simulator that boots opens beside the tab being looked at, which stays w
   await intervals.find((i) => i.ms === 4000).fn();
   await settle(30);
   assert.deepEqual(tabIds(el), ["chat", "s1"], "a tab closed or kept is not added twice");
+});
+
+test("the person uses a simulator from its tab: a click taps, a drag swipes, keys are typed, Home goes home", async () => {
+  const { el, intervals, calls } = await open({
+    ...tree(),
+    simulator_devices: [{ udid: "U-ON", name: "iPhone 18 Pro", state: "Booted", runtime: "iOS 27.0", mine: true }],
+    simulator_watch: { udid: "U-ON", name: "iPhone 18 Pro", runtime: "iOS 27.0", stream: "http://127.0.0.1:3100/helper/U-ON/stream.mjpeg" },
+    simulator_input: null,
+  });
+  await intervals.find((i) => i.ms === 4000).fn();
+  await settle(30);
+  const screen = el("group-1").querySelectorAll(".simulator-frame")[0];
+  screen.getBoundingClientRect = () => ({ left: 100, top: 50, width: 200, height: 400 });
+  const sent = () => calls.filter(([name]) => name === "simulator_input").map(([, args]) => args);
+  screen.dispatch("pointerdown", { button: 0, clientX: 150, clientY: 150, pointerId: 1 });
+  screen.dispatch("pointerup", { clientX: 151, clientY: 150, pointerId: 1 });
+  await settle(10);
+  assert.deepEqual(sent().at(-1), { thread: sent().at(-1).thread, device: "U-ON", input: { kind: "gesture", from: [0.25, 0.25], to: [0.25, 0.25], ms: 80 } });
+  screen.dispatch("pointerdown", { button: 0, clientX: 200, clientY: 400, pointerId: 1 });
+  screen.dispatch("pointerup", { clientX: 200, clientY: 0, pointerId: 1 });
+  await settle(10);
+  const swipe = sent().at(-1).input;
+  assert.deepEqual([swipe.from, swipe.to], [[0.5, 0.875], [0.5, 0]], "a drag ends at the screen's edge");
+  for (const key of ["h", "i", "Shift", "Enter"]) screen.dispatch("keydown", { key });
+  await settle(300);
+  assert.deepEqual(sent().at(-1).input, { kind: "text", text: "hi\n" }, "what was typed arrives as one, in order");
+  el("group-1").querySelectorAll("button").find((b) => b.textContent === "Home").dispatch("click");
+  await settle(10);
+  assert.deepEqual(sent().at(-1).input, { kind: "home" });
 });
 
 test("a simulator another project's agents booted opens no tab here and is not shown unasked", async () => {

@@ -43,6 +43,8 @@ use std::{
 const USER_VERSION: i64 = 2;
 /// `PRAGMA application_id`: "OROA" as a big-endian i32, so the file identifies itself.
 const APPLICATION_ID: i64 = 0x4f_52_4f_41;
+/// How near a turn Orochi will begin by itself has to be for the conversation to read as going on.
+const CARRYING_SECS: i64 = 600;
 /// What the app is promised. A client that does not know this number refuses to read rather
 /// than rendering a view whose columns moved.
 pub const VIEW_API: i64 = 2;
@@ -494,6 +496,10 @@ pub struct ThreadRow {
     pub held_since: Option<i64>,
     /// The thread is being run by a terminal rather than a headless host.
     pub terminal: bool,
+    /// Nothing runs, and Orochi is about to go on with the work by itself: a turn that failed or
+    /// ended with work left is being judged, or its next turn is moments away.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub carrying: bool,
     /// The lead's running tool call, while a turn runs.
     pub doing: Option<String>,
     /// Seats working in the background, outliving the turn that started them.
@@ -1627,7 +1633,8 @@ impl Activity {
                         SELECT id FROM turns WHERE thread_id=v_sidebar.id AND brain_check=0
                         ORDER BY ordinal DESC LIMIT 1)),
                     COALESCE((SELECT count FROM v_notified_threads WHERE thread_id=v_sidebar.id), 0),
-                    (SELECT created_at FROM holds WHERE holds.thread_id = v_sidebar.id)
+                    (SELECT created_at FROM holds WHERE holds.thread_id = v_sidebar.id),
+                    (SELECT due FROM follows WHERE follows.thread_id = v_sidebar.id)
              FROM v_sidebar WHERE (?1 OR archived_at IS NULL)
                AND (?2 OR project_id IN (SELECT id FROM projects WHERE hidden_at IS NULL))
                AND (?3 IS NULL OR id=?3)
@@ -1645,6 +1652,10 @@ impl Activity {
             let start: Option<i64> = r.get(23)?;
             let background: i64 = r.get(25)?;
             let held_until: Option<i64> = r.get(29)?;
+            // A wait the agent asked for is hours away and is not work about to go on.
+            let carrying = r
+                .get::<_, Option<i64>>(34)?
+                .is_some_and(|due| due - millis() / 1000 <= CARRYING_SECS);
             let route = r.get::<_, Option<String>>(28)?.and_then(|route| {
                 route
                     .split_once('\u{1f}')
@@ -1663,7 +1674,8 @@ impl Activity {
             } else if held_until.is_some() {
                 // A request waiting for an agent's limit to lift; it resumes by itself then.
                 "held"
-            } else if queued > 0 {
+            } else if queued > 0 || (carrying && !(background > 0 && alive)) {
+                // "failed" over a turn Orochi is already taking up again read as a stop.
                 "queued"
             } else if background > 0 && alive {
                 "background"
@@ -1703,6 +1715,7 @@ impl Activity {
                     work_completion_notice: r.get(31)?,
                     unread_notifications: r.get(32)?,
                     terminal: host.as_deref() == Some("terminal") && alive,
+                    carrying: carrying && asking == 0 && !(running > 0 && alive),
                     doing: r.get::<_, Option<String>>(24)?.filter(|_| alive),
                     background: if alive { background } else { 0 },
                     running_since: r.get::<_, Option<i64>>(26)?.filter(|_| alive),

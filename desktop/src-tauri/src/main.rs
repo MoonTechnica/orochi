@@ -1653,7 +1653,28 @@ async fn simulator_devices(
     .map_err(fail)
 }
 
-/// The stream of a booted simulator, to look at; the window never sends it a touch.
+/// A touch, a swipe, typed words or Home from the person at the window. It is their own
+/// computer, so any booted simulator is theirs to use; the agents' tools hold off meanwhile,
+/// as they do for a phone.
+#[tauri::command]
+async fn simulator_input(
+    open: State<'_, Open>,
+    device: String,
+    input: serde_json::Value,
+) -> Result<(), String> {
+    let (config, data) = open.0.lock().unwrap().paths();
+    tauri::async_runtime::spawn_blocking(move || {
+        let loaded = orochi::config::Config::load(&config)?;
+        let input = serde_json::from_value(input)
+            .map_err(|_| anyhow::anyhow!("invalid simulator input"))?;
+        orochi_desktop::view::simulator_input(&loaded, &data, &device, input)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(fail)
+}
+
+/// The stream of a booted simulator, to look at.
 #[tauri::command]
 async fn simulator_watch(
     open: State<'_, Open>,
@@ -2613,6 +2634,16 @@ async fn peer_upload(
     computers.0.upload(&key, &thread, &path).await.map_err(fail)
 }
 
+/// A picture that pasted words link to, as bytes the page keeps like any pasted picture.
+#[tauri::command]
+async fn fetch_picture(url: String) -> Result<serde_json::Value, String> {
+    let picture = orochi_desktop::pasted::picture(&url).await.map_err(fail)?;
+    Ok(serde_json::json!({
+        "mime": picture.mime,
+        "data": orochi_desktop::view::base64(&picture.bytes),
+    }))
+}
+
 /// `scripts/dev-mobile.sh` pairs the simulator with this window without anyone at it:
 /// `OROCHI_DEV_PAIRING` names a file the first pairing link is written to (0600, as the
 /// data directory is), once the phone server is up. Unset, nothing happens.
@@ -3200,6 +3231,7 @@ fn main() {
             browser_call,
             simulator_devices,
             simulator_watch,
+            simulator_input,
             simulator_screenshot,
             simulator_install_helper,
             remote_status,
@@ -3226,6 +3258,7 @@ fn main() {
             peer_call,
             peer_changed,
             peer_upload,
+            fetch_picture,
             browser_admin,
             update_check,
             update_install,

@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
+  AppState,
   Image,
   Platform,
   Pressable,
@@ -20,7 +21,14 @@ import {
   type Candidate,
   type Outgoing,
 } from '@orochi/core';
-import { pickFiles, pickPhotos, takePhoto } from '../lib/attach';
+import {
+  clipboardHasPicture,
+  pastePicture,
+  pickFiles,
+  pickPhotos,
+  takePhoto,
+  watchClipboard,
+} from '../lib/attach';
 import { useDictation } from '../lib/dictation';
 import { haptic } from '../lib/haptics';
 import { Sheet } from './Sheet';
@@ -138,6 +146,30 @@ export function Composer({
     setTimeout(() => {
       from().then(add, (e) => Alert.alert(t('Could not attach'), String(e?.message ?? e)));
     }, 400);
+  };
+  // A copied picture is offered while the person writes: the field's own Paste takes words only.
+  const [copied, setCopied] = useState(false);
+  const pasted = useRef(false);
+  useEffect(() => {
+    if (!attach) return;
+    let live = true;
+    const look = (fresh: boolean) => {
+      if (fresh) pasted.current = false;
+      clipboardHasPicture().then((has) => live && setCopied(has && !pasted.current));
+    };
+    if (focused) look(false);
+    const unwatch = watchClipboard(() => look(true));
+    const back = AppState.addEventListener('change', (now) => now === 'active' && look(true));
+    return () => {
+      live = false;
+      unwatch();
+      back.remove();
+    };
+  }, [attach, focused]);
+  const paste = () => {
+    pasted.current = true;
+    setCopied(false);
+    pastePicture().then(add, (e) => Alert.alert(t('Could not attach'), String(e?.message ?? e)));
   };
   const login = isDesktopLogin(value);
   const ready = !pending && !login && Boolean(value.trim() || files.length);
@@ -436,6 +468,28 @@ export function Composer({
           gap: open ? 6 : 4,
         }}
       >
+        {attach && copied && open && files.length < MAX_OUTGOING_FILES ? (
+          <Pressable
+            onPress={paste}
+            accessibilityRole="button"
+            accessibilityLabel={t('Paste picture')}
+            testID="composer-paste"
+            hitSlop={6}
+            style={{
+              alignSelf: 'flex-start',
+              flexDirection: 'row',
+              alignItems: 'center',
+              gap: 6,
+              paddingVertical: 6,
+              paddingHorizontal: 10,
+              borderRadius: 14,
+              backgroundColor: colors.raised,
+            }}
+          >
+            <Icon name="image-outline" size={16} color={colors.sub} />
+            <Text style={{ color: colors.text, fontSize: 13 }}>{t('Paste picture')}</Text>
+          </Pressable>
+        ) : null}
         {files.length > 0 ? (
           <ScrollView
             horizontal
@@ -575,6 +629,7 @@ export function Composer({
               onPress: () => choose(() => pickPhotos(MAX_OUTGOING_FILES - files.length)),
             },
             { label: t('Take photo'), onPress: () => choose(takePhoto) },
+            ...(copied ? [{ label: t('Paste picture'), onPress: () => choose(pastePicture) }] : []),
             { label: t('Files'), onPress: () => choose(pickFiles) },
           ]}
         />

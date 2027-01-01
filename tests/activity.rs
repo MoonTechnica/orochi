@@ -50,6 +50,42 @@ fn thread_with_a_turn(activity: &Activity) -> (String, String, String) {
 }
 
 #[test]
+fn a_failed_turn_orochi_is_about_to_take_up_again_reads_as_going_on_and_not_as_failed() {
+    let dir = tempfile::tempdir().unwrap();
+    let activity = Activity::open(dir.path(), 30).unwrap();
+    let (thread, turn, _) = thread_with_a_turn(&activity);
+    let host = activity.register_host(Some(&thread), "terminal").unwrap();
+    assert!(activity.claim_turn(&turn, &host).unwrap());
+    activity
+        .turn_state(&turn, orochi::activity::TurnState::Failed)
+        .unwrap();
+    let row = || activity.thread(&thread).unwrap().unwrap().thread;
+    assert_eq!((row().status, row().carrying), ("failed", false));
+
+    let now = orochi::activity::millis() / 1000;
+    let follow = |due: i64| {
+        activity
+            .connection()
+            .execute(
+                "INSERT INTO follows (thread_id, due, data) VALUES (?1, ?2, '{}')
+                 ON CONFLICT(thread_id) DO UPDATE SET due=excluded.due",
+                rusqlite::params![thread, due],
+            )
+            .unwrap();
+    };
+    follow(now + 3);
+    assert_eq!((row().status, row().carrying), ("queued", true));
+    // A wait the agent asked for is not work about to go on.
+    follow(now + 3 * 3600);
+    assert_eq!((row().status, row().carrying), ("failed", false));
+    activity
+        .connection()
+        .execute("DELETE FROM follows", [])
+        .unwrap();
+    assert_eq!((row().status, row().carrying), ("failed", false));
+}
+
+#[test]
 fn a_turn_reads_back_through_the_views_the_app_is_promised() {
     let dir = tempfile::tempdir().unwrap();
     let activity = Activity::open(dir.path(), 30).unwrap();

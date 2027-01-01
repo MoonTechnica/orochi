@@ -626,6 +626,27 @@ pub fn simulator_watch(
     }
 }
 
+/// What the person at the window does on a simulator or an emulator of this computer.
+#[cfg(unix)]
+pub fn simulator_input(
+    config: &orochi::config::Config,
+    data: &std::path::Path,
+    device: &str,
+    input: orochi::simulator::phone::Input,
+) -> Result<()> {
+    orochi::simulator::phone::apply(config, data, device, "window", input)
+}
+
+#[cfg(not(unix))]
+pub fn simulator_input(
+    _config: &orochi::config::Config,
+    _data: &std::path::Path,
+    _device: &str,
+    _input: serde_json::Value,
+) -> Result<()> {
+    anyhow::bail!("simulators are on a Mac")
+}
+
 pub fn simulator_screenshot(config: &Path, device: &str) -> Result<String> {
     #[cfg(unix)]
     {
