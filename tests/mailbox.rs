@@ -4831,6 +4831,20 @@ fn a_message_reply_uses_the_sender_not_the_thread_owner_or_mentions() {
             .is_err()
     );
     assert!(t.activity.reply_to_message(&t.thread, &root, " ").is_err());
+    // A reply may be only a picture: the member is told where it is, as a post names its files.
+    let picture = t._dir.path().join("shot.png");
+    std::fs::write(&picture, b"\x89PNG\r\n\x1a\n").unwrap();
+    let sent = orochi::chat::file_attachment(&picture).unwrap();
+    t.activity
+        .reply_with(&t.thread, &root, "", std::slice::from_ref(&sent))
+        .unwrap();
+    let notes = t.activity.unheard_notes(&t.thread).unwrap();
+    assert!(
+        notes
+            .iter()
+            .any(|note| note.2 == format!("\n[image: {}]", picture.display())),
+        "{notes:?}"
+    );
     let other = t
         .activity
         .create_thread(

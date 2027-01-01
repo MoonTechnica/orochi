@@ -35,6 +35,8 @@ fn close_inherited_pipes() {
 }
 
 fn main() -> std::process::ExitCode {
+    #[cfg(unix)]
+    orochi::process::open_files();
     let args: Vec<_> = std::env::args_os().collect();
     #[cfg(target_os = "macos")]
     if args

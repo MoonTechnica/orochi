@@ -2096,7 +2096,18 @@ impl Client {
 
     /// Leaves a note in the room, for one seat or for everyone.
     pub fn reply(&self, thread: &str, root: &str, text: &str) -> Result<()> {
-        self.activity.reply_to_message(thread, root, text)
+        self.reply_with(thread, root, text, &[])
+    }
+
+    pub fn reply_with(
+        &self,
+        thread: &str,
+        root: &str,
+        text: &str,
+        files: &[std::path::PathBuf],
+    ) -> Result<()> {
+        let attachments = self.attachments(thread, files)?;
+        self.activity.reply_with(thread, root, text, &attachments)
     }
 
     pub fn say(&self, thread: &str, to: Option<&str>, text: &str) -> Result<()> {
@@ -2775,7 +2786,17 @@ impl Client {
         text: &str,
         files: &[std::path::PathBuf],
     ) -> Result<String> {
-        let attachments = files
+        let attachments = self.attachments(thread, files)?;
+        self.activity
+            .queue_turn(thread, text, &attachments, "auto", "desktop")
+    }
+
+    fn attachments(
+        &self,
+        thread: &str,
+        files: &[std::path::PathBuf],
+    ) -> Result<Vec<orochi::types::Attachment>> {
+        files
             .iter()
             .map(|path| {
                 let whole = orochi::chat::file_attachment(path);
@@ -2795,9 +2816,7 @@ impl Client {
                     .map_or(sent.name, |n| n.to_string_lossy().into_owned());
                 Ok(sent)
             })
-            .collect::<Result<Vec<_>>>()?;
-        self.activity
-            .queue_turn(thread, text, &attachments, "auto", "desktop")
+            .collect()
     }
 
     /// Whether a path is a file `keep_upload` kept for this conversation.

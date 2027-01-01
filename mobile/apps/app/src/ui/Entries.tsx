@@ -79,11 +79,9 @@ export const PostView = memo(function PostView({
   const alsoSent = inThread && voice.broadcast;
   return (
     <Pressable
-      accessibilityRole={onReply && voice.root ? 'button' : 'text'}
-      accessibilityHint={onReply && voice.root ? t('Reply in thread') : undefined}
+      accessibilityRole="text"
       onPress={() => {
-        if (onReply && voice.root) onReply(voice);
-        else if (!tapClosedKeyboard()) setTimed(!timed);
+        if (!tapClosedKeyboard()) setTimed(!timed);
       }}
       onLongPress={
         onLongPress
@@ -188,9 +186,17 @@ export const PostView = memo(function PostView({
           ) : null}
         </View>
         {voice.replyCount ? (
-          <Text style={{ color: colors.primary, fontSize: 13, fontWeight: '600', marginTop: 5 }}>
-            ↳ {voice.replyCount} {t(voice.replyCount === 1 ? 'reply' : 'replies')}
-          </Text>
+          <Pressable
+            testID="post-replies"
+            onPress={onReply && voice.root ? () => onReply(voice) : undefined}
+            accessibilityRole="button"
+            hitSlop={10}
+            style={{ alignSelf: 'flex-start' }}
+          >
+            <Text style={{ color: colors.primary, fontSize: 13, fontWeight: '600', marginTop: 5 }}>
+              ↳ {voice.replyCount} {t(voice.replyCount === 1 ? 'reply' : 'replies')}
+            </Text>
+          </Pressable>
         ) : null}
         {voice.queued ? (
           <View

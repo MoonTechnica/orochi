@@ -47,6 +47,8 @@ const FAILED: &str = concat!(
     "One turn of work ended without finishing. Decide how the team goes on. What went wrong is theirs to look into and put right where they can: a failing test, a broken build, an agent or a connection that broke off.\n\n",
     actions!()
 );
+/// What the lead is told where a check failed after its turn: nobody decides anything first.
+const CHECK_FAILED: &str = "Orochi ran the project's checks after your last turn and one failed. You were not shown this: the checks run once your turn is over. Carry the request on: find out why it failed and put it right, then run it again. If it is not from what you changed (it fails the same way without your change, or only in some runs), say so plainly with what shows it and finish what was asked. Do not stop to ask whether to go on.\n";
 const ASKED: &str = concat!(
     brain!(),
     "The team ended its turn and seems to wait for the person, who has not answered. Read the end of its reply and decide how it goes on.\n\n",
@@ -184,6 +186,9 @@ pub(super) struct Follow {
     sure: bool,
     /// `Left` only: the request was read as talk, where a reply that leaves nothing is usual.
     talk: bool,
+    /// `Failed` only: a check failed and nothing else did. What it printed says what to do, so
+    /// the lead is told at once and nobody is asked first.
+    check: bool,
 }
 
 /// As it is kept in the store, for a host that starts after this one ended.
@@ -203,6 +208,8 @@ struct Kept {
     sure: bool,
     #[serde(default)]
     talk: bool,
+    #[serde(default)]
+    check: bool,
 }
 
 impl Follow {
@@ -496,6 +503,7 @@ impl Session<'_> {
                 asked: follow.asked.clone(),
                 sure: follow.sure,
                 talk: follow.talk,
+                check: follow.check,
             };
             let saved = serde_json::to_string(&kept)
                 .map_err(anyhow::Error::from)
@@ -560,6 +568,7 @@ impl Session<'_> {
             asked: kept.asked,
             sure: kept.sure,
             talk: kept.talk,
+            check: kept.check,
         });
     }
 
@@ -612,6 +621,7 @@ impl Session<'_> {
             asked: None,
             sure: false,
             talk: false,
+            check: false,
         });
         if let Some(until) = until {
             self.say(&format!(
@@ -671,6 +681,7 @@ impl Session<'_> {
             asked: None,
             sure,
             talk,
+            check: false,
         });
         if cause == Cause::Waited {
             self.say(&format!(
@@ -726,6 +737,7 @@ impl Session<'_> {
             asked: None,
             sure,
             talk: false,
+            check: false,
         });
     }
 
@@ -779,6 +791,8 @@ impl Session<'_> {
             asked: None,
             sure: false,
             talk: false,
+            // The first time; one that fails again after being told is Brain's to look at.
+            check: kind.is_none() && times == 0,
         });
     }
 
@@ -831,6 +845,19 @@ impl Session<'_> {
                 "The time this work was waiting for has come. See how it stands and carry the request on to its end.".into(),
                 ANSWER,
             ));
+        }
+        if cause == Cause::Failed && follow.check {
+            let failed = self
+                .recorded
+                .as_ref()
+                .and_then(|r| failed_checks(&r.store(), &turn).ok())
+                .unwrap_or_default();
+            if !failed.is_empty() {
+                self.take_follow();
+                self.followed += 1;
+                self.say("a check failed after the turn · the work goes on with what it printed");
+                return Some(message(format!("{CHECK_FAILED}{failed}"), ORIGIN));
+            }
         }
         let whole = follow.open.as_ref().map(Persisting::request);
         let (purpose, instruction, origin) = match cause {
@@ -1018,6 +1045,13 @@ impl Session<'_> {
                 .ok();
             return match state.as_deref() {
                 Some("completed") => {
+                    Escalated::Said(last_reply(&store, &asked).unwrap_or_default())
+                }
+                // Its turn may go on after it has answered (a partner beside it, its own notes):
+                // the answer is what was waited for.
+                Some("running")
+                    if last_reply(&store, &asked).is_ok_and(|reply| read(&reply).is_ok()) =>
+                {
                     Escalated::Said(last_reply(&store, &asked).unwrap_or_default())
                 }
                 Some("queued" | "running")

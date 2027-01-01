@@ -61,12 +61,20 @@ fn asked(w: &Workspace) -> Vec<String> {
         .collect()
 }
 
+/// What the lead was told of a check that failed after its turn.
+fn told(w: &Workspace) -> Vec<String> {
+    w.log()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|r| r["method"] == "session/prompt")
+        .filter_map(|r| r["params"]["prompt"][0]["text"].as_str().map(str::to_owned))
+        .filter(|text| text.contains("Orochi ran the project's checks after your last turn"))
+        .collect()
+}
+
 #[test]
-fn a_failed_check_is_gone_on_with_on_brains_word_until_it_passes() {
-    let w = workspace(
-        json!({"action": "continue", "say": "The paging test fails. Fix it and run the tests."}),
-        2,
-    );
+fn a_failed_check_is_told_to_the_lead_at_once_with_what_it_printed_and_nobody_is_asked_first() {
+    let w = workspace(json!({"action": "ask", "say": "Never asked."}), 2);
     let thread = thread_in(&w);
     success(&w.run(&["threads", "send", &thread, "Implement paging"]));
     until("the work did not go on", || {
@@ -76,6 +84,34 @@ fn a_failed_check_is_gone_on_with_on_brains_word_until_it_passes() {
         turns(&w),
         [("person", "failed"), ("brain_follow_up", "completed")]
             .map(|(a, b)| (a.to_owned(), b.to_owned()))
+    );
+    assert!(asked(&w).is_empty(), "{:?}", asked(&w));
+    let told = told(&w);
+    assert_eq!(told.len(), 1);
+    for part in ["`tests` failed", "left == right in paging"] {
+        assert!(told[0].contains(part), "{part}: {}", told[0]);
+    }
+}
+
+#[test]
+fn a_check_that_fails_again_after_the_lead_was_told_is_brains_to_look_at() {
+    let w = workspace(
+        json!({"action": "continue", "say": "The paging test fails. Fix it and run the tests."}),
+        3,
+    );
+    let thread = thread_in(&w);
+    success(&w.run(&["threads", "send", &thread, "Implement paging"]));
+    until("the work did not go on", || {
+        turns(&w).last().is_some_and(|t| t.1 == "completed")
+    });
+    assert_eq!(
+        turns(&w),
+        [
+            ("person", "failed"),
+            ("brain_follow_up", "failed"),
+            ("brain_follow_up", "completed")
+        ]
+        .map(|(a, b)| (a.to_owned(), b.to_owned()))
     );
     let asked = asked(&w);
     assert_eq!(asked.len(), 1);
@@ -105,7 +141,12 @@ fn what_only_the_person_can_settle_is_said_and_waits_for_them() {
             .any(|m| m.text.contains("Choose a payment provider."))
     });
     std::thread::sleep(Duration::from_secs(2));
-    assert_eq!(turns(&w), [("person".to_owned(), "failed".to_owned())]);
+    // The lead was told of the check once; that it failed again was Brain's to look at.
+    assert_eq!(
+        turns(&w),
+        [("person", "failed"), ("brain_follow_up", "failed")]
+            .map(|(a, b)| (a.to_owned(), b.to_owned()))
+    );
 }
 
 #[test]
@@ -118,7 +159,8 @@ fn brain_goes_on_only_so_often_before_it_waits_for_the_person() {
     });
     std::thread::sleep(Duration::from_secs(3));
     assert_eq!(turns(&w).len(), 3, "{:?}", turns(&w));
-    assert_eq!(asked(&w).len(), 2);
+    // The lead was told once itself; Brain was asked the time after.
+    assert_eq!((told(&w).len(), asked(&w).len()), (1, 1));
     success(&w.run(&["threads", "interrupt", &thread]));
 }
 
@@ -391,7 +433,8 @@ fn given(w: &Workspace) -> Vec<String> {
 
 #[test]
 fn a_failed_check_nobody_went_on_with_opens_the_leads_next_turn_and_is_dropped_once_it_passes() {
-    let w = workspace(json!({"action": "ask", "say": "Choose a provider."}), 2);
+    let mut w = workspace(json!({"action": "ask", "say": "Choose a provider."}), 2);
+    w.config.scheduler.follow_ups = 0;
     let thread = thread_in(&w);
     let ended = |n: usize| {
         until("a turn did not end", || {

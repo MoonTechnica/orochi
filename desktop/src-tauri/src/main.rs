@@ -699,11 +699,17 @@ fn chatter(open: State<'_, Open>, since: i64) -> Result<Vec<orochi_desktop::view
 /// Leaves a note in the room. It reaches the agents when they next read their messages; with
 /// a `member` it is a reply in that member's thread, and a mention reaches whoever it names.
 #[tauri::command(async)]
-fn reply(open: State<'_, Open>, thread: String, root: String, text: String) -> Result<(), String> {
+fn reply(
+    open: State<'_, Open>,
+    thread: String,
+    root: String,
+    text: String,
+    files: Option<Vec<std::path::PathBuf>>,
+) -> Result<(), String> {
     open.0
         .lock()
         .unwrap()
-        .reply(&thread, &root, &text)
+        .reply_with(&thread, &root, &text, &files.unwrap_or_default())
         .map_err(fail)
 }
 
@@ -2908,6 +2914,8 @@ fn schedule_worktree_recovery((settings, store): (std::path::PathBuf, std::path:
 }
 
 fn main() {
+    #[cfg(unix)]
+    orochi::process::open_files();
     tauri::Builder::default()
         // Asynchronous: another computer's picture comes over the network, and the thread this is
         // called on is the one that draws every window.

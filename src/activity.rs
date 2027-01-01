@@ -2863,7 +2863,23 @@ impl Activity {
         source: &str,
     ) -> Result<String> {
         // Copied before the transaction: a large picture must not hold up every other writer.
-        let files: Vec<_> = attachments
+        let files = self.sent_files(thread, attachments);
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.connection,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        let id = self.queue_turn_in_transaction(thread, text, &files, steps, source)?;
+        tx.commit()?;
+        Ok(id)
+    }
+
+    /// What a turn records of the files sent with it, each kept where a client draws it from.
+    pub(crate) fn sent_files(
+        &self,
+        thread: &str,
+        attachments: &[crate::types::Attachment],
+    ) -> Vec<serde_json::Value> {
+        attachments
             .iter()
             .map(|a| {
                 let mut file = serde_json::json!({
@@ -2880,14 +2896,7 @@ impl Activity {
                 }
                 file
             })
-            .collect();
-        let tx = rusqlite::Transaction::new_unchecked(
-            &self.connection,
-            rusqlite::TransactionBehavior::Immediate,
-        )?;
-        let id = self.queue_turn_in_transaction(thread, text, &files, steps, source)?;
-        tx.commit()?;
-        Ok(id)
+            .collect()
     }
 
     /// Queues a turn inside the transaction of a caller creating its conversation.

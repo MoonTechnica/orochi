@@ -6992,3 +6992,23 @@ async fn a_check_that_cannot_be_started_says_nothing_about_the_work() {
     .unwrap();
     assert!(old.failed());
 }
+
+/// A program opened from Finder may open 256 files, and everything it starts inherits that.
+#[cfg(unix)]
+#[test]
+fn what_orochi_starts_may_open_as_many_files_as_a_shell_though_orochi_itself_was_given_few() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = std::process::Command::new("/bin/sh")
+        .arg("-c")
+        .arg(r#"ulimit -Sn 256; exec "$0" --internal-supervise "$1" /bin/sh -c "ulimit -n""#)
+        .arg(env!("CARGO_BIN_EXE_orochi"))
+        .arg(dir.path().join("lease"))
+        .output()
+        .unwrap();
+    let limit = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    assert!(
+        limit == "unlimited" || limit.parse::<u64>().is_ok_and(|n| n >= 4_096),
+        "{limit:?} {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}

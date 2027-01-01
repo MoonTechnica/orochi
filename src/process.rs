@@ -363,6 +363,36 @@ fn read(path: &Path) -> Option<Lease> {
     serde_json::from_slice(&std::fs::read(path).ok()?).ok()
 }
 
+/// Lets this process and everything it starts open as many files as the system allows a
+/// process. A program opened from Finder is given 256 (`launchctl limit maxfiles`), a shell
+/// thousands: a project's tests that passed in the agent's own shell failed in Orochi's check
+/// with nine tests out of files (measured 2027-01-02, 7 of 35 failing at 256 and none at 4,096),
+/// and the turn was recorded as failed.
+pub fn open_files() {
+    #[cfg(unix)]
+    // SAFETY: two system calls on this process's own limit, before anything else runs.
+    unsafe {
+        let mut limit = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        if libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) != 0 {
+            return;
+        }
+        // macOS refuses more than OPEN_MAX where the hard limit is unlimited.
+        let most: libc::rlim_t = if cfg!(target_os = "macos") {
+            10_240
+        } else {
+            65_536
+        };
+        let wanted = most.min(limit.rlim_max);
+        if limit.rlim_cur < wanted {
+            limit.rlim_cur = wanted;
+            libc::setrlimit(libc::RLIMIT_NOFILE, &limit);
+        }
+    }
+}
+
 /// Has `command` and all it starts give way to the programs a person is using. Agents build and
 /// test on every core: with 36 busy processes a few milliseconds of another program's work took
 /// up to 117 ms at the same priority and up to 20 ms at this one, against 18 ms on a quiet Mac

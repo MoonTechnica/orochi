@@ -884,7 +884,9 @@ export function buildMemberThread(
   const handoffs = messages.filter((l) => l.via === 'handoff');
   const m = members.find((x) => lowered(x.name) === key);
   const lead = leadNow(thread.thread.agents);
-  const target = (root: string) => ({ root, replyCount: index.counts.get(root) });
+  // No thread inside a thread: only replies written before are still reached from here.
+  const target = (root: string) =>
+    index.counts.get(root) ? { root, replyCount: index.counts.get(root) } : {};
   const asVoice = (l: Said, extra: Partial<Voice> = {}): Voice => ({
     ...target(l.via === 'lead' ? 'i:' + Math.floor(l.seq) : 'm:' + l.seq),
     who: named(l),

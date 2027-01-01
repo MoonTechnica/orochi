@@ -1737,7 +1737,11 @@ fn call(
             let files = uploads(client, &thread, args)?;
             value(client.send_with(&thread, &text(args, "text")?, &files))
         }
-        "reply" => value(client.reply(&thread()?, &text(args, "root")?, &text(args, "text")?)),
+        "reply" => {
+            let thread = thread()?;
+            let files = uploads(client, &thread, args)?;
+            value(client.reply_with(&thread, &text(args, "root")?, &text(args, "text")?, &files))
+        }
         "say" => {
             let thread = thread()?;
             let files = uploads(client, &thread, args)?;

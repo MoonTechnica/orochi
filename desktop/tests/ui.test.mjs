@@ -49,7 +49,7 @@ async function open(answers = {}, { prompt, pick, language, stored = {}, setup }
     "timeline", "composer", "login-requests", "message", "composer-row", "composer-hint", "interrupt", "send",
     "folder-picker", "folder", "folder-name", "folder-menu",
     "level-picker", "level", "level-name", "level-menu",
-    "doc-tabs", "doc-menu", "doc-body", "stage", "pane-handle", "group-0", "group-1", "doc-tabs-2", "doc-body-2", "threads-ctl", "threads-menu", "mention-list", "split", "chat", "member-col", "member-head", "member-title", "member-close", "member-body", "member-form", "member-mentions", "member-reply", "member-row", "member-also", "member-also-box", "member-also-label", "member-send",
+    "doc-tabs", "doc-menu", "doc-body", "stage", "pane-handle", "group-0", "group-1", "doc-tabs-2", "doc-body-2", "threads-ctl", "threads-menu", "mention-list", "split", "chat", "member-col", "member-head", "member-title", "member-close", "member-body", "member-form", "member-files", "member-mentions", "member-reply", "member-row", "member-also", "member-also-box", "member-also-label", "member-send",
     "tabs", "pane-team", "pane-work", "work", "pane-changes", "pane-board", "pane-artifact", "pane-git",
     "roster", "room", "say-form", "say", "say-hint",
     "scopes", "files", "review-form", "review-list", "review-send",
@@ -426,6 +426,16 @@ test("words pasted with pictures stay words, and their pictures go with the mess
   } finally {
     delete globalThis.FileReader;
   }
+  kept.length = 0;
+  // The thread panel's reply box takes a picture too, and sends it with the reply.
+  el("member-reply").dispatch("paste", {
+    preventDefault() {},
+    clipboardData: { items: [], getData: (kind) => (kind === "text/html" ? `<img src="data:image/png;base64,VEhSRUFE">` : "") },
+  });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(kept.at(-1), "VEhSRUFE");
+  assert.equal(el("member-files").querySelectorAll(".outgoing-file").length, 1);
+  assert.equal(chips().length, 5, "and it is not the composer's");
   kept.length = 0;
   // Words with nothing but words are not the composer's to handle.
   assert.equal(await paste({ "text/plain": "hello", "text/html": "<b>hello</b>" }), false);
@@ -10077,7 +10087,7 @@ test("Artifact uses project documents outside the checkout and opens Markdown sa
   assert.deepEqual(calls.filter(([n])=>n==="artifact").map(([,a])=>a.request.action),["list","read"]);
 });
 
-test("a message opens its own replies and keeps the draft separate from another post", async () => {
+test("the reply button of a message opens its replies, a click on the message does not, and each keeps its draft", async () => {
   const data = channel();
   const parent = data.thread.items.find((i) => i.kind === "user_message");
   const root = `i:${parent.seq}`;
@@ -10086,13 +10096,17 @@ test("a message opens its own replies and keeps the draft separate from another 
   const posts = el("timeline").querySelectorAll(".post").filter((p) => p.dataset.root);
   const first = posts.find((p) => p.dataset.root === root);
   assert.doesNotMatch(el("timeline").render(), /a private follow-up/);
+  const press = (post) => post.querySelectorAll(".message-reply")[0].dispatch("click", { stopPropagation() {} });
   first.dispatch("click");
+  assert.equal(el("member-col").hidden, true, "a click on a message opens nothing");
+  press(first);
   assert.match(el("member-body").render(), /a private follow-up/);
+  assert.equal(el("member-body").querySelectorAll(".message-reply").length, 0, "no thread inside a thread");
   el("member-reply").value = "reply here";
-  posts.find((p) => p !== first).dispatch("click");
+  press(posts.find((p) => p !== first));
   assert.equal(el("member-reply").value, "");
   assert.doesNotMatch(el("member-body").render(), /a private follow-up/);
-  first.dispatch("click");
+  press(first);
   assert.equal(el("member-reply").value, "reply here");
   el("member-form").dispatch("submit");
   await wait();

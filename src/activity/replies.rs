@@ -29,11 +29,24 @@ impl Activity {
     }
 
     pub fn reply_to_message(&self, thread: &str, root: &str, text: &str) -> Result<()> {
+        self.reply_with(thread, root, text, &[])
+    }
+
+    /// A reply that carries files. The lead's turn takes them as a sent message's; a member is
+    /// told each as a line of the post, as a post to a member names its files.
+    pub fn reply_with(
+        &self,
+        thread: &str,
+        root: &str,
+        text: &str,
+        files: &[crate::types::Attachment],
+    ) -> Result<()> {
         let text = text.trim();
         ensure!(
-            !text.is_empty() && text.len() <= 8192,
+            (!text.is_empty() || !files.is_empty()) && text.len() <= 8192,
             "reply must be 1-8192 bytes"
         );
+        let sent = self.sent_files(thread, files);
         let tx = rusqlite::Transaction::new_unchecked(
             &self.connection,
             rusqlite::TransactionBehavior::Immediate,
@@ -46,6 +59,14 @@ impl Activity {
             );
             // Wait for a dedicated continuation even when the member is busy.
             // Injecting into its current turn would route that turn's answer here.
+            let mut text = text.to_owned();
+            for file in files {
+                text.push_str(&format!(
+                    "\n[{}: {}]",
+                    if file.image { "image" } else { "file" },
+                    file.path.display()
+                ));
+            }
             tx.execute("INSERT INTO messages(project_id,thread_id,sender,sender_name,recipient,recipient_name,via,body,sent_at,member,reply_root)
                 SELECT project_id,id,'user','you','-',?2,'user',?3,?4,?2,?5 FROM threads WHERE id=?1",
                 params![thread,name,text,millis()/1000,root])?;
@@ -54,7 +75,7 @@ impl Activity {
                 params![thread, millis()],
             )?;
         } else {
-            let turn = self.queue_turn_in_transaction(thread, text, &[], "auto", "desktop")?;
+            let turn = self.queue_turn_in_transaction(thread, text, &sent, "auto", "desktop")?;
             tx.execute(
                 "UPDATE turns SET reply_root=?2,origin='message_reply' WHERE id=?1",
                 params![turn, root],

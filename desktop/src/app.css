@@ -354,7 +354,7 @@ body.resizing { cursor: col-resize; user-select: none; -webkit-user-select: none
 #attach:hover { color: var(--text); background: var(--raised); }
 #attach .icon { width: 16px; height: 16px; }
 /* What the message will carry, above where it is written, as a chat app shows it. */
-#composer-files { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+#composer-files, #member-files { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
 .outgoing-file { display: inline-flex; align-items: center; gap: 6px; max-width: 240px; padding: 4px 6px 4px 4px; border: 1px solid var(--line); border-radius: 8px; background: var(--raised); font-size: 12px; }
 .outgoing-file img { width: 36px; height: 36px; object-fit: cover; border-radius: 5px; flex: none; }
 .outgoing-file .icon { width: 16px; height: 16px; margin: 0 4px; flex: none; color: var(--muted); }
@@ -2970,7 +2970,7 @@ body.carrying { cursor: grabbing; -webkit-user-select: none; user-select: none; 
 .artifact-error { color:var(--danger); font-size:12px; }
 .artifact-error:empty { display:none; }
 
-.post[data-root] { position: relative; cursor: pointer; }
+.post[data-root] { position: relative; }
 .message-reply { display: inline-flex; align-items: center; gap: 6px; grid-column: 2; justify-self: start; font-size: 12px; color: var(--brand); background: var(--bg); border-radius: 6px; padding: 4px 6px; }
 .message-reply svg { width: 14px; height: 14px; }
 .message-reply:not([data-count]) { border: 1px solid var(--line); }

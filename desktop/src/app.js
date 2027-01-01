@@ -5246,12 +5246,10 @@ function post(voice, run) {
     button.title = t("Reply in thread");
     button.setAttribute("aria-label", button.title);
     button.append(drawn("message"));
+    // As in Slack: the button shown while the pointer is over a message opens its thread, and
+    // a click on the message itself does nothing.
     button.addEventListener("click", (event) => { event.stopPropagation(); showMessage(voice); });
     node.append(button);
-    node.addEventListener("click", (event) => {
-      if (event.target?.closest?.("button,a,input,textarea,video,audio,summary,.can-open,[role=button],[role=link]") || window.getSelection?.()?.toString()) return;
-      showMessage(voice);
-    });
   }
   if (voice.text) menuOn(node, () => messageMenu(voice), { selectable: true });
   return node;
@@ -8893,6 +8891,7 @@ function selectReplyTarget(next) {
   if (state.replyDraft && box.value) threadDrafts.set(state.replyDraft, box.value);
   else threadDrafts.delete(state.replyDraft);
   state.replyDraft = next && JSON.stringify([state.thread, next]);
+  drawOutgoing(replyFiles());
   box.value = threadDrafts.get(state.replyDraft) || "";
   box.style.height = "auto";
   el("member-also-box").checked = false;
@@ -9013,7 +9012,8 @@ function drawMemberIn(host, thread, { name, key, mine, m, said, team, stick }) {
   const page = new Frame(host);
 
   const counts = replyCounts(thread, said);
-  const target = (root) => ({root, count: counts.get(root) || 0});
+  // No thread inside a thread: only replies written before are still reached from here.
+  const target = (root) => counts.get(root) ? {root, count: counts.get(root)} : {};
   said = said.filter((row) => !row.reply_root);
   thread = {...thread, items: thread.items.filter((row) => !row.reply_root)};
   // The parent: what the lead asked of the member.
@@ -9152,7 +9152,10 @@ el("member-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const box = el("member-reply");
   const value = box.value.trim();
-  if (!value || !state.thread || !state.member) return;
+  const files = replyFiles().files.map((f) => f.path);
+  if ((!value && !files.length) || !state.thread || !state.member) return;
+  replyCarried.files = [];
+  drawOutgoing(replyCarried);
   const member = memberOf(state.member)?.name || state.member;
   const also = el("member-also-box").checked;
   const root = state.replyParent?.root;
@@ -9163,8 +9166,11 @@ el("member-form").addEventListener("submit", async (event) => {
   closeMentions();
   if (root) {
     try {
-      await call("reply", { thread, root, text: value });
+      await call("reply", { thread, root, text: value, files });
     } catch (error) {
+      if (state.replyDraft === draft && !replyFiles().files.length) {
+        for (const path of files) addOutgoing(path, null, null, replyCarried);
+      }
       if (state.replyDraft === draft) box.value = [value, box.value].filter(Boolean).join("\n");
       else threadDrafts.set(draft, value);
       throw error;
@@ -9177,7 +9183,7 @@ el("member-form").addEventListener("submit", async (event) => {
     await startLogin(value.slice(6).trim() || null);
     return;
   }
-  await call("say", { thread: state.thread, to: null, text: value, member, alsoChannel: also });
+  await call("say", { thread: state.thread, to: null, text: value, member, alsoChannel: also, files });
   el("member-also-box").checked = false;
   await call("ensure_host", { thread: state.thread });
   await call("see_mentions", { thread: state.thread });
@@ -19005,12 +19011,21 @@ async function refresh(full) {
 
 // Files the next message carries: chosen, dropped or pasted. A chosen or dropped file goes as
 // the path it already has; pasted bytes (a screenshot) are kept beside the conversation first.
-const outgoing = { files: [] };
-function drawOutgoing() {
-  const host = el("composer-files");
+const outgoing = { files: [], host: "composer-files" };
+// A reply in a thread carries pictures too; they belong to the thread they were pasted in.
+const replyCarried = { files: [], host: "member-files", of: null };
+function replyFiles() {
+  if (replyCarried.of !== state.replyDraft) {
+    replyCarried.of = state.replyDraft;
+    replyCarried.files = [];
+  }
+  return replyCarried;
+}
+function drawOutgoing(carried = outgoing) {
+  const host = el(carried.host);
   host.replaceChildren();
-  host.hidden = outgoing.files.length === 0;
-  for (const [index, file] of outgoing.files.entries()) {
+  host.hidden = carried.files.length === 0;
+  for (const [index, file] of carried.files.entries()) {
     const chip = text("span", "outgoing-file");
     chip.title = file.path;
     if (file.preview) {
@@ -19026,8 +19041,8 @@ function drawOutgoing() {
     remove.type = "button";
     remove.setAttribute("aria-label", `${t("Remove")} ${file.name}`);
     remove.addEventListener("click", () => {
-      outgoing.files.splice(index, 1);
-      drawOutgoing();
+      carried.files.splice(index, 1);
+      drawOutgoing(carried);
     });
     chip.append(remove);
     host.append(chip);
@@ -19049,15 +19064,15 @@ async function attachFile(path) {
     report(t(String(error)));
   }
 }
-function addOutgoing(path, preview, called) {
-  if (!path || outgoing.files.some((f) => f.path === path)) return;
-  if (outgoing.files.length >= 10) {
+function addOutgoing(path, preview, called, carried = outgoing) {
+  if (!path || carried.files.some((f) => f.path === path)) return;
+  if (carried.files.length >= 10) {
     report(t("A message carries up to 10 files."));
     return;
   }
   const name = called || String(path).split(/[\\/]/).pop();
-  outgoing.files.push({ path, name, image: IMAGE_NAME.test(name), preview: preview || null });
-  drawOutgoing();
+  carried.files.push({ path, name, image: IMAGE_NAME.test(name), preview: preview || null });
+  drawOutgoing(carried);
 }
 drawOutgoing();
 el("attach").append(drawn("paperclip"));
@@ -19097,7 +19112,7 @@ const worthSending = (data) =>
   });
 // A screenshot or a copied image has no file: its bytes are kept and the kept file is sent.
 // Words copied with pictures are pasted as words, and their pictures go with the message.
-el("message").addEventListener("paste", async (event) => {
+const takesPictures = (box, into) => el(box).addEventListener("paste", async (event) => {
   const clipboard = event.clipboardData;
   const files = [...(clipboard?.items || [])].filter((item) => item.kind === "file").map((item) => item.getAsFile()).filter(Boolean);
   const html = clipboard?.getData?.("text/html") || "";
@@ -19106,9 +19121,10 @@ el("message").addEventListener("paste", async (event) => {
   const thread = state.thread;
   if ((!files.length && !linked.length) || !thread) return;
   if (!pastedWords(clipboard?.getData?.("text/plain"), html, files)) event.preventDefault();
+  const carried = into();
   const keep = async (name, base64, preview) => {
     const path = await call("keep_upload", { thread, name, data: base64 });
-    if (path && state.thread === thread) addOutgoing(path, preview);
+    if (path && state.thread === thread && into() === carried) addOutgoing(path, preview, null, carried);
     return Boolean(path);
   };
   for (const blob of files) {
@@ -19134,6 +19150,8 @@ el("message").addEventListener("paste", async (event) => {
   }
   if (lost) report(t("Some pasted pictures could not be read."));
 });
+takesPictures("message", () => outgoing);
+takesPictures("member-reply", replyFiles);
 // Files dropped on the window go with the message being written, as they would onto a chat.
 // Listened for on this window alone: a drop is told to every window that asks for any.
 window.__TAURI__?.event?.listen?.("tauri://drag-drop", async (event) => {

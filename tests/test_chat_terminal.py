@@ -855,6 +855,8 @@ MOCK_TOOL_UPDATES = '[{{"sessionUpdate":"tool_call","toolCallId":"hidden","title
             self.assertIn("Fixture completed", text)
             prompts = [r["params"]["prompt"][0]["text"] for r in map(
                 json.loads, (work / "agent.jsonl").read_text().splitlines()) if r.get("method") == "session/prompt"]
+            # Whether work was left may be asked of a model once the turn is over.
+            prompts = [p for p in prompts if not p.startswith("You are Orochi Brain")]
             self.assertIn('"unknown":1', prompts[-1])
             self.assertIn("verify the external state", prompts[-1])
             self.assertNotIn("never-in-resume", prompts[-1])
