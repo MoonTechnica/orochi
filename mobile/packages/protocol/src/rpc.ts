@@ -51,8 +51,11 @@ export const api = (c: RemoteClient) => ({
   conversation: (id: string, have?: string) =>
     c.rpc<ConversationUpdate | null>('conversation', have ? { id, have } : { id }),
   /** The turns before turn `before` of a conversation that was given at its newest turns. */
-  earlier: (id: string, before: number) =>
-    c.rpc<EarlierTurns | null>('conversation', { id, before }),
+  earlier: (id: string, before: number, beforeSeq?: number | null) =>
+    c.rpc<EarlierTurns | null>(
+      'conversation',
+      beforeSeq == null ? { id, before } : { id, before, before_seq: beforeSeq },
+    ),
   item: (thread: string, seq: number) => c.rpc<ItemFull | null>('item', { thread, seq }),
   patch: (id: number) => c.rpc<string | null>('patch', { id }),
   room: (thread: string) => c.rpc<Said[]>('room', { thread }),

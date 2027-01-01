@@ -475,6 +475,38 @@ test("a long conversation opens at its newest turns, and the ones before are rea
   assert.equal(asked().at(-1).from, undefined, "all of it is held now");
 });
 
+test("a turn far larger than a page opens at its newest rows, and the rows before are read when asked for", async () => {
+  const whole = { ...structuredClone(recorded.thread), cursor: 10, base: null };
+  whole.thread.id = recorded.sidebar[0].threads[0].id;
+  const row = (seq, kind, words) =>
+    ({ ...whole.items[0], seq, turn: "long", turn_ordinal: 1, kind, text: words, at: seq, data: null, member: null, reply_root: null });
+  const head = [row(1, "user_message", "what was asked at its start"), row(2, "agent_message", "an early answer")];
+  const recent = [row(3, "agent_message", "a late answer"), row(4, "agent_message", "the newest answer")];
+  const answers = {
+    changed: [],
+    thread: ({ since, from, fromSeq, before }) => {
+      if (before !== undefined) return { ...structuredClone(whole), items: head, count: head.length };
+      if (since !== undefined) return { ...structuredClone(whole), items: [], base: since, cursor: 10, count: recent.length, from, from_seq: fromSeq, earlier: true };
+      return { ...structuredClone(whole), items: recent, count: recent.length, from: 1, from_seq: 3, earlier: true };
+    },
+  };
+  const { el, tick, calls } = await open(answers);
+  const asked = () => calls.filter(([name]) => name === "thread").map(([, args]) => args);
+  // The turn is drawn from the row it is held from, with no request at its head.
+  assert.match(el("timeline").render(), /a late answer[\s\S]*the newest answer/);
+  assert.doesNotMatch(el("timeline").render(), /what was asked at its start/);
+  answers.changed = [whole.thread.id];
+  await tick();
+  assert.deepEqual([asked().at(-1).since, asked().at(-1).from, asked().at(-1).fromSeq], [10, 1, 3], "the part is named with its row");
+  el("timeline").querySelectorAll(".earlier-button")[0].dispatch("click");
+  await new Promise((done) => setTimeout(done, 20));
+  const more = asked().find((args) => args.before === 1);
+  assert.equal(more.beforeSeq, 3, "the rows ahead of the one held from");
+  const drawn = el("timeline").render();
+  assert.match(drawn, /what was asked at its start[\s\S]*an early answer[\s\S]*a late answer[\s\S]*the newest answer/);
+  assert.doesNotMatch(drawn, /Show earlier messages/);
+});
+
 test("settings list what is held of the computer, and a press ends one of them", async () => {
   const id = recorded.sidebar[0].threads[0].id;
   const held = (props) => ({ id: null, thread: null, bytes: 2 ** 30, cpu_percent: 3, processes: 1, ports: [], ends_in: null, ...props });

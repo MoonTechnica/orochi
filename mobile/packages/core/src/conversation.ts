@@ -6,8 +6,9 @@ export interface HeldConversation {
   thread: Thread;
   said: Said[];
   members: Member[];
-  /** The first turn held, and whether the desktop has turns before it. */
+  /** The first turn held, the row it is held from, and whether the desktop has more before. */
   from?: number | null;
+  fromSeq?: number | null;
   earlier?: boolean;
 }
 
@@ -21,6 +22,7 @@ export function withEarlier(held: HeldConversation, turns: EarlierTurns): HeldCo
       ? { ...held.thread, items: [...older, ...held.thread.items] }
       : held.thread,
     from: turns.from ?? null,
+    fromSeq: turns.from_seq ?? null,
     earlier: !!turns.earlier,
   };
 }
@@ -87,6 +89,7 @@ export function applyUpdate(
   return {
     // What changed says nothing of where the part begins: turns read since are still held.
     from: from ? from.from : (update.from ?? null),
+    fromSeq: from ? from.fromSeq : (update.from_seq ?? null),
     earlier: from ? from.earlier : !!update.earlier,
     version: update.version,
     thread: unchanged ? prior : thread,

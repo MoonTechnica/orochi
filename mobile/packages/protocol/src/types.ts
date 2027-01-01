@@ -133,6 +133,8 @@ export interface ItemFull {
 export interface EarlierTurns {
   items: ItemRow[];
   from?: number | null;
+  /** The row the first turn is given from, where a very large turn was cut. */
+  from_seq?: number | null;
   earlier?: boolean;
 }
 
@@ -144,6 +146,7 @@ export interface ConversationUpdate {
   level: string | null;
   /** The first turn given, where the conversation was not given whole, and whether turns lie before it. */
   from?: number | null;
+  from_seq?: number | null;
   earlier?: boolean;
   items: ItemRow[];
   gone: number[];

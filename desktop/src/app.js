@@ -49,7 +49,7 @@ const TAIL_ROWS = 400;
 async function readThread(id) {
   const held = heldThreads.get(id);
   // The part held, named at every later reading so that the count is of that part.
-  const part = held?.from == null ? {} : { from: held.from };
+  const part = held?.from == null ? {} : { from: held.from, ...(held.fromSeq == null ? {} : { fromSeq: held.fromSeq }) };
   let fresh = await call("thread", held ? { id, since: held.cursor, ...part } : { id, tail: TAIL_ROWS });
   if (fresh && fresh.base !== null && fresh.base !== undefined) {
     const items = held && fresh.base === held.cursor ? mergeRows(held.thread.items, fresh.items) : [];
@@ -63,7 +63,7 @@ async function readThread(id) {
   // Another computer, or an older one, answers whole and without a cursor.
   if (fresh.cursor === undefined || (heldThreads.get(id)?.cursor ?? 0) > fresh.cursor) return fresh;
   heldThreads.delete(id);
-  heldThreads.set(id, { cursor: fresh.cursor, thread: fresh, from: fresh.from ?? null });
+  heldThreads.set(id, { cursor: fresh.cursor, thread: fresh, from: fresh.from ?? null, fromSeq: fresh.from_seq ?? null });
   for (const old of heldThreads.keys()) {
     if (heldThreads.size <= HELD_THREADS) break;
     heldThreads.delete(old);
@@ -78,10 +78,13 @@ function readEarlier(id, rows = TAIL_ROWS) {
   if (!held || held.from == null) return Promise.resolve(false);
   if (earlierReads.has(id)) return earlierReads.get(id);
   const read = (async () => {
-    const more = await call("thread", rows == null ? { id, before: held.from } : { id, before: held.from, tail: rows });
+    // A turn far larger than a page is held from one of its rows on: the rows ahead of it come first.
+    const before = { id, before: held.from, ...(held.fromSeq == null ? {} : { beforeSeq: held.fromSeq }) };
+    const more = await call("thread", rows == null ? before : { ...before, tail: rows });
     if (!more || heldThreads.get(id) !== held) return false;
     const from = more.from ?? null;
     held.from = from;
+    held.fromSeq = more.from_seq ?? null;
     held.thread = { ...held.thread, items: mergeRows(more.items, held.thread.items), from: from ?? undefined, earlier: from != null };
     return true;
   })().finally(() => earlierReads.delete(id));

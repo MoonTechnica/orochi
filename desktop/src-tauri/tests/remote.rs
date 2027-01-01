@@ -2007,6 +2007,86 @@ async fn a_phone_is_given_a_long_conversation_at_its_newest_turns_and_the_turns_
 }
 
 #[tokio::test]
+async fn one_very_large_turn_is_given_from_its_newest_rows_to_a_phone_and_to_another_computers_window()
+ {
+    let door = door().await;
+    let token = paired(&door).await;
+    let activity = orochi::activity::Activity::attach(&door.data, 30).unwrap();
+    let turn = activity
+        .queue_turn(&door.thread, "Build all of it", &[], "auto", "desktop")
+        .unwrap();
+    for row in 0..1_000 {
+        activity
+            .connection()
+            .execute(
+                "INSERT INTO items (thread_id, turn_id, kind, status, text, created_at, updated_at)
+                 VALUES (?1,?2,'agent_message','completed',?3,1,1)",
+                rusqlite::params![door.thread, turn, format!("row {row}")],
+            )
+            .unwrap();
+    }
+    let texts = |answer: &Value| -> Vec<String> {
+        answer["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|i| i["text"].as_str().map(str::to_owned))
+            .collect()
+    };
+    let first = rpc(&door, &token, "conversation", json!({"id": door.thread}))
+        .await
+        .json();
+    assert_eq!(texts(&first).len(), 400);
+    assert_eq!(texts(&first).last().unwrap(), "row 999");
+    assert_eq!(first["earlier"], true);
+    let (from, cut) = (first["from"].clone(), first["from_seq"].clone());
+    assert!(cut.is_i64(), "{cut}");
+
+    // The rows before go on inside the turn; what is left is under two pages and comes whole.
+    let more = rpc(
+        &door,
+        &token,
+        "conversation",
+        json!({"id": door.thread, "before": from, "before_seq": cut}),
+    )
+    .await
+    .json();
+    assert_eq!(texts(&more).len(), 601);
+    assert_eq!(texts(&more).last().unwrap(), "row 599");
+    assert!(more.get("earlier").is_none_or(|e| e == false));
+
+    // Another computer's window asks the way this one's does, and is answered the same.
+    let window = rpc(
+        &door,
+        &token,
+        "thread",
+        json!({"id": door.thread, "tail": 400}),
+    )
+    .await
+    .json();
+    assert_eq!(texts(&window).len(), 400);
+    assert!(window["cursor"].is_i64());
+    assert_eq!(window["from_seq"], cut);
+    let later = rpc(
+        &door,
+        &token,
+        "thread",
+        json!({"id": door.thread, "since": window["cursor"], "from": from, "fromSeq": cut}),
+    )
+    .await
+    .json();
+    assert_eq!(
+        (texts(&later).len(), later["count"].as_i64()),
+        (0, Some(400))
+    );
+    // Asked for with nothing named, a conversation is still answered whole.
+    let whole = rpc(&door, &token, "thread", json!({"id": door.thread}))
+        .await
+        .json();
+    assert!(texts(&whole).len() > 1_000);
+}
+
+#[tokio::test]
 async fn a_phone_reads_a_conversation_light_once_and_then_only_what_changed() {
     let door = door().await;
     let token = paired(&door).await;

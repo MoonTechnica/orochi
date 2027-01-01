@@ -1878,6 +1878,7 @@ fn sidebar(open: State<'_, Open>, limit: usize, archived: bool) -> Result<Vec<Pr
 }
 
 #[tauri::command(async)]
+#[allow(clippy::too_many_arguments)]
 fn thread(
     open: State<'_, Open>,
     id: String,
@@ -1885,9 +1886,17 @@ fn thread(
     from: Option<i64>,
     before: Option<i64>,
     tail: Option<usize>,
+    from_seq: Option<i64>,
+    before_seq: Option<i64>,
 ) -> Result<Option<orochi::activity::Update>, String> {
     let open = open.0.lock().unwrap();
-    let span = orochi::activity::Span { from, before, tail };
+    let span = orochi::activity::Span {
+        from,
+        before,
+        tail,
+        from_seq,
+        before_seq,
+    };
     open.thread_span(&id, since, span).map_err(fail)
 }
 

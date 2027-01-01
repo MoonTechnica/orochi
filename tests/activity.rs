@@ -2869,7 +2869,12 @@ fn a_conversation_is_read_from_its_newest_turns_and_the_earlier_ones_when_asked_
     let texts = |update: &orochi::activity::Update| -> Vec<String> {
         update.thread.items.iter().map(|i| i.text.clone()).collect()
     };
-    let span = |from, before, tail| Span { from, before, tail };
+    let span = |from, before, tail| Span {
+        from,
+        before,
+        tail,
+        ..Span::default()
+    };
 
     // Four rows are wanted: the two newest turns hold them, and are given whole.
     let tail = db
@@ -2918,6 +2923,134 @@ fn a_conversation_is_read_from_its_newest_turns_and_the_earlier_ones_when_asked_
         .unwrap()
         .unwrap();
     assert_eq!((whole.from, whole.earlier, whole.count), (None, false, 16));
+}
+
+/// One turn of nineteen thousand rows was given whole to a reader that asked for four hundred.
+#[test]
+fn a_turn_far_larger_than_what_is_asked_for_is_given_from_its_newest_rows_and_the_rest_when_asked_for()
+ {
+    use orochi::activity::Span;
+    let dir = tempfile::tempdir().unwrap();
+    let db = Activity::open(dir.path(), 0).unwrap();
+    db.project("proj", dir.path()).unwrap();
+    let thread = db
+        .create_thread(
+            "proj",
+            dir.path(),
+            None,
+            "repo",
+            Origin::Console,
+            &Overrides::default(),
+            "ask",
+        )
+        .unwrap();
+    let run = |sql: &str| {
+        db.connection()
+            .execute_batch(&sql.replace("$T", &thread))
+            .unwrap()
+    };
+    // A short turn, then one of thirty rows, then a short one.
+    for (turn, rows) in [(1, 2), (2, 30), (3, 2)] {
+        run(&format!(
+            "INSERT INTO turns(id,thread_id,ordinal,state,source,created_at) VALUES('t{turn}','$T',{turn},'completed','desktop',{turn});"
+        ));
+        for row in 0..rows {
+            run(&format!(
+                "INSERT INTO items(thread_id,turn_id,kind,text,created_at,updated_at) VALUES('$T','t{turn}','agent_message','{turn}.{row}',{turn},{turn});"
+            ));
+        }
+    }
+    let texts = |update: &orochi::activity::Update| -> Vec<String> {
+        update.thread.items.iter().map(|i| i.text.clone()).collect()
+    };
+
+    // Six rows are wanted: the newest turn, and the four newest rows of the large one.
+    let tail = db
+        .thread_span(
+            &thread,
+            None,
+            Span {
+                tail: Some(6),
+                ..Span::default()
+            },
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(texts(&tail), ["2.26", "2.27", "2.28", "2.29", "3.0", "3.1"]);
+    assert_eq!((tail.from, tail.earlier, tail.count), (Some(2), true, 6));
+    let cut = tail.from_seq.expect("the row the large turn is given from");
+
+    // What changes is read in that part, and counted in it: a row ahead of the cut is not.
+    run("UPDATE items SET text='2.29, done' WHERE text='2.29';
+         UPDATE items SET text='2.0, changed' WHERE text='2.0';");
+    let part = Span {
+        from: tail.from,
+        from_seq: tail.from_seq,
+        ..Span::default()
+    };
+    let update = db
+        .thread_span(&thread, Some(tail.cursor), part)
+        .unwrap()
+        .unwrap();
+    assert_eq!(texts(&update), ["2.29, done"]);
+    assert_eq!((update.count, update.from_seq), (6, Some(cut)));
+
+    // The rows before, six at a time, go on inside the same turn.
+    let more = db
+        .thread_span(
+            &thread,
+            None,
+            Span {
+                before: tail.from,
+                before_seq: tail.from_seq,
+                tail: Some(6),
+                ..Span::default()
+            },
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        texts(&more),
+        ["2.20", "2.21", "2.22", "2.23", "2.24", "2.25"]
+    );
+    assert_eq!((more.from, more.earlier), (Some(2), true));
+
+    // All that is left: the rest of the turn and the turn before it.
+    let rest = db
+        .thread_span(
+            &thread,
+            None,
+            Span {
+                before: more.from,
+                before_seq: more.from_seq,
+                ..Span::default()
+            },
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(texts(&rest).len(), 22);
+    assert_eq!(texts(&rest)[..3], ["1.0", "1.1", "2.0, changed"]);
+    assert_eq!(
+        (rest.from, rest.from_seq, rest.earlier),
+        (None, None, false)
+    );
+
+    // A turn only a little larger than what is asked for is still given whole.
+    let whole = db
+        .thread_span(
+            &thread,
+            None,
+            Span {
+                tail: Some(20),
+                ..Span::default()
+            },
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (whole.from, whole.from_seq, whole.count),
+        (Some(2), None, 32)
+    );
 }
 
 /// A reader that is handed only what changed holds what reading the whole would give it.

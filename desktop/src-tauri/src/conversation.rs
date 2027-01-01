@@ -26,8 +26,10 @@ struct Version {
     cursor: i64,
     thread: String,
     id: String,
-    /// The first turn this version was told from; what changed is read from there on.
+    /// The first turn this version was told from, and the row it was cut at; what changed is
+    /// read from there on.
     from: Option<i64>,
+    from_seq: Option<i64>,
     items: Arc<BTreeMap<i64, u64>>,
     item_digest: u64,
     said: Vec<u64>,
@@ -123,11 +125,13 @@ fn drawn(item: orochi::activity::ItemRow) -> Result<Value> {
     Ok(value)
 }
 
-/// The turns before the turn with ordinal `before`, as few of the newest as hold `TAIL_ROWS`
-/// rows: what a phone asks for when the top of what it holds is reached.
-pub fn earlier(client: &Client, id: &str, before: i64) -> Result<Value> {
+/// The turns before the turn with ordinal `before` (and that turn's rows ahead of
+/// `before_seq`, where it was cut there), as few of the newest as hold `TAIL_ROWS` rows: what
+/// a phone asks for when the top of what it holds is reached.
+pub fn earlier(client: &Client, id: &str, before: i64, before_seq: Option<i64>) -> Result<Value> {
     let span = Span {
         before: Some(before),
+        before_seq,
         tail: Some(TAIL_ROWS),
         ..Span::default()
     };
@@ -140,7 +144,12 @@ pub fn earlier(client: &Client, id: &str, before: i64) -> Result<Value> {
         .into_iter()
         .map(drawn)
         .collect::<Result<Vec<_>>>()?;
-    Ok(json!({ "items": items, "from": update.from, "earlier": update.earlier }))
+    Ok(json!({
+        "items": items,
+        "from": update.from,
+        "from_seq": update.from_seq,
+        "earlier": update.earlier,
+    }))
 }
 
 /// The conversation, or what changed in it since `have`. `base` names the version the answer
@@ -151,6 +160,7 @@ pub fn read(client: &Client, told: &mut Told, id: &str, have: Option<&str>) -> R
     let span = match base {
         Some(base) => Span {
             from: base.from,
+            from_seq: base.from_seq,
             ..Span::default()
         },
         None => Span {
@@ -180,7 +190,7 @@ pub fn read(client: &Client, told: &mut Told, id: &str, have: Option<&str>) -> R
     // An unchanged poll shares both the index and its digest with the previous read.
     let delta = base.filter(|_| update.base.is_some());
     let mut hashes = delta.map(|v| Arc::clone(&v.items)).unwrap_or_default();
-    let (from, earlier) = (update.from, update.earlier);
+    let (from, from_seq, earlier) = (update.from, update.from_seq, update.earlier);
     let thread = update.thread;
     let said = client.room(id)?;
     let members = client.members(id)?;
@@ -209,6 +219,7 @@ pub fn read(client: &Client, told: &mut Told, id: &str, have: Option<&str>) -> R
         thread: id.to_owned(),
         id: String::new(),
         from,
+        from_seq,
         items: hashes,
         said: said.iter().map(hash).collect::<Result<_>>()?,
         seats: hash(&thread.seats)?,
@@ -241,6 +252,7 @@ pub fn read(client: &Client, told: &mut Told, id: &str, have: Option<&str>) -> R
         "running_turn": thread.running_turn,
         "level": thread.level,
         "from": from,
+        "from_seq": from_seq,
         "earlier": earlier,
         "items": changed,
         "gone": gone,

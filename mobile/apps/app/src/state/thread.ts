@@ -95,7 +95,7 @@ async function fetchEarlier(api: Api, machine: string, id: string) {
   const slot = `${machine} ${id}`;
   const last = held.get(slot);
   if (!last?.earlier || last.from == null) return null;
-  const turns = await api.earlier(id, last.from);
+  const turns = await api.earlier(id, last.from, last.fromSeq);
   const now = held.get(slot);
   if (!turns || !now || now.from !== last.from) return null;
   const next = withEarlier(now, turns);

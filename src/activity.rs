@@ -938,6 +938,9 @@ pub struct Update {
     /// (`Span`), and whether turns before it hold anything.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub from: Option<i64>,
+    /// Where the first turn given is itself given from a row on (`Span::from_seq`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub from_seq: Option<i64>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub earlier: bool,
 }
@@ -946,12 +949,24 @@ pub struct Update {
 /// `from` on, only turns before `before`, and with `tail` as few of the newest of those turns
 /// as hold that many rows. A conversation of forty thousand rows took 1.3 s to read and was
 /// 48 MB to hand to the window, each time it was opened (the user's store, 2026-12-31).
+///
+/// A turn is cut only where it is far larger than what is asked for: one turn of the user's
+/// store held nineteen thousand rows. `from_seq` is then the first row given of the turn
+/// `from`, and `before_seq` the row of the turn `before` that what is read ends ahead of.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Span {
     pub from: Option<i64>,
     pub before: Option<i64>,
     pub tail: Option<usize>,
+    pub from_seq: Option<i64>,
+    pub before_seq: Option<i64>,
 }
+
+/// The rows of a span, over `v_timeline`: `?3` and `?4` are `from` and `before`, `?5` and `?6`
+/// the rows they are cut at.
+const IN_SPAN: &str =
+    "(?3 IS NULL OR turn_ordinal>?3 OR (turn_ordinal=?3 AND (?5 IS NULL OR seq>=?5)))
+   AND (?4 IS NULL OR turn_ordinal<?4 OR (turn_ordinal=?4 AND ?6 IS NOT NULL AND seq<?6))";
 
 /// The rows of a conversation (`?1`) that anything since `?2` in the feed may have changed.
 const CHANGED_ITEMS: &str = "
@@ -1825,7 +1840,7 @@ impl Activity {
     /// Everything one thread's screens need, in one read.
     pub fn thread(&self, id: &str) -> Result<Option<Thread>> {
         self.reap_hosts()?;
-        self.thread_rows(id, None, None, None)
+        self.thread_rows(id, None, Span::default())
     }
 
     /// The conversation, or where the feed still reaches back to `since`, what changed in it.
@@ -1833,27 +1848,60 @@ impl Activity {
         self.thread_span(id, since, Span::default())
     }
 
-    /// The turn a span begins at, and whether anything lies before it.
-    fn span_start(&self, id: &str, span: Span) -> Result<(Option<i64>, bool)> {
+    /// The turn a span begins at, the row it is cut at there, and whether anything lies
+    /// before it.
+    fn span_start(&self, id: &str, span: Span) -> Result<(Option<i64>, Option<i64>, bool)> {
         let Some(tail) = span.tail else {
-            return Ok((span.from, span.from.is_some()));
+            return Ok((span.from, span.from_seq, span.from.is_some()));
         };
-        let mut statement = self.connection.prepare_cached(
-            "SELECT turn_ordinal, count(*) FROM v_timeline WHERE thread_id=?1
-               AND (?2 IS NULL OR turn_ordinal>=?2) AND (?3 IS NULL OR turn_ordinal<?3)
-             GROUP BY turn_ordinal ORDER BY turn_ordinal DESC",
-        )?;
-        let mut rows = statement.query(params![id, span.from, span.before])?;
+        let turns: Vec<(i64, usize)> = self
+            .connection
+            .prepare_cached(&format!(
+                "SELECT turn_ordinal, count(*) FROM v_timeline WHERE thread_id=?1 AND ?2 IS NULL
+                   AND {IN_SPAN} GROUP BY turn_ordinal ORDER BY turn_ordinal DESC"
+            ))?
+            .query_map(
+                params![
+                    id,
+                    None::<i64>,
+                    span.from,
+                    span.before,
+                    span.from_seq,
+                    span.before_seq
+                ],
+                |r| Ok((r.get(0)?, r.get::<_, i64>(1)? as usize)),
+            )?
+            .collect::<rusqlite::Result<_>>()?;
         let (mut held, mut start) = (0usize, None);
-        while let Some(row) = rows.next()? {
+        for (turn, rows) in turns {
             if held >= tail {
-                return Ok((start, true));
+                return Ok((start, None, true));
             }
-            start = Some(row.get::<_, i64>(0)?);
-            held += row.get::<_, i64>(1)? as usize;
+            // Whole, it would be more than twice what was asked for: its newest rows.
+            if held + rows > tail * 2 {
+                let seq: i64 = self.connection.one(
+                    &format!(
+                        "SELECT seq FROM v_timeline WHERE thread_id=?1 AND turn_ordinal=?2
+                           AND {IN_SPAN} ORDER BY seq DESC LIMIT 1 OFFSET ?7"
+                    ),
+                    params![
+                        id,
+                        turn,
+                        span.from,
+                        span.before,
+                        span.from_seq,
+                        span.before_seq,
+                        (tail - held - 1) as i64
+                    ],
+                    |r| r.get(0),
+                )?;
+                return Ok((Some(turn), Some(seq), true));
+            }
+            start = Some(turn);
+            held += rows;
         }
         // Everything asked for fits: nothing is cut off at this end.
-        Ok((span.from, span.from.is_some()))
+        Ok((span.from, span.from_seq, span.from.is_some()))
     }
 
     /// `thread_since` for a part of the conversation. A holder of a part names its first turn
@@ -1869,16 +1917,30 @@ impl Activity {
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
         let base = since.filter(|since| (first - 1..=cursor).contains(since));
-        let (from, earlier) = self.span_start(id, span)?;
-        let Some(thread) = self.thread_rows(id, base, from, span.before)? else {
+        let (from, from_seq, earlier) = self.span_start(id, span)?;
+        let part = Span {
+            from,
+            from_seq,
+            tail: None,
+            ..span
+        };
+        let Some(thread) = self.thread_rows(id, base, part)? else {
             return Ok(None);
         };
         let count = match base {
             None => thread.items.len() as i64,
             Some(_) => tx.one(
-                "SELECT count(*) FROM v_timeline WHERE thread_id=?1
-                   AND (?2 IS NULL OR turn_ordinal>=?2) AND (?3 IS NULL OR turn_ordinal<?3)",
-                params![id, from, span.before],
+                &format!(
+                    "SELECT count(*) FROM v_timeline WHERE thread_id=?1 AND ?2 IS NULL AND {IN_SPAN}"
+                ),
+                params![
+                    id,
+                    None::<i64>,
+                    from,
+                    span.before,
+                    from_seq,
+                    span.before_seq
+                ],
                 |r| r.get(0),
             )?,
         };
@@ -1888,17 +1950,12 @@ impl Activity {
             base,
             count,
             from,
+            from_seq,
             earlier,
         }))
     }
 
-    fn thread_rows(
-        &self,
-        id: &str,
-        since: Option<i64>,
-        from: Option<i64>,
-        before: Option<i64>,
-    ) -> Result<Option<Thread>> {
+    fn thread_rows(&self, id: &str, since: Option<i64>, span: Span) -> Result<Option<Thread>> {
         let Some(thread) = self
             .rows_as_they_are(Some(id), true, true)?
             .into_iter()
@@ -1918,15 +1975,23 @@ impl Activity {
                              (SELECT channel_after FROM seats WHERE id=v_timeline.seat_id)
                         THEN NULL ELSE COALESCE((SELECT reply_root FROM seats WHERE id=v_timeline.seat_id),
                              (SELECT reply_root FROM turns WHERE id=v_timeline.turn_id)) END
-                 FROM v_timeline WHERE thread_id=?1 {}
-                   AND (?3 IS NULL OR turn_ordinal>=?3) AND (?4 IS NULL OR turn_ordinal<?4)
+                 FROM v_timeline WHERE thread_id=?1 {} AND {IN_SPAN}
                  ORDER BY seq",
                 match since {
                     Some(_) => format!("AND seq IN ({CHANGED_ITEMS})"),
                     None => "AND ?2 IS NULL".into(),
                 }
             ))?
-            .query_map(params![id, since, from, before], |r| {
+            .query_map(
+                params![
+                    id,
+                    since,
+                    span.from,
+                    span.before,
+                    span.from_seq,
+                    span.before_seq
+                ],
+                |r| {
                 Ok(ItemRow {
                     seq: r.get(0)?,
                     turn: r.get(1)?,

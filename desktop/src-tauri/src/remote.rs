@@ -1587,7 +1587,28 @@ fn call(
             number(args, "limit").unwrap_or(50).max(0) as usize,
             flag(args, "archived"),
         )),
-        "thread" => value(client.thread(&text(args, "id")?)),
+        // Another computer's window reads a part, as this one's does; a phone from before
+        // `conversation` names no part and is answered whole.
+        "thread" => {
+            let part = |name: &str| number(args, name).ok();
+            let span = orochi::activity::Span {
+                from: part("from"),
+                before: part("before"),
+                tail: part("tail").map(|rows| rows.max(0) as usize),
+                from_seq: part("fromSeq"),
+                before_seq: part("beforeSeq"),
+            };
+            let since = part("since");
+            if since.is_none()
+                && span.from.is_none()
+                && span.before.is_none()
+                && span.tail.is_none()
+            {
+                value(client.thread(&text(args, "id")?))
+            } else {
+                value(client.thread_span(&text(args, "id")?, since, span))
+            }
+        }
         "artifact" => {
             let request = serde_json::from_value(args["request"].clone())
                 .map_err(|error| Failure::bad(error.to_string()))?;
@@ -1598,6 +1619,7 @@ fn call(
                 client,
                 &text(args, "id")?,
                 before,
+                number(args, "before_seq").ok(),
             )),
             Err(_) => value(crate::conversation::read(
                 client,
