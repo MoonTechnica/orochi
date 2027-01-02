@@ -1022,6 +1022,11 @@ async fn the_person_sees_and_uses_an_agents_page_and_looking_opens_nothing() {
         1,
         "the agent's tab only"
     );
+    assert_eq!(
+        of(&asked(dir.path()), "Page.bringToFront").len(),
+        1,
+        "a page behind another tab or a popup is brought forward to be drawn"
+    );
     assert!(
         of(&asked(dir.path()), "Emulation.setDeviceMetricsOverride").is_empty(),
         "a pane still being dragged resizes nothing"

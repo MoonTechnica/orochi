@@ -2361,6 +2361,24 @@ test("Orochi's own wake and the status word a lead ends on are not shown as anyo
   assert.match(drawn, /The STATUS: done line is explained here/);
 });
 
+test("the answer Orochi Brain gives a team as JSON is shown as what it said and asks", async () => {
+  const thread = structuredClone(recorded.thread);
+  thread.thread.status = "idle";
+  const item = thread.items[0];
+  thread.items = [
+    { ...item, kind: "user_message", text: "how many keys?", at: 1_000_000 },
+    { ...item, seq: 91, kind: "agent_message", text: JSON.stringify({ action: "continue", say: "Go on with two keys.", ask: "Confirm the third key later.", minutes: null }), at: 1_016_000 },
+    { ...item, seq: 92, turn: "t2", kind: "user_message", text: "and as data?", at: 1_100_000 },
+    { ...item, seq: 93, turn: "t2", kind: "agent_message", text: 'The file holds {"action":"continue"} as written.', at: 1_110_000 },
+  ];
+  const { el } = await open({ thread });
+  const drawn = el("timeline").render();
+  assert.match(drawn, /Go on with two keys\./);
+  assert.match(drawn, /Confirm the third key later\./);
+  assert.doesNotMatch(drawn, /"say"|minutes/, "the JSON itself is Orochi's to read");
+  assert.match(drawn, /The file holds/, "JSON inside a sentence is left as written");
+});
+
 test("what the person said into a turn Orochi began is shown as theirs", async () => {
   const thread = structuredClone(recorded.thread);
   thread.thread.status = "idle";

@@ -8847,8 +8847,23 @@ function withoutLearning(words) {
   const said = words.replace(/<(lesson|skill|followed|team|need)\b[^>]*>[\s\S]*?(<\/\1>|$)/g, "");
   return said === words ? words : said.trimEnd();
 }
+/// Orochi Brain answers a team that asked it as JSON, which is for Orochi: the person reads
+/// what it said, and what it wants to ask them, as words.
+function answered(words) {
+  const whole = words.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/, "$1");
+  if (!whole.startsWith("{") || !whole.endsWith("}")) return words;
+  let answer;
+  try {
+    answer = JSON.parse(whole);
+  } catch {
+    return words;
+  }
+  if (!answer || !["continue", "ask", "wait", "done"].includes(answer.action)) return words;
+  const said = [answer.say, answer.ask].filter((part) => typeof part === "string" && part.trim()).map((part) => part.trim());
+  return said.length ? said.join("\n\n") : words;
+}
 function withoutStatus(words) {
-  return withoutLearning(words).replace(/(^|\n)\s*[`*_]*STATUS:[`*_]*\s*(done|completed?|finished|blocked|wait(ing)?\b[^\n]*)[`*_.]*\s*$/i, "");
+  return withoutLearning(answered(words)).replace(/(^|\n)\s*[`*_]*STATUS:[`*_]*\s*(done|completed?|finished|blocked|wait(ing)?\b[^\n]*)[`*_.]*\s*$/i, "");
 }
 
 /// A report short enough for the channel, cut between paragraphs; the whole is in the thread.

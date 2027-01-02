@@ -727,6 +727,12 @@ impl Browser {
             tab.casting = true;
             tab.frame = None;
         }
+        // A tab behind another of its session (a second tab, a popup) is drawn by nobody, so
+        // it would send no picture at all.
+        let _ = self
+            .cdp
+            .call("Page.bringToFront", json!({}), Some(session))
+            .await;
         self.cdp
             .call(
                 "Page.startScreencast",
@@ -1416,14 +1422,21 @@ impl Browser {
             }
             "select" => {
                 let index = args["index"].as_u64().context("index is needed")? as usize;
-                let mut state = self.state.lock().unwrap();
-                let entry = state
-                    .scopes
-                    .get_mut(scope)
-                    .filter(|s| index < s.tabs.len())
-                    .context("there is no such tab")?;
-                entry.active = index;
-                drop(state);
+                let session = {
+                    let mut state = self.state.lock().unwrap();
+                    let entry = state
+                        .scopes
+                        .get_mut(scope)
+                        .filter(|s| index < s.tabs.len())
+                        .context("there is no such tab")?;
+                    entry.active = index;
+                    entry.tabs[index].clone()
+                };
+                // Chrome's own front tab follows, or the one chosen is never drawn for a watcher.
+                let _ = self
+                    .cdp
+                    .call("Page.bringToFront", json!({}), Some(&session))
+                    .await;
                 Ok(text(listing(self)))
             }
             "close" => {

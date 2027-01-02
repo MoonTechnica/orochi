@@ -518,4 +518,41 @@ async fn a_real_chrome_lets_the_person_watch_the_page_an_agent_opened() {
     let snapshot = call(agent, "browser_snapshot", json!({})).await;
     assert!(said(&snapshot).contains("Welcome"), "{snapshot}");
     parse(call("user:t:w1", "view_unwatch", json!({"watch": agent})).await);
+
+    // A second tab puts the first behind it in Chrome, where nothing is drawn: gone back to,
+    // it is still seen, at the size of the pane it is shown in.
+    let second = call(
+        agent,
+        "browser_tabs",
+        json!({"action": "open", "url": format!("http://127.0.0.1:{port}/")}),
+    )
+    .await;
+    assert!(second["isError"] != true, "{second}");
+    let back = call(
+        agent,
+        "browser_tabs",
+        json!({"action": "select", "index": 0}),
+    )
+    .await;
+    assert!(back["isError"] != true, "{back}");
+    let mut seen = Value::Null;
+    for _ in 0..100 {
+        let polled = parse(
+            call(
+                "user:t:w1",
+                "view_frame",
+                json!({"watch": agent, "since": 0, "width": 420, "height": 900,
+                       "fit": true, "ratio": 1}),
+            )
+            .await,
+        );
+        if polled["frame"].is_object() {
+            seen = polled;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert_eq!(seen["frame"]["width"], 420.0, "{}", seen["page"]);
+    assert_eq!(seen["frame"]["height"], 900.0);
+    assert_eq!(seen["page"], json!({"width": 420, "height": 900}));
 }

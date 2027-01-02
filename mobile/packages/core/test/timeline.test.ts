@@ -178,6 +178,43 @@ describe('timeline from the channel fixture', () => {
     ]);
   });
 
+  it('shows the answer Orochi Brain gives a team as JSON as what it said and asks', () => {
+    const data = input();
+    const item = data.thread.items[0];
+    const row = (seq: number, kind: string, text: string) => ({
+      ...item,
+      seq,
+      kind,
+      text,
+      at: 1_000_000 + seq,
+      turn: 'asked',
+      turn_origin: null,
+      lane: 0,
+      member: null,
+      failed: false,
+    });
+    const answer = JSON.stringify({
+      action: 'continue',
+      say: 'Go on with two keys.',
+      ask: 'Confirm the third later.',
+      minutes: null,
+    });
+    const thread = {
+      ...data.thread,
+      items: [
+        row(1, 'user_message', 'how many keys?'),
+        row(2, 'agent_message', answer),
+        row(3, 'agent_message', 'The file holds {"action":"continue"} as written.'),
+      ],
+    };
+    const posts = buildTimeline({ ...data, said: [], thread }).filter((e) => e.type === 'post');
+    expect(posts.map((post) => post.voice.text)).toEqual([
+      'how many keys?',
+      'Go on with two keys.\n\nConfirm the third later.',
+      'The file holds {"action":"continue"} as written.',
+    ]);
+  });
+
   it("draws what the person said into a turn Brain or Orochi began as the person's", () => {
     const data = input();
     const item = data.thread.items[0];
