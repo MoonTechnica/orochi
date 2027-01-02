@@ -763,7 +763,7 @@ impl Remote {
     /// Tailscale address it listens on changed, or went away and came back. It was started
     /// once when the app opened, so a machine that was off its network then, or left it
     /// later, was offline to every phone until the app was opened again. At rest this is
-    /// one read of the machine's interfaces.
+    /// one read of the machine's interfaces, and one bind while it is on another port.
     pub async fn keep(&self, allow_fallback: bool) {
         if !self.enabled() {
             return;
@@ -774,8 +774,18 @@ impl Remote {
                 Some(addr) => {
                     let same = now.map(IpAddr::V4) == Some(addr.ip());
                     let was_away = self.away.swap(!same, Ordering::SeqCst);
-                    if now.is_none() || (same && !was_away) {
+                    if now.is_none() {
                         return;
+                    }
+                    // Started while its own port was taken (the app before it had not left yet),
+                    // it listens on another, which no phone knows: it goes back once that is free.
+                    if same && !was_away {
+                        let own = SocketAddr::new(addr.ip(), DEFAULT_PORT);
+                        if addr.port() == DEFAULT_PORT
+                            || tokio::net::TcpListener::bind(own).await.is_err()
+                        {
+                            return;
+                        }
                     }
                     self.stop().await;
                     self.away.store(false, Ordering::SeqCst);

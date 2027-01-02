@@ -1023,6 +1023,34 @@ async fn the_person_sees_and_uses_an_agents_page_and_looking_opens_nothing() {
         "the agent's tab only"
     );
     assert!(
+        of(&asked(dir.path()), "Emulation.setDeviceMetricsOverride").is_empty(),
+        "a pane still being dragged resizes nothing"
+    );
+
+    // Once the pane holds still the page takes its size, once, and presses are placed in it.
+    let fit = json!({"watch": "implementer-1a2b3c4d", "since": 0, "width": 420, "height": 900,
+                     "fit": true, "ratio": 2});
+    let fitted = viewed(&browser.call(me("view_frame", fit.clone())).await);
+    assert_eq!(
+        fitted["page"],
+        json!({"width": 420, "height": 900}),
+        "{fitted}"
+    );
+    viewed(&browser.call(me("view_frame", fit)).await);
+    let log = asked(dir.path());
+    let sized = of(&log, "Emulation.setDeviceMetricsOverride");
+    assert_eq!(sized.len(), 1, "the same size is set once: {sized:?}");
+    assert_eq!(sized[0]["params"]["width"], 420);
+    assert_eq!(sized[0]["params"]["height"], 900);
+    assert_eq!(sized[0]["params"]["deviceScaleFactor"], 2.0);
+    let casts = of(&log, "Page.startScreencast");
+    assert_eq!(
+        casts.last().unwrap()["params"]["maxWidth"],
+        840.0,
+        "{casts:?}"
+    );
+    assert_eq!(casts.last().unwrap()["params"]["maxHeight"], 1800.0);
+    assert!(
         of(&asked(dir.path()), "Runtime.evaluate").is_empty(),
         "nothing is run in a page that is watched"
     );
@@ -1087,7 +1115,11 @@ async fn the_person_sees_and_uses_an_agents_page_and_looking_opens_nothing() {
             .call(me("view_unwatch", json!({"watch": "implementer-1a2b3c4d"})))
             .await,
     );
-    assert_eq!(of(&asked(dir.path()), "Page.stopScreencast").len(), 1);
+    assert_eq!(
+        of(&asked(dir.path()), "Page.stopScreencast").len(),
+        2,
+        "once for the new size, once on leaving"
+    );
 }
 
 /// Told to use Servo alone, the broker does not start a Chrome even where one is named, and a
